@@ -1,0 +1,4 @@
+T3 Code — https://github.com/pingdotgg/t3code
+Revision 54380745e81cc91543192570723fa37fc91bbd5e
+Copyright (c) 2026 T3 Tools Inc. MIT License; see LICENSE.
+The local adapter reuses search-tool input label parsing from packages/shared/src/toolActivity.ts.

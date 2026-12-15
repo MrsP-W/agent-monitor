@@ -1,0 +1,12 @@
+{"product": "codex", "row": {"type": "task_started"}}
+{"product": "codex", "row": {"type": "custom_tool_call", "name": "exec", "call_id": "w", "input": "run()"}}
+{"product": "codex", "row": {"type": "custom_tool_call_output", "call_id": "w", "output": [{"type": "input_text", "text": "Script failed"}]}}
+{"product": "codex", "row": {"type": "exec_command_end", "command": "for f in */status.json; do cat \"$f\"; done", "exit_code": 1}}
+{"product": "codex", "row": {"type": "exec_command_end", "command": "cd /project && test -f status.json", "exit_code": 1}}
+{"product": "codex", "row": {"type": "exec_command_end", "command": "grep marker status.json", "exit_code": 1}}
+{"product": "codex", "row": {"type": "exec_command_end", "command": "sleep 60 2>/dev/null; cat status.json", "exit_code": 0}}
+{"product": "codex", "row": {"type": "task_complete"}}
+{"product": "claude", "row": {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "id": "redirect", "input": {"command": "grep marker input.txt > /dev/null"}}]}}}
+{"product": "claude", "row": {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "redirect", "is_error": true}]}}}
+{"product": "claude", "row": {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "id": "write", "input": {"file_path": null}}]}}}
+{"product": "claude", "row": {"type": "assistant", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "处理完成"}]}}}

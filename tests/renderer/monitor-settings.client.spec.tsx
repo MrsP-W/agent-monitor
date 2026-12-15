@@ -1,0 +1,160 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { WorkbenchShell, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
+import type { MonitorSettingsBridge } from '../../src/renderer/workbench/MonitorSettings.tsx'
+import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
+import type { MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
+
+const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name: string) => String(params?.[name]))
+const now = Date.parse('2026-12-02T08:00:00Z')
+const activity = { steps: [], trace: [], files: [], file: null, failed: false, sending: false }
+function mount(settingsFileDamaged = false) {
+  const disabled = new Set<Parameters<MonitorSettingsBridge['set']>[0]>()
+  let extraCodexHomes: string[] = []
+  const get = async () => ({ version: '4.2.1', disabled: [...disabled], settingsFileDamaged, extraCodexHomes })
+  const bridge: MonitorSettingsBridge = { get, async set(key, enabled) {
+    settingsFileDamaged = false
+    if (enabled) disabled.delete(key)
+    else disabled.add(key)
+    return get()
+  }, async addCodexHome() {
+    extraCodexHomes = ['/worker']
+    return get()
+  }, async removeCodexHome(path) {
+    extraCodexHomes = extraCodexHomes.filter(root => root !== path)
+    return get()
+  } }
+  const snapshot: MonitorSnapshot = {
+    running: 1,
+    health: { claude: { status: 'ok' }, codex: { status: 'error' }, antigravity: { status: 'missing' } },
+    usage: { widgetUpdatedAt: now - 300_000 },
+    sessions: [
+      { id: 'claude:a', agent: 'claude', title: '待答复会话', surface: 'cli', status: 'running', startedAt: now, cwd: '', prompt: '', files: [],
+        steps: [{ id: 'ask', action: 'read', label: 'one.ts', at: now, status: 'done' }], attention: { kind: 'approval', at: now } },
+      { id: 'codex:b', agent: 'codex', title: '测试失败会话', surface: 'cli', status: 'error', startedAt: now, cwd: '', prompt: '', files: [],
+        steps: [{ id: 'fail', action: 'command', label: 'npm test', at: now, status: 'error' }], attention: { kind: 'error', at: now } },
+    ],
+  }
+  const props = () => <WorkbenchShell t={t} useActivity={select => select(activity)} useMonitor={select => select(snapshot)}
+    sessionOf={() => undefined} settingsBridge={bridge} installations={{ harness: true, assistantExecutable: true }} openHarness={async () => true}
+    SessionProvider={({ children }) => <>{children}</>} renderSlot={() => null} />
+  const view = render(props())
+  // The header and the settings page carry the same theme control; any copy may be clicked.
+  const click = (name: string) => fireEvent.click(view.getAllByRole('button', { name })[0]!)
+  return { view, click, open: async () => { click('设置'); await view.findByText('4.2.1') }, refresh: () => view.rerender(props()) }
+}
+
+afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+it('follows the live system theme, remembers the selection and lets the toolbar override it', async () => {
+  const query = Object.assign(new EventTarget(), { matches: false })
+  vi.stubGlobal('matchMedia', () => query)
+  const { view, click, open } = mount()
+  await open()
+  const themeGroups = () => view.getAllByRole('group', { name: zh['monitor.theme'] })
+  /** Every theme control on the page lists day, night, system in that order and agrees on the selection. */
+  const pressed = (name: string) => {
+    const states = themeGroups().map((group) => {
+      expect(within(group).getAllByRole('button').map(button => button.textContent)).toEqual(['日间', '夜间', '跟随系统'])
+      return within(group).getByRole('button', { name }).getAttribute('aria-pressed')
+    })
+    expect(new Set(states).size).toBe(1)
+    return states[0]
+  }
+  expect(themeGroups()).toHaveLength(2)
+  expect(pressed('日间')).toBe('true')
+  click('夜间')
+  expect(view.container.querySelector('[data-theme=night]')).toBeTruthy()
+  click('跟随系统')
+  expect(view.container.querySelector('[data-theme=night]')).toBeNull()
+  click('总览')
+  expect(themeGroups()).toHaveLength(1)
+  expect(pressed('跟随系统')).toBe('true')
+  act(() => { query.matches = true; query.dispatchEvent(new Event('change')) })
+  expect(view.container.querySelector('[data-theme=night]')).toBeTruthy()
+  expect(pressed('跟随系统')).toBe('true')
+  expect(localStorage.getItem('dsh-monitor-theme')).toBe('system')
+  view.unmount()
+  const next = mount()
+  await next.open()
+  expect(next.view.getAllByRole('button', { name: '跟随系统', pressed: true })).toHaveLength(2)
+  next.click('总览')
+  next.click('日间')
+  act(() => { query.matches = false; query.dispatchEvent(new Event('change')); query.matches = true; query.dispatchEvent(new Event('change')) })
+  await next.open()
+  expect(next.view.getAllByRole('button', { name: '日间', pressed: true })).toHaveLength(2)
+  expect(next.view.container.querySelector('[data-theme=night]')).toBeNull()
+})
+
+it('lists the selected Codex directory and removes it in settings', async () => {
+  const { view, open } = mount()
+  await open()
+  fireEvent.click(view.getByText('添加目录…'))
+  await view.findByText('/worker')
+  await act(async () => fireEvent.click(view.getByRole('button', { name: '移除' })))
+  expect(view.queryByText('/worker')).toBeNull()
+})
+
+it('shows the defaults and recovery notice when saved settings, theme and pins are damaged', async () => {
+  localStorage.setItem('dsh-monitor-theme', '{}')
+  const { view, open } = mount(true)
+  await open()
+  const warning = '设置文件损坏，已按默认设置启动'
+  expect(view.getByRole('status').textContent).toBe(warning)
+  expect(view.getAllByRole('button', { name: '日间', pressed: true })).toHaveLength(2)
+  expect(view.getAllByRole('switch', { checked: true })).toHaveLength(6)
+  fireEvent.click(view.getByRole('switch', { name: '等你确认时提醒' }))
+  await view.findByRole('switch', { name: '等你确认时提醒', checked: false })
+  expect(view.queryByText(warning)).toBeNull()
+})
+
+it('shows all five groups, the app version, health and the age of the actual CodexBar snapshot', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+  const { view, open, refresh } = mount()
+  await open()
+  expect(view.getAllByRole('heading', { level: 3 }).map(item => item.textContent)).toEqual(['外观', '提醒', '数据来源', '模型与提供方', '关于'])
+  expect(view.getAllByRole('switch', { checked: true })).toHaveLength(6)
+  expect(view.getByText(t('monitor.privacy', { hub: '' }))).toBeTruthy()
+  const time = new Date(now - 300_000).toLocaleString()
+  expect(view.getByText('上次更新 ' + time)).toBeTruthy()
+  clock.mockReturnValue(now + 1)
+  refresh()
+  expect(view.getByText('上次更新 ' + time + ' · 已超过 5 分钟')).toBeTruthy()
+  const row = view.getByRole('switch', { name: '显示 Claude Code' }).closest('label')!
+  expect(row.textContent).toContain('会话 1 · 检查正常')
+})
+
+it('keeps muted types in attention and removes a hidden source from every overview projection', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const { view, click, open } = mount()
+  await open()
+  async function toggle(name: string) {
+    await act(async () => { fireEvent.click(view.getByRole('switch', { name })) })
+  }
+  await toggle('Agent 失败时提醒')
+  await toggle('等你确认时提醒')
+  click('总览')
+  expect(view.getByText('需要关注 · 2')).toBeTruthy()
+  await open()
+  await toggle('显示 Claude Code')
+  click('总览')
+  expect(view.getByText('需要关注 · 1')).toBeTruthy()
+  expect(view.getByText(/1 个会话/u)).toBeTruthy()
+  const bar = within(view.container.querySelector('[data-monitor-region="source-status"]') as HTMLElement)
+  expect(bar.queryByRole('button', { name: /Claude Code/u })).toBeNull()
+  const board = view.container.querySelector('[data-monitor-region="overview"]')!
+  expect(board.textContent).not.toContain('待答复会话')
+  expect(board.textContent).not.toContain('one.ts')
+  expect(board.textContent).toContain('运行测试')
+  fireEvent.change(view.getByRole('searchbox'), { target: { value: '待答复会话' } })
+  expect(view.getByText(zh['monitor.noMatches'])).toBeTruthy()
+  fireEvent.change(view.getByRole('searchbox'), { target: { value: '' } })
+  click('来源')
+  const source = within(view.container.querySelector('[data-monitor-region="sources"]') as HTMLElement).getByText('Claude Code').closest('li')!
+  expect(source.textContent).toContain('会话 1')
+  await open()
+  await toggle('显示 Claude Code')
+  click('总览')
+  expect(view.getByText('需要关注 · 2')).toBeTruthy()
+})

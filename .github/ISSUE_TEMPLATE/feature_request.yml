@@ -1,0 +1,20 @@
+name: Feature request / 功能建议
+description: Suggest an improvement. / 提一个改进建议。
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do? / 你想做什么？
+      description: Describe the situation and what gets in the way today. / 说说你遇到的情况，现在哪里不方便。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help? / 希望怎么改？
+  - type: markdown
+    attributes:
+      value: |
+        Want support for another coding assistant? See [Adding an agent](https://github.com/MrsP-W/agent-monitor/blob/main/docs/adding-an-agent.md); pull requests are welcome.
+        想接入别的编程助手？见[接入新助手](https://github.com/MrsP-W/agent-monitor/blob/main/docs/接入新助手.md)，欢迎提合并请求。

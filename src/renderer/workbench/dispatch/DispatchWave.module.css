@@ -1,0 +1,23 @@
+/* 调度中心：上面是波形画布，下面一排数据格。颜色取自主题变量，日间夜间跟着应用走。
+   高度靠外层的纵向弹性布局撑开，不用百分比：container-type: size 的盒子自身内容高度算 0，百分比在高度不定的外层里会塌成 0。 */
+.wave {
+  --wave-bg: var(--dsh-scope-bg); --wave-ink: var(--dsh-scope-ink); --wave-amber: var(--dsh-scope-run);
+  --wave-amber-fill: var(--dsh-lookout-amber); --wave-amber-ink: var(--dsh-lookout-amber-ink); --wave-red: var(--dsh-scope-err);
+  display: flex; flex-direction: column; flex: 1 1 0; width: 100%; min-height: 0; overflow: hidden; container-type: size;
+  background: var(--wave-bg); color: var(--wave-ink);
+  font: 10px/15px 'SF Mono', ui-monospace, Menlo, Consolas, 'PingFang SC', monospace; font-variant-numeric: tabular-nums;
+}
+.canvas { display: block; flex: 1 1 0; min-height: 0; width: 100%; }
+.cells { flex: none; display: grid; grid-template-columns: 1.3fr 1.2fr 1.2fr 1.4fr; border-top: 1px solid var(--dsh-scope-rule); }
+.cells > div { box-sizing: border-box; min-width: 0; height: 72px; padding: 7px 9px 0; border-left: 1px dashed var(--dsh-scope-rule); overflow: hidden; white-space: nowrap; }
+.cells > div:first-child { border-left: 0; }
+.cells h4 { display: flex; justify-content: space-between; gap: 6px; margin: 0 0 2px; font: inherit; font-weight: 600; }
+.cells p { margin: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsh-scope-dim); }
+.cells p b { color: var(--wave-ink); font-weight: 600; }
+.cells [data-kind='wait'][data-on] :is(h4, p b) { color: var(--wave-amber); }
+.cells [data-kind='wait'][data-on] h4 b { padding: 0 5px; background: var(--wave-amber-fill); color: var(--wave-amber-ink); }
+.cells [data-kind='error'][data-on] :is(h4, p b) { color: var(--wave-red); }
+.cells [data-kind='error'][data-on] h4 b { padding: 0 5px; background: var(--wave-red); color: var(--wave-bg); }
+/* 面板矮时只留波形；窄时收起最近记录。 */
+@container (max-height: 250px) { .cells { display: none; } }
+@container (max-width: 480px) { .cells { grid-template-columns: 1fr 1fr 1fr; } .cells > div:last-child { display: none; } }

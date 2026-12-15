@@ -1,0 +1,406 @@
+import { foregroundSnapshot, subscribeForeground } from './foreground.ts'
+import { sessionDecisionLifetime } from '../../shared/chat-decision.ts'
+import { attentionLimit } from '../../shared/native-decision.ts'
+import { safeToolText } from './monitor/tool-text.ts'
+import { runningActivity } from './monitor/running.ts'
+import './activity.ts'
+import { createStore } from 'zustand/vanilla'
+import { sessionIssues, sessionRequests, stuckPoints } from './monitor/stuck.ts'
+import type { ChatTask } from '../../shared/chat.ts'
+import { EMPTY_MONITOR, type MonitorAgent, type MonitorBridge, type MonitorConversation, type MonitorSnapshot, type MonitorUsageSnapshot } from './monitor/model.ts'
+import { tickReader } from './monitor/tail.ts'
+import { createConversationCursor, type ConversationCursor, pollConversation } from './monitor/conversation.ts'
+import { quotaSampleTime } from './monitor/parse.ts'
+import { codexSessionHome, revokedCodexSession } from '../../shared/codex-records.ts'
+import { equalFields } from './monitor/equal.ts'
+import { logUsage, pollMonitor, type LogCursor, type PollCache } from './monitor/poll.ts'
+export { zh } from './locales/workbench.ts'
+
+function trayProject(cwd: string): string {
+  const name = cwd.split(/[/\\]/u).findLast(part => part.length > 0) ?? ''
+  return Array.from(safeToolText(name.replace(/\p{Cc}/gu, '').trim())).slice(0, 40).join('')
+}
+
+function desktopBridge(): MonitorBridge | undefined {
+  const desktop = (globalThis as typeof globalThis & { dshDesktop?: { generationMonitor?: MonitorBridge } }).dshDesktop
+  return desktop?.generationMonitor
+}
+
+function usageWhileRefreshing(previous: MonitorUsageSnapshot, sample: MonitorUsageSnapshot): MonitorUsageSnapshot {
+  const { antigravity, ...widgets } = previous
+  const result = { ...widgets, ...sample }
+  // 快照仍在等授权时，主进程也可能已取得当前账号的 agy 额度。
+  if (!antigravity) return result
+  const { quotas, cost, daily, observedAt, tokenObservedAt, tokenScope, tokens } = antigravity
+  if (!antigravity.groupedQuotas && !quotas?.length && !cost && !daily?.length && tokenScope !== 'last30days') return result
+  const keepQuotas = !sample.antigravity?.quotas
+  result.antigravity = {
+    ...sample.antigravity,
+    ...(keepQuotas && antigravity.groupedQuotas && { groupedQuotas: true }),
+    ...(keepQuotas && quotas && { quotas }),
+    ...(keepQuotas && observedAt !== undefined && { observedAt }),
+    ...(cost && { cost }),
+    ...(daily && { daily }),
+    ...(tokenObservedAt !== undefined && { tokenObservedAt }),
+    ...(tokenScope === 'last30days' && tokens !== undefined && { tokens, tokenScope, partial: antigravity.partial ?? false }),
+  }
+  return result
+}
+
+/**
+ * 桥接可用时轮询 Codex、Antigravity 和 Claude Code 的本地日志。
+ * @param publish - receive each snapshot.
+ * @returns stop the poll.
+ */
+export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () => void {
+  const bridge = desktopBridge()
+  if (bridge === undefined) return () => {}
+  let cursors = new Map<string, LogCursor>()
+  let cache: PollCache = {}
+  let continuation: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
+  let retriedStale = false
+  let running = false
+  let requested = false
+  let selected: { sessionId: string; path: string } | undefined
+  let streamIds: readonly string[] = []
+  const conversations = new Map<string, { cursor: ConversationCursor; source: LogCursor }>()
+  let processes: NonNullable<MonitorSnapshot['processes']> | null = null
+  let hostUsage: MonitorUsageSnapshot = { widgetState: 'loading' }
+  const quotaByHome = new Map<string, number>()
+  let usagePending = false; let nextUsage = 0
+  let rescanOnVisible = false
+  let usageVisible = typeof document !== 'undefined' && document.documentElement.dataset.visible === 'true'
+  let runningTimer: ReturnType<typeof setTimeout> | undefined
+  let nextRunningChange = Infinity
+  const withUsage = (snapshot: MonitorSnapshot): MonitorSnapshot => {
+    const agents = ['codex', 'antigravity', 'claude'] as const
+    let widgetQuotaAt = 0
+    const usage = Object.fromEntries(agents.map((agent) => {
+      const host = hostUsage[agent]; const logs = snapshot.usage?.[agent]
+      const hostTime = host?.quotas?.[0]?.observedAt ?? 0; const logTime = logs?.quotas?.[0]?.observedAt ?? 0
+      for (const quota of host?.quotas ?? []) widgetQuotaAt = Math.max(widgetQuotaAt, quota.observedAt)
+      const preferWidget = host?.tokenScope === 'last30days' && host.tokens !== undefined
+      return [agent, { ...host, ...logs,
+        ...(preferWidget ? {
+          tokens: host.tokens, tokenScope: host.tokenScope, tokenObservedAt: host.tokenObservedAt, partial: host.partial,
+        } : {}),
+        ...(hostTime > logTime ? { quotas: host?.quotas } : {}) }]
+    })) as NonNullable<MonitorSnapshot['usage']>
+    const activity = runningActivity(snapshot.sessions, processes, Date.now(), snapshot.resumeTasks)
+    nextRunningChange = activity.nextChange
+    clearTimeout(runningTimer)
+    if (Number.isFinite(nextRunningChange) && foregroundSnapshot()) {
+      runningTimer = setTimeout(() => { if (latestSnapshot) present(latestSnapshot) }, Math.min(2_147_483_647, nextRunningChange - Date.now()))
+    }
+    return { ...snapshot, processes, running: activity.items.length, usage: {
+      ...hostUsage, ...usage, ...(widgetQuotaAt && { widgetQuotaAt }), ...(quotaByHome.size && { lastLogQuotaAt: Math.max(...quotaByHome.values()) }),
+    } }
+  }
+  let presented: MonitorSnapshot | undefined
+  const present = (snapshot: MonitorSnapshot) => {
+    if (stopped) return
+    const merged = withUsage(snapshot)
+    const next = presented?.usage && JSON.stringify(merged.usage) === JSON.stringify(presented.usage)
+      ? { ...merged, usage: presented.usage } : merged
+    if (presented && equalFields(presented, next)) return
+    presented = next
+    publish(next)
+  }
+  const sampleUsage = (): void => {
+    if (!bridge.usage || usagePending || (!rescanOnVisible && Date.now() < nextUsage)) return
+    rescanOnVisible = false
+    usagePending = true; nextUsage = Date.now() + 30_000
+    void bridge.usage().catch(() => null).then((value) => {
+      const next: MonitorUsageSnapshot = value?.widgetState === 'pending' ? usageWhileRefreshing(hostUsage, value) : value ?? { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
+      if (JSON.stringify(next) === JSON.stringify(hostUsage)) {
+        if (!stopped && typeof window !== 'undefined') window.dispatchEvent(new Event('monitor-usage-sampled'))
+        return
+      }
+      hostUsage = next
+      if (latestSnapshot) present(latestSnapshot)
+    }).finally(() => {
+      usagePending = false
+      if (!stopped && rescanOnVisible) sampleUsage()
+    })
+  }
+  const onUsageVisible = () => {
+    const visible = document.documentElement.dataset.visible === 'true'
+    if (visible === usageVisible) return
+    usageVisible = visible
+    rescanOnVisible = visible
+    if (visible) sampleUsage()
+  }
+  let latestSnapshot: MonitorSnapshot | undefined
+  const tasks = new Map<string, ChatTask>()
+  const successTime = () => createStore<number | undefined>(() => undefined)
+  const lastSuccess = { codex: successTime(), claude: successTime(), antigravity: successTime() }
+  let processPending = false
+  let nextProcessSample = 0
+  let processTimer: ReturnType<typeof setTimeout> | undefined
+  const processesVisible = () => typeof document !== 'undefined' && document.documentElement.dataset.visible === 'true'
+  let visible = processesVisible()
+  let lastReport: { snapshot: MonitorSnapshot; until: number; args: Parameters<NonNullable<MonitorBridge['reportAttention']>> } | undefined
+  const publishCurrent = (snapshot: MonitorSnapshot, reportAttention = true) => {
+    for (const { draft } of cursors.values()) {
+      const at = quotaSampleTime(draft.quota)
+      const home = codexSessionHome(draft.id)
+      if (at !== undefined && home !== undefined && at > (quotaByHome.get(home) ?? 0)) quotaByHome.set(home, at)
+    }
+    const previous = latestSnapshot?.sessions
+    if (previous && previous.length === snapshot.sessions.length
+      && snapshot.sessions.every((session, index) => session === previous[index])) {
+      snapshot = { ...snapshot, sessions: previous }
+    }
+    const resumeTasks = [...tasks.values()]
+    snapshot = { ...snapshot, resumeTasks: latestSnapshot?.resumeTasks && equalFields(latestSnapshot.resumeTasks, resumeTasks) ? latestSnapshot.resumeTasks : resumeTasks }
+    if (latestSnapshot) {
+      for (const key of ['health', 'failedSessionIds', 'pendingQuestionSessionIds', 'usage'] as const) {
+        if (snapshot[key] !== latestSnapshot[key] && JSON.stringify(snapshot[key]) === JSON.stringify(latestSnapshot[key])) {
+          snapshot = { ...snapshot, [key]: latestSnapshot[key] }
+        }
+      }
+    }
+    if (latestSnapshot && equalFields(snapshot, latestSnapshot)) {
+      snapshot = latestSnapshot
+      if (Date.now() >= nextRunningChange) present(snapshot)
+    } else {
+      latestSnapshot = snapshot
+      present(snapshot)
+    }
+    if (!stopped) {
+      if (!reportAttention) return
+      const now = Date.now()
+      if (lastReport?.snapshot === snapshot && now < lastReport.until) return bridge.reportAttention?.(...lastReport.args).catch(() => {})
+      const views = snapshot.conversations ?? {}
+      const requests = sessionRequests(snapshot.sessions, views, [])
+      const points = stuckPoints(snapshot.sessions, requests.waitingMessages, requests.owners, [], views, {}, now)
+      // Native decisions are listed in full by the tray, so ordinary reminders never crowd them out of the capped report.
+      const ranked = sessionIssues(snapshot.sessions, points, snapshot.resumeTasks ?? [], now)
+        .filter(({ session, category }) => {
+          if (category !== 'question') return true
+          return !session.awaitingCodexMeta && !session.codexEntryUnconfirmed && !session.claudeTurnUnconfirmed
+        })
+      const questionText = new Map(points.filter(point => point.kind === 'question').map(point => [point.session?.id, point.text]))
+      const issues = [...ranked.filter(entry => entry.issue.native), ...ranked.filter(entry => !entry.issue.native)].slice(0, attentionLimit).map(({ session, issue }) => ({
+        ...(issue.id?.includes(':byte:') && { recordContent: JSON.stringify(issue.native?.questions ??
+          (issue.kind === 'approval' ? questionText.get(session.id) : issue.label) ?? '') }),
+        project: trayProject(session.cwd),
+        sessionId: session.id, source: session.agent, kind: issue.kind, at: issue.at,
+        ...(issue.timeRecorded === false && { timeRecorded: false }),
+        ...(issue.native && { nativeKind: issue.native.kind, question: Array.from(issue.native.questions[0]?.question ?? '').slice(0, 60).join('') }),
+        ...(issue.id && { issueId: issue.id }), ...(issue.stepId && { stepId: issue.stepId }),
+      }))
+      const status = (agent: MonitorAgent) => {
+        const source = snapshot.health?.[agent]
+        return source?.directoryStatus ?? source?.status ?? 'unchecked'
+      }
+      const health = { codex: status('codex'), antigravity: status('antigravity'), claude: status('claude') }
+      const until = issues.reduce((end, issue) => issue.timeRecorded === false || issue.at <= 0 ? end : Math.min(end, issue.at + sessionDecisionLifetime + 1), Infinity)
+      lastReport = { snapshot, until, args: [issues, health, snapshot.failedSessionIds ?? [], snapshot.pendingQuestionSessionIds] }
+      return bridge.reportAttention?.(...lastReport.args).catch(() => {})
+    }
+  }
+  const presentProcesses = (value: typeof processes): void => {
+    if (JSON.stringify(processes) === JSON.stringify(value)) return
+    processes = value
+    present(latestSnapshot ?? EMPTY_MONITOR)
+  }
+  const sampleProcesses = (): void => {
+    if (!visible || !bridge.processes || processPending || Date.now() < nextProcessSample) return
+    clearTimeout(processTimer)
+    processPending = true
+    nextProcessSample = Infinity
+    void bridge.processes().catch(() => null).then((value) => {
+      // 隐藏期间作废的请求即使在再次显示后返回，也不能恢复旧进程。
+      if (!stopped && visible && nextProcessSample !== 0) presentProcesses(value)
+    }).finally(() => {
+      processPending = false
+      if (stopped || !visible) return
+      if (nextProcessSample === 0) { sampleProcesses(); return }
+      nextProcessSample = Date.now() + 3000
+      processTimer = setTimeout(sampleProcesses, 5000)
+    })
+  }
+  const onVisible = (): void => {
+    const shown = processesVisible()
+    if (visible === shown) return
+    visible = shown
+    nextProcessSample = 0
+    if (shown) sampleProcesses()
+    else {
+      clearTimeout(processTimer)
+      presentProcesses(null)
+    }
+  }
+  const emptyMessages: MonitorConversation['messages'] = []
+  const failedConversation = (id: string, cursor?: ConversationCursor) => ({
+    sessionId: id, messages: cursor?.messages ?? emptyMessages, limited: cursor?.limited ?? false, error: true,
+  })
+  const stableViews = (views: Record<string, MonitorConversation>) => {
+    const previous = latestSnapshot?.conversations
+    if (!previous) return views
+    for (const [id, view] of Object.entries(views)) {
+      const old = previous[id]
+      if (old && equalFields(old, view)) views[id] = old
+    }
+    return equalFields(previous, views) ? previous : views
+  }
+  const tick = (): void => {
+    clearTimeout(continuation)
+    sampleProcesses()
+    if (running) { requested = true; return }
+    running = true
+    sampleUsage()
+    const current = cursors
+    // 概要和对话详情在本轮共用读到的字节，同一段日志只向主进程要一次。
+    const tickRead = { ...bridge, ...tickReader(bridge) }
+    void pollMonitor(tickRead, current, Date.now(), selected, cache).then(async (snapshot) => {
+      if (stopped || current !== cursors) return
+      const health = snapshot.health
+      if (health) {
+        const checked = (agent: MonitorAgent) => {
+          const clock = lastSuccess[agent]
+          if (health[agent].status === 'ok') clock.setState(Date.now())
+          return { ...health[agent], lastSuccess: clock }
+        }
+        snapshot = { ...snapshot, health: { codex: checked('codex'), claude: checked('claude'), antigravity: checked('antigravity') } }
+      }
+      let moreConversation = false
+      const views: Record<string, MonitorConversation> = {}
+      for (const id of conversations.keys()) if (!streamIds.includes(id)) conversations.delete(id)
+      for (const id of streamIds) {
+        const cursor = cursors.get(id.slice(id.indexOf(':') + 1))
+        if (cursor?.draft.id !== id) { conversations.delete(id); continue }
+        let state = conversations.get(id)
+        const sameIdentity = state?.source.observed.identity === cursor.observed.identity
+        const priorState = sameIdentity ? state : undefined
+        if (!state || state.source !== cursor) {
+          const reader = createConversationCursor(id, cursor.observed)
+          state = { cursor: reader, source: cursor }
+          conversations.set(id, state)
+        }
+        const offset = state.cursor.offset
+        const restarting = state.cursor.restart
+        let conversation = cursor.readFailed
+          ? failedConversation(id, state.cursor)
+          : await pollConversation(tickRead, state.cursor, cursor.observed, cursor.windowHistory, cursor.draft.agSteps, cursor.claudeWindow)
+        if (current !== cursors) return
+        if (conversation.error) {
+          if (priorState && priorState !== state) {
+            conversations.set(id, priorState)
+            conversation = { ...conversation, messages: priorState.cursor.messages, limited: priorState.cursor.limited }
+          }
+        }
+        const reader = state.cursor
+        const readingTail = !reader.completed && reader.offset > offset && reader.offset < cursor.observed.size
+        const readingPrefix = reader.claudePrefix?.continuing || cursor.draft.agSteps?.readingPrefix
+        const restartRequested = reader.restart && (!conversation.error || !restarting)
+        if (restartRequested || (!conversation.error && (readingPrefix || readingTail))) moreConversation = true
+        views[id] = conversation
+      }
+      const result = await publishCurrent({ ...snapshot, ready: true, conversations: stableViews(views) })
+      if (stopped || current !== cursors || !foregroundSnapshot()) return
+      let next = cache.last?.continueReading || moreConversation ? 1500 : Infinity
+      for (const { draft } of current.values()) {
+        if (!draft.codexEntryScan && draft.published?.session.awaitingCodexMeta && draft.codexMetaMissingSince !== undefined) {
+          next = Math.min(next, Math.max(1, draft.codexMetaMissingSince + 10_000 - Date.now()))
+        }
+      }
+      if (result === false && !retriedStale) next = Math.min(next, 1500)
+      retriedStale = result === false
+      if (Number.isFinite(next)) continuation = setTimeout(tick, next)
+    }).catch((_error: unknown) => {
+      if (current !== cursors) return
+      const previous = latestSnapshot ?? EMPTY_MONITOR
+      const health = Object.fromEntries((['codex', 'antigravity', 'claude'] as const).map(agent => [agent, { ...previous.health?.[agent], directoryStatus: 'error' as const, status: 'error' as const }])) as NonNullable<MonitorSnapshot['health']>
+      const views = Object.fromEntries(streamIds.map(id => [id, failedConversation(id, conversations.get(id)?.cursor)]))
+      return publishCurrent({ ...previous, health, failedSessionIds: [], pendingQuestionSessionIds: [], conversations: stableViews(views) })
+    }).finally(() => {
+      running = false
+      if (!stopped && requested) { requested = false; tick() }
+    })
+  }
+  const onSelection = (event: Event): void => {
+    const next = (event as CustomEvent<{ sessionId: string; path: string } | undefined>).detail
+    if (next?.sessionId === selected?.sessionId && next?.path === selected?.path) return
+    selected = next
+    tick()
+  }
+  const onStreams = (event: Event): void => {
+    const next = (event as CustomEvent<readonly string[]>).detail
+    if (equalFields(streamIds, next)) return
+    streamIds = next
+    tick()
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('monitor-visible', onUsageVisible)
+    window.addEventListener('monitor-visible', onVisible)
+    window.addEventListener('dsh:monitor-streams', onStreams)
+    window.addEventListener('dsh:monitor-file-selected', onSelection)
+  }
+  const stopTasks = bridge.chat?.subscribe(task => { tasks.set(task.sessionId, task); tick() })
+  if (bridge.chat) void bridge.chat.state().then(state => {
+    if (stopped) return
+    for (const task of state.tasks) {
+      const current = tasks.get(task.sessionId)
+      if (!current || task.startedAt > current.startedAt) tasks.set(task.sessionId, task)
+    }
+    if (tasks.size) tick()
+  }).catch(() => {})
+  const stopAttention = bridge.onAttentionFocus?.(item => window.dispatchEvent(new CustomEvent('dsh:monitor-tray-focus', { detail: item })))
+  const unsubscribe = bridge.subscribe(revoked => {
+    if (revoked) {
+      for (const home of revoked) quotaByHome.delete(home)
+      const removed = (id: string) => revokedCodexSession(id, revoked)
+      // 目录清单已更换，在途扫描只可修改旧的游标表。
+      cache = {}
+      cursors = new Map([...cursors].filter(([, cursor]) => !removed(cursor.draft.id)))
+      for (const id of conversations.keys()) if (removed(id)) conversations.delete(id)
+      for (const id of tasks.keys()) if (removed(id)) tasks.delete(id)
+      if (revoked.length && latestSnapshot) {
+        const sessions = latestSnapshot.sessions.filter(session => !removed(session.id))
+        const views = Object.entries(latestSnapshot.conversations ?? {}).filter(([id]) => !removed(id))
+        const usage = logUsage([...cursors.values()].map(cursor => cursor.draft), Date.now())
+        publishCurrent({ ...latestSnapshot, sessions, conversations: Object.fromEntries(views), usage,
+          failedSessionIds: latestSnapshot.failedSessionIds?.filter(id => !removed(id)) ?? [],
+          pendingQuestionSessionIds: latestSnapshot.pendingQuestionSessionIds?.filter(id => !removed(id)) ?? [],
+        }, false)
+      }
+    }
+    tick()
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const reschedule = () => {
+    clearTimeout(timer)
+    tick()
+    if (foregroundSnapshot()) {
+      // 切回前台时沿用下一次额度采样时间，避免重新计时又推迟一轮。
+      const remaining = nextUsage - Date.now()
+      timer = setTimeout(reschedule, remaining > 0 ? Math.min(remaining, 30_000) : 30_000)
+    }
+  }
+  const stopForeground = typeof window === 'undefined' ? undefined : subscribeForeground(() => {
+    clearTimeout(runningTimer)
+    if (foregroundSnapshot() && latestSnapshot) present(latestSnapshot)
+    reschedule()
+  })
+  reschedule()
+  return () => {
+    stopped = true
+    clearTimeout(processTimer)
+    clearTimeout(runningTimer)
+    clearTimeout(continuation)
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('monitor-visible', onUsageVisible)
+      window.removeEventListener('monitor-visible', onVisible)
+      window.removeEventListener('dsh:monitor-streams', onStreams)
+      window.removeEventListener('dsh:monitor-file-selected', onSelection)
+    }
+    clearTimeout(timer)
+    stopForeground?.()
+    stopTasks?.()
+    stopAttention?.()
+    unsubscribe()
+  }
+}

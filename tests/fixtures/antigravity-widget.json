@@ -1,0 +1,41 @@
+{
+  "generatedAt": "2026-12-04T10:40:00Z",
+  "entries": [
+    {
+      "provider": "antigravity",
+      "usageRows": [
+        {
+          "title": "Gemini 5-hour",
+          "id": "antigravity-quota-summary-gemini-5h",
+          "window": {
+            "usedPercent": 2,
+            "windowMinutes": 300,
+            "resetsAt": "2026-12-10T08:00:00Z"
+          }
+        },
+        {
+          "title": "Gemini weekly",
+          "id": "antigravity-quota-summary-gemini-weekly",
+          "window": {
+            "usedPercent": 0.4,
+            "windowMinutes": 10080,
+            "resetsAt": "2026-12-10T08:00:00Z"
+          }
+        },
+        {
+          "title": "Claude/GPT 5-hour",
+          "id": "antigravity-quota-summary-3p-5h"
+        },
+        {
+          "title": "Claude/GPT weekly",
+          "id": "antigravity-quota-summary-3p-weekly",
+          "window": {
+            "usedPercent": 100,
+            "windowMinutes": 10080,
+            "resetsAt": "2026-12-10T08:00:00Z"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability / 私下报告安全漏洞
+    url: https://github.com/MrsP-W/agent-monitor/security/advisories/new
+    about: Please report vulnerabilities privately through GitHub. / 请通过 GitHub 私下报告，不要公开提 Issue。

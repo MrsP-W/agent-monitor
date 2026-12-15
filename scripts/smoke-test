@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Verify a packaged monitor without opening it or reading local sessions."""
+from html.parser import HTMLParser
+from pathlib import Path
+import filecmp
+import json
+import plistlib
+import re
+import subprocess
+import sys
+
+
+def require(condition, message):
+    if not condition:
+        sys.exit(f'成品冒烟检查失败：{message}')
+
+
+class Renderer(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.element = None
+        self.inline = set()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        require(not (tag == 'link' and attrs.get('rel') == 'stylesheet'),
+                'renderer.html 仍引用外部样式表')
+        require(not (tag == 'script' and 'src' in attrs), 'renderer.html 仍引用外部脚本')
+        self.element = tag
+
+    def handle_endtag(self, tag):
+        self.element = None
+
+    def handle_data(self, data):
+        if self.element == 'style' and re.search(r'[^{}]+\{[^{}]*:[^{}]+\}', data):
+            self.inline.add('style')
+        if self.element == 'script' and data.strip():
+            self.inline.add('script')
+
+
+def check_model_schemas(file):
+    # Resolve Schemastery's serialized references as data. An external app never supplies executable code to this check.
+    require(file.is_file(), '缺少模型配置 schema')
+    schemas = json.loads(file.read_bytes())['schemas']
+    expected = {'official': {'apiKeyEnv', 'baseURL'}, 'providers': {'providers'},
+                'defaults': {'provider', 'model', 'reasoningEffort'}}
+    require(schemas.keys() == expected.keys(), '模型配置 schema 不齐全')
+    for name, required in expected.items():
+        data = schemas[name]
+        refs = data['refs']
+        def restore(uid):
+            require(type(uid) is int and str(uid) in refs, '模型 schema 含有无效引用')
+            return refs[str(uid)]
+        for node in refs.values():
+            require('callback' not in node and node['type'] in
+                    {'string', 'number', 'boolean', 'const', 'array', 'object', 'dict', 'union'},
+                    '模型 schema 节点类型无效')
+            for key in ('inner', 'sKey'):
+                if key in node:
+                    node[key] = restore(node[key])
+            node['list'] = [restore(uid) for uid in node.get('list', [])]
+            node['dict'] = {key: restore(uid) for key, uid in node.get('dict', {}).items()}
+        root = restore(data['uid'])
+        require(root['type'] == 'object' and required <= root['dict'].keys(), '模型 schema 缺少配置字段')
+
+
+def check(bundle):
+    source = Path(__file__).resolve().parent.parent
+    version = (source / 'version').read_text().strip()
+    contents = bundle / 'Contents'
+    resources = contents / 'Resources'
+    app = resources / 'app'
+    with (contents / 'Info.plist').open('rb') as handle:
+        plist = plistlib.load(handle)
+    package = json.loads((app / 'package.json').read_text())
+    for key in ('CFBundleShortVersionString', 'CFBundleVersion'):
+        require(plist.get(key) == version, f'{key} 应为 {version}')
+    require(package.get('version') == version, f'package.json 版本应为 {version}')
+    require(package.get('main') == 'main.cjs', 'package.json 的主入口应为 main.cjs')
+    require(plist.get('CFBundleIdentifier') == 'io.github.mrsp-w.agent-monitor', '应用标识错误')
+    require(plist.get('CFBundleIconFile') == 'AppIcon.icns' and
+            plist.get('CFBundleIconName') == 'AppIcon', 'Info.plist 缺少应用图标设置')
+    for file in (resources / 'AppIcon.icns', resources / 'Assets.car', app / 'tray-icon.png', app / 'preload.cjs', app / 'monitor-usage-worker.cjs', app / 'codex-session-tree.node'):
+        require(file.is_file() and file.stat().st_size, f'缺少 {file.name}')
+    # 原生模块不指定部署目标时会随编译机的系统走，在更早的 macOS 上加载失败。
+    def os_version(text):
+        parts = [int(part) for part in str(text).split('.') if part.isdigit()]
+        return tuple((parts + [0, 0, 0])[:3])
+    minimum = os_version(plist.get('LSMinimumSystemVersion', ''))
+    # README 承诺支持 macOS 13，Electron 升级抬高最低系统时要同步改文档。
+    require(minimum == (13, 0, 0), f'LSMinimumSystemVersion 应为 13.0（README 写的支持范围），实际 {plist.get("LSMinimumSystemVersion")}')
+    for native in app.rglob('*.node'):
+        build = subprocess.run(['vtool', '-show-build', str(native)], capture_output=True, text=True, check=True).stdout
+        found = [os_version(version) for version in re.findall(r'^\s*minos\s+([\d.]+)', build, re.M)]
+        require(found and max(found) <= minimum,
+                f'{native.name} 要求的最低系统高于应用的 {plist["LSMinimumSystemVersion"]}，编译时用 -mmacosx-version-min 指定')
+
+    licenses = app / 'licenses'
+    originals = [p for p in (source / 'resources' / 'licenses').rglob('*') if p.is_file()]
+    require(originals, '找不到随源码提供的许可文件')
+    for original in originals:
+        name = original.relative_to(source / 'resources' / 'licenses')
+        copy = licenses / name
+        require(copy.is_file() and filecmp.cmp(original, copy, shallow=False), f'许可文件缺失或不符：{name}')
+    for original in (source / 'LICENSE', source / 'licenses/Shigma-MIT', source / 'THIRD_PARTY_NOTICES'):
+        copy = licenses / original.name
+        require(copy.is_file() and copy.stat().st_size and original.is_file() and
+                filecmp.cmp(original, copy, shallow=False), f'许可文件缺失、为空或与原文不符：{original.name}')
+    for name in ('Electron-LICENSE', 'Electron-LICENSES.chromium.html'):
+        require((licenses / name).is_file() and (licenses / name).stat().st_size, f'缺少 {name}')
+
+    renderer = Renderer()
+    renderer.feed((app / 'renderer.html').read_text())
+    renderer.close()
+    require(renderer.inline == {'style', 'script'}, 'renderer.html 需要内嵌样式和脚本')
+    main = (app / 'main.cjs').read_text()
+    inventory = json.loads((source / 'tests/fixtures/monitor-ipc.json').read_text())
+    channels = set(inventory['requests'])
+    events = set(inventory['events'])
+    require((len(channels), len(events)) == (19, 8), 'IPC 清单应包含 19 个请求和 8 个推送')
+    check_model_schemas(app / 'model-schemas.json')
+    require((app / 'model-resolver.cjs').is_file(), '缺少离线模型解析器')
+    preload = (app / 'preload.cjs').read_text()
+    literal = r"""["']monitor:([a-z-]+)["']"""
+    require(set(re.findall(literal, preload)) == channels | events, 'preload.cjs 的 IPC 接口与清单不符')
+    require(set(re.findall(r'\bipcMain\.handle\(\s*' + literal, main)) == channels, 'main.cjs 的 IPC 处理程序与清单不符')
+    require(set(re.findall(r'\bwebContents\.send\(\s*' + literal, main)) == events, 'main.cjs 的推送通道与清单不符')
+    subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
+    print(f'成品冒烟检查通过：版本 {version}，{len(originals) + 5} 份许可，{len(channels)} 个 IPC 接口、{len(events)} 个推送通道，图标、内嵌样式和签名齐全。')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 2:
+        sys.exit('用法：smoke-test "应用路径.app"')
+    check(Path(sys.argv[1]).resolve())

@@ -1,0 +1,52 @@
+name: Bug report / 缺陷报告
+description: Something does not work as expected. / 有功能不按预期工作。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please remove keys, personal data and private project names from logs and screenshots before posting.
+        贴日志和截图前，请先去掉密钥、个人资料和不想公开的项目名。
+  - type: input
+    id: version
+    attributes:
+      label: App version / 应用版本
+      description: Under 设置 → 关于 (Settings → About). If the app won't open, enter the version you downloaded. / 在「设置 → 关于」里；打不开时填下载的版本。
+      placeholder: "5.25.5"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version / macOS 版本
+      placeholder: "macOS 26.1"
+    validations:
+      required: true
+  - type: checkboxes
+    id: agents
+    attributes:
+      label: Installed assistants and tools / 已安装的助手和工具
+      options:
+        - label: Codex
+        - label: Claude Code
+        - label: Antigravity
+        - label: CodexBar
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened / 发生了什么
+      description: What you did, what you expected, and what you saw instead. / 你做了什么、本来期望什么、实际看到什么。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or logs / 截图或日志

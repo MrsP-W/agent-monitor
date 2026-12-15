@@ -1,0 +1,183 @@
+import { addFailedSession, attentionSources, type DiscoveryHealth, limitFailedSessions, type FailedSessions } from '../shared/native-decision.ts'
+import { hashContent } from '../shared/chat-decision.ts'
+import { revokedCodexSession } from '../shared/codex-records.ts'
+import { ipcRenderer } from 'electron'
+import type { AddExplainProjectResult, LocalMonitorSettings, MonitorProductApi } from './ipc.ts'
+import { createListingDecoder, type ListingReply } from './listing-delta.ts'
+
+type Bridge = NonNullable<MonitorProductApi['generationMonitor']>
+type Channels = Record<'generationAttention' | 'generationFocus' | 'generationFiles'
+  | 'generationRead' | 'generationUsage' | 'generationUsageAlerts' | 'generationProcesses' | 'generationChanged' | 'explain' | 'explainKey', string> & {
+  openSession?: string
+  generationSettings?: string
+  chat?: { state: string; send: string; changed: string }
+  autoloop?: { state: string; answer: string; changed: string; focus: string }
+}
+
+/**
+ * @param channels - IPC names registered by this host.
+ * @param readText - Host-specific selected-file reader.
+ * @returns Monitor methods scoped to this renderer's IPC connection.
+ */
+export function createMonitorBridge(channels: Channels, readText: Bridge['readText']): Bridge {
+  let streamIds: string[] = []
+  let fileSession: string | undefined
+  const approvals = new Map<string, string[]>()
+  window.addEventListener('dsh:monitor-file-selected', event => {
+    fileSession = (event as CustomEvent<{ sessionId: string } | undefined>).detail?.sessionId
+  })
+  window.addEventListener('dsh:monitor-streams', event => {
+    const ids: unknown = (event as CustomEvent).detail
+    streamIds = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string').slice(0, 4) : []
+  })
+  let lastUsage: { signature: string; recheckAt: number; result: Promise<boolean> } | undefined
+  let accepted: string | undefined
+  let revision = 0
+  let catalog = new Set<string>()
+  let directoryStatus: string | undefined
+  const listings = createListingDecoder<DiscoveryHealth>()
+  let listedHealth: DiscoveryHealth | null = null
+  function invalidateReport() {
+    accepted = undefined
+    revision++
+  }
+  function settingsChanged(updated: LocalMonitorSettings) {
+    lastUsage = undefined
+    return updated
+  }
+  const settings = channels.generationSettings
+  const openSession = channels.openSession
+  const chat = channels.chat
+  const autoloop = channels.autoloop
+  function subscribeFocus<T>(channel: string, request: string, listener: (item: T) => void) {
+    const handle = (_event: Electron.IpcRendererEvent, item: T) => listener(item)
+    ipcRenderer.on(channel, handle)
+    void ipcRenderer.invoke(request, 'focus-subscription', true)
+    return () => {
+      ipcRenderer.off(channel, handle)
+      if (!ipcRenderer.listenerCount(channel)) void ipcRenderer.invoke(request, 'focus-subscription', false)
+    }
+  }
+  return {
+    async explain(request) {
+      const result: Awaited<ReturnType<Bridge['explain']>> = await ipcRenderer.invoke(channels.explain, request)
+      if (!result.ok || !result.cached) window.dispatchEvent(new Event('monitor-settings-changed'))
+      return result
+    },
+    ...(openSession && { openSession: (id, decision) => ipcRenderer.invoke(openSession, id, decision) }),
+    ...(chat && { chat: {
+      state: id => ipcRenderer.invoke(chat.state, id),
+      send: request => ipcRenderer.invoke(chat.send, request),
+      subscribe(listener) {
+        const handle = (_event: Electron.IpcRendererEvent, task: Parameters<typeof listener>[0]) => listener(task)
+        ipcRenderer.on(chat.changed, handle)
+        return () => { ipcRenderer.off(chat.changed, handle) }
+      },
+    } }),
+    ...(autoloop && { autoloop: {
+      get: refresh => ipcRenderer.invoke(autoloop.state, refresh),
+      answer: (id, choice, text, serviceId, version, digest) => ipcRenderer.invoke(autoloop.answer, id, choice, text, serviceId, version, digest),
+      subscribe(listener) {
+        const handle = (_event: Electron.IpcRendererEvent, snapshot: Parameters<typeof listener>[0]) => listener(snapshot)
+        ipcRenderer.on(autoloop.changed, handle)
+        return () => { ipcRenderer.off(autoloop.changed, handle) }
+      },
+      onFocus: listener => subscribeFocus(autoloop.focus, autoloop.state, listener),
+    } }),
+    ...(settings && { settings: {
+      get: () => ipcRenderer.invoke(settings),
+      explainKey: (...args) => ipcRenderer.invoke(channels.explainKey, ...args),
+      setExplain: enabled => ipcRenderer.invoke(settings, 'setExplain', enabled).then(settingsChanged),
+      async addExplainProject(cwd) {
+        const result: AddExplainProjectResult = await ipcRenderer.invoke(settings, 'addExplainProject', cwd)
+        return 'reason' in result ? result : settingsChanged(result)
+      },
+      removeExplainProject: cwd => ipcRenderer.invoke(settings, 'removeExplainProject', cwd).then(settingsChanged),
+      addExplainWord: word => ipcRenderer.invoke(settings, 'addExplainWord', word).then(settingsChanged),
+      removeExplainWord: word => ipcRenderer.invoke(settings, 'removeExplainWord', word).then(settingsChanged),
+      addCodexHome: () => ipcRenderer.invoke(settings, 'addCodexHome').then(settingsChanged),
+      removeCodexHome: path => ipcRenderer.invoke(settings, 'removeCodexHome', path).then(settingsChanged),
+      set: (key, enabled) => ipcRenderer.invoke(settings, key, enabled).then(settingsChanged),
+    } }),
+    reportUsageAlerts(items) {
+      const signature = JSON.stringify(items)
+      if (lastUsage?.signature === signature && Date.now() < lastUsage.recheckAt) return lastUsage.result
+      const result: Promise<boolean> = ipcRenderer.invoke(channels.generationUsageAlerts, items).then(reply => {
+        if (typeof reply !== 'number') return reply === true
+        if (lastUsage?.result === result) lastUsage.recheckAt = reply
+        return true
+      }, () => false)
+      lastUsage = { signature, result, recheckAt: Infinity }
+      void result.then(ok => { if (!ok && lastUsage?.result === result) lastUsage = undefined })
+      return result
+    },
+    async reportAttention(items, health, failedSessionIds, pendingQuestionSessionIds = []) {
+      const groups: FailedSessions = { codex: [], antigravity: [], claude: [] }
+      for (const id of failedSessionIds) addFailedSession(groups, id)
+      limitFailedSessions(groups)
+      for (const source of attentionSources) {
+        const group = groups[source]
+        if (group !== 'overflow') group.sort()
+      }
+      const issues = items.map(item => JSON.stringify([item.sessionId, item.issueId, item.stepId, item.source, item.kind, item.project, item.nativeKind, item.question, item.recordContent, item.at, item.timeRecorded])).sort()
+      const pending = [...pendingQuestionSessionIds].sort()
+      const signature = JSON.stringify([issues, health.codex, health.claude, health.antigravity, groups, pending])
+      if (accepted === signature) return true
+      accepted = undefined
+      const attempt = ++revision
+      const reports = await Promise.all(items.map(async item => {
+        const { recordContent, ...report } = item
+        return recordContent === undefined ? report : { ...report, contentDigest: await hashContent(recordContent) }
+      }))
+      if (revision !== attempt) return false
+      const ok = await ipcRenderer.invoke(channels.generationAttention, reports, health, groups, pending) === true
+      if (!ok || revision !== attempt) return ok
+      for (const source of attentionSources) {
+        const group = groups[source]
+        if (health[source] !== 'ok' || group === 'overflow') continue
+        const failed = new Set(group)
+        const keep = approvals.get(source)?.filter(id => failed.has(id)) ?? []
+        const current = items.filter(item => item.source === source && item.kind === 'approval' && !failed.has(item.sessionId))
+        approvals.set(source, [...keep, ...current.map(item => item.sessionId)])
+      }
+      accepted = signature
+      return true
+    },
+    onAttentionFocus: listener => subscribeFocus(channels.generationFocus, channels.generationAttention, listener),
+    health: async () => listedHealth,
+    files: async () => {
+      const active = new Set([...streamIds, ...Array.from(approvals.values()).flat()])
+      if (fileSession) active.add(fileSession)
+      const request = (known: number | undefined): Promise<ListingReply<DiscoveryHealth>> =>
+        ipcRenderer.invoke(channels.generationFiles, [...active], document.documentElement.dataset.foreground === 'false', known)
+      let listing = listings.apply(await request(listings.revision))
+      // 断档时要一次整份；整份不带基准版本，一定能应用。
+      if (listing === 'resync') listing = listings.apply(await request(undefined))
+      if (listing === 'resync') throw new Error('清单无法同步')
+      const { files, health } = listing
+      const status = health ? attentionSources.map(source => health[source]).join(',') : undefined
+      const ids = new Set(files.map(file => JSON.stringify([file.product, file.path, file.identity, file.cursorRevision])))
+      if (status !== directoryStatus || ids.size !== catalog.size || [...ids].some(id => !catalog.has(id))) invalidateReport()
+      directoryStatus = status
+      catalog = ids
+      listedHealth = health
+      return files
+    },
+    usage: () => ipcRenderer.invoke(channels.generationUsage),
+    processes: () => ipcRenderer.invoke(channels.generationProcesses),
+    read: (path, offset, max) => ipcRenderer.invoke(channels.generationRead, path, offset, max),
+    readText,
+    subscribe(listener) {
+      const handle = (_event: Electron.IpcRendererEvent, revoked?: readonly string[]) => {
+        if (revoked) {
+          approvals.set('codex', (approvals.get('codex') ?? []).filter(id => !revokedCodexSession(id, revoked)))
+          invalidateReport()
+          window.dispatchEvent(new Event('monitor-settings-changed'))
+        }
+        listener(revoked)
+      }
+      ipcRenderer.on(channels.generationChanged, handle)
+      return () => { ipcRenderer.off(channels.generationChanged, handle) }
+    },
+  }
+}

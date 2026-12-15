@@ -1,0 +1,74 @@
+# Agent Monitor
+
+[中文说明](README.zh-CN.md)
+
+Agent Monitor (Chinese name: Agent 监控台) is a macOS menu bar app that brings Codex, Claude Code and Antigravity into one view. See what each assistant is working on, how much quota remains and which sessions need your attention.
+
+The interface is currently available in Simplified Chinese only.
+
+## What it does
+
+- Shows the most recently active session from each enabled assistant in a shared timeline, with collapsible tool activity.
+- Shows remaining 5-hour and weekly quotas when available, and alerts you when less than 10% remains or usage is projected to run out before the reset.
+- Collects what needs you. Multiple-choice questions and plan confirmations are counted in the menu bar under "等你决定" (Waiting for your decision). Click one and Agent Monitor tries to return to its session. In Terminal it switches to the tab; for other terminal apps and Antigravity it only brings the app to the front. Questions at the end of a reply and failures are counted separately and open in Agent Monitor.
+- Quick replies: on a question at the end of a Codex or Claude Code reply, clicking "继续" (Continue) or an option sends it immediately. This uses that assistant's quota and lets it edit files in the project.
+- Optional "帮我解读" (Explain): when you click it, asks OpenAI to explain a pending question or recent activity. Off by default.
+
+To see sessions, start a conversation in at least one of [Codex](https://github.com/openai/codex), [Claude Code](https://claude.com/claude-code) or [Antigravity](https://antigravity.google). Claude Code quotas come from [CodexBar](https://github.com/steipete/CodexBar). Codex quotas can also come from local logs, and Antigravity quotas are checked with its own `agy` command first. Without CodexBar the app still works and tells you what is missing.
+
+## Requirements
+
+- A Mac with Apple silicon (M1 or later). Intel Macs are not supported.
+- macOS 13 Ventura or later. Tested on macOS 26; earlier versions have not been tested yet.
+
+## Install
+
+1. Download the `arm64` zip from the [Releases](https://github.com/MrsP-W/agent-monitor/releases) page and unzip it.
+2. Drag `Agent 监控台.app` into your Applications folder and open it.
+3. The app is not signed with an Apple developer certificate, so macOS blocks it the first time. Only continue if you trust the download:
+   1. In the warning dialog, click **Done**.
+   2. Go to **System Settings → Privacy & Security** and scroll down to **Security**.
+   3. Find the message about Agent 监控台 and click **Open Anyway**.
+   4. Confirm that you want to open the app, and enter your password or use Touch ID if asked.
+4. macOS may ask to send notifications, to access CodexBar's quota data, and to control Terminal when you jump back to a session's tab. You can decline permissions for features you don't use. Notifications may show project names and question text.
+
+## Privacy
+
+Session logs are read on your Mac and are not uploaded by Agent Monitor.
+
+- Agent Monitor checks Antigravity quotas with `agy`, runs assistant commands to check sign-in and session status, and may restart CodexBar when quota data is stale. These tools may make their own network requests. Quick replies run through Codex or Claude Code. If you configure agent-autoloop, it is polled on your Mac only.
+- "帮我解读" sends data to OpenAI only after you enable it, allow the project and click the button. For a question, it sends the question and option text after filtering; commands or file paths written in that text may still be sent after redaction. For recent activity, it sends action types, counts and order, idle minutes, and failure and retry flags, without files, commands, paths or session titles. Nothing is sent when the app detects keys, personal data, internal addresses or words you have marked as sensitive.
+- You can use your own OpenAI API key or the one configured in Harness. A key you enter is stored unencrypted at `~/Library/Application Support/Agent 监控台 v5/openai-key`, readable only by your user account (`0600`).
+
+## Build from source
+
+Prerequisites:
+
+- Xcode Command Line Tools: `xcode-select --install`
+- Node.js 24 or later
+- pnpm 11.28.5: run `corepack enable` if Corepack is installed, otherwise `npm install --global pnpm@11.28.5`
+
+Then, from the project root:
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm exec install-electron
+pnpm check
+pnpm build
+pnpm install-app
+```
+
+`pnpm build` writes the app to `out/<version>/Agent 监控台.app`. `pnpm install-app` installs and opens it, keeping up to three previous versions in `/Applications/.agent-monitor-backups/`. If it cannot confirm that the new version started, it restores the previous one. Behind a proxy, run `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`.
+
+## Add another assistant
+
+Want to support another coding assistant? See [Adding an agent](docs/adding-an-agent.md) for every place that needs to change and the tests to add. Pull requests are welcome.
+
+## Feedback and security
+
+- Bugs and feature requests: open an [issue](https://github.com/MrsP-W/agent-monitor/issues/new/choose).
+- Security vulnerabilities: do not open a public issue. See [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE) and, for bundled third-party packages, [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES). Parts of the code come from [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (MIT).

@@ -1,0 +1,435 @@
+import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, session, shell } from 'electron'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { GenerationMonitor, generationProcesses } from './generation-monitor.ts'
+import { validUsageAlerts } from './usage-alerts.ts'
+import { MonitorUsageReader } from './monitor-usage.ts'
+import { AgyUsageReader } from './agy-usage.ts'
+import { CodexBarRecovery } from './codexbar-recovery.ts'
+import { attentionSources, type SessionFocus } from '../shared/native-decision.ts'
+import { MonitorTray, registerMonitorSettings, validateFailedSessionIds, validateTrayIssues, type TrayHealth } from './monitor-tray.ts'
+import { createModelSettings } from './model-settings.ts'
+import { createExplainKeys } from './explain-key.ts'
+import { createExplainer } from './explain.ts'
+import { ChatMonitor, chatQuit } from './chat.ts'
+import { ChatCli } from './chat-cli.ts'
+import { sessionOpener } from './open-session.ts'
+import { sampleProcesses } from './generation-processes.ts'
+import { ChatSessions } from './chat-sessions.ts'
+import { AutoloopMonitor } from './autoloop.ts'
+import { createListingEncoder } from './listing-delta.ts'
+
+app.setName('Agent 监控台')
+if (!process.argv.some(arg => arg.startsWith('--user-data-dir='))) app.setPath('userData', join(app.getPath('appData'), 'Agent 监控台 v5'))
+const renderer = join(__dirname, 'renderer.html')
+const rendererUrl = pathToFileURL(renderer).href
+let mainWindow: BrowserWindow | undefined
+let screenLocked = false
+let suspended = false
+let monitor: GenerationMonitor | undefined
+let scanGeneration = 0
+let attentionReport = 0
+let navigating = false
+let recovery: ReturnType<typeof watchRenderer> | undefined
+let tray: MonitorTray | undefined
+let quitting = false
+const allowed = (event: Electron.IpcMainInvokeEvent): boolean =>
+  !navigating && mainWindow !== undefined && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame && event.senderFrame.url === rendererUrl
+
+const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) => {
+  scanGeneration++
+  monitor?.invalidateWindow()
+  monitor?.setExtraHomes(settings.extraCodexHomes)
+  tray?.changeHomes(revoked, settings.disabled, added)
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
+}, () => { void agy.cancel() })
+const modelSettings = createModelSettings(join(__dirname, 'model-schemas.json'))
+const explainKeys = createExplainKeys(app.getPath('userData'), modelSettings.installed, settings)
+ipcMain.handle('monitor:explain-key', (event, ...args: unknown[]) =>
+  allowed(event) ? explainKeys.manage(args) : { ok: false, reason: 'keySettings' })
+const explainer = createExplainer(settings, explainKeys)
+ipcMain.handle('monitor:explain', (event, request: unknown) =>
+  allowed(event) ? explainer.explain(request).catch(() => ({ ok: false, reason: 'invalid' })) : { ok: false, reason: 'invalid' })
+const codexBar = new CodexBarRecovery((problem, observedAt) => tray?.notifyCodexBar(problem, observedAt) ?? false,
+  () => attentionSources.some(agent => !settings.disabled.includes(agent)))
+const chatCli = new ChatCli()
+const agy = new AgyUsageReader(chatCli, () => !settings.disabled.includes('antigravity'))
+const usage = new MonitorUsageReader(join(__dirname, 'monitor-usage-worker.cjs'), homedir(), undefined, codexBar.observe.bind(codexBar), agy)
+// Tests point the app at a throwaway hub. The override only works beside an explicit test profile, never in a normal launch.
+const autoloopOverride = process.argv.some(arg => arg.startsWith('--user-data-dir=')) ? process.env.AGENT_MONITOR_AUTOLOOP_CONFIG : undefined
+const autoloop = new AutoloopMonitor({
+  configPath: autoloopOverride || join(process.env.AGENT_AUTOLOOP_HOME || join(homedir(), '.agent-autoloop'), 'config.json'),
+  onChange(snapshot) {
+    tray?.setPending(snapshot.cards)
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:autoloop-changed', snapshot)
+  },
+  onNew(cards) { tray?.announce(cards) },
+})
+ipcMain.handle('monitor:autoloop', (event, refresh: unknown, subscribed: unknown) => {
+  if (!allowed(event)) return null
+  if (refresh === 'focus-subscription' && typeof subscribed === 'boolean') return recovery?.subscription('monitor:autoloop-focus', subscribed)
+  return refresh === true ? autoloop.refresh() : autoloop.current()
+})
+ipcMain.handle('monitor:autoloop-answer', (event, id: unknown, choice: unknown, text: unknown, serviceId: unknown, version: unknown, digest: unknown) =>
+  allowed(event) ? autoloop.answer(id, choice, text, serviceId, version, digest) : { ok: false, reason: 'unavailable' } as const)
+
+const sessions = new ChatSessions(() => monitor)
+const openSession = sessionOpener({ headers: sessions.headers, lookup: id => sessions.lookup(id),
+  codexCatalog: async () => monitor?.resumeCatalog('codex'),
+  processes: () => sampleProcesses(monitor?.discovered ?? new Map()).catch(() => null),
+  openExternal: href => shell.openExternal(href) })
+ipcMain.handle('monitor:open-session', async (event, ...args: unknown[]) => {
+  const [id, decision] = args
+  if (!allowed(event) || args.length > 2 || typeof id !== 'string' || (decision !== undefined && typeof decision !== 'string')) return { ok: false, reason: 'invalid' }
+  const result = await openSession(id, decision)
+  if (!result.ok && result.reason === 'decision-resolved') showWindow()
+  return result
+})
+const chat = new ChatMonitor(sessions, chatCli, task => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:chat-changed', task)
+})
+const allowQuit = chatQuit(chat, count => dialog.showMessageBoxSync({
+  type: 'question', message: `还有 ${count} 条指令在跑，退出会停止它们`,
+  buttons: ['停止并退出', '取消'], defaultId: 1, cancelId: 1,
+}) === 0, () => app.quit())
+ipcMain.handle('monitor:chat-state', (event, ...args: unknown[]) => {
+  if (!allowed(event)) return null
+  if (args.length > 1) throw new Error('invalid')
+  return chat.state(args[0])
+})
+ipcMain.handle('monitor:chat-send', (event, ...args: unknown[]) => {
+  if (!allowed(event) || args.length !== 1) return { ok: false, error: 'invalid' }
+  return quitting ? { ok: false, error: 'quitting' } : chat.send(args[0])
+})
+const listingHealth = () => {
+  const listing = monitor?.windowListing
+  return listing ? { ...listing.health, ...(listing.failed.size && { failedSessionIds: [...listing.failed] }) } : null
+}
+const listingEncoder = createListingEncoder()
+ipcMain.handle('monitor:files', async (event, sessionIds: unknown, background: unknown, known: unknown) => {
+  if (!allowed(event) || !monitor) return { files: [], health: null }
+  const source = monitor
+  const generation = ++scanGeneration
+  const current = () => source === monitor && generation === scanGeneration
+  const files = await source.windowFiles(new Date(), sessionIds, background === true, current)
+  // 健康状态随清单一起回：两者取自同一时刻，页面不再单独来要。
+  if (!current()) return { files: [], health: allowed(event) ? listingHealth() : null }
+  return listingEncoder.encode(files, allowed(event) ? listingHealth() : null, known)
+})
+ipcMain.handle('monitor:read', async (event, path: unknown, offset: unknown, max: unknown) => {
+  if (!allowed(event) || typeof path !== 'string' || typeof offset !== 'number' || typeof max !== 'number') return null
+  return monitor?.readWindow(path, offset, Math.min(max, 1_500_000)) ?? null
+})
+const denied = { ok: false, error: 'unavailable' } as const
+ipcMain.handle('monitor:installations', async event => {
+  if (!allowed(event)) return null
+  const [harness, assistantExecutable] = await Promise.all([modelSettings.installed(), chatCli.hasAssistantExecutable()])
+  return { harness, assistantExecutable }
+})
+ipcMain.handle('monitor:model-read', event => allowed(event) ? modelSettings.read() : denied)
+ipcMain.handle('monitor:model-save', (event, request: unknown) => allowed(event) ? modelSettings.save(request) : denied)
+ipcMain.handle('monitor:model-key', (event, request: unknown) => allowed(event) ? modelSettings.key(request) : denied)
+ipcMain.handle('monitor:open-external', async (event, href: unknown) => {
+  if (!allowed(event) || typeof href !== 'string') return false
+  const url = URL.parse(href)
+  if (!url || !['http:', 'https:'].includes(url.protocol)) return false
+  try { await shell.openExternal(url.href); return true } catch { return false }
+})
+ipcMain.handle('monitor:attention', async (event, items: unknown, health: unknown, failedSessionIds: unknown, pending: unknown = []) => {
+  if (!allowed(event)) return false
+  if (items === 'focus-subscription' && typeof health === 'boolean') return recovery?.subscription('monitor:focus', health)
+  const listing = monitor?.windowListing
+  if (!tray || !monitor || !listing || !health || typeof health !== 'object') return false
+  const issues = validateTrayIssues(items, listing.logs)
+  const failed = validateFailedSessionIds(failedSessionIds, listing.logs, listing.failed)
+  if (!issues || !failed || !Array.isArray(pending) || pending.length > listing.ids.length) return false
+  const pendingIds = new Set<unknown>(pending)
+  const pendingQuestions = new Set(listing.ids.filter(id => (id.startsWith('codex:') || id.startsWith('claude:')) && pendingIds.has(id)))
+  const safe: TrayHealth = { ...listing.health }
+  for (const source of attentionSources) {
+    if (safe[source] !== 'ok') continue
+    const status = (health as Record<string, unknown>)[source]
+    if (failed.unavailable.has(source)) safe[source] = 'error'
+    else safe[source] = status === 'ok' || status === 'missing' || status === 'error' ? status : 'unchecked'
+  }
+  const generation = scanGeneration
+  const report = ++attentionReport
+  const source = monitor
+  const disabled = settings.disabled
+  const current = () => generation === scanGeneration && report === attentionReport && listing === monitor?.windowListing && disabled === settings.disabled
+  let stale = await source.deferChangedIssues(failed.ids, new Set(issues.map(issue => issue.sessionId)), current)
+  if (!current()) return false
+  const check = async (id: string) => {
+    if (await source.verifyWindowIssue(id, current, true)) return true
+    failed.ids.add(id)
+    stale = true
+    return false
+  }
+  const deferChanges = () => { stale = source.deferStaleWindowLogs(failed.ids) || stale }
+  deferChanges()
+  const complete = await tray.update(issues, safe, listing.ids, disabled, failed.ids, pendingQuestions, source.initialRecordChanged,
+    { check, current, deferChanges })
+  if (!current()) return false
+  source.releaseInitialRecords(id => tray!.awaitingBaseline(id))
+  return complete && !stale
+})
+ipcMain.handle('monitor:usage-alerts', (event, ...args: unknown[]) => {
+  if (!allowed(event) || !tray || args.length !== 1 || (args[0] !== 'withdraw-stale' && !validUsageAlerts(args[0], Date.now()))) return false
+  return tray.reportUsageAlerts(args[0])
+})
+ipcMain.handle('monitor:usage', async event => {
+  if (!allowed(event)) return null
+  const { widgetReadAt, ...snapshot } = await usage.read(undefined, monitorVisible())
+  return snapshot
+})
+let refreshProcesses = true
+ipcMain.handle('monitor:processes', event => {
+  if (!allowed(event)) return null
+  const refresh = refreshProcesses
+  refreshProcesses = false
+  return generationProcesses(() => monitor?.discovered, refresh)
+})
+// No project-wide file API is exposed: details use content already recorded in the logs.
+
+function monitorVisible(): boolean {
+  return !screenLocked && !suspended && !!mainWindow?.isVisible() && !mainWindow.isMinimized()
+}
+
+/** 外层动效只在窗口是当前窗口且看得见时播放；锁屏、休眠时窗口可能仍是当前窗口，也要停。 */
+function sendForeground(active: boolean): void {
+  const win = mainWindow
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return
+  win.webContents.send('monitor:foreground', active && !screenLocked && !suspended && win.isVisible() && win.isFocused() && !win.isMinimized())
+}
+
+function sendVisible(shown = true): void {
+  const win = mainWindow
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return
+  const visible = shown && monitorVisible()
+  agy.setVisible(visible)
+  if (!visible) refreshProcesses = true
+  win.webContents.send('monitor:visible', visible)
+}
+
+function showWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  recovery?.retry()
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show(); mainWindow.focus()
+}
+
+function createMonitor() {
+  return new GenerationMonitor(revoked => {
+    if (revoked?.length) tray?.changeHomes(revoked, settings.disabled)
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
+  }, undefined, undefined, undefined, settings.extraCodexHomes,
+    () => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && !screenLocked && !suspended,
+    tray)
+}
+
+type FocusTarget = { channel: 'monitor:focus'; item: SessionFocus } | { channel: 'monitor:autoloop-focus'; item: number }
+
+function focusWindow(target: FocusTarget): void {
+  showWindow()
+  recovery?.focus(target)
+}
+
+function watchRenderer(win: BrowserWindow) {
+  let attempts = 0
+  let loaded = false
+  let stableTimer: ReturnType<typeof setTimeout> | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let hangTimer: ReturnType<typeof setTimeout> | undefined
+  const subscriptions = new Set<FocusTarget['channel']>()
+  let pendingFocus: FocusTarget | undefined
+  let stopped = false
+  let disposed = false
+  function deliverFocus() {
+    if (!pendingFocus || navigating || !subscriptions.has(pendingFocus.channel) || hangTimer !== undefined || timer !== undefined || stopped || disposed) return
+    if (pendingFocus.channel === 'monitor:focus') win.webContents.send('monitor:focus', pendingFocus.item)
+    else win.webContents.send('monitor:autoloop-focus', pendingFocus.item)
+    pendingFocus = undefined
+  }
+  function cancelHang() {
+    clearTimeout(hangTimer)
+    hangTimer = undefined
+  }
+  function waitForStability() {
+    clearTimeout(stableTimer)
+    if (loaded && attempts && !disposed && !stopped && hangTimer === undefined && timer === undefined) {
+      stableTimer = setTimeout(() => { attempts = 0 }, 60_000)
+    }
+  }
+  let loadAttempt = 0
+  const invalidateListing = () => {
+    scanGeneration++
+    monitor?.invalidateWindow()
+  }
+  win.webContents.on('did-start-navigation', details => {
+    if (disposed || !details.isMainFrame || details.isSameDocument) return
+    navigating = true
+    invalidateListing()
+  })
+  win.webContents.on('did-navigate', () => {
+    if (disposed) return
+    navigating = false
+    subscriptions.clear()
+  })
+  const resumeDocument = () => {
+    if (!navigating || disposed || win.webContents.mainFrame.url !== rendererUrl) return
+    navigating = false
+    win.webContents.send('monitor:changed')
+    deliverFocus()
+  }
+  win.webContents.on('did-stop-loading', resumeDocument)
+  win.webContents.on('will-navigate', (event, url) => {
+    if (url === rendererUrl) return
+    event.preventDefault()
+    resumeDocument()
+  })
+  const load = () => {
+    loaded = false
+    clearTimeout(stableTimer)
+    invalidateListing()
+    subscriptions.clear()
+    const attempt = ++loadAttempt
+    void win.loadFile(renderer).catch(() => { if (attempt === loadAttempt && !loaded) schedule() })
+  }
+  function schedule(): void {
+    if (disposed || quitting || stopped || timer !== undefined) return
+    if (attempts >= 3) {
+      stopped = true
+      if (Notification.isSupported()) {
+        const notice = new Notification({ title: 'Agent 监控台', body: '窗口多次异常，日志和额度监控已停止。点此重新打开并重试。' })
+        notice.on('click', () => { if (!disposed && stopped) showWindow() })
+        notice.show()
+      }
+      return
+    }
+    timer = setTimeout(() => {
+      timer = undefined
+      attempts++
+      load()
+    }, 1000 * 2 ** attempts)
+  }
+  win.webContents.on('did-finish-load', () => { loaded = true; waitForStability() })
+  win.webContents.on('render-process-gone', (_event, details) => {
+    loaded = false
+    clearTimeout(stableTimer)
+    cancelHang()
+    invalidateListing()
+    subscriptions.clear()
+    if (details.reason !== 'clean-exit') schedule()
+  })
+  win.webContents.on('unresponsive', () => {
+    if (disposed || quitting || stopped || timer !== undefined || hangTimer !== undefined) return
+    clearTimeout(stableTimer)
+    hangTimer = setTimeout(() => {
+      hangTimer = undefined
+      subscriptions.clear()
+      win.webContents.forcefullyCrashRenderer()
+    }, 30_000)
+  })
+  win.webContents.on('responsive', () => {
+    if (hangTimer !== undefined) {
+      cancelHang()
+      waitForStability()
+    }
+    deliverFocus()
+  })
+  load()
+  return {
+    focus(target: FocusTarget) {
+      pendingFocus = target
+      deliverFocus()
+    },
+    subscription(channel: FocusTarget['channel'], subscribed: boolean) {
+      if (disposed || timer !== undefined || stopped) return false
+      if (subscribed) subscriptions.add(channel)
+      else subscriptions.delete(channel)
+      deliverFocus()
+      return true
+    },
+    retry() {
+      if (!stopped || disposed || quitting) return
+      stopped = false
+      attempts = 0
+      load()
+    },
+    dispose() {
+      disposed = true
+    invalidateListing()
+    navigating = false
+    subscriptions.clear()
+      cancelHang()
+      clearTimeout(stableTimer)
+      pendingFocus = undefined
+      clearTimeout(timer)
+    },
+  }
+}
+
+function openWindow(): void {
+  mainWindow = new BrowserWindow({ width: 1280, height: 820, minWidth: 390, minHeight: 500, title: 'Agent 监控台', show: false,
+    backgroundColor: '#e8e8e7', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 26, y: 26 },
+    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
+  const win = mainWindow
+  const foreground = () => sendForeground(true)
+  const background = () => sendForeground(false)
+  const shown = () => { foreground(); sendVisible() }
+  const hidden = () => { sendVisible(false); background() }
+  win.on('blur', background)
+  win.on('hide', hidden)
+  win.on('minimize', hidden)
+  win.on('focus', foreground)
+  win.on('show', shown)
+  win.on('restore', shown)
+  win.webContents.on('did-finish-load', shown)
+  const sendFullscreen = () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:fullscreen', mainWindow.isFullScreen()) }
+  mainWindow.on('enter-full-screen', sendFullscreen)
+  mainWindow.on('leave-full-screen', sendFullscreen)
+  mainWindow.webContents.on('did-finish-load', sendFullscreen)
+  // Shown after the renderer's first paint, so a dark-theme start never flashes the light backgroundColor.
+  mainWindow.once('ready-to-show', showWindow)
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  monitor = createMonitor()
+  mainWindow.on('close', event => {
+    if (quitting) return
+    if (tray && !settings.disabled.includes('keepInTray')) { event.preventDefault(); mainWindow?.hide() }
+    else if (chat.count) { event.preventDefault(); app.quit() }
+  })
+  mainWindow.on('closed', () => { recovery?.dispose(); recovery = undefined; monitor?.close(); monitor = undefined; mainWindow = undefined })
+  recovery = watchRenderer(win)
+}
+
+if (!app.requestSingleInstanceLock()) app.quit()
+else {
+  settings.loadCodexHomes()
+  app.on('second-instance', showWindow)
+  void app.whenReady().then(() => {
+    screenLocked = powerMonitor.getSystemIdleState(1) === 'locked'
+    powerMonitor.on('lock-screen', () => { screenLocked = true; sendVisible(); sendForeground(false) })
+    powerMonitor.on('unlock-screen', () => { screenLocked = false; sendForeground(true); sendVisible() })
+    powerMonitor.on('suspend', () => { suspended = true; sendVisible(); sendForeground(false) })
+    powerMonitor.on('resume', () => { suspended = false; sendForeground(true); sendVisible() })
+    session.defaultSession.webRequest.onBeforeRequest((details, callback) =>
+      callback({ cancel: /^(?:https?|wss?):/iu.test(details.url) && !explainer.allowsRequest(details) }))
+    try { tray = new MonitorTray(join(__dirname, 'tray-icon.png'), showWindow, item => focusWindow({ channel: 'monitor:focus', item }), () => app.quit(),
+      item => focusWindow({ channel: 'monitor:autoloop-focus', item }), openSession) } catch { /* no tray: window close remains a normal quit */ }
+    tray?.applySettings(settings.disabled)
+    autoloop.start()
+    openWindow()
+    void settings.refreshCodexHomes(() => !quitting)
+    app.on('activate', () => { if (!mainWindow) openWindow(); else showWindow() })
+  })
+  app.on('before-quit', event => {
+    if (!allowQuit(event)) return
+    quitting = true
+    recovery?.dispose()
+    monitor?.close()
+    codexBar.dispose()
+    autoloop.stop(); tray?.dispose(); void usage.close()
+  })
+  app.on('window-all-closed', () => app.quit())
+}

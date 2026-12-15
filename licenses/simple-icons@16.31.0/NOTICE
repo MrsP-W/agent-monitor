@@ -1,0 +1,78 @@
+Icon attributions
+
+The file-type icons in src/renderer/primitives/code-file-icon-artwork.ts include
+shapes from Simple Icons and Devicon. They were scaled, recolored and placed on a
+rounded square background. All names and logos are trademarks of their owners.
+
+These Simple Icons shapes have their own licenses instead of CC0-1.0:
+
+- Angular — CC BY 4.0 — https://angular.dev/press-kit
+- Git, logo by Jason Long — CC BY 3.0 — https://git-scm.com/community/logos
+- GNU Bash — MIT — https://github.com/odb/official-bash-logo
+- PHP — CC BY-SA 4.0 — https://php.net/download-logos.php
+- R, © The R Foundation — CC BY-SA 4.0 — https://www.r-project.org/logo/
+- Ruby, © Yukihiro Matsumoto — CC BY-SA 2.5 — https://www.ruby-lang.org/en/about/logo/
+- Rust — CC BY-SA 4.0 — https://www.rust-lang.org
+- Solidity — CC BY 4.0 — https://docs.soliditylang.org/en/v0.8.6/brand-guide.html
+- Zig — CC BY-SA 4.0 — https://github.com/ziglang/logo
+
+License texts:
+https://creativecommons.org/licenses/by/3.0/legalcode
+https://creativecommons.org/licenses/by/4.0/legalcode
+https://creativecommons.org/licenses/by-sa/2.5/legalcode
+https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+Adapted versions of the CC BY-SA shapes are available under the same CC BY-SA
+license as the original shape.
+
+The Python logo is a trademark of the Python Software Foundation
+(https://www.python.org/psf/trademarks/) and is used here only to mark Python files.
+
+GNU Bash logo license:
+
+MIT License
+
+Copyright (c) 2016 ol' dirty bashnerds
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The Clojure, CMake, C#, Dart, Elixir, Erlang, Flutter, Haskell, Java, JavaScript,
+JSON, Swift, TypeScript, WebAssembly and YAML shapes come from Devicon
+(https://github.com/devicons/devicon), under the following license:
+
+The MIT License (MIT)
+
+Copyright (c) 2015 konpa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

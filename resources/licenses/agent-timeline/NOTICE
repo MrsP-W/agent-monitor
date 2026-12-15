@@ -1,0 +1,5 @@
+Agent Timeline — https://github.com/Cerlancism/agent-timeline
+Revision 9afdf3158e7553dbf3f640508b672307fd035f91
+Copyright (c) 2026 Chen Yu; MIT License (see LICENSE).
+Codex and Claude parsers are retained from upstream;
+the workbench adapts them for a bounded local selected-session activity stream.

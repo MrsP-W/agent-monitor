@@ -1,0 +1,170 @@
+/** Bundled standalone main and sandboxed preload connected through an in-process Electron test double. */
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { vi } from 'vitest'
+import type { MonitorProductApi } from '../../src/main/ipc.ts'
+import type { CodexHomeGrant } from '../../src/main/codex-home-grant.ts'
+import { CodexBarRecovery } from '../../src/main/codexbar-recovery.ts'
+
+const require = createRequire(import.meta.url)
+const esbuild: { buildSync(options: Record<string, unknown>): void } = require('esbuild')
+const desktop = resolve(import.meta.dirname, '../../src/main')
+type Bridge = NonNullable<MonitorProductApi['generationMonitor']>
+
+export async function writeWidgetQuota(home: string, observedAt: number) {
+  const dir = join(home, 'Library/Group Containers/Y5PE65HELJ.com.steipete.codexbar')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'widget-snapshot.json'), JSON.stringify({
+    entries: [{ provider: 'codex', updatedAt: new Date(observedAt).toISOString(), primary: { usedPercent: 50 } }],
+  }))
+}
+
+export async function standaloneFixture(home: string, watch?: (path: string, options: object, change: (event: string, name: string) => void) => EventEmitter & { close(): void },
+  fsOverrides?: Partial<typeof import('node:fs')>) {
+  await copyFile(resolve(desktop, '../../build/codex-session-tree.node'), join(home, 'codex-session-tree.node'))
+  for (const [source, filename] of [
+    [join(desktop, 'monitor-usage-worker.ts'), 'monitor-usage-worker.cjs'],
+    [join(desktop, 'main.ts'), 'main.cjs'],
+    [join(desktop, 'preload.ts'), 'preload.cjs'],
+  ] as const) {
+    esbuild.buildSync({ entryPoints: [source], outfile: join(home, filename), bundle: true, minify: true, format: 'cjs', platform: 'node', external: ['electron', './codexbar-recovery.ts'] })
+  }
+
+  const pageWindow = new EventTarget()
+  const pageDocument = Object.assign(new EventTarget(), { documentElement: { dataset: {} as Record<string, string> }, hidden: false })
+  const powerMonitor = Object.assign(new EventEmitter(), { getSystemIdleState: () => 'active' })
+  const renderer = new EventEmitter()
+  const title = vi.fn()
+  const notify = vi.fn()
+  const codexBarRun = vi.fn(async (_file: string, _args: string[], _options: { timeout: number }) => {})
+  const notifications: EventEmitter[] = []
+  const tray = new EventEmitter()
+  const app = new EventEmitter()
+  const quit = vi.fn()
+  const contents = Object.assign(new EventEmitter(), {
+    mainFrame: { url: '' }, isDestroyed: () => false, setWindowOpenHandler() {},
+    send: (name: string, value: unknown) => renderer.emit(name, {}, value),
+  })
+  const event = { sender: contents, senderFrame: contents.mainFrame }
+  const handlers = new Map<string, (event: object, ...args: unknown[]) => unknown>()
+  const invoke = vi.fn(async (name: string, ...args: unknown[]) => handlers.get(name)!(event, ...args))
+  const ready = Promise.withResolvers<void>()
+  let installations!: MonitorProductApi['installations']
+  let bridge!: Bridge
+  let window!: Window
+  class Window extends EventEmitter {
+    readonly webContents = contents
+    hidden: boolean
+    focused = true
+    minimized = false
+    constructor(readonly options: Electron.BrowserWindowConstructorOptions) { super(); this.hidden = options.show === false; window = this }
+    close() {
+      let prevented = false
+      this.emit('close', { preventDefault() { prevented = true } })
+      if (!prevented) { this.emit('closed'); app.emit('window-all-closed') }
+    }
+    hide() { if (!this.hidden) { this.hidden = true; this.emit('hide') } }
+    show() { if (this.hidden) { this.hidden = false; this.emit('show') } }
+    focus = vi.fn()
+    isFocused() { return this.focused }
+    isFullScreen() { return false }
+    isVisible() { return !this.hidden }
+    isMinimized() { return this.minimized }
+    isDestroyed() { return false }
+    async loadFile(path: string) { contents.mainFrame.url = pathToFileURL(path).href; ready.resolve() }
+  }
+  const openExternal = vi.fn(async (_href: string) => {})
+  const chooseRoot = vi.fn(async () => ({ canceled: true, filePaths: [] as string[] }))
+  const explainFetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+  let filter!: (details: object, reply: (decision: { cancel: boolean }) => void) => void
+  const blocked = (details: object) => {
+    let cancel: boolean | undefined
+    filter(details, decision => { cancel = decision.cancel })
+    return cancel
+  }
+  const electron = {
+    net: { fetch: explainFetch },
+    dialog: { showOpenDialog: chooseRoot },
+    shell: { openExternal },
+    ipcMain: { handle: handlers.set.bind(handlers) },
+    ipcRenderer: Object.assign(renderer, { invoke }),
+    contextBridge: { exposeInMainWorld: (_name: string, value: MonitorProductApi & { generationMonitor: Bridge }) => { bridge = value.generationMonitor; installations = value.installations } },
+    app: Object.assign(app, { setName() {}, setPath() {}, getPath: () => home, getVersion: () => '12.34.56', quit, whenReady: async () => {}, requestSingleInstanceLock: () => true }),
+    BrowserWindow: Window, powerMonitor,
+    session: { defaultSession: { webRequest: { onBeforeRequest(handler: typeof filter) { filter = handler } } } },
+    Menu: { buildFromTemplate: vi.fn() },
+    nativeImage: { createFromPath: () => ({ resize: () => ({ setTemplateImage() {} }) }) },
+    Tray: class {
+      on = tray.on.bind(tray)
+      setTitle = title
+      setToolTip() {}
+      destroy() {}
+    },
+    Notification: class extends EventEmitter {
+      static isSupported() { return true }
+      constructor(private readonly options: { title: string; body: string }) { super() }
+      show() { notifications.push(this); notify(this.options) }
+    },
+  }
+  const load = (filename: string) => {
+    const req = (id: string) => {
+      if (id === './codexbar-recovery.ts') return { CodexBarRecovery: class extends CodexBarRecovery {
+        constructor(notify: ConstructorParameters<typeof CodexBarRecovery>[0], enabled: () => boolean) {
+          super(notify, enabled, codexBarRun, () => Date.now())
+        }
+      } }
+      if (id === 'electron') return electron
+      if (id === 'node:fs' && (watch || fsOverrides)) return { ...require(id), ...(watch && {watch}), ...fsOverrides }
+      if (id === 'node:fs/promises') {
+        const fs = require(id)
+        const inFixture = (path: string) => /^\/(?:opt\/homebrew\/bin|usr\/local\/bin|Applications)\//u.test(path) ? join(home, '系统', path) : path
+        return Object.assign(Object.create(fs), {
+          realpath: (path: string) => fs.realpath(inFixture(path)),
+          readlink: (path: string) => fs.readlink(inFixture(path)),
+          readFile: (path: string, ...options: unknown[]) => fs.readFile(inFixture(path), ...options),
+        })
+      }
+      if (id === 'node:os') return { ...require(id), homedir: () => home }
+      return require(id)
+    }
+    runInNewContext(readFileSync(join(home, filename), 'utf8'), {
+      require: req, __dirname: home, process: { env: {}, argv: [], platform: process.platform, getuid: process.getuid }, Buffer, URL, crypto: globalThis.crypto, TextEncoder, TextDecoder, AbortController,
+      document: pageDocument, Event, window: pageWindow, Date, performance, setTimeout, clearTimeout, console,
+    })
+  }
+  load('main.cjs')
+  await ready.promise
+  load('preload.cjs')
+  return { installations, window, powerMonitor, chooseRoot, explainFetch, blocked, pageDocument, pageWindow, bridge, invoke, title, openExternal, handlers, event, notify, codexBarRun, notifications, tray, quit, dispose: () => { window.emit('closed'); app.emit('before-quit') } }
+}
+
+/** 独立监控实例复用设置窗口实际保存的目录授权。 */
+export async function selectCodexHome(home: string, selected: string): Promise<CodexHomeGrant[]> {
+  const host = await standaloneFixture(home)
+  try {
+    host.chooseRoot.mockResolvedValueOnce({ canceled: false, filePaths: [selected] })
+    await host.bridge.settings!.addCodexHome()
+    return JSON.parse(await readFile(join(home, 'monitor-codex-homes.json'), 'utf8'))
+  } finally { host.dispose() }
+}
+
+/** Exercise both separately minified ESM entry points with the desktop module loader. */
+export async function desktopUsageFixture(home: string) {
+  for (const name of ['monitor-usage', 'monitor-usage-worker']) {
+    esbuild.buildSync({ entryPoints: [join(desktop, name + '.ts')], outfile: join(home, name + '.mjs'), bundle: true, minify: true, format: 'esm', platform: 'node' })
+  }
+  const probe = join(home, 'probe.mjs')
+  await writeFile(probe, `import { MonitorUsageReader } from './monitor-usage.mjs'
+const reader = new MonitorUsageReader(new URL('./monitor-usage-worker.mjs', import.meta.url), process.cwd())
+try { console.log(JSON.stringify(await reader.read())) } finally { await reader.close() }
+`)
+  const result = await promisify(execFile)(process.execPath, [probe], { cwd: home })
+  return JSON.parse(result.stdout)
+}

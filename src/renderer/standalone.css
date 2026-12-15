@@ -1,0 +1,11 @@
+html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+
+html[data-foreground='false'],
+html[data-foreground='false']::before,
+html[data-foreground='false']::after,
+html[data-foreground='false'] *,
+html[data-foreground='false'] *::before,
+html[data-foreground='false'] *::after {
+  transition: none !important;
+  animation-play-state: paused !important;
+}

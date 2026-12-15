@@ -1,0 +1,10 @@
+node_modules
+dist/
+build/
+out/
+*.log
+.DS_Store
+.burn-wt/
+.vite/
+coverage/
+.claude/worktrees/

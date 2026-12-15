@@ -1,0 +1,168 @@
+import type { MonitorAgent, MonitorSession } from '../monitor/model.ts'
+
+/** 一家助手里最要紧的那条等待或出错：共几条、是哪个会话、从什么时候起。标题和时间取自同一条。 */
+export interface DispatchNotice {
+  readonly count: number
+  /** 会话的稳定编号，同一个会话每次算出来都一样。 */
+  readonly sessionId: string
+  readonly title: string
+  /** 毫秒时间戳；日志没记时间时为 null，界面不写几点和多久。 */
+  readonly since: number | null
+}
+
+/** 等待的一条还带着它自己的类型文案（等你批准、等你选择……）。 */
+export type DispatchWait = DispatchNotice & { readonly label: string }
+
+/** 调度中心的一道波形对应的一家助手。 */
+export interface DispatchSource {
+  readonly agent: MonitorAgent
+  /** 两位编号，和事件标签、用量卡片一致。 */
+  readonly no: string
+  readonly name: string
+  /** 这一家已知的会话总数。 */
+  readonly count: number
+  /** 正在运行的数量，含没关联到会话的进程。波形起伏按它画。 */
+  readonly active: number
+  /** 其中没关联到会话的进程数。它们不在会话总数里，读数要分开写。 */
+  readonly loose: number
+  readonly waiting?: DispatchWait
+  readonly error?: DispatchNotice
+}
+
+/** 一条最近的执行记录。 */
+export interface DispatchEvent {
+  readonly key: string
+  readonly at: number
+  /** 属于第几家（sources 的下标）。 */
+  readonly source: number
+  readonly text: string
+  readonly status: 'error' | 'running' | 'done'
+}
+
+export interface DispatchModel {
+  readonly sources: readonly DispatchSource[]
+  /** 没关联到会话的中台请求：不属于任何一家，只在“全部”视图里算。 */
+  readonly unlinked?: Omit<DispatchWait, 'sessionId'>
+  readonly events: readonly DispatchEvent[]
+  /** 最近一小时的记录总数，可能多于 events。 */
+  readonly eventCount: number
+  readonly sessions: number
+  readonly active: number
+  /** 当前选中的会话属于第几家，没有为 -1。 */
+  readonly focused: number
+  /** 筛选和搜索的范围。范围变了的那一轮只更新基线，不冒尖峰。 */
+  readonly scope: string
+  /** 全部已启用来源里刚发生的记录，用来认出新记录；shown 为假的被筛选挡住，不冒尖峰。 */
+  readonly fresh: readonly (DispatchEvent & { readonly shown: boolean })[]
+  /** 全部已启用来源的会话输出计数：会话编号 → [第几家, 累计次数, 当前筛选下是否显示]。没有输出的记 0。 */
+  readonly live: ReadonlyMap<string, readonly [number, number, boolean]>
+}
+
+export interface DispatchInput {
+  readonly order: readonly MonitorAgent[]
+  readonly names: Readonly<Record<MonitorAgent, string>>
+  /** 全部已启用来源的会话，用来数每家的总数、维护“已见”基线。 */
+  readonly catalog: readonly MonitorSession[]
+  /** 当前筛选下显示的会话，等待、出错和尖峰只看这些。 */
+  readonly sessions: readonly MonitorSession[]
+  /** 会话显示用的标题，要已经脱敏。不传时用日志里的标题。 */
+  readonly title?: (session: MonitorSession) => string
+  readonly running: Readonly<Record<MonitorAgent, number>>
+  /** 每家没关联到会话的运行进程数。 */
+  readonly loose?: Readonly<Partial<Record<MonitorAgent, number>>>
+  readonly active: number
+  readonly errored: readonly { readonly session: MonitorSession; readonly since: number | null }[]
+  /** 每条等待带自己的类型文案；没关联会话的带自己的标题。 */
+  readonly waiting: readonly { readonly session?: MonitorSession | undefined; readonly at: number | null; readonly label: string; readonly title?: string }[]
+  /** 是否把没关联会话的等待算进来：只有“全部”视图算。 */
+  readonly unlinked?: boolean
+  readonly events: readonly DispatchEvent[]
+  readonly eventCount: number
+  readonly fresh?: DispatchModel['fresh']
+  readonly scope?: string
+  readonly focused?: MonitorAgent | undefined
+}
+
+const TITLE_MAX = 18
+
+/** 会话标题压成一行，太长截断。 */
+export function shortTitle(title: string): string {
+  const line = title.replace(/\s+/gu, ' ').trim()
+  return line.length > TITLE_MAX ? line.slice(0, TITLE_MAX - 1) + '…' : line
+}
+
+/** 等得最久的排前面，没记时间的排最后。 */
+export function bySince(a: { readonly since: number | null }, b: { readonly since: number | null }): number {
+  return (a.since ?? Infinity) - (b.since ?? Infinity)
+}
+
+/** 多条里挑最早的一条：等得最久的最该先处理。 */
+function earliest<T>(items: readonly T[], since: (item: T) => number | null): T | undefined {
+  let first: T | undefined
+  for (const item of items) if (first === undefined || (since(item) ?? Infinity) < (since(first) ?? Infinity)) first = item
+  return first
+}
+
+const VERBS = { read: '读取', command: '执行', write: '写入', edit: '编辑' } as const
+
+/** 一步执行记录写成“动作 对象”。命令原文不进画面；日志没记文件名时标签本身就是“读取文件”，不再重复动作。 */
+export function stepText(action: string, name: string): string {
+  const verb = VERBS[action as keyof typeof VERBS] ?? '记录'
+  if (action === 'command') return `${verb} 命令`
+  const target = name.replace(/\s+/gu, ' ').trim()
+  return target.startsWith(verb) ? target : `${verb} ${target}`.trim()
+}
+
+/**
+ * 从“需要关注”的同一份清单里取出当前出错的会话：只要错误项，正在运行的不算，每个会话取最近一条。
+ * 错误没有可靠时间时 since 为 null。
+ */
+export function erroredSessions<S extends { readonly id: string }>(
+  issues: readonly { readonly session: S; readonly issue: { readonly kind: string; readonly at: number; readonly timeRecorded?: boolean | undefined } }[],
+  running: ReadonlySet<string>,
+): { session: S; since: number | null }[] {
+  const latest = new Map<string, { session: S; at: number; since: number | null }>()
+  for (const { session, issue } of issues) {
+    if (issue.kind !== 'error' || running.has(session.id)) continue
+    const prior = latest.get(session.id)
+    if (!prior || issue.at > prior.at) latest.set(session.id, { session, at: issue.at, since: issue.timeRecorded === false || !(issue.at > 0) ? null : issue.at })
+  }
+  return [...latest.values()].map(({ session, since }) => ({ session, since }))
+}
+
+/** 把会话、运行清单、卡点和最近记录整理成调度中心要画的数据。 */
+export function dispatchModel(input: DispatchInput): DispatchModel {
+  const shown = new Set(input.sessions.map(session => session.id))
+  const title = (session: MonitorSession) => shortTitle(input.title ? input.title(session) : session.title)
+  const sources = input.order.map((agent, index): DispatchSource => {
+    const waits = input.waiting.flatMap(point => point.session && point.session.agent === agent && shown.has(point.session.id) ? [{ ...point, session: point.session }] : [])
+    const wait = earliest(waits, point => point.at)
+    const errors = input.errored.filter(item => item.session.agent === agent && shown.has(item.session.id))
+    const error = earliest(errors, item => item.since)
+    return {
+      agent, no: String(index + 1).padStart(2, '0'), name: input.names[agent],
+      count: input.catalog.reduce((n, session) => n + (session.agent === agent ? 1 : 0), 0), active: input.running[agent],
+      loose: Math.min(input.running[agent], input.loose?.[agent] ?? 0),
+      ...(wait && { waiting: { count: waits.length, sessionId: wait.session.id, title: title(wait.session), since: wait.at, label: wait.label } }),
+      ...(error && { error: { count: errors.length, sessionId: error.session.id, title: title(error.session), since: error.since } }),
+    }
+  })
+  const orphans = input.unlinked ? input.waiting.filter(point => !point.session) : []
+  const orphan = earliest(orphans, point => point.at)
+  const live = new Map<string, readonly [number, number, boolean]>()
+  for (const session of input.catalog) live.set(session.id, [input.order.indexOf(session.agent), session.liveActivityCount ?? 0, shown.has(session.id)])
+  return { sources, events: input.events, eventCount: input.eventCount, sessions: input.catalog.length, active: input.active,
+    ...(orphan && { unlinked: { count: orphans.length, title: shortTitle(orphan.title ?? ''), since: orphan.at, label: orphan.label } }),
+    focused: input.focused ? input.order.indexOf(input.focused) : -1, scope: input.scope ?? '',
+    fresh: input.fresh ?? input.events.map(event => ({ ...event, shown: true })), live }
+}
+
+/** 画出来的内容：两份数据画面一样时签名相同，用来跳过重复重画。记录的文字后补全了也算变。 */
+export function dispatchSignature(model: DispatchModel): string {
+  return JSON.stringify([model.sources, model.unlinked ?? 0, model.events.map(event => [event.key, event.text]), model.eventCount, model.sessions, model.active, model.focused])
+}
+
+/** 只用来认新记录的部分：输出计数和刚发生的记录。画面不直接画它，减少动态效果时不看。 */
+export function dispatchActivity(model: DispatchModel): string {
+  return JSON.stringify([model.scope, model.fresh.map(event => [event.key, event.shown]), [...model.live]])
+}

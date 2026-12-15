@@ -1,0 +1,149 @@
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { ChatCli } from '../../src/main/chat-cli.ts'
+import * as loginShell from '../../src/main/login-shell-environment.ts'
+import { proxyKeys } from '../../src/main/login-shell-environment.ts'
+import { standaloneFixture } from './monitor-standalone-fixture.ts'
+
+async function fixtureHome() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'monitor-install-')))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  return root
+}
+
+it('安装状态接口只返回布尔值，凭据或任一桌面设置单独存在即可启用 Harness', async () => {
+  const home = await fixtureHome()
+  const host = await standaloneFixture(home)
+  onTestFinished(host.dispose)
+  expect(await host.installations()).toEqual({ harness: false, assistantExecutable: false })
+  for (const name of ['.credentials.yaml', 'cordis.patch.yml', '.env', 'profiles/desktop/cordis.patch.yml', 'profiles/desktop/package.json', 'profiles/desktop/.env']) {
+    const path = join(home, '.dsh', name)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, '')
+    expect(await host.installations()).toEqual({ harness: true, assistantExecutable: false })
+    await rm(path)
+  }
+  expect(await host.installations()).toEqual({ harness: false, assistantExecutable: false })
+  await mkdir(join(home, '.local/bin'), { recursive: true })
+  await writeFile(join(home, '.local/bin/agy'), '', { mode: 0o755 })
+  expect(await host.installations()).toEqual({ harness: false, assistantExecutable: true })
+})
+
+it('仅安装 Harness 应用时也启用模型设置，同名的其他应用不算', async () => {
+  const home = await fixtureHome()
+  const host = await standaloneFixture(home)
+  onTestFinished(host.dispose)
+  for (const root of [home, join(home, '系统')]) {
+    const manifest = join(root, 'Applications/DeepSeek Harness.app/Contents/Resources/app.asar/package.json')
+    await mkdir(dirname(manifest), { recursive: true })
+    await writeFile(manifest, JSON.stringify({ name: 'other' }))
+    expect((await host.installations()).harness).toBe(false)
+    await writeFile(manifest, JSON.stringify({ name: '@deepseek-ai/dsh-desktop' }))
+    expect((await host.installations()).harness).toBe(true)
+    await rm(manifest)
+  }
+})
+
+it.each(['codex', 'claude'] as const)('%s 按安装优先级发现命令，多跳链接的中间目录和登录 Shell PATH 都进入环境', async agent => {
+  const home = await fixtureHome()
+  const system = join(home, '系统')
+  const loginDir = join(home, '登录/bin')
+  const probe = vi.spyOn(loginShell, 'probeLoginShell').mockResolvedValue({ inspected: true, values: { PATH: '/bin:' + loginDir } })
+  onTestFinished(() => probe.mockRestore())
+  const cli = new ChatCli(home, Object.fromEntries(proxyKeys.map(key => [key, ''])), system)
+  const common = [join(home, '.local/bin'), join(system, 'opt/homebrew/bin'), join(system, 'usr/local/bin')]
+  const dirs = [...common]
+  if (agent === 'claude') {
+    dirs.splice(1, 0, join(home, '.claude/local'))
+    dirs.unshift(join(home, 'Library/Application Support/Claude/claude-code/2.1.0/test/claude.app/Contents/MacOS'))
+  }
+  const nodeDir = join(home, '.nvm/versions/node/test/bin')
+  await mkdir(nodeDir, { recursive: true })
+  await symlink(process.execPath, join(nodeDir, 'node'))
+  const packageDir = join(home, 'lib/node_modules', agent, 'bin')
+  await mkdir(packageDir, { recursive: true })
+  const binary = join(packageDir, agent + '.js')
+  await symlink(binary, join(nodeDir, agent))
+  const reply = agent === 'codex' ? 'Logged in using ChatGPT' : '{"loggedIn":true,"apiProvider":"firstParty","authMethod":"claude.ai"}'
+  await writeFile(binary, '#!/usr/bin/env node\nconsole.log(' + JSON.stringify(reply) + ')\n', { mode: 0o755 })
+  const shimDir = join(home, '命令')
+  await mkdir(shimDir)
+  await symlink(join(nodeDir, agent), join(shimDir, agent))
+  for (const dir of dirs) {
+    await mkdir(dir, { recursive: true })
+    await symlink(join(shimDir, agent), join(dir, agent))
+  }
+  for (const dir of dirs) {
+    const found = await cli.available(agent, home, home)
+    expect(found.binary?.path).toBe(binary)
+    expect(found.state.available).toBe(true)
+    expect(found.env?.PATH?.split(':')).toEqual([...new Set([dir, shimDir, nodeDir, packageDir, '/bin', loginDir, ...common, '/usr/bin', '/usr/sbin', '/sbin'])])
+    expect(await cli.hasAssistantExecutable()).toBe(true)
+    await rm(join(dir, agent))
+  }
+  expect(await cli.discover(agent)).toBeUndefined()
+  expect(await cli.hasAssistantExecutable()).toBe(false)
+})
+
+it('用户目录里有跑不起来的 Claude 脚本时优先使用桌面版', async () => {
+  const home = await fixtureHome()
+  const cli = new ChatCli(home, {}, join(home, '系统'))
+  const probe = vi.spyOn(loginShell, 'probeLoginShell').mockResolvedValue({ inspected: false, values: { PATH: '/失败/bin' } })
+  onTestFinished(() => probe.mockRestore())
+  const desktop = join(home, 'Library/Application Support/Claude/claude-code/1.0.0/test/claude.app/Contents/MacOS/claude')
+  const user = join(home, '.local/bin/claude')
+  await mkdir(dirname(user), { recursive: true })
+  await mkdir(dirname(desktop), { recursive: true })
+  await writeFile(user, '#!/不存在的解释器\n', { mode: 0o755 })
+  await writeFile(desktop, `#!/bin/sh\necho '{"loggedIn":true,"apiProvider":"firstParty","authMethod":"claude.ai"}'\n`, { mode: 0o755 })
+  const result = await cli.available('claude', home)
+  expect(result.binary?.path).toBe(desktop)
+  expect(result.state.available).toBe(true)
+  expect(result.env?.PATH).not.toContain('/失败/bin')
+})
+
+it.each(['Codex', 'Antigravity'])('仅有 %s 桌面程序时也能识别，系统和用户应用目录均有效', async name => {
+  const home = await fixtureHome()
+  const system = join(home, '系统')
+  const cli = new ChatCli(home, {}, system)
+  for (const root of [home, system]) {
+    const executable = join(root, 'Applications', name + '.app', 'Contents/MacOS', name)
+    await mkdir(dirname(executable), { recursive: true })
+    await writeFile(executable, '', { mode: 0o755 })
+    expect(await cli.hasAssistantExecutable()).toBe(true)
+    await rm(executable)
+    expect(await cli.hasAssistantExecutable()).toBe(false)
+  }
+})
+
+it('空主目录和各家的空会话目录经预加载接口返回不同的发现状态', async () => {
+  const home = await fixtureHome()
+  const host = await standaloneFixture(home)
+  onTestFinished(host.dispose)
+  const statuses = { codex: 'missing', claude: 'missing', antigravity: 'missing' }
+  expect(await host.bridge.files()).toEqual([])
+  expect(await host.bridge.health()).toMatchObject(statuses)
+  for (const [agent, dir] of [['codex', '.codex/sessions'], ['claude', '.claude/projects'],
+    ['antigravity', '.gemini/antigravity/brain'], ['antigravity', '.gemini/antigravity-cli/brain']] as const) {
+    await mkdir(join(home, dir), { recursive: true })
+    expect(await host.bridge.files()).toEqual([])
+    expect(await host.bridge.health()).toMatchObject({ ...statuses, [agent]: 'ok' })
+    await rm(join(home, dir), { recursive: true })
+  }
+})
+
+it('命令所在目录本身是链接、链接写的是相对上级路径时仍找得到命令', async () => {
+  const home = await fixtureHome()
+  // ~/.local/bin → ~/dotfiles/bin，codex → ../lib/codex：按字面拼出的 ~/.local/lib/codex 不存在，系统按真实目录解析能找到。
+  await mkdir(join(home, 'dotfiles/bin'), { recursive: true })
+  await mkdir(join(home, 'dotfiles/lib'), { recursive: true })
+  await mkdir(join(home, '.local'), { recursive: true })
+  await symlink(join(home, 'dotfiles/bin'), join(home, '.local/bin'))
+  const binary = join(home, 'dotfiles/lib/codex')
+  await writeFile(binary, '#!/bin/sh\n', { mode: 0o755 })
+  await symlink('../lib/codex', join(home, 'dotfiles/bin/codex'))
+  const cli = new ChatCli(home, {}, join(home, '系统'))
+  expect((await cli.discover('codex'))?.path).toBe(binary)
+})
