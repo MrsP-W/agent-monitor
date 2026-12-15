@@ -1,7 +1,7 @@
 /** Bundled standalone main and sandboxed preload connected through an in-process Electron test double. */
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -28,7 +28,10 @@ export async function writeWidgetQuota(home: string, observedAt: number) {
 
 export async function standaloneFixture(home: string, watch?: (path: string, options: object, change: (event: string, name: string) => void) => EventEmitter & { close(): void },
   fsOverrides?: Partial<typeof import('node:fs')>) {
-  await copyFile(resolve(desktop, '../../build/codex-session-tree.node'), join(home, 'codex-session-tree.node'))
+  // 同一目录再次启动时模块可能已被加载。原地覆盖会让 Linux 上的进程崩溃，先删再复制换成新文件。
+  const addon = join(home, 'codex-session-tree.node')
+  await rm(addon, { force: true })
+  await copyFile(resolve(desktop, '../../build/codex-session-tree.node'), addon)
   for (const [source, filename] of [
     [join(desktop, 'monitor-usage-worker.ts'), 'monitor-usage-worker.cjs'],
     [join(desktop, 'main.ts'), 'main.cjs'],
