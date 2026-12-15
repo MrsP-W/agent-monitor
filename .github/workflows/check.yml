@@ -2,6 +2,9 @@
 # 改到其他文件时，Linux 上跑类型检查和测试，macOS 上只打包（打包里自带安全测试和成品检查），不重复跑测试。
 name: Monitor checks
 on: [pull_request]
+# 只需要读代码；合并请求里的脚本拿不到写权限。
+permissions:
+  contents: read
 concurrency:
   group: check-${{ github.event.pull_request.number }}
   cancel-in-progress: true
