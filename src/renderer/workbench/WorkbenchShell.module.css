@@ -1552,7 +1552,7 @@
 @media (max-width: 760px) {
   .shell[data-monitor] .workflowHead { flex-wrap: wrap; gap: 8px; }
   .shell[data-monitor] .topTitle { white-space: nowrap; }
-  .shell[data-monitor] .watching { display: none; }
+  .shell[data-monitor] .watching .checked { display: none; }
   .shell[data-monitor] .search { min-width: 120px; }
   .shell[data-monitor] .themeButton { white-space: nowrap; }
   .highlight { order: 1; }
@@ -2009,6 +2009,18 @@
 .searchResults button { display: flex; flex-direction: column; width: 100%; text-align: left; font: inherit; color: inherit; background: transparent; border: 0; padding: 8px; cursor: pointer; }
 .searchResults button span { font-size: 12px; color: var(--dsh-monitor-muted); overflow-wrap: anywhere; }
 .searchResults button:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); }
+.searchResults button { border-radius: var(--dsw-radius-sm); }
+.searchResults button strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.searchResults button[aria-current='true'] { background: var(--dsh-monitor-inset); }
+.searchResults button span:is([data-state='waiting'], [data-state='error']) { color: var(--dsh-lookout-copper); }
+@media (hover: hover) { .searchResults button:hover { background: var(--dsh-monitor-inset); } }
+.sessionPicker { display: inline-flex; align-items: center; gap: 2px; padding: 2px 6px; margin-left: -6px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.sessionPicker svg { transform: rotate(90deg); }
+.sessionPicker:disabled { cursor: default; }
+.sessionPicker:disabled svg { display: none; }
+.sessionPicker:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); }
+.shell[data-monitor] .watching .searchResults { left: 16px; right: auto; white-space: normal; color: var(--dsh-monitor-ink); }
+@media (hover: hover) { .sessionPicker:not(:disabled):hover { background: var(--dsh-monitor-inset); } }
 .shell[data-monitor] .workflowHead { position: relative; }
 
 /* Keep the next action and the event timeline readable at actual window size. */
@@ -2212,6 +2224,9 @@
 .shell[data-monitor] .themeButton { white-space: nowrap; }
 @media (max-width: 460px) {
   .shell[data-monitor] .workflowHead { gap: 6px; }
+  /* 放不下时让出标题，会话数是切换会话的入口。 */
+  .shell[data-monitor] .topTitle { display: none; }
+  .shell[data-monitor] .watching { flex: 1; }
   .shell[data-monitor] .themeButton { padding-inline: 7px; }
 }
 

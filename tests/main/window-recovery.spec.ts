@@ -17,6 +17,7 @@ vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
   const app = Object.assign(new EventEmitter(), {
     setName() {}, setPath: vi.fn(), getPath: (name: string) => '/fixture/' + name, requestSingleInstanceLock: () => true, whenReady: async () => {},
+    getLoginItemSettings: () => ({ openAtLogin: false, wasOpenedAtLogin: false, status: 'not-registered' as const }), setLoginItemSettings: vi.fn(),
   })
   return {
     app, BrowserWindow: class extends EventEmitter {
@@ -50,7 +51,7 @@ vi.mock('electron', async () => {
 })
 vi.mock('../../src/main/monitor-tray.ts', async importOriginal => {
   const actual = await importOriginal<typeof import('../../src/main/monitor-tray.ts')>()
-  return { ...actual, registerMonitorSettings: () => ({ disabled: [], extraCodexHomes: [], loadCodexHomes() {}, refreshCodexHomes() {} }),
+  return { ...actual, registerMonitorSettings: () => ({ disabled: [], options: { quota: true, done: false }, extraCodexHomes: [], loadCodexHomes() {}, refreshCodexHomes() {} }),
     MonitorTray: class extends actual.MonitorTray {
       constructor(...args: ConstructorParameters<typeof actual.MonitorTray>) {
         super(...args); tray = this; state.attachTray(...args)

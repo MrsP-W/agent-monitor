@@ -6,13 +6,20 @@ Agent Monitor (Chinese name: Agent 监控台) is a macOS menu bar app that bring
 
 The interface is currently available in Simplified Chinese only.
 
+![Overview: quotas on the left, conversations in the middle, activity on the right](docs/images/overview.png)
+
 ## What it does
 
-- Shows the most recently active session from each enabled assistant in a shared timeline, with collapsible tool activity.
+- Shows the most recently active session from each enabled assistant in a shared timeline, with collapsible tool activity. Click the session count at the top to open any other session.
 - Shows remaining 5-hour and weekly quotas when available, and alerts you when less than 10% remains or usage is projected to run out before the reset.
 - Collects what needs you. Multiple-choice questions and plan confirmations are counted in the menu bar under "等你决定" (Waiting for your decision). Click one and Agent Monitor tries to return to its session. In Terminal it switches to the tab; for other terminal apps and Antigravity it only brings the app to the front. Questions at the end of a reply and failures are counted separately and open in Agent Monitor.
+- Optional notification when a task finishes, and optional launch at login straight to the menu bar. Both are off by default.
 - Quick replies: on a question at the end of a Codex or Claude Code reply, clicking "继续" (Continue) or an option sends it immediately. This uses that assistant's quota and lets it edit files in the project.
 - Optional "帮我解读" (Explain): when you click it, asks OpenAI to explain a pending question or recent activity. Off by default.
+
+![Session list in the dark theme](docs/images/sessions.png)
+
+Click the session count to open any session. Sample data shown.
 
 To see sessions, start a conversation in at least one of [Codex](https://github.com/openai/codex), [Claude Code](https://claude.com/claude-code) or [Antigravity](https://antigravity.google). Claude Code quotas come from [CodexBar](https://github.com/steipete/CodexBar). Codex quotas can also come from local logs, and Antigravity quotas are checked with its own `agy` command first. Without CodexBar the app still works and tells you what is missing.
 

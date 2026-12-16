@@ -8,7 +8,11 @@ import { registerMonitorSettings } from '../../src/main/monitor-tray.ts'
 
 const host = vi.hoisted(() => ({ home: '', select: vi.fn(), handle: vi.fn() }))
 vi.mock('electron', () => ({
-  app: { getPath: () => host.home, getVersion: () => '5.22.4' },
+  app: {
+    getPath: () => host.home, getVersion: () => '5.22.4',
+    getLoginItemSettings: () => ({ openAtLogin: false, wasOpenedAtLogin: false, status: 'not-registered' }),
+    setLoginItemSettings: vi.fn(),
+  },
   ipcMain: { handle: host.handle }, dialog: { showOpenDialog: host.select },
 }))
 vi.mock('node:os', async original => ({ ...await original<typeof import('node:os')>(), homedir: () => host.home }))

@@ -27,7 +27,8 @@ export async function writeWidgetQuota(home: string, observedAt: number) {
 }
 
 export async function standaloneFixture(home: string, watch?: (path: string, options: object, change: (event: string, name: string) => void) => EventEmitter & { close(): void },
-  fsOverrides?: Partial<typeof import('node:fs')>) {
+  fsOverrides?: Partial<typeof import('node:fs')>,
+  fixtureOptions?: { loginItem?: Partial<{ openAtLogin: boolean; wasOpenedAtLogin: boolean; status: 'not-registered' | 'enabled' | 'requires-approval' | 'not-found' }>; trayError?: boolean }) {
   // 同一目录再次启动时模块可能已被加载。原地覆盖会让 Linux 上的进程崩溃，先删再复制换成新文件。
   const addon = join(home, 'codex-session-tree.node')
   await rm(addon, { force: true })
@@ -46,6 +47,18 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
   const renderer = new EventEmitter()
   const title = vi.fn()
   const notify = vi.fn()
+  let loginItem = {
+    openAtLogin: false,
+    wasOpenedAtLogin: false,
+    status: 'not-registered' as 'not-registered' | 'enabled' | 'requires-approval' | 'not-found',
+    ...fixtureOptions?.loginItem,
+  }
+  const getLoginItemSettings = vi.fn(() => ({ ...loginItem }))
+  const setLoginItemSettings = vi.fn((next: { openAtLogin?: boolean }) => {
+    if (typeof next.openAtLogin === 'boolean') {
+      loginItem = { ...loginItem, openAtLogin: next.openAtLogin, status: next.openAtLogin ? 'enabled' : 'not-registered' }
+    }
+  })
   const codexBarRun = vi.fn(async (_file: string, _args: string[], _options: { timeout: number }) => {})
   const notifications: EventEmitter[] = []
   const tray = new EventEmitter()
@@ -99,15 +112,20 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
     ipcMain: { handle: handlers.set.bind(handlers) },
     ipcRenderer: Object.assign(renderer, { invoke }),
     contextBridge: { exposeInMainWorld: (_name: string, value: MonitorProductApi & { generationMonitor: Bridge }) => { bridge = value.generationMonitor; installations = value.installations } },
-    app: Object.assign(app, { setName() {}, setPath() {}, getPath: () => home, getVersion: () => '12.34.56', quit, whenReady: async () => {}, requestSingleInstanceLock: () => true }),
+    app: Object.assign(app, {
+      setName() {}, setPath() {}, getPath: () => home, getVersion: () => '12.34.56', quit, whenReady: async () => {}, requestSingleInstanceLock: () => true,
+      getLoginItemSettings, setLoginItemSettings,
+    }),
     BrowserWindow: Window, powerMonitor,
     session: { defaultSession: { webRequest: { onBeforeRequest(handler: typeof filter) { filter = handler } } } },
-    Menu: { buildFromTemplate: vi.fn() },
+    Menu: { buildFromTemplate: vi.fn((items: unknown) => items) },
     nativeImage: { createFromPath: () => ({ resize: () => ({ setTemplateImage() {} }) }) },
     Tray: class {
+      constructor() { if (fixtureOptions?.trayError) throw new Error('tray unavailable') }
       on = tray.on.bind(tray)
       setTitle = title
       setToolTip() {}
+      popUpContextMenu() {}
       destroy() {}
     },
     Notification: class extends EventEmitter {
@@ -145,7 +163,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
   load('main.cjs')
   await ready.promise
   load('preload.cjs')
-  return { installations, window, powerMonitor, chooseRoot, explainFetch, blocked, pageDocument, pageWindow, bridge, invoke, title, openExternal, handlers, event, notify, codexBarRun, notifications, tray, quit, dispose: () => { window.emit('closed'); app.emit('before-quit') } }
+  return { installations, window, app, powerMonitor, chooseRoot, explainFetch, blocked, pageDocument, pageWindow, bridge, invoke, title, menu: electron.Menu.buildFromTemplate, getLoginItemSettings, setLoginItemSettings, openExternal, handlers, event, notify, codexBarRun, notifications, tray, quit, dispose: () => { window.emit('closed'); app.emit('before-quit') } }
 }
 
 /** 独立监控实例复用设置窗口实际保存的目录授权。 */

@@ -86,14 +86,15 @@ it('only groups data needed by the current page for 500 sessions and 400 visible
   view.publish({ ...snapshot, conversations: { [appended.sessionId]: { ...appended } }, unread: { s0: 1 } })
   const unchanged = counts()
   const noWork = { events: 0, parents: 0, repos: 0, stream: 0 }
-  expect({ switched, added, unchanged }).toEqual({ switched: { ...noWork, events: 1, stream: 1 }, added: { ...noWork, stream: 1 }, unchanged: noWork })
+  expect({ switched, added, unchanged }).toEqual({ switched: { ...noWork, events: 1, parents: 1, stream: 1 }, added: { ...noWork, stream: 1 }, unchanged: noWork })
 
   reset()
   fireEvent.click(nav.getByRole('button', { name: zh['monitor.sources'] }))
   view.publish({ ...snapshot, sessions: [...sessions], conversations: { [appended.sessionId]: appended } })
   fireEvent.click(nav.getByRole('button', { name: zh['rail.settings'] }))
   view.publish({ ...snapshot, sessions: [...sessions], conversations: { [first.sessionId]: first } })
-  expect(counts()).toEqual(noWork)
+  // 顶部的会话数在每一页都显示，清单每换一次数一遍。
+  expect(counts()).toEqual({ ...noWork, parents: 2 })
 })
 
 it('rebuilds recent events when a future step becomes visible or the catalog changes', () => {
@@ -234,8 +235,8 @@ it.each(['settings', 'sources', 'detail'] as const)('returns to %s after followi
     fireEvent.click(view.getByRole('button', { name: zh[page === 'settings' ? 'rail.settings' : 'monitor.sources'] }))
   } else {
     if (page === 'detail') {
-    fireEvent.change(view.getByRole('searchbox'), { target: { value: '会话 0' } })
-    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /会话 ·/u })[0]!)
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: 'result.txt' } })
+    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /文件 ·/u })[0]!)
       expect(view.getByRole('tab', { name: zh['monitor.outputPane'], selected: true })).toBeTruthy()
       fireEvent.click(view.getByRole('tab', { name: zh['monitor.input'] }))
     }

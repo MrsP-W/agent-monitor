@@ -203,6 +203,78 @@ it('账号暂不可读、探针超时后只短暂冷却，恢复时能读取依�
   expect(await probeLoginShell(home, env)).toEqual({ inspected: true, values: { DEEPSEEK_BASE_URL: env.COMPANY_GATEWAY } })
 })
 
+it('固定目录未命中时复用登录 Shell 缓存发现命令，未装齐不重复起 Shell，续跑继承含 node 的 PATH 且不透传额外变量', async () => {
+  const system = join(home, '系统')
+  const nodeDir = join(home, '.nvm/versions/node/v22/bin')
+  const toolDir = join(home, 'fnm/bin')
+  const fixed = join(home, '.local/bin/codex')
+  await mkdir(join(home, '.local/bin'), { recursive: true })
+  await mkdir(toolDir, { recursive: true })
+  await writeFile(fixed, '#!/bin/sh\n', { mode: 0o755 })
+
+  const source = { OTHER_KEY: '不应透传' }
+  const cli = new ChatCli(home, source, system)
+  expect((await cli.discover('codex'))?.path).toBe(fixed)
+  expect(fake.exec).not.toHaveBeenCalled()
+  await rm(fixed)
+
+  // 探测失败报未安装，冷却期内重复轮询不重起 Shell。
+  expect(await cli.available('codex', home)).toEqual({ state: { agent: 'codex', available: false, problem: 'not-installed' } })
+  const failedCalls = fake.exec.mock.calls.length
+  expect(failedCalls).toBeGreaterThan(0)
+  expect(await cli.discover('codex')).toBeUndefined()
+  expect(fake.exec).toHaveBeenCalledTimes(failedCalls)
+
+  // 冷却过后探测恢复，即使命令尚未安装也会缓存登录 Shell 结果，不反复起 Shell。
+  const now = Date.now()
+  vi.spyOn(Date, 'now').mockReturnValue(now + 5001)
+  const marker = '\0AGENT_MONITOR_ENV\0'
+  fake.exec.mockImplementation((_file, _args, _opts, cb) => {
+    cb(null, marker + ['https://example.invalid', ...proxyKeys.map(() => ''), `:.:relative/bin:${nodeDir}:${toolDir}`].join('\0') + '\0' + marker)
+    return { stdin: { end() {} } }
+  })
+  expect(await cli.discover('codex')).toBeUndefined()
+  const cachedCalls = fake.exec.mock.calls.length
+  expect(cachedCalls).toBe(failedCalls + 1)
+  expect(await cli.discover('codex')).toBeUndefined()
+  expect(fake.exec).toHaveBeenCalledTimes(cachedCalls)
+
+  // 用户之后把命令装进 PATH 目录，沿用缓存即可发现，登录检查和续跑都能拿到含 node 的 PATH。
+  const installed = join(toolDir, 'codex')
+  await writeFile(installed, '#!/usr/bin/env node\n', { mode: 0o755 })
+  fake.run.mockResolvedValue({ stdout: 'Logged in using ChatGPT', stderr: '' })
+  const found = await cli.available('codex', home)
+  expect(fake.exec).toHaveBeenCalledTimes(cachedCalls)
+  expect(found.binary?.path).toBe(installed)
+  expect(found.state).toEqual({ agent: 'codex', available: true })
+  expect(found.env?.PATH?.split(':')).toEqual(expect.arrayContaining([toolDir, nodeDir]))
+  expect(found.env?.PATH?.split(':')).not.toContain('relative/bin')
+  expect(found.env).not.toHaveProperty('OTHER_KEY')
+  expect(found.env).not.toHaveProperty('DEEPSEEK_BASE_URL')
+
+  const { request, sessions } = setup()
+  vi.spyOn(cli, 'occupancy').mockResolvedValue(undefined)
+  const child = Object.assign(new EventEmitter(), { pid: 23456, stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), unref: vi.fn() })
+  fake.spawn.mockImplementation(() => {
+    queueMicrotask(() => {
+      child.emit('spawn')
+      child.stdout.write('{"type":"turn.started"}\n')
+      child.emit('exit')
+      child.emit('close')
+    })
+    return child
+  })
+  fake.kill.mockImplementation(() => { throw Object.assign(Error(), { code: 'ESRCH' }) })
+  const monitor = new ChatMonitor(sessions as unknown as ChatSessions, cli, vi.fn(), 100, 10, 10)
+  expect(await monitor.send(request)).toMatchObject({ ok: true, task: { delivered: true } })
+  expect(fake.spawn.mock.calls[0]![0]).toBe(installed)
+  const spawnEnv = fake.spawn.mock.calls[0]![2].env as NodeJS.ProcessEnv
+  expect(spawnEnv.PATH?.split(':')).toEqual(expect.arrayContaining([toolDir, nodeDir]))
+  expect(spawnEnv).not.toHaveProperty('OTHER_KEY')
+  expect(spawnEnv).not.toHaveProperty('DEEPSEEK_BASE_URL')
+  await monitor.shutdown()
+})
+
 it('按 UTF-8 参数字节分批查询锁，某一批失败仍保留前后批结果', async () => {
   const paths = Array.from({ length: 190 }, (_, i) => join(home, '路'.repeat(315) + i))
   const cli = new ChatCli(home, {})

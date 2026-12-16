@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorkbenchShell, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 import type { MonitorSettingsBridge } from '../../src/renderer/workbench/MonitorSettings.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import type { MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
+import { EMPTY_MONITOR, type MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
+import { MarkdownDelegateProvider } from '../../src/renderer/primitives/markdown/MarkdownDelegate.tsx'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name: string) => String(params?.[name]))
 const now = Date.parse('2026-12-02T08:00:00Z')
@@ -109,11 +110,11 @@ it('shows the defaults and recovery notice when saved settings, theme and pins a
   expect(view.queryByText(warning)).toBeNull()
 })
 
-it('shows all five groups, the app version, health and the age of the actual CodexBar snapshot', async () => {
+it('shows all six groups, the app version, health and the age of the actual CodexBar snapshot', async () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
   const { view, open, refresh } = mount()
   await open()
-  expect(view.getAllByRole('heading', { level: 3 }).map(item => item.textContent)).toEqual(['外观', '提醒', '数据来源', '模型与提供方', '关于'])
+  expect(view.getAllByRole('heading', { level: 3 }).map(item => item.textContent)).toEqual(['外观', '提醒', '启动和窗口', '数据来源', '模型与提供方', '关于'])
   expect(view.getAllByRole('switch', { checked: true })).toHaveLength(6)
   expect(view.getByText(t('monitor.privacy', { hub: '' }))).toBeTruthy()
   const time = new Date(now - 300_000).toLocaleString()
@@ -157,4 +158,31 @@ it('keeps muted types in attention and removes a hidden source from every overvi
   await toggle('显示 Claude Code')
   click('总览')
   expect(view.getByText('需要关注 · 2')).toBeTruthy()
+})
+
+it('额度、做完和开机打开各有开关，登录项待批准时说明去哪里允许，最新版本在浏览器里打开', async () => {
+  let options = { quota: true, done: false, openAtLogin: 'off' as 'on' | 'off' | 'needs-approval' }
+  const settings = () => ({ version: '5.26.0', disabled: [] as const, options })
+  const setOption = vi.fn(async (name: string, enabled: boolean) => {
+    options = { ...options, [name]: name === 'openAtLogin' ? 'needs-approval' : enabled }
+    return settings()
+  })
+  const open = vi.fn()
+  const view = render(<MarkdownDelegateProvider openExternalLink={open}><WorkbenchShell t={t} useActivity={select => select(activity)}
+    useMonitor={select => select(EMPTY_MONITOR)} sessionOf={() => undefined} SessionProvider={({ children }) => <>{children}</>} renderSlot={() => null}
+    settingsBridge={{ get: async () => settings(), set: async () => settings(), setOption }} /></MarkdownDelegateProvider>)
+  fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
+  const toggle = (name: string, checked: boolean) => view.findByRole('switch', { name, checked })
+  await toggle('额度快用完时提醒', true)
+  fireEvent.click(await toggle('任务做完时提醒', false))
+  await toggle('任务做完时提醒', true)
+  fireEvent.click(await toggle('开机时自动打开', false))
+  await toggle('开机时自动打开', true)
+  expect(setOption.mock.calls).toEqual([['done', true], ['openAtLogin', true]])
+  expect(view.getByText(zh['monitor.option.needsApproval'])).toBeTruthy()
+  options = { ...options, openAtLogin: 'on' }
+  fireEvent.focus(window)
+  await waitFor(() => expect(view.queryByText(zh['monitor.option.needsApproval'])).toBeNull())
+  fireEvent.click(view.getByRole('button', { name: '查看最新版本' }))
+  expect(open).toHaveBeenCalledWith('https://github.com/MrsP-W/agent-monitor/releases/latest')
 })

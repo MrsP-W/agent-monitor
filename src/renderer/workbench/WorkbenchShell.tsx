@@ -47,6 +47,7 @@ import type { ChatBridge } from '../../shared/chat.ts'
 import { isWaiting, OriginalText, SourceLabel, StuckDeck, useResume } from './StuckDeck.tsx'
 import { ExplainProvider, useExplain, type ExplainBridge } from './Explain.tsx'
 import { activityExplainSnapshot } from './monitor/explain-text.ts'
+import { currentSessionIssues } from './monitor/model.ts'
 import { mergedOutput, streamRowId, sessionIssues, nativePoints, recentSessions, sessionRequests, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
 import {
   AutoloopConfirm, AutoloopCount, DecisionMark, useAutoloop,
@@ -362,6 +363,60 @@ function activityTime(at: number, now: number): string {
   return sameDay ? clock(at) : `${date.toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' })} ${clock(at)}`
 }
 
+/** 会话清单每次多列这么多。 */
+const PICKER_STEP = 100
+
+/** 顶部的会话数。点开列出全部会话，选一个就只看它的对话。子代理归在主会话里，不单独列。 */
+function SessionPicker({ sessions, catalog, conversations, tasks, running, current, now, t, onExpand, onOpen }: {
+  sessions: readonly MonitorSession[]; catalog: readonly MonitorSession[]; running: ReadonlySet<string>
+  conversations: MonitorSnapshot['conversations']; tasks: MonitorSnapshot['resumeTasks']
+  current: string | undefined; now: number; t: WorkbenchText; onExpand: () => void; onOpen: (session: MonitorSession) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [limit, setLimit] = useState(PICKER_STEP)
+  const root = useRef<HTMLSpanElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const main = useMemo(() => sessions.filter(session => session.parentId === undefined && session.surface !== 'subagent'), [sessions])
+  const rows = useMemo(() => open ? main.map(session => ({ session, at: session.lastRecordedAt ?? session.startedAt }))
+    .sort((a, b) => b.at - a.at).slice(0, limit) : [], [open, main, limit])
+  // 和菜单栏提醒用同一份待答和出错清单。
+  const issues = useMemo(() => {
+    const found = new Map<string, 'waiting' | 'error'>()
+    if (!open) return found
+    const requests = sessionRequests(catalog, conversations ?? {}, [])
+    for (const { session, issue } of sessionIssues(catalog, stuckPoints(catalog, requests.waitingMessages, requests.owners, [], conversations ?? {}, {}, now), tasks ?? [], now)) {
+      if (issue.kind === 'approval') found.set(session.id, 'waiting')
+      else if (!found.has(session.id)) found.set(session.id, 'error')
+    }
+    return found
+  }, [open, catalog, conversations, tasks, now])
+  useEffect(() => {
+    if (!open) return
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') { setOpen(false); button.current?.focus() } }
+    const outside = (event: Event) => { if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false) }
+    window.addEventListener('keydown', escape)
+    window.addEventListener('pointerdown', outside)
+    window.addEventListener('focusin', outside)
+    return () => { window.removeEventListener('keydown', escape); window.removeEventListener('pointerdown', outside); window.removeEventListener('focusin', outside) }
+  }, [open])
+  return <span ref={root} data-window-drag-exclude>
+    <button ref={button} type="button" className={css.sessionPicker} aria-expanded={open} disabled={main.length === 0} onClick={() => { if (!open) { setLimit(PICKER_STEP); onExpand() } setOpen(!open) }}>
+      {t('monitor.sessionCount', { count: main.length })}<IconChevronRightOutlineMedium size={12} />
+    </button>
+    {open && <div className={css.searchResults} role="region" aria-label={t('monitor.sessionList')}>
+      {rows.map(({ session, at }) => {
+        const folder = pathTail(session.cwd)
+        const state = issues.get(session.id) ?? (running.has(session.id) ? 'running' : undefined)
+        return <button type="button" key={session.id} aria-current={session.id === current} onClick={() => { setOpen(false); onOpen(session) }}>
+          <strong>{displayName(session, catalog)}</strong>
+          <span data-state={state}>{[t(agentKey(session.agent)), folder, state ? t(`monitor.sessionState.${state}`) : at > 0 && activityTime(at, now)].filter(Boolean).join(' · ')}</span>
+        </button>
+      })}
+      {main.length > rows.length && <button type="button" onClick={() => setLimit(limit + PICKER_STEP)}>{t('monitor.sessionListMore', { count: main.length - rows.length })}</button>}
+    </div>}
+  </span>
+}
+
 function PaneToggle({ open, label, onToggle }: { open: boolean; label: string; onToggle: () => void }) {
   return (
     <h3 className={css.sectionTitle}>
@@ -584,6 +639,8 @@ type ConversationFocus = Partial<NativeCardFocus> & {
   stepId?: string
   messageId?: string
   at: number
+  /** 从会话清单或搜索打开整个会话，停在最新一条，不定位到某个时间。 */
+  whole?: true
   originId: string | undefined
   originPosition?: ConversationRestore
   trayOrigin?: TrayOrigin
@@ -849,8 +906,8 @@ type Reading = {
   unseen: Map<string, number>
   paused: Map<string, Map<string, ReturnType<typeof streamIdentities>>>
 }
-function ConversationPanel({ runningState, catalog, filter, conversations, focus, onClearFocus, restore, onRestored, onFilter, t, now, agents,
-  autoloop, chat, openSession, processes, reading, points, resume, noAssistants }: Pick<MonitorBoardProps, 'runningState' | 'catalog' | 'filter' | 'conversations' | 'focus' | 'onClearFocus' | 'restore' | 'onRestored' | 'onFilter' | 't' | 'now' | 'agents' | 'autoloop' | 'chat' | 'openSession' | 'processes' | 'noAssistants'> & {
+function ConversationPanel({ runningState, catalog, filter, conversations, focus, onClearFocus, onOpenDetail, restore, onRestored, onFilter, t, now, agents,
+  autoloop, chat, openSession, processes, reading, points, resume, noAssistants }: Pick<MonitorBoardProps, 'runningState' | 'catalog' | 'filter' | 'conversations' | 'focus' | 'onClearFocus' | 'onOpenDetail' | 'restore' | 'onRestored' | 'onFilter' | 't' | 'now' | 'agents' | 'autoloop' | 'chat' | 'openSession' | 'processes' | 'noAssistants'> & {
   reading: Reading; points: readonly StuckPoint[]; resume: ReturnType<typeof useResume>
 }) {
   const selectedId = focus ? focus.sessionId : filter
@@ -1004,7 +1061,18 @@ function ConversationPanel({ runningState, catalog, filter, conversations, focus
   const assistant = focus && !focus.messageId && !outside && !noTime ? timed.find(message => message.role === 'assistant' && message.at >= focus.at && (!nextUser || message.at < nextUser.at)) : undefined
   const positioned = useRef<ConversationFocus | undefined>()
   useLayoutEffect(() => {
-    if (!focus || !activeConversation || (!exact && (outside || noTime)) || positioned.current === focus) return
+    const el = viewport.current
+    if (!focus?.whole || !activeConversation || !el || positioned.current === focus) return
+    // 打开整个会话时总从最新一条看起，不回到上次读的位置。
+    positioned.current = focus
+    gliding.current = false
+    finishReveal()
+    el.scrollTop = 0
+    positions.delete(focus.sessionId)
+    setFollow(true)
+  }, [focus, activeConversation])
+  useLayoutEffect(() => {
+    if (!focus || focus.whole || !activeConversation || (!exact && (outside || noTime)) || positioned.current === focus) return
     const el = viewport.current
     const first = el?.querySelector('[data-focus-message="true"]')
     if (el && first && 'scrollIntoView' in first) {
@@ -1133,7 +1201,7 @@ function ConversationPanel({ runningState, catalog, filter, conversations, focus
       <SourceStatusBar runningState={runningState} agents={agents} filter={filter} onSelect={onFilter} t={t} waiting={waiting} />
     </div>
     <StuckDeck nativeFocus={focus} openSession={openSession} processes={processes} points={focus ? points.filter(point => point.session?.id === focus.sessionId) : points} resume={resume} chat={chat} hub={autoloop} filter={filter} t={t} now={now} showAll={() => onFilter('all')} />
-    {focus && <div className={css.focusNote}><span>{!activeConversation ? t(selectedReadError ? 'monitor.chatError' : 'monitor.chatLoading') : focus.messageId && !exact ? t('monitor.focusOutside') : exact ? t('monitor.focused') : outside ? t('monitor.focusOutside') : noTime || timed.length === 0 ? t('monitor.focusNoTime') : !user || !assistant ? t('monitor.focusPartial') : t('monitor.focused')}</span><button type="button" aria-label={t(focus.trayOrigin ? 'monitor.returnToOrigin' : 'monitor.returnAll')} onClick={onClearFocus}>{t(focus.trayOrigin ? 'monitor.returnToOrigin' : 'monitor.showAll')}</button></div>}
+    {focus && <div className={css.focusNote}><span>{!activeConversation ? t(selectedReadError ? 'monitor.chatError' : 'monitor.chatLoading') : focus.whole ? t('monitor.focusSession', { title: displayName(current!, catalog) }) : focus.messageId && !exact ? t('monitor.focusOutside') : exact ? t('monitor.focused') : outside ? t('monitor.focusOutside') : noTime || timed.length === 0 ? t('monitor.focusNoTime') : !user || !assistant ? t('monitor.focusPartial') : t('monitor.focused')}</span>{focus.whole && current && <button type="button" onClick={() => onOpenDetail(current)}>{t('monitor.sessionDetail')}</button>}<button type="button" aria-label={t(focus.trayOrigin ? 'monitor.returnToOrigin' : 'monitor.returnAll')} onClick={onClearFocus}>{t(focus.trayOrigin ? 'monitor.returnToOrigin' : focus.whole ? 'monitor.returnAll' : 'monitor.showAll')}</button></div>}
     {selectedReadError && entries.length > 0 && <p className={css.chatNote} role="status">{t('monitor.chatStale')}</p>}
     {!following && <button type="button" className={css.chatLatest} onClick={() => {
       const el = viewport.current
@@ -1303,6 +1371,8 @@ type MonitorBoardProps = {
   openSession?: WorkbenchShellProps['openSession']
   chat?: ChatBridge | undefined
   onClearFocus: () => void
+  onOpenSession: (session: MonitorSession) => void
+  onOpenDetail: (session: MonitorSession) => void
   onFilter: (next: 'all' | 'codex' | 'antigravity' | 'claude', showConversation?: boolean) => void
   onOpenFile: (path: string) => void
   onBack: () => void
@@ -1576,7 +1646,7 @@ function AttentionMenu({ attentionItems, cards, openCard, catalog, t, onFocus }:
 
 function MonitorBoard({
   t, sessions, catalog, selected, filter, page, file, now, night, conversations, runningState,
-  ioPage, onIoPage, processes, focus, ready, restore, health, onFilter, onOpenFile, onBack, onFocus, onClearFocus, onRestored, preferences,
+  ioPage, onIoPage, processes, focus, ready, restore, health, onFilter, onOpenFile, onBack, onFocus, onClearFocus, onOpenSession, onOpenDetail, onRestored, preferences,
   noAssistants, agents, allSessions, resumeTasks, widgetUpdatedAt, openHarness, renderModelSettings, eventScope, autoloop, chat, openSession, layout, onLayout,
 }: MonitorBoardProps) {
   const board = useRef<HTMLDivElement>(null)
@@ -1673,6 +1743,7 @@ function MonitorBoard({
           <div><p className={css.cardHint}>{t(agentKey(selected.agent))} · {t(originKey(selected.surface))}</p>
             <h3>{displayName(selected, catalog)}</h3></div>
           <span className={css.detailStatus}>{t(laneKey(laneOf(selected, now, runningState.ids)))}</span>
+          <button type="button" className={css.quietButton} onClick={() => onOpenSession(selected)}>{t('monitor.focusOpen')}</button>
         </div>
         <div className={css.detailGrid}>
           <article className={css.detailCard} data-monitor-region="output" aria-label={t('editor.label')}>
@@ -1716,7 +1787,7 @@ function MonitorBoard({
           waiting={activeWaiting} issues={attentionItems} unlinked={filter === 'all'} scope={eventScope ?? ''}
           focusedAgent={focus ? catalog.find(item => item.id === focus.sessionId)?.agent : undefined} />
         <ConversationPanel noAssistants={noAssistants} runningState={runningState} catalog={catalog} filter={filter} conversations={conversations} focus={focus} restore={restore} onRestored={onRestored}
-          onClearFocus={onClearFocus} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
+          onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
           reading={reading.current} points={retained.length ? [...points, ...retained].sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity)) : points} resume={resume} />
         <RecentEvents runningState={runningState} filter={filter} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
           attentionItems={attentionItems}
@@ -1855,6 +1926,11 @@ export function WorkbenchShell({
   }, [monitorMode, page, selectedMonitor?.id, file?.path])
   const session = sessionOf()
   const shellRef = useRef<HTMLDivElement | null>(null)
+  const openWhole = (item: MonitorSession) => {
+    setQuery(''); setPage('overview'); setMonitorId(undefined); setSelectedPath(undefined)
+    focusOn(item, undefined, undefined, 0)
+    setFocus(value => value && { ...value, whole: true })
+  }
   const focusOn = (item: MonitorSession, step?: MonitorStep, messageId?: string, messageAt?: number, native?: NativeCardFocus, trayOrigin?: TrayOrigin, sequence = ++focusSequence.current) => {
     setTrayFocus(undefined)
     const log = shellRef.current?.querySelector<HTMLElement>('[data-monitor-region="conversation"] [role="log"]')
@@ -1896,6 +1972,7 @@ export function WorkbenchShell({
         const native = issue?.native ? { decisionId: issue.id, ...(detail.openFailed && { openFailed: true as const }) } : undefined
         focusOn(issue ? { ...item, attention: issue } : item, item.steps.find(step => step.id === detail.stepId) ?? issue?.step,
           undefined, detail.at, native, { page, filter, query, monitorId, selectedPath, ioPage }, trayFocus.sequence)
+        if (detail.whole) setFocus(value => value && { ...value, whole: true })
       }
     }
     appliedFocus.current = trayFocus.sequence
@@ -2069,7 +2146,7 @@ export function WorkbenchShell({
           {monitor !== undefined && (
             <>
               <span className={css.watching}>
-                {t('monitor.sessionCount', { count: catalog.length })}
+                <SessionPicker sessions={sourceSessions} catalog={catalog} conversations={monitor.conversations} tasks={monitor.resumeTasks} onExpand={() => setQuery('')} running={runningState.ids} current={focus?.sessionId} now={timeNow} t={t} onOpen={openWhole} />
                 {lastActivity > 0 && <span className={css.checked}> · <MinuteText now={timeNow} format={at => t('monitor.updated', { time: activityTime(lastActivity, at) })} /></span>}
               </span>
               <label className={css.search} data-window-drag-exclude>
@@ -2089,7 +2166,7 @@ export function WorkbenchShell({
                   if (hit.kind === 'file') { setMonitorId(hit.session.id); setSelectedPath(hit.key); setIoPage('output'); return }
                   if (hit.kind === 'step') { focusOn(hit.session, hit.session.steps.find(item => item.id === hit.key)); return }
                   if (hit.kind === 'message') { focusOn(hit.session, undefined, hit.messageId, hit.at); return }
-                  setFocus(undefined); setMonitorId(hit.session.id); setSelectedPath(undefined); setIoPage(hit.session.files.length ? 'output' : 'input')
+                  openWhole(hit.session)
                 }}><strong>{displayName(hit.session, catalog)}</strong><span>{t(hit.kind === 'message' ? hit.tool ? 'monitor.searchTool' : 'monitor.searchReply' : hit.kind === 'file' ? 'monitor.searchFile' : hit.kind === 'step' ? 'monitor.searchStep' : 'monitor.searchSession')} · {hit.text.slice(0, 100)}</span></button>)}
               </div>}
               <ThemeSwitch t={t} preferences={preferences} />
@@ -2129,6 +2206,8 @@ export function WorkbenchShell({
             restore={restore}
             onRestored={() => setRestore(undefined)}
             onFocus={focusOn}
+            onOpenSession={openWhole}
+            onOpenDetail={item => { setMonitorId(item.id); setSelectedPath(undefined) }}
             autoloop={autoloop.available ? autoloop : undefined}
             onClearFocus={() => {
               if (focus?.trayOrigin) {

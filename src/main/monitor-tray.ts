@@ -4,19 +4,19 @@ import { isHomeGrant, matchesCodexHome, matchesPinnedCodexHome, pinCodexHome, pi
 import { revokedCodexSession as sessionInCodexHomes } from '../shared/codex-records.ts'
 import {
   addFailedSession, attentionLimit, attentionRecord, attentionSources, limitFailedSessions, nativeLabels, sessionSource, shortSessionId,
-  type FailedSessions, type NativeKind, type OpenSession, type SessionAttentionReport, type SessionFocus,
+  type FailedSessions, type NativeKind, type OpenSession, type SessionAttentionReport, type SessionCompletionReport, type SessionFocus,
 } from '../shared/native-decision.ts'
 import { quotaAlertKey, usageStale, type UsageReport } from '../shared/usage-alerts.ts'
 import { usageNotification } from './usage-alerts.ts'
 import type { CodexBarProblem } from './codexbar-recovery.ts'
 import { sessionDecisionExpired, sessionDecisionLifetime } from '../shared/chat-decision.ts'
 import { randomUUID } from 'node:crypto'
-import { codexHomeCandidates, type ListedLog } from './generation-monitor.ts'
+import { codexHomeCandidates, PRINT_FLUSH_MS, type ListedLog } from './generation-monitor.ts'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
-import type { AutoloopCard, ExplainKeySource, ExplainSettings, LocalMonitorSettings, MonitorSwitch } from './ipc.ts'
+import type { AutoloopCard, ExplainKeySource, ExplainSettings, LocalMonitorSettings, MonitorOption, MonitorSwitch } from './ipc.ts'
 import { normalizeProject, realProject } from './explain.ts'
-import { isExplainSensitive } from './explain-sensitive.ts'
+import { isExplainSensitive, redactExplainText } from './explain-sensitive.ts'
 import { app, dialog, ipcMain, Menu, nativeImage, Notification, screen, Tray } from 'electron'
 
 export type TraySource = SessionAttentionReport['source']
@@ -42,6 +42,24 @@ function notificationKeys(issue: TrayIssue) {
 
 const switches: readonly MonitorSwitch[] = ['error', 'approval', 'keepInTray', 'codex', 'claude', 'antigravity']
 const isSwitch = (key: unknown): key is MonitorSwitch => switches.some(value => value === key)
+/** 渲染层只上报最近 10 分钟的完成记录，留得再久就没有用了。 */
+const COMPLETION_MEMORY_MS = 3_600_000
+const optionNames: readonly MonitorOption[] = ['quota', 'done', 'openAtLogin']
+const isOption = (name: unknown): name is MonitorOption => optionNames.some(value => value === name)
+
+type StoredOptions = { quota: boolean; done: boolean }
+
+function readOpenAtLogin(): 'on' | 'off' | 'needs-approval' {
+  try {
+    const login = app.getLoginItemSettings()
+    if (login.status === 'enabled') return 'on'
+    if (login.status === 'requires-approval') return 'needs-approval'
+    if (login.status !== undefined) return 'off'
+    return login.openAtLogin ? 'on' : 'off'
+  } catch {
+    return 'off'
+  }
+}
 
 function localMonth() {
   const now = new Date()
@@ -103,6 +121,7 @@ async function probeHome<T>(read: (checkAccess: () => void) => Promise<T>): Prom
 export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeEvent) => boolean, tray: () => MonitorTray | undefined,
   rootsChanged: (revoked: readonly string[], added?: readonly string[]) => void, onAntigravityDisabled?: () => void) {
   const path = join(app.getPath('userData'), 'monitor-settings.json')
+  const optionsPath = join(app.getPath('userData'), 'monitor-options.json')
   const rootsPath = join(app.getPath('userData'), 'monitor-codex-homes.json')
   const home = homedir()
   const candidatePaths = () => readFile(join(home, '.codex', 'config.toml'), 'utf8')
@@ -210,6 +229,21 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
     disabled = switches
   } catch (error) { settingsFileDamaged = (error as NodeJS.ErrnoException).code !== 'ENOENT' }
 
+  // 首次启动按老用户的 approval 状态初始化额度提醒，此后两者互不影响。
+  let options: StoredOptions = { quota: !disabled.includes('approval'), done: false }
+  let optionsDamaged = false
+  try {
+    const saved: unknown = JSON.parse(readFileSync(optionsPath, 'utf8'))
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)
+      || typeof (saved as Record<string, unknown>).quota !== 'boolean'
+      || typeof (saved as Record<string, unknown>).done !== 'boolean') throw new Error('Invalid monitor options')
+    options = { quota: (saved as StoredOptions).quota, done: (saved as StoredOptions).done }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      try { writeSettings(optionsPath, options) } catch { /* 写失败不影响启动和当次运行。 */ }
+    } else optionsDamaged = true
+  }
+
   let homes: CodexHomeGrant[] = []
   let homesDamaged = false
   let homesPending = false
@@ -296,8 +330,8 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
     const valid = await Promise.all(checked.map(grant => probeHome(check => matchesCodexHome(grant, check))))
     if (checked !== homes) return snapshot()
     const invalid = checked.filter((_, index) => !valid[index]).map(grant => grant.path)
-    return { version: app.getVersion(), disabled, explain: effectiveExplain(), extraCodexHomes: homes.map(grant => grant.path),
-      ...(invalid.length && { invalidCodexHomes: invalid }), ...((settingsFileDamaged || explainDamaged || homesDamaged || homesPending || legacy) && { settingsFileDamaged: true }) }
+    return { version: app.getVersion(), disabled, options: { ...options, openAtLogin: readOpenAtLogin() }, explain: effectiveExplain(), extraCodexHomes: homes.map(grant => grant.path),
+      ...(invalid.length && { invalidCodexHomes: invalid }), ...((settingsFileDamaged || explainDamaged || homesDamaged || homesPending || legacy || optionsDamaged) && { settingsFileDamaged: true }) }
   }
   function saveHomes(next: CodexHomeGrant[], revoked: string[], added?: string) {
     writeSettings(rootsPath, next, homesDamaged)
@@ -371,16 +405,31 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
     if (key === 'removeCodexHome' && args.length === 2 && typeof value === 'string') {
       return homes.some(grant => grant.path === value) ? saveHomes(homes.filter(grant => grant.path !== value), [value]) : snapshot()
     }
+    if (key === 'setOption') {
+      const enabled = args[2]
+      if (args.length !== 3 || !isOption(value) || typeof enabled !== 'boolean') throw new Error('Invalid monitor option')
+      if (value === 'openAtLogin') {
+        app.setLoginItemSettings({ openAtLogin: enabled })
+        return snapshot()
+      }
+      const next: StoredOptions = { ...options, [value]: enabled }
+      writeSettings(optionsPath, next, optionsDamaged)
+      options = next
+      optionsDamaged = false
+      tray()?.applySettings(disabled, options)
+      return snapshot()
+    }
     if (args.length !== 2 || !isSwitch(key) || typeof value !== 'boolean') throw new Error('Invalid monitor switch')
     const next = disabled.filter(item => item !== key)
     if (!value) next.push(key)
     saveSettings(next)
     if (key === 'antigravity' && !value) onAntigravityDisabled?.()
-    tray()?.applySettings(disabled)
+    tray()?.applySettings(disabled, options)
     return snapshot()
   })
   return {
     get disabled() { return disabled },
+    get options() { return options },
     loadCodexHomes, refreshCodexHomes,
     get extraCodexHomes() { return homesPending ? [] : homes },
     currentExplain: effectiveExplain,
@@ -459,7 +508,8 @@ function truncate(text: string, limit: number): string {
 function menuLabel(issue: TrayIssue, ordinal: number, suffix = ''): string {
   const source = names[issue.source]
   const subject = issue.nativeKind ? issue.question || nativeLabels[issue.nativeKind]
-    : (issue.kind === 'approval' ? '待答复 ' : '失败 ') + ordinal
+    : issue.summary ? `${issue.kind === 'approval' ? '待答复' : '出错'}：${issue.summary}`
+    : (issue.kind === 'approval' ? '待答复 ' : '出错 ') + ordinal
   const limit = 40 - suffix.length
   const projectLimit = limit - source.length - 6 - Math.min(10, Array.from(subject).length)
   return truncate([source, issue.project && truncate(issue.project, Math.max(1, projectLimit)), subject].filter(Boolean).join(' · '), limit) + suffix
@@ -490,25 +540,44 @@ function uniqueMenuItems(items: { label: string; suffix: string; click: () => vo
 /** 按本次发现的日志核对渲染层上报的卡片。 */
 export function validateTrayIssues(value: unknown, discovered: DiscoveredLogs): TrayIssue[] | undefined {
   if (!Array.isArray(value) || value.length > attentionLimit) return
-  return value.flatMap(item => {
-    if (!item || typeof item !== 'object') return []
-    const { sessionId, stepId, issueId, source, nativeKind, question, contentDigest, kind, at, timeRecorded, project } = item as Record<string, unknown>
+  const issues: TrayIssue[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const { sessionId, stepId, issueId, source, nativeKind, question, summary, contentDigest, kind, at, timeRecorded, project } = item as Record<string, unknown>
+    if (summary !== undefined && (typeof summary !== 'string' || summary.length > 120 || Array.from(summary).length > 60)) return
     if (typeof sessionId !== 'string' || discoveredSource(sessionId, discovered) !== source || typeof at !== 'number' || !Number.isFinite(at)
       || (source !== 'codex' && source !== 'antigravity' && source !== 'claude') || (kind !== 'error' && kind !== 'approval')
       || (contentDigest !== undefined && (typeof contentDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(contentDigest)))
       || (timeRecorded !== undefined && typeof timeRecorded !== 'boolean')
       || typeof project !== 'string' || project.length > 80 || Array.from(project).length > 40
       || (stepId !== undefined && (typeof stepId !== 'string' || stepId.length > 8192))
-      || (issueId !== undefined && (typeof issueId !== 'string' || issueId.length > 8192))) return []
+      || (issueId !== undefined && (typeof issueId !== 'string' || issueId.length > 8192))) continue
     if (nativeKind !== undefined && (kind !== 'approval' || typeof nativeKind !== 'string' || !Object.hasOwn(nativeLabels, nativeKind) ||
-      typeof issueId !== 'string' || !issueId.startsWith('approval:') || typeof question !== 'string' || question.length > 120 || Array.from(question).length > 60)) return []
+      typeof issueId !== 'string' || !issueId.startsWith('approval:') || typeof question !== 'string' || question.length > 120 || Array.from(question).length > 60)) continue
     const log = discovered.get(sessionId.slice(sessionId.indexOf(':') + 1))
     const generation = log?.rewrites
-    return [{ sessionId, project: project.replace(/\p{Cc}/gu, '').trim(),
+    const cleanSummary = typeof summary === 'string' ? Array.from(redactExplainText(summary.replace(/\p{Cc}/gu, ' ').trim())).slice(0, 60).join('') : ''
+    issues.push({ sessionId, project: project.replace(/\p{Cc}/gu, '').trim(),
       ...(generation && typeof issueId === 'string' && attentionRecord(issueId) && { recordRevision: recordEpoch(generation) }),
       ...(typeof contentDigest === 'string' && { contentDigest }),
       ...(nativeKind && { nativeKind: nativeKind as NativeKind, question: (question as string).replace(/\p{Cc}/gu, ' ').trim() }),
-      source, kind, at, ...(timeRecorded === false && { timeRecorded }), ...(typeof stepId === 'string' ? { stepId } : {}), ...(typeof issueId === 'string' ? { issueId } : {}) }]
+      ...(!nativeKind && cleanSummary && { summary: cleanSummary }),
+      source, kind, at, ...(timeRecorded === false && { timeRecorded }), ...(typeof stepId === 'string' ? { stepId } : {}), ...(typeof issueId === 'string' ? { issueId } : {}) })
+  }
+  return issues
+}
+
+/** 核验渲染层上报的会话完成记录。 */
+export function validateCompletions(value: unknown, discovered: DiscoveredLogs, now = Date.now()): SessionCompletionReport[] | undefined {
+  if (!Array.isArray(value) || value.length > 50) return
+  return value.flatMap(item => {
+    if (!item || typeof item !== 'object') return []
+    const { sessionId, source, project, at } = item as Record<string, unknown>
+    if (typeof sessionId !== 'string' || discoveredSource(sessionId, discovered) !== source
+      || (source !== 'codex' && source !== 'antigravity' && source !== 'claude')
+      || typeof project !== 'string' || project.length > 80 || Array.from(project).length > 40
+      || typeof at !== 'number' || !Number.isFinite(at) || at <= 0 || at > now + 5_000) return []
+    return [{ sessionId, source, project: project.replace(/\p{Cc}/gu, '').trim(), at }]
   })
 }
 
@@ -530,10 +599,15 @@ export class MonitorTray {
   private readonly reportedQuotas = new Map<string, { resetsAt: number | undefined; reportedAt: number }>()
   private usageWasFresh = false
   private staleReportAt: number | undefined
+  private readonly startedAt = Date.now()
+  private readonly lastCompletedAt = new Map<string, number>()
   private disabled: readonly MonitorSwitch[] = []
   private muted = false
-  constructor(iconPath: string, private readonly open: () => void, private readonly focus: (issue: TrayIssue & Pick<SessionFocus, 'openFailed'>) => void, private readonly quit: () => void,
-    private readonly focusCard: (id: number) => void = () => open(), private readonly openSession?: OpenSession) {
+  private quotaEnabled = true
+  private doneEnabled = false
+  constructor(iconPath: string, private readonly open: () => void, private readonly focus: (issue: SessionFocus) => void, private readonly quit: () => void,
+    private readonly focusCard: (id: number) => void = () => open(), private readonly openSession?: OpenSession,
+    private readonly isForeground: () => boolean = () => false) {
     const image = nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 })
     image.setTemplateImage(true)
     this.tray = new Tray(image)
@@ -603,7 +677,8 @@ export class MonitorTray {
   }
   async update(next: readonly TrayIssue[], health: TrayHealth, sessionIds: Iterable<string>, disabled: readonly MonitorSwitch[] = [], failedSessionIds: ReadonlySet<string> = new Set(), pendingQuestions: ReadonlySet<string> = new Set(),
     changedRecord: (id: string, offset: number, card: string) => boolean | Promise<boolean | undefined> = () => false,
-    verification?: { check(id: string): Promise<boolean>; current(): boolean; deferChanges(): void }) {
+    verification?: { check(id: string): Promise<boolean>; current(): boolean; deferChanges(): void },
+    completions: readonly SessionCompletionReport[] = []) {
     const listed = new Set(sessionIds)
     const unresolved = new Set<string>()
     const canRead = (id: string) => health[sessionSource(id)!] === 'ok' && !failedSessionIds.has(id) && !unresolved.has(id)
@@ -638,6 +713,7 @@ export class MonitorTray {
     // 一条通知只依赖一份日志。原生卡按上报顺序逐张发送，普通提醒按会话合并。
     const notices = fresh.filter(issue => issue.nativeKind).map(issue => [issue])
     notices.push(...Map.groupBy(fresh.filter(issue => !issue.nativeKind), issue => issue.sessionId).values())
+    let completionsPending = false
     const settled = verification && notices.length ? Promise.withResolvers<void>() : undefined
     try {
       for (const batch of notices) {
@@ -655,6 +731,11 @@ export class MonitorTray {
         for (const issue of live) for (const key of notificationKeys(issue)) {
           this.heldIssueKeys.set(key, { sessionId: id, at: issue.timeRecorded === false ? null : issue.at })
         }
+      }
+      if (completions.length) {
+        const result = await this.notifyCompletions(completions, disabled, canRead, verification)
+        if (result === 'superseded') return false
+        completionsPending = result === 'pending'
       }
     } finally {
       // 通知可能在同批最后一张卡核对前被点击，等本次同步提交完托盘再定位。
@@ -687,14 +768,51 @@ export class MonitorTray {
     }
     for (const source of attentionSources) if (health[source] === 'ok') this.readySources.add(source)
     if (health.codex === 'ok') this.homesAwaitingScan = []
-    return unresolved.size === 0
+    return unresolved.size === 0 && !completionsPending
+  }
+  private async notifyCompletions(completions: readonly SessionCompletionReport[], disabled: readonly MonitorSwitch[], canRead: (id: string) => boolean,
+    verification?: { check(id: string): Promise<boolean>; current(): boolean }): Promise<'sent' | 'pending' | 'superseded'> {
+    let pending = false
+    for (const [id, at] of this.lastCompletedAt) if (at < Date.now() - COMPLETION_MEMORY_MS) this.lastCompletedAt.delete(id)
+    const latest = new Map<string, SessionCompletionReport>()
+    for (const item of completions) {
+      if (!canRead(item.sessionId)) continue
+      const existing = latest.get(item.sessionId)
+      if (!existing || item.at > existing.at) latest.set(item.sessionId, item)
+    }
+    for (const item of latest.values()) {
+      const previous = this.lastCompletedAt.get(item.sessionId)
+      if (previous !== undefined && item.at <= previous) continue
+      const wanted = item.at > this.startedAt && this.doneEnabled && !disabled.includes(item.source) && !this.isForeground() && Notification.isSupported()
+      // Antigravity 一次性运行的标记写在另一份日志里，可能比转录晚出现。等过补写时间再判断。
+      if (wanted && item.source === 'antigravity' && Date.now() < item.at + PRINT_FLUSH_MS) { pending = true; continue }
+      // 日志还在变或入口还没判明时先不记，下一轮重新判断。
+      if (wanted && verification) {
+        const ok = await verification.check(item.sessionId)
+        if (!verification.current()) return 'superseded'
+        if (!ok) { pending = true; continue }
+      }
+      this.lastCompletedAt.set(item.sessionId, item.at)
+      if (!wanted) continue
+      const title = item.project ? `${names[item.source]} · ${item.project}` : names[item.source]
+      const notice = new Notification({ title, body: '做完了' })
+      notice.on('click', () => this.focus({ sessionId: item.sessionId, whole: true }))
+      notice.show()
+    }
+    return pending ? 'pending' : 'sent'
   }
   private notifyIssues(issues: TrayIssue[], settled?: Promise<void>) {
     const first = issues[0]!
     const source = names[first.source] + (first.project ? ' · ' + first.project + ' ' : '')
+    const title = first.project ? `${names[first.source]} · ${first.project}` : names[first.source]
+    const body = issues.length === 1
+      ? first.kind === 'approval'
+        ? (first.summary ? `等你答复：${first.summary}` : '需要答复')
+        : (first.summary ? `出错了：${first.summary}` : '需要关注')
+      : `${issues.length} 项需要关注`
     const options = first.nativeKind
       ? { title: source + '在' + nativeLabels[first.nativeKind], body: first.question || '打开原会话处理' }
-      : { title: 'Agent 监控台', body: issues.length === 1 ? `${names[first.source]} ${first.kind === 'approval' ? '需要答复' : '需要关注'}` : `${issues.length} 项需要关注` }
+      : { title, body }
     const notice = new Notification(options)
     notice.on('click', () => issues.length === 1 ? this.openIssue(first, settled) : this.open())
     notice.show()
@@ -708,7 +826,7 @@ export class MonitorTray {
     const now = Date.now()
     this.staleReportAt = items[0]?.kind === 'stale' ? items[0].staleSince : undefined
     if (!items.length || items.some(item => item.kind !== 'stale' && !usageStale(item.observedAt, now))) this.usageWasFresh = true
-    if (this.muted || !Notification.isSupported()) return true
+    if (!this.quotaEnabled || !Notification.isSupported()) return true
     for (const item of items) {
       if (item.kind === 'stale') continue
       if (usageStale(item.observedAt, now) || this.disabled.includes(item.agent) || (item.resetsAt !== undefined && item.resetsAt <= now)
@@ -738,7 +856,7 @@ export class MonitorTray {
     return Number.isFinite(recheckAt) ? recheckAt : true
   }
   notifyCodexBar(problem: CodexBarProblem, observedAt: number): boolean {
-    if (this.muted || !Notification.isSupported() || attentionSources.every(agent => this.disabled.includes(agent))) return false
+    if (!this.quotaEnabled || !Notification.isSupported() || attentionSources.every(agent => this.disabled.includes(agent))) return false
     if (problem === 'running' && (!this.usageWasFresh || observedAt !== this.staleReportAt)) return false
     const message = problem === 'running' ? usageNotification({ kind: 'stale', staleSince: observedAt }, Date.now(), names)
       : { title: problem === 'missing' ? '没装 CodexBar' : '额度数据停了', body: {
@@ -795,12 +913,13 @@ export class MonitorTray {
     for (const id of this.absentSince.keys()) if (sessionInCodexHomes(id, roots)) this.absentSince.delete(id)
     for (const id of this.firstObservation.keys()) if (sessionInCodexHomes(id, roots)) this.firstObservation.delete(id)
     for (const id of this.deferredSessions.keys()) if (sessionInCodexHomes(id, roots)) this.deferredSessions.delete(id)
+    for (const id of this.lastCompletedAt.keys()) if (sessionInCodexHomes(id, roots)) this.lastCompletedAt.delete(id)
     for (const [key, issue] of this.heldIssueKeys) if (sessionInCodexHomes(issue.sessionId, roots)) this.heldIssueKeys.delete(key)
     this.cached = this.cached.filter(issue => !sessionInCodexHomes(issue.sessionId, roots))
     this.applySettings(disabled)
   }
   /** Refilter cached items immediately, including the last successful scan of an unavailable source. */
-  applySettings(disabled: readonly MonitorSwitch[]): void {
+  applySettings(disabled: readonly MonitorSwitch[], options?: { quota?: boolean; done?: boolean }): void {
     clearTimeout(this.expiry)
     const now = Date.now()
     let expires = Infinity
@@ -811,12 +930,14 @@ export class MonitorTray {
       return true
     })
     if (Number.isFinite(expires)) {
-      this.expiry = setTimeout(() => this.applySettings(disabled), Math.min(expires - now, 2_147_483_647))
+      this.expiry = setTimeout(() => this.applySettings(this.disabled), Math.min(expires - now, 2_147_483_647))
     }
     this.disabled = disabled
     this.muted = disabled.includes('approval')
+    if (options?.quota !== undefined) this.quotaEnabled = options.quota
+    if (options?.done !== undefined) this.doneEnabled = options.done
     this.issues = this.cached.filter(item => !disabled.includes(item.source) && (item.nativeKind || !disabled.includes(item.kind)))
-    const signature = JSON.stringify(this.issues.map(issue => JSON.stringify([issueKey(issue), issue.stepId, issue.at, issue.source, issue.kind, issue.project, issue.nativeKind, issue.question, issue.timeRecorded])).sort())
+    const signature = JSON.stringify(this.issues.map(issue => JSON.stringify([issueKey(issue), issue.stepId, issue.at, issue.source, issue.kind, issue.project, issue.nativeKind, issue.question, issue.summary, issue.timeRecorded])).sort())
     if (signature === this.signature) return
     this.signature = signature
     this.render()

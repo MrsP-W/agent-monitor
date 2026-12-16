@@ -14,6 +14,10 @@ export const outputLimit = 1024 * 1024
 const run = promisify(execFile)
 type Binary = { path: string; revision: string; directories: string[] }
 
+function absolutePathDirs(value: string | undefined): string[] {
+  return (value ?? '').split(':').filter(dir => dir.startsWith('/'))
+}
+
 function cache<T>(map: Map<string, T>, key: string, value: T) {
   map.delete(key)
   map.set(key, value)
@@ -50,10 +54,22 @@ export class ChatCli {
     return [join(this.home, '.local/bin'), join(this.systemRoot, 'opt/homebrew/bin'), join(this.systemRoot, 'usr/local/bin')]
   }
 
+  private fixedDirs(agent: ChatAgent | 'agy') {
+    const dirs = this.binDirs
+    if (agent === 'claude') dirs.splice(1, 0, join(this.home, '.claude/local'))
+    return dirs
+  }
+
+  async refreshShellEnvironment(): Promise<NodeJS.ProcessEnv> {
+    const shell = await probeLoginShell(this.home, this.source)
+    this.shellEnvironment = { ...shell.values, PATH: shell.inspected ? shell.values.PATH : undefined }
+    return this.shellEnvironment
+  }
+
   environment(agent: ChatAgent | 'agy', root: string, binary?: Binary): NodeJS.ProcessEnv {
     const systemDirs = ['/usr/bin', '/bin', '/usr/sbin', '/sbin']
     // 拿到登录 shell 的 PATH 时按用户终端的原顺序放在前面，只留绝对路径，免得 `.` 这类相对目录盖过系统命令。
-    const loginDirs = (this.shellEnvironment.PATH ?? '').split(':').filter(dir => dir.startsWith('/'))
+    const loginDirs = absolutePathDirs(this.shellEnvironment.PATH)
     const dirs = [...(binary?.directories ?? []), ...loginDirs, ...this.binDirs, ...systemDirs]
     const env: NodeJS.ProcessEnv = { HOME: this.home, USER: loginUsername(this.source), LANG: 'en_US.UTF-8',
       TMPDIR: '/tmp', PATH: [...new Set(dirs)].join(':') }
@@ -102,18 +118,38 @@ export class ChatCli {
     } catch { return }
   }
 
-  async discover(agent: ChatAgent | 'agy'): Promise<Binary | undefined> {
-    if (agent === 'agy' && this.source.ANTIGRAVITY_CLI_PATH !== undefined) return this.executable(this.source.ANTIGRAVITY_CLI_PATH)
-    const dirs = this.binDirs
+  private async discoverFixed(agent: ChatAgent | 'agy'): Promise<{ binary: Binary | undefined; checked: string[] }> {
+    if (agent === 'agy' && this.source.ANTIGRAVITY_CLI_PATH !== undefined) {
+      return { binary: await this.executable(this.source.ANTIGRAVITY_CLI_PATH), checked: [] }
+    }
     if (agent === 'claude') {
       const desktop = await this.desktopClaude()
-      if (desktop) return desktop
-      dirs.splice(1, 0, join(this.home, '.claude/local'))
+      if (desktop) return { binary: desktop, checked: [] }
     }
+    const dirs = this.fixedDirs(agent)
     for (const dir of dirs) {
       const binary = await this.executable(join(dir, agent))
+      if (binary) return { binary, checked: dirs }
+    }
+    return { binary: undefined, checked: dirs }
+  }
+
+  private async discoverInDirs(name: string, dirs: string[], seen: Set<string>): Promise<Binary | undefined> {
+    for (const dir of dirs) {
+      const normalized = resolve(dir)
+      if (seen.has(normalized)) continue
+      seen.add(normalized)
+      const binary = await this.executable(join(normalized, name))
       if (binary) return binary
     }
+  }
+
+  async discover(agent: ChatAgent | 'agy'): Promise<Binary | undefined> {
+    const fixed = await this.discoverFixed(agent)
+    if (fixed.binary || (agent === 'agy' && this.source.ANTIGRAVITY_CLI_PATH !== undefined)) return fixed.binary
+    // 固定目录未命中时，再用登录 Shell 的 PATH 查找版本管理工具安装的命令。
+    const shell = await this.refreshShellEnvironment()
+    return this.discoverInDirs(agent, absolutePathDirs(shell.PATH), new Set(fixed.checked.map(dir => resolve(dir))))
   }
 
   private async desktopClaude() {
@@ -133,22 +169,38 @@ export class ChatCli {
   }
 
   async hasAssistantExecutable(): Promise<boolean> {
-    if (await this.discover('codex') || await this.discover('claude')) return true
+    const codex = await this.discoverFixed('codex')
+    if (codex.binary) return true
+    const claude = await this.discoverFixed('claude')
+    if (claude.binary) return true
     for (const root of [this.home, this.systemRoot]) {
       for (const name of ['Antigravity', 'Codex']) {
         if (await this.executable(join(root, 'Applications', name + '.app', 'Contents/MacOS', name))) return true
       }
     }
-    if (await this.discover('agy')) return true
-    for (const dir of this.binDirs) if (await this.executable(join(dir, 'antigravity'))) return true
+    const agy = await this.discoverFixed('agy')
+    if (agy.binary) return true
+    const binDirs = this.binDirs
+    for (const dir of binDirs) if (await this.executable(join(dir, 'antigravity'))) return true
+    const shell = await this.refreshShellEnvironment()
+    const loginDirs = absolutePathDirs(shell.PATH)
+    if (!loginDirs.length) return false
+    const candidates: Array<[string, string[]]> = [
+      ['codex', codex.checked],
+      ['claude', claude.checked],
+      ...(this.source.ANTIGRAVITY_CLI_PATH === undefined ? [['agy', agy.checked] as [string, string[]]] : []),
+      ['antigravity', binDirs],
+    ]
+    for (const [name, checked] of candidates) {
+      if (await this.discoverInDirs(name, loginDirs, new Set(checked.map(dir => resolve(dir))))) return true
+    }
     return false
   }
 
   async available(agent: ChatAgent, root: string, taskCwd?: string, authorized = () => true) {
     const binary = await this.discover(agent)
     if (!binary) return { state: { agent, available: false, problem: 'not-installed' } as ChatAgentState }
-    const shell = await probeLoginShell(this.home, this.source)
-    this.shellEnvironment = { ...shell.values, PATH: shell.inspected ? shell.values.PATH : undefined }
+    await this.refreshShellEnvironment()
     if (!authorized()) return { state: { agent, available: false } as ChatAgentState }
     const env = this.environment(agent, root, binary)
     if (taskCwd !== undefined) return { state: await this.login(agent, binary.path, taskCwd, env), binary, env }

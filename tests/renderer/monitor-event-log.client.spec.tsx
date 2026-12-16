@@ -99,7 +99,8 @@ it.each(['day', 'night'])('keeps the command toggle and wrapping text in the des
     sheet.replace(/\.([a-zA-Z][\w-]*)/gu, (_, name: string) => '.' + (css[name] ?? name))
   document.head.append(style)
   try {
-    mount({ running: 0, sessions: [session('codex', [{ id: 'cmd', at: 10, action: 'command', label: longCommand, status: 'done' }])] })
+    const file = { path: 'result.txt', name: 'result.txt', content: '', fresh: false, action: 'write' as const, at: 10 }
+    mount({ running: 0, sessions: [{ ...session('codex', [{ id: 'cmd', at: 10, action: 'command', label: longCommand, status: 'done' }]), files: [file] }] })
     const event = row('codex:cmd')
     const listItem = event.closest('li')!
     const toggle = within(listItem).getByRole('button', { name: '看原命令' })
@@ -120,8 +121,8 @@ it.each(['day', 'night'])('keeps the command toggle and wrapping text in the des
     expect(color(original)).toBe(theme === 'day' ? 'rgb(19,19,19)' : 'rgb(236,235,230)')
     expect(color(toggle)).toBe(theme === 'day' ? 'rgb(98,95,89)' : 'rgb(150,147,140)')
     expect(sheet).toMatch(/@container \(max-width: 406px\)\s*\{[^@]*?\.eventRow\s*\{[^}]*8px \[description\] minmax\(0, 1fr\)/u)
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'codex 会话' } })
-    fireEvent.click(within(screen.getByRole('region', { name: zh['monitor.searchResults'] })).getByRole('button', { name: /会话 ·/u }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'result.txt' } })
+    fireEvent.click(within(screen.getByRole('region', { name: zh['monitor.searchResults'] })).getByRole('button', { name: /文件 ·/u }))
     const detail = within(document.querySelector<HTMLElement>('[data-monitor-region="detail"]')!)
     const detailToggle = detail.getByRole('button', { name: '看原命令' })
     fireEvent.click(detailToggle)

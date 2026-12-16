@@ -73,7 +73,15 @@ export interface SessionAttentionReport {
   kind: 'error' | 'approval'
   nativeKind?: NativeKind
   question?: string
+  summary?: string
   timeRecorded?: boolean
+  at: number
+}
+
+export interface SessionCompletionReport {
+  sessionId: string
+  source: AttentionSource
+  project: string
   at: number
 }
 
@@ -83,4 +91,6 @@ export interface SessionFocus {
   issueId?: string
   at?: number
   openFailed?: true
+  /** 打开整个会话的最新对话，不定位到某一条。 */
+  whole?: true
 }

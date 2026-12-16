@@ -1,4 +1,4 @@
-import type { DiscoveryHealth, SessionFocus, SessionAttentionReport } from '../../../shared/native-decision.ts'
+import type { DiscoveryHealth, SessionFocus, SessionAttentionReport, SessionCompletionReport } from '../../../shared/native-decision.ts'
 import type { GenerationProcesses } from '../../../shared/generation-process.ts'
 import type { LogSlice } from '../../../shared/log-slice.ts'
 /**
@@ -129,6 +129,8 @@ export interface MonitorSession {
   /** Changes observed after the transcript was first discovered. */
   readonly liveActivityCount?: number
   readonly successAt?: number
+  /** 最近一轮正常结束的时间和目录。在跑、中止、失败、拒答或截断时没有。 */
+  readonly completion?: { readonly at: number; readonly sourceCwd?: string }
   readonly activityAt?: number
   readonly lastRecordedAt?: number
   /** Parent session id when this row is a subagent. */
@@ -255,7 +257,7 @@ export interface MonitorLog {
 export interface MonitorBridge {
   chat?: import('../../../shared/chat.ts').ChatBridge
   usage(): Promise<MonitorUsageSnapshot | null>
-  reportAttention?(items: readonly SessionAttentionReport[], health: Record<MonitorAgent, MonitorSourceStatus>, failedSessionIds: readonly string[], pendingQuestionSessionIds?: readonly string[]): Promise<boolean>
+  reportAttention?(items: readonly SessionAttentionReport[], health: Record<MonitorAgent, MonitorSourceStatus>, failedSessionIds: readonly string[], pendingQuestionSessionIds?: readonly string[], completions?: readonly SessionCompletionReport[]): Promise<boolean>
   onAttentionFocus?(listener: (item: SessionFocus) => void): () => void
   health?(): Promise<DiscoveryHealth | null>
   processes?(): Promise<GenerationProcesses | null>

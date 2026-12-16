@@ -28,7 +28,9 @@ vi.mock('electron', () => ({
 }))
 import { GenerationMonitor } from '../../src/main/generation-monitor.ts'
 import { pinCodexHome } from '../../src/main/codex-home-grant.ts'
-import { MonitorTray, validateFailedSessionIds, validateTrayIssues } from '../../src/main/monitor-tray.ts'
+import { MonitorTray, validateCompletions, validateFailedSessionIds, validateTrayIssues } from '../../src/main/monitor-tray.ts'
+
+const defaultOptions = { quota: true, done: false, openAtLogin: 'off' as const }
 
 const utf8 = (slice: { data: Uint8Array } | null | undefined) => slice ? Buffer.from(slice.data).toString() : undefined
 const defaultExplain = { enabled: false, projects: [], sensitiveWords: [], monthTokens: 0, monthLimit: 2_000_000, month: expect.stringMatching(/^\d{4}-\d{2}$/u) }
@@ -220,7 +222,7 @@ it('filters cached menu items while muted approvals remain in the scan list', as
     try {
       const bridge = host.bridge
       const settings = bridge.settings!
-      expect(await settings.get()).toEqual({ version: '12.34.56', explain: defaultExplain, extraCodexHomes: [], disabled: [] })
+      expect(await settings.get()).toEqual({ version: '12.34.56', explain: defaultExplain, extraCodexHomes: [], disabled: [], options: defaultOptions })
       await bridge.files()
       await bridge.reportAttention([], healthy, [])
       await settings.set('approval', false)
@@ -275,7 +277,7 @@ it.each([
       expect(host.window.hidden).toBe(false)
       expect(await readFile(path, 'utf8')).toBe(contents)
       expect(await backups()).toEqual([])
-      expect(await host.bridge.settings!.set('approval', false)).toEqual({ version: '12.34.56', explain: defaultExplain, extraCodexHomes: [], disabled: ['approval'] })
+      expect(await host.bridge.settings!.set('approval', false)).toEqual({ version: '12.34.56', explain: defaultExplain, extraCodexHomes: [], disabled: ['approval'], options: defaultOptions })
       await host.bridge.settings!.set('claude', false)
       const saved = await backups()
       expect(saved).toHaveLength(1)
@@ -283,7 +285,7 @@ it.each([
     } finally { host.dispose() }
     const next = await standaloneFixture(home)
     try {
-      expect(await next.bridge.settings!.get()).toEqual({ version: '12.34.56', explain: defaultExplain, extraCodexHomes: [], disabled: ['approval', 'claude'] })
+      expect(await next.bridge.settings!.get()).toEqual({ version: '12.34.56', explain: defaultExplain, extraCodexHomes: [], disabled: ['approval', 'claude'], options: defaultOptions })
     } finally { next.dispose() }
   } finally { await rm(home, { recursive: true, force: true }) }
 })
@@ -818,7 +820,7 @@ it('菜单显示项目和截断题干，点击原生项核对待办并跳回', a
   expect(jump.mock.calls).toEqual(Array(3).fill([question.sessionId, question.issueId]))
   expect(focus).toHaveBeenCalledExactlyOnceWith({ ...question, openFailed: true })
   expect(show).toHaveBeenCalledOnce()
-  items.find(item => item.label?.includes('演示 · 失败'))!.click!()
+  items.find(item => item.label?.includes('演示 · 出错'))!.click!()
   expect(focus).toHaveBeenLastCalledWith(failure)
   items.find(item => item.label?.includes('演示 · 待答复'))!.click!()
   expect(focus).toHaveBeenLastCalledWith(ask)
@@ -1293,7 +1295,7 @@ it('全部原生项和前 30 个非原生项分别列出，剩余关注项可打
   bar.handlers['right-click']!()
   expect(bar.title).toBe('等你决定 · 32 · 关注 33')
   expect(bar.menu!.filter(item => item.label?.includes(' · 计划'))).toHaveLength(32)
-  expect(bar.menu!.filter(item => / · (待答复|失败)/u.test(item.label ?? ''))).toHaveLength(30)
+  expect(bar.menu!.filter(item => / · (待答复|出错)/u.test(item.label ?? ''))).toHaveLength(30)
   bar.menu!.find(item => item.label === '还有 3 项，打开监控台查看')!.click!()
   expect(open).toHaveBeenCalledOnce()
 })
@@ -1408,11 +1410,11 @@ it('额度 IPC 只发变更，整批校验，遵守来源和静音开关，断�
   expect(host.notify).toHaveBeenCalledTimes(2)
   await host.bridge.settings!.set('codex', false)
   await report([low])
-  await host.bridge.settings!.set('approval', false)
+  await host.bridge.settings!.setOption('quota', false)
   await report([{ ...low, agent: 'claude' }])
   await report([stale])
   expect(host.notify).toHaveBeenCalledTimes(2)
-  await host.bridge.settings!.set('approval', true)
+  await host.bridge.settings!.setOption('quota', true)
   await host.bridge.settings!.set('codex', true)
   host.window.hide()
   await report([low])
@@ -1552,10 +1554,10 @@ it('设置写入成功后重报相同额度，重新打开提醒或来源时只�
   const settings = host.bridge.settings!
   const low = { observedAt: Date.now(), agent: 'codex', kind: 'low', exhausted: false, window: 'week', left: 5 } as const
   const send = () => host.bridge.reportUsageAlerts([low])
-  await settings.set('approval', false)
+  await settings.setOption('quota', false)
   await send()
   await settings.set('codex', false)
-  await settings.set('approval', true)
+  await settings.setOption('quota', true)
   await send()
   expect(host.notify).not.toHaveBeenCalled()
   await settings.set('codex', true)
@@ -1575,10 +1577,10 @@ it('设置写入成功后重报相同额度，重新打开提醒或来源时只�
 
   const stale = [{ kind: 'stale', staleSince: Date.now() - 35 * 60_000 }] as const
   await writeWidgetQuota(home, stale[0].staleSince)
-  await settings.set('approval', false)
+  await settings.setOption('quota', false)
   await host.bridge.reportUsageAlerts(stale)
   await host.bridge.usage()
-  await settings.set('approval', true)
+  await settings.setOption('quota', true)
   await host.bridge.reportUsageAlerts(stale)
   await host.bridge.usage()
   expect(host.notify).toHaveBeenCalledTimes(2)
@@ -2020,7 +2022,9 @@ it.each([true, false])('首次核对时同会话只静默首次观测末尾之�
     : { sessionId: id, source: 'claude' as const, project: '', kind: 'approval' as const, at: Date.now(),
       issueId: `${file.identity}:assistant:byte:${offset}:0` }
   await host.bridge.reportAttention([issue(0), issue(file.size)], healthy, [])
-  expect(host.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: native ? '如何发布？' : 'Claude Code 需要答复' }))
+  expect(host.notify).toHaveBeenCalledExactlyOnceWith(native
+    ? expect.objectContaining({ body: '如何发布？' })
+    : { title: 'Claude Code', body: '需要答复' })
 })
 
 it('元数据触发长日志重新核对，暂缓后恢复的同一卡只通知一次', async () => {
@@ -2153,7 +2157,7 @@ it.each(['question', 'plan', 'permission', 'assistant', 'error'] as const)('末�
   await host.bridge.reportAttention([old, live], healthy, [])
   await host.bridge.reportAttention([old, live], healthy, [])
   expect(host.notify).toHaveBeenCalledTimes(1)
-  expect(host.notify.mock.calls[0]![0].body).toBe(old.nativeKind ? '新题' : kind === 'error' ? 'Claude Code 需要关注' : 'Claude Code 需要答复')
+  expect(host.notify.mock.calls[0]![0].body).toBe(old.nativeKind ? '新题' : kind === 'error' ? '需要关注' : '需要答复')
 })
 
 it('同位置原生题按完整题干、记录时间及选项辨认，改写同一行时未变的卡保持静默', async () => {
@@ -2803,5 +2807,293 @@ it('首扫之后旧卡补算读错时，同会话没有字节位置的新错误�
   } finally { stop() }
   await host.bridge.files()
   expect(await host.bridge.reportAttention([issue, failure], healthy, [])).toBe(true)
-  expect(host.notify.mock.calls.map(([notice]) => notice.body).sort()).toEqual(['Claude Code 需要关注', '新题'].sort())
+  expect(host.notify.mock.calls.map(([notice]) => notice.body).sort()).toEqual(['需要关注', '新题'].sort())
+})
+
+it('额度提醒与等你确认开关互不影响，老用户迁移后保持独立且旧设置文件仍兼容旧版', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-quota-migration-'))
+  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  // 老用户之前关闭了 approval，尚未生成 monitor-options.json。
+  await writeFile(join(home, 'monitor-settings.json'), JSON.stringify(['approval']))
+  const host = await standaloneFixture(home)
+  try {
+    const settings = host.bridge.settings!
+    const initial = await settings.get()
+    expect(initial.disabled).toEqual(['approval'])
+    expect(initial.options).toEqual({ quota: false, done: false, openAtLogin: 'off' })
+    expect(JSON.parse(await readFile(join(home, 'monitor-options.json'), 'utf8'))).toEqual({ quota: false, done: false })
+
+    // 重新打开 approval 不应连带打开 quota。
+    const afterApproval = await settings.set('approval', true)
+    expect(afterApproval.disabled).toEqual([])
+    expect(afterApproval.options.quota).toBe(false)
+    const low = { observedAt: Date.now(), agent: 'codex', kind: 'low', exhausted: false, window: '5h', left: 5 } as const
+    await host.bridge.reportUsageAlerts([low])
+    expect(host.notify).not.toHaveBeenCalled()
+
+    // 打开 quota 后重新投递额度会立即发出提醒；此时再关闭 approval 也不影响额度预警。
+    await settings.setOption('quota', true)
+    await settings.set('approval', false)
+    await host.bridge.reportUsageAlerts([low])
+    expect(host.notify).toHaveBeenCalledTimes(1)
+    expect(host.notify.mock.lastCall?.[0].title).toBe('Codex 额度只剩 5%')
+
+    // 关 quota 不影响普通确认通知和中台 announce，关 approval 才影响。
+    await settings.setOption('quota', false)
+    await settings.set('approval', true)
+    const file = join(home, '.claude/projects/demo/one.jsonl')
+    await mkdir(join(file, '..'), { recursive: true })
+    await writeFile(file, '{}\n')
+    await host.bridge.files()
+    await host.bridge.reportAttention([], healthy, [])
+    const asked = { project: '监控台', sessionId: 'claude:' + file, source: 'claude', kind: 'approval', summary: '需要发布吗？', at: Date.now() } as const
+    // 刚写入的日志可能还在核对，上报会被退回，界面下一轮会重报。
+    await vi.waitFor(async () => {
+      await host.bridge.files()
+      expect(await host.bridge.reportAttention([asked], healthy, [])).toBe(true)
+    }, { timeout: 5000, interval: 100 })
+    expect(host.notify).toHaveBeenCalledTimes(2)
+    expect(host.notify.mock.lastCall?.[0]).toEqual({ title: 'Claude Code · 监控台', body: '等你答复：需要发布吗？' })
+
+    // monitor-settings.json 只保存旧版可识别的开关数组。
+    await settings.setOption('done', true)
+    await settings.setOption('openAtLogin', true)
+    expect(JSON.parse(await readFile(join(home, 'monitor-settings.json'), 'utf8'))).toEqual([])
+    expect(JSON.parse(await readFile(join(home, 'monitor-options.json'), 'utf8'))).toEqual({ quota: false, done: true })
+  } finally { host.dispose() }
+
+  // 重启后仍读取 monitor-options.json，不受 monitor-settings.json 影响。
+  const restarted = await standaloneFixture(home)
+  try {
+    expect((await restarted.bridge.settings!.get()).options).toEqual({ quota: false, done: true, openAtLogin: 'off' })
+  } finally { restarted.dispose() }
+})
+
+it('monitor-options.json 损坏时回退默认值并计入 settingsFileDamaged，保存前备份原文件', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-damaged-options-'))
+  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  const optionsPath = join(home, 'monitor-options.json')
+  await writeFile(optionsPath, '{"quota":"bad"}')
+  const host = await standaloneFixture(home)
+  try {
+    const settings = host.bridge.settings!
+    expect(await settings.get()).toMatchObject({
+      options: { quota: true, done: false, openAtLogin: 'off' },
+      settingsFileDamaged: true,
+    })
+    // 启动时不覆盖损坏文件。
+    expect(await readFile(optionsPath, 'utf8')).toBe('{"quota":"bad"}')
+    const updated = await settings.setOption('done', true)
+    expect(updated.options).toEqual({ quota: true, done: true, openAtLogin: 'off' })
+    expect(updated.settingsFileDamaged).toBeUndefined()
+    const backups = (await readdir(home)).filter(file => file.startsWith('monitor-options.json.broken-'))
+    expect(backups).toHaveLength(1)
+    expect(await readFile(join(home, backups[0]!), 'utf8')).toBe('{"quota":"bad"}')
+  } finally { host.dispose() }
+})
+
+it('setOption 严格校验参数，openAtLogin 按系统返回值映射且读取出错回退 off', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-set-option-'))
+  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  const host = await standaloneFixture(home, undefined, undefined, { loginItem: { status: 'requires-approval' } })
+  try {
+    const invokeSettings = host.handlers.get('monitor:settings')!
+    expect((await host.bridge.settings!.get()).options.openAtLogin).toBe('needs-approval')
+    expect((await host.bridge.settings!.setOption('openAtLogin', true)).options.openAtLogin).toBe('on')
+    expect(host.setLoginItemSettings).toHaveBeenCalledWith({ openAtLogin: true })
+    expect((await host.bridge.settings!.setOption('openAtLogin', false)).options.openAtLogin).toBe('off')
+
+    host.getLoginItemSettings.mockImplementationOnce(() => { throw new Error('system error') })
+    expect((await host.bridge.settings!.get()).options.openAtLogin).toBe('off')
+
+    for (const bad of [
+      ['setOption'],
+      ['setOption', 'quota'],
+      ['setOption', 'quota', 'yes'],
+      ['setOption', 'unknown', true],
+      ['setOption', 'approval', true],
+      ['setOption', 'quota', true, 'extra'],
+    ]) {
+      await expect(invokeSettings(host.event, ...bad)).rejects.toThrow(/Invalid monitor option/u)
+    }
+    await expect(invokeSettings({ ...host.event, sender: {} }, 'setOption', 'quota', false)).rejects.toThrow(/Unauthorized/u)
+  } finally { host.dispose() }
+})
+
+it('普通提醒在通知与菜单栏展示项目和摘要，摘要变化只重画菜单不重复通知，非法摘要拒绝整批', () => {
+  const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn())
+  const now = Date.now()
+  const discovered = new Map([['/tmp/a', { product: 'codex' }], ['/tmp/b', { product: 'claude' }]])
+  // 合法 summary 清理控制字符；超过 60 码点或非字符串拒绝整批。
+  expect(validateTrayIssues([{ sessionId: 'codex:/tmp/a', source: 'codex', kind: 'error', at: now, project: '项目甲', summary: '额度\n不足' }], discovered))
+    .toEqual([{ sessionId: 'codex:/tmp/a', source: 'codex', kind: 'error', at: now, project: '项目甲', summary: '额度 不足' }])
+  expect(validateTrayIssues([
+    { sessionId: 'codex:/tmp/a', source: 'codex', kind: 'error', at: now, project: '项目甲', summary: '正常' },
+    { sessionId: 'claude:/tmp/b', source: 'claude', kind: 'error', at: now, project: '项目乙', summary: '字'.repeat(61) },
+  ], discovered)).toBeUndefined()
+  expect(validateTrayIssues([
+    { sessionId: 'codex:/tmp/a', source: 'codex', kind: 'error', at: now, project: '项目甲', summary: 123 },
+  ], discovered)).toBeUndefined()
+
+  const bar = mock.instances[0]!
+  const menu = () => { bar.handlers['right-click']!(); return bar.menu! }
+  tray.update([], healthy, ['codex:/tmp/a', 'claude:/tmp/b', 'antigravity:/tmp/c'])
+
+  const ask = { sessionId: 'codex:/tmp/a', issueId: 'ask-1', source: 'codex', kind: 'approval', project: '支付服务', summary: '确认发布吗？', at: now } as const
+  const err = { sessionId: 'claude:/tmp/b', issueId: 'err-1', source: 'claude', kind: 'error', project: '', summary: '额度不足', at: now } as const
+  const plain = { sessionId: 'antigravity:/tmp/c', issueId: 'plain-1', source: 'antigravity', kind: 'error', project: '前端', at: now } as const
+  tray.update([ask, err, plain], healthy, [ask.sessionId, err.sessionId, plain.sessionId])
+  expect(mock.notifications).toEqual([
+    { title: 'Codex · 支付服务', body: '等你答复：确认发布吗？' },
+    { title: 'Claude Code', body: '出错了：额度不足' },
+    { title: 'Antigravity · 前端', body: '需要关注' },
+  ])
+  const labels = menu().map(item => item.label)
+  expect(labels).toContain('Codex · 支付服务 · 待答复：确认发布吗？')
+  expect(labels).toContain('Claude Code · 出错：额度不足')
+  expect(labels).toContain('Antigravity · 前端 · 出错 1')
+
+  // 同一卡号的 summary 变化时重画菜单，但不重复发通知。
+  tray.update([{ ...ask, summary: '改问另一个问题？' }, err, plain], healthy, [ask.sessionId, err.sessionId, plain.sessionId])
+  expect(mock.notifications).toHaveLength(3)
+  expect(menu().map(item => item.label)).toContain('Codex · 支付服务 · 待答复：改问另一个问题？')
+
+  // 同会话多条合并提醒：标题用助手和项目名，正文为 N 项需要关注。
+  const multiA = { sessionId: 'codex:/tmp/d', issueId: 'm1', source: 'codex', kind: 'approval', project: '后台', summary: '甲', at: now } as const
+  const multiB = { sessionId: 'codex:/tmp/d', issueId: 'm2', source: 'codex', kind: 'error', project: '后台', summary: '乙', at: now + 1 } as const
+  tray.update([multiA, multiB], healthy, [multiA.sessionId])
+  expect(mock.notifications.at(-1)).toEqual({ title: 'Codex · 后台', body: '2 项需要关注' })
+})
+
+it('完成提醒校验、去重、启动前旧记录不报、开关打开不补发、前台与禁用助手不报，点击定位会话', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => vi.useRealTimers())
+  const start = Date.parse('2026-12-16T03:00:00Z')
+  vi.setSystemTime(start)
+  const discovered = new Map([['/tmp/s1', { product: 'codex' }], ['/tmp/s2', { product: 'claude' }]])
+  expect(validateCompletions([
+    { sessionId: 'codex:/tmp/s1', source: 'codex', project: '项目\n甲', at: start + 1000 },
+    { sessionId: 'codex:/tmp/unknown', source: 'codex', project: '未知', at: start + 1000 },
+    { sessionId: 'codex:/tmp/s1', source: 'claude', project: '错来源', at: start + 1000 },
+    { sessionId: 'codex:/tmp/s1', source: 'codex', project: '未来', at: start + 5001 },
+    { sessionId: 'codex:/tmp/s1', source: 'codex', project: '零', at: 0 },
+  ], discovered, start)).toEqual([{ sessionId: 'codex:/tmp/s1', source: 'codex', project: '项目甲', at: start + 1000 }])
+  expect(validateCompletions(Array(51).fill({ sessionId: 'codex:/tmp/s1', source: 'codex', project: '', at: start }), discovered, start)).toBeUndefined()
+
+  let foreground = false
+  const focus = vi.fn()
+  const tray = new MonitorTray('/synthetic.png', vi.fn(), focus, vi.fn(), undefined, undefined, () => foreground)
+  const done = (sessionId: string, source: 'codex' | 'claude', project: string, at: number) => ({ sessionId, source, project, at })
+
+  // 默认关闭 done：记录 at 但不发通知，打开后不补发旧的。
+  await tray.update([], healthy, ['codex:/tmp/s1'], [], new Set(), new Set(), undefined, undefined, [done('codex:/tmp/s1', 'codex', '监控台', start + 1000)])
+  expect(mock.notifications).toHaveLength(0)
+  tray.applySettings([], { done: true })
+  await tray.update([], healthy, ['codex:/tmp/s1'], [], new Set(), new Set(), undefined, undefined, [done('codex:/tmp/s1', 'codex', '监控台', start + 1000)])
+  expect(mock.notifications).toHaveLength(0)
+
+  // 启动前结束的旧记录不报。
+  await tray.update([], healthy, ['claude:/tmp/s2'], [], new Set(), new Set(), undefined, undefined, [done('claude:/tmp/s2', 'claude', '旧任务', start)])
+  expect(mock.notifications).toHaveLength(0)
+
+  // 新一轮完成发通知，同 at 不重复；点击通知定位该会话。
+  await tray.update([], healthy, ['codex:/tmp/s1'], [], new Set(), new Set(), undefined, undefined, [done('codex:/tmp/s1', 'codex', '监控台', start + 20_000)])
+  await tray.update([], healthy, ['codex:/tmp/s1'], [], new Set(), new Set(), undefined, undefined, [done('codex:/tmp/s1', 'codex', '监控台', start + 20_000)])
+  expect(mock.notifications).toEqual([{ title: 'Codex · 监控台', body: '做完了' }])
+  mock.noticeClicks.at(-1)!()
+  expect(focus).toHaveBeenLastCalledWith({ sessionId: 'codex:/tmp/s1', whole: true })
+
+  // 前台时不发，但记下 at；切到后台再上报同 at 不补发。
+  foreground = true
+  await tray.update([], healthy, ['codex:/tmp/s1'], [], new Set(), new Set(), undefined, undefined, [done('codex:/tmp/s1', 'codex', '监控台', start + 40_000)])
+  expect(mock.notifications).toHaveLength(1)
+  foreground = false
+  await tray.update([], healthy, ['codex:/tmp/s1'], [], new Set(), new Set(), undefined, undefined, [done('codex:/tmp/s1', 'codex', '监控台', start + 40_000)])
+  expect(mock.notifications).toHaveLength(1)
+
+  // 助手被关闭显示时不发，且记下 at；重新开启后不补发。
+  await tray.update([], healthy, ['claude:/tmp/s2'], ['claude'], new Set(), new Set(), undefined, undefined, [done('claude:/tmp/s2', 'claude', '', start + 40_000)])
+  expect(mock.notifications).toHaveLength(1)
+  await tray.update([], healthy, ['claude:/tmp/s2'], [], new Set(), new Set(), undefined, undefined, [done('claude:/tmp/s2', 'claude', '', start + 40_000)])
+  expect(mock.notifications).toHaveLength(1)
+  await tray.update([], healthy, ['claude:/tmp/s2'], [], new Set(), new Set(), undefined, undefined, [done('claude:/tmp/s2', 'claude', '', start + 60_000)])
+  expect(mock.notifications.at(-1)).toEqual({ title: 'Claude Code', body: '做完了' })
+})
+
+it('做完提醒发出前复核日志，没通过时先不记，下一轮通过后补发一次；Antigravity 等过 10 秒补写时间再判断', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => vi.useRealTimers())
+  const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn())
+  tray.applySettings([], { done: true })
+  const item = { sessionId: 'antigravity:/tmp/a', source: 'antigravity' as const, project: '前端', at: Date.now() + 1000 }
+  const check = vi.fn(async () => false)
+  const run = () => tray.update([], healthy, [item.sessionId], [], new Set(), new Set(), undefined, { check, current: () => true, deferChanges() {} }, [item])
+  // 一次性运行的标记可能还没写出来：不复核也不发，并要求界面重报。
+  expect(await run()).toBe(false)
+  expect(check).not.toHaveBeenCalled()
+  vi.setSystemTime(item.at + 10_000)
+  expect(await run()).toBe(false)
+  expect(mock.notifications).toHaveLength(0)
+  check.mockResolvedValue(true)
+  expect(await run()).toBe(true)
+  expect(await run()).toBe(true)
+  expect(mock.notifications).toEqual([{ title: 'Antigravity · 前端', body: '做完了' }])
+  expect(check).toHaveBeenCalledTimes(2)
+})
+
+it('普通提醒的摘要遮住认证头里的凭据', () => {
+  const [issue] = validateTrayIssues([{ sessionId: 'codex:/tmp/s1', source: 'codex', project: '', kind: 'approval', at: 1,
+    summary: '要用 Authorization: Bearer EXAMPLE_TOKEN 吗？' }], new Map([['/tmp/s1', { product: 'codex' }]]))!
+  expect(issue!.summary).toContain('[已隐藏]')
+  expect(issue!.summary).not.toContain('EXAMPLE_TOKEN')
+})
+
+it('开机自动启动且菜单栏可用时不弹主窗口，首扫和后台轮询照常工作，点菜单栏或 Dock 后显示', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => vi.useRealTimers())
+  const home = await mkdtemp(join(tmpdir(), 'dsh-login-launch-'))
+  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  const file = join(home, '.claude/projects/demo/one.jsonl')
+  await mkdir(join(file, '..'), { recursive: true })
+  await writeFile(file, '{}\n')
+
+  const host = await standaloneFixture(home, () => { throw new Error('无文件监听') }, undefined, { loginItem: { wasOpenedAtLogin: true, openAtLogin: true, status: 'enabled' } })
+  try {
+    host.pageWindow.dispatchEvent(new Event('DOMContentLoaded'))
+    host.window.webContents.emit('did-finish-load')
+    host.window.emit('ready-to-show')
+    expect(host.window.hidden).toBe(true)
+    expect(host.pageDocument.documentElement.dataset.foreground).toBe('false')
+    expect(host.pageDocument.documentElement.dataset.visible).toBe('false')
+
+    // 未曾显示过的窗口首扫并按后台 10 秒保底轮询唤醒，提醒照常工作。
+    const wake = vi.fn()
+    const stop = host.bridge.subscribe(wake)
+    const files = await host.bridge.files()
+    expect(files).toHaveLength(1)
+    expect(host.invoke).toHaveBeenLastCalledWith('monitor:files', [], true, undefined)
+    await host.bridge.reportAttention([], healthy, [])
+    await host.bridge.reportAttention([{
+      sessionId: 'claude:' + file, source: 'claude', kind: 'error', project: '开机项目', summary: '会话超时', at: Date.now(),
+    }], healthy, [])
+    expect(host.notify).toHaveBeenCalledWith({ title: 'Claude Code · 开机项目', body: '出错了：会话超时' })
+    vi.advanceTimersByTime(10_000)
+    expect(wake).toHaveBeenCalledTimes(1)
+    stop()
+
+    // 点菜单栏或 Dock 或二次打开时显示窗口。
+    host.app.emit('activate')
+    expect(host.window.hidden).toBe(false)
+    expect(host.pageDocument.documentElement.dataset.visible).toBe('true')
+    host.window.hide()
+    host.app.emit('second-instance')
+    expect(host.window.hidden).toBe(false)
+  } finally { host.dispose() }
+
+  // 菜单栏创建失败时，即使 wasOpenedAtLogin 为真仍照常弹出主窗口。
+  const noTray = await standaloneFixture(home, undefined, undefined, { loginItem: { wasOpenedAtLogin: true }, trayError: true })
+  try {
+    noTray.window.emit('ready-to-show')
+    expect(noTray.window.hidden).toBe(false)
+  } finally { noTray.dispose() }
 })
