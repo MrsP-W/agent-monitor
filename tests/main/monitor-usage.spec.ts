@@ -735,7 +735,8 @@ it('monitor:usage 在隐藏、最小化、锁屏和休眠时只读快照，恢�
       host.powerMonitor.emit('resume')
       expect(await sample()).toMatchObject({ tokens: 2, quotas: [{ usedPercent: 95 }] })
       expect(scans()).toBe(2)
-      expect(readWidget).toHaveBeenCalledTimes(6)
+      // 只数读快照：没装 agy 时另有一次登录 Shell 查询，用来找安装位置。
+      expect(readWidget.mock.calls.filter(([file]) => file === '/bin/sh')).toHaveLength(6)
     } finally { host.dispose() }
   } finally { readWidget.mockRestore(); post.mockRestore() }
 })
