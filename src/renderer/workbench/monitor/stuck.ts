@@ -5,6 +5,7 @@ import type { ChatTask } from '../../../shared/chat.ts'
 import type { MonitorConversation, MonitorMessage, MonitorSession } from './model.ts'
 import { decisionMessage, matchingAutoloopCards, parseAutoloopAsks, waitingQuestion } from './autoloop-messages.ts'
 import { streamId, timelineStream } from './stream.ts'
+import { isDismissed } from './dismissed.ts'
 
 /** Take one recent transcript per enabled source. Recorded activity outranks session creation time. */
 export function recentSessions(sessions: readonly MonitorSession[]) {
@@ -118,10 +119,12 @@ export function nativePoints(sessions: readonly MonitorSession[], views: Readonl
       if (issue.kind !== 'approval') continue
       const at = issue.timeRecorded === false ? null : issue.at
       const decisionId = issue.id ?? 'approval:' + (issue.stepId ?? issue.at)
+      const key = JSON.stringify([session.id, decisionId])
+      if (isDismissed(key)) continue
       const callId = issue.callId ?? decisionId.replace(/^approval:/u, '')
       const tool = views[session.id]?.messages.findLast(m => m.kind === 'call' && m.callId === callId)
       const native = issue.native ?? { kind: 'permission', questions: [] }
-      points.push({ key: JSON.stringify([session.id, decisionId]), kind: 'native', native, decisionId, callId, session, at, sourceCwd: issue.sourceCwd,
+      points.push({ key, kind: 'native', native, decisionId, callId, session, at, sourceCwd: issue.sourceCwd,
         text: native.questions[0]?.question || nativeLabels[native.kind], approval: issue, ...(tool && { messageId: tool.id }) })
     }
   }
@@ -140,7 +143,9 @@ export function stuckPoints(sessions: readonly MonitorSession[], waiting: Readon
     const hasNative = currentSessionIssues(session, now).some(issue => issue.kind === 'approval')
     if (message && !hasNative && !sessionDecisionExpired(message.at, now) && waitingQuestion(session, message)) {
       const decisionId = session.decisionMessage?.id ?? message.id
-      points.push({ key: JSON.stringify([session.id, 'question', decisionId]), decisionId, kind: 'question',
+      const key = JSON.stringify([session.id, 'question', decisionId])
+      if (isDismissed(key)) continue
+      points.push({ key, decisionId, kind: 'question',
         session, sourceCwd: message.sourceCwd, messageId: message.id, at: message.at, text: message.text, options: questionOptions(message.text) })
     }
   }

@@ -13,6 +13,7 @@ import { createConversationCursor, type ConversationCursor, pollConversation } f
 import { quotaSampleTime } from './monitor/parse.ts'
 import { codexSessionHome, revokedCodexSession } from '../../shared/codex-records.ts'
 import { equalFields } from './monitor/equal.ts'
+import { subscribeDismissed } from './monitor/dismissed.ts'
 import { logUsage, pollMonitor, type LogCursor, type PollCache } from './monitor/poll.ts'
 export { zh } from './locales/workbench.ts'
 
@@ -378,6 +379,10 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
     window.addEventListener('dsh:monitor-streams', onStreams)
     window.addEventListener('dsh:monitor-file-selected', onSelection)
   }
+  const stopDismissed = typeof window === 'undefined' ? undefined : subscribeDismissed(() => {
+    lastReport = undefined
+    if (latestSnapshot) void publishCurrent(latestSnapshot)
+  })
   const stopTasks = bridge.chat?.subscribe(task => { tasks.set(task.sessionId, task); tick() })
   if (bridge.chat) void bridge.chat.state().then(state => {
     if (stopped) return
@@ -439,6 +444,7 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
     clearTimeout(timer)
     stopForeground?.()
     stopTasks?.()
+    stopDismissed?.()
     stopAttention?.()
     unsubscribe()
   }
