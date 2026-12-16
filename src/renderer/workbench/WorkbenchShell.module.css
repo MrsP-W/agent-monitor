@@ -2012,7 +2012,6 @@
 .searchResults button { border-radius: var(--dsw-radius-sm); }
 .searchResults button strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .searchResults button[aria-current='true'] { background: var(--dsh-monitor-inset); }
-.searchResults button span[data-state='running'] { color: var(--dsh-mon-accent); }
 .searchResults button span:is([data-state='waiting'], [data-state='error']) { color: var(--dsh-lookout-copper); }
 @media (hover: hover) { .searchResults button:hover { background: var(--dsh-monitor-inset); } }
 .sessionPicker { display: inline-flex; align-items: center; gap: 2px; padding: 2px 6px; margin-left: -6px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
@@ -2020,7 +2019,7 @@
 .sessionPicker:disabled { cursor: default; }
 .sessionPicker:disabled svg { display: none; }
 .sessionPicker:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); }
-.shell[data-monitor] .watching .searchResults { left: 16px; right: auto; white-space: normal; }
+.shell[data-monitor] .watching .searchResults { left: 16px; right: auto; white-space: normal; color: var(--dsh-monitor-ink); }
 @media (hover: hover) { .sessionPicker:not(:disabled):hover { background: var(--dsh-monitor-inset); } }
 .shell[data-monitor] .workflowHead { position: relative; }
 
