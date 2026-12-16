@@ -1552,7 +1552,7 @@
 @media (max-width: 760px) {
   .shell[data-monitor] .workflowHead { flex-wrap: wrap; gap: 8px; }
   .shell[data-monitor] .topTitle { white-space: nowrap; }
-  .shell[data-monitor] .watching { display: none; }
+  .shell[data-monitor] .watching .checked { display: none; }
   .shell[data-monitor] .search { min-width: 120px; }
   .shell[data-monitor] .themeButton { white-space: nowrap; }
   .highlight { order: 1; }
@@ -2009,6 +2009,18 @@
 .searchResults button { display: flex; flex-direction: column; width: 100%; text-align: left; font: inherit; color: inherit; background: transparent; border: 0; padding: 8px; cursor: pointer; }
 .searchResults button span { font-size: 12px; color: var(--dsh-monitor-muted); overflow-wrap: anywhere; }
 .searchResults button:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); }
+.searchResults button { border-radius: var(--dsw-radius-sm); }
+.searchResults button strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.searchResults button[aria-current='true'] { background: var(--dsh-monitor-inset); }
+.searchResults button span[data-running] { color: var(--dsh-mon-accent); }
+@media (hover: hover) { .searchResults button:hover { background: var(--dsh-monitor-inset); } }
+.sessionPicker { display: inline-flex; align-items: center; gap: 2px; padding: 2px 6px; margin-left: -6px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.sessionPicker svg { transform: rotate(90deg); }
+.sessionPicker:disabled { cursor: default; }
+.sessionPicker:disabled svg { display: none; }
+.sessionPicker:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); }
+.shell[data-monitor] .watching .searchResults { left: 16px; right: auto; white-space: normal; }
+@media (hover: hover) { .sessionPicker:not(:disabled):hover { background: var(--dsh-monitor-inset); } }
 .shell[data-monitor] .workflowHead { position: relative; }
 
 /* Keep the next action and the event timeline readable at actual window size. */

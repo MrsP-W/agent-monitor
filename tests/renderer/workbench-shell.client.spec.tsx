@@ -3,7 +3,7 @@
 import { MarkdownDelegateProvider } from '../../src/renderer/primitives/markdown/MarkdownDelegate.tsx'
 import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest'
 import type { WorkbenchShellProps, WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 import type { WorkbenchView } from '../../src/renderer/workbench/activity.ts'
 import type { MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
@@ -204,7 +204,7 @@ describe('WorkbenchShell', () => {
       />,
     )
     expect(view.getByRole('heading', { name: zh['monitor.title'] })).toBeTruthy()
-    expect(view.getByText(/11 个会话/u)).toBeTruthy()
+    expect(view.getByRole('button', { name: /^8 个会话/u })).toBeTruthy()
     expect(document.querySelector('[data-monitor-region="conversation"]')).toBeTruthy()
     expect(document.querySelector('[data-monitor-region="overview"] [data-monitor-region="activity"] [data-dispatch-wave] canvas')).not.toBeNull()
     expect(document.querySelector('[data-monitor-region="events"]')).not.toBeNull()
@@ -221,17 +221,17 @@ describe('WorkbenchShell', () => {
     fireEvent.click(sourceFilter(zh['monitor.ag']))
     fireEvent.change(view.getByRole('searchbox'), { target: { value: '给 demo-app 加上本机文件监听' } })
     fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /会话 ·/u })[0]!)
-    expect(document.querySelector('[data-monitor-region="detail"]')).not.toBeNull()
-    fireEvent.click(view.getByRole('button', { name: /返回总览/u }))
+    expect(document.querySelector('[data-monitor-region="detail"]')).toBeNull()
+    expect(view.getAllByText(t('monitor.chatLoading')).length).toBeGreaterThan(0)
+    fireEvent.click(view.getByRole('button', { name: zh['monitor.returnAll'] }))
     fireEvent.change(view.getByRole('searchbox', { name: zh['monitor.search'] }), { target: { value: 'no-such-session' } })
     expect(view.getAllByText(zh['monitor.noMatches']).length).toBeGreaterThan(0)
     expect(view.queryByRole('button', { name: /查看会话/u })).toBeNull()
     fireEvent.change(view.getByRole('searchbox', { name: zh['monitor.search'] }), { target: { value: '' } })
     fireEvent.click(view.getByRole('button', { name: zh['monitor.all'] }))
-    fireEvent.change(view.getByRole('searchbox'), { target: { value: '给 demo-app 加上本机文件监听' } })
-    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /会话 ·/u })[0]!)
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: 'src/sync/watcher.ts' } })
+    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /文件 ·/u })[0]!)
     const editor = view.getByLabelText(zh['editor.label'])
-    expect(editor.querySelector('[aria-label="代码预览"]')).toBeNull()
     fireEvent.click(view.getByRole('tab', { name: zh['monitor.input'] }))
     expect(editor.textContent).toContain('给 demo-app 加上本机文件监听')
     expect(editor.textContent).toContain('export const before = 0')
@@ -240,8 +240,8 @@ describe('WorkbenchShell', () => {
     expect(editor.textContent).toContain('export const watcher = true')
     fireEvent.click(view.getByRole('button', { name: /返回总览/u }))
     expect(document.querySelector('[data-monitor-region="output"]')).toBeNull()
-    fireEvent.change(view.getByRole('searchbox'), { target: { value: '命令行检查' } })
-    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /会话 ·/u })[0]!)
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: 'C:\\src' } })
+    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /文件 ·/u })[0]!)
     const secondEditor = view.getByLabelText(zh['editor.label'])
     expect(secondEditor.textContent).not.toContain('export const watcher = true')
     fireEvent.click(view.getByRole('tab', { name: zh['monitor.input'] }))
@@ -374,7 +374,7 @@ describe('WorkbenchShell', () => {
     expect(request.mock.calls.length).toBe(cancel.mock.calls.length)
   })
 
-  it('uses the error step instead of a later successful step and opens input when files are absent', () => {
+  it('uses the error step instead of a later successful step', () => {
     installPointerCapture()
     installMeasurement()
     const now = Date.now()
@@ -390,11 +390,6 @@ describe('WorkbenchShell', () => {
     const focus = document.querySelector('[data-monitor-region="events"] details') as Element
     expect(focus.textContent).toContain('运行测试')
     expect(focus.textContent).not.toContain('notes.txt')
-    fireEvent.change(view.getByRole('searchbox'), { target: { value: '检查测试' } })
-    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /会话 ·/u })[0]!)
-    const editor = view.getByLabelText(zh['editor.label'])
-    expect(editor.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(zh['monitor.input'])
-    expect(editor.textContent).toContain('请检查测试')
   })
 
   it('labels an error session without an error step as the latest recorded activity', () => {
@@ -411,7 +406,7 @@ describe('WorkbenchShell', () => {
     expect(document.querySelector('[data-monitor-region="events"]')?.textContent).toContain('notes.txt')
   })
 
-  it('selects the detail session before a file and clears it on leaving the detail', () => {
+  it('selects the session and file of a file hit and clears it on leaving the detail', () => {
     installPointerCapture()
     installMeasurement()
     const monitor: MonitorSnapshot = { running: 0, sessions: ['/one/shared', '/two/shared'].map((cwd, index) => ({
@@ -424,17 +419,15 @@ describe('WorkbenchShell', () => {
     window.addEventListener('dsh:monitor-file-selected', listener)
     const view = render(<WorkbenchShell t={t} useActivity={selector => selector(idle)} useMonitor={selector => selector(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
     expect(selections.at(-1)).toBeNull()
-    fireEvent.change(view.getByRole('searchbox'), { target: { value: '任务 1' } })
-    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /会话 ·/u })[0]!)
-    expect(selections.at(-1)).toEqual({ sessionId: 'repo-1' })
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: 'file-1.ts' } })
+    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /文件 ·/u })[0]!)
+    expect(selections.at(-1)).toEqual({ sessionId: 'repo-1', path: 'file-1.ts' })
     expect(view.container.querySelector('[data-dispatch-wave]')).toBeNull()
     fireEvent.click(view.getByRole('button', { name: zh['monitor.sources'] }))
     expect(selections.at(-1)).toBeNull()
     fireEvent.click(view.getByRole('button', { name: zh['monitor.overview'] }))
-    fireEvent.change(view.getByRole('searchbox'), { target: { value: '任务 0' } })
-    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /会话 ·/u })[0]!)
-    expect(selections.at(-1)).toEqual({ sessionId: 'repo-0' })
-    fireEvent.click(document.querySelector('[data-workbench-open-file="file-0.ts"]') as Element)
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: 'file-0.ts' } })
+    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /文件 ·/u })[0]!)
     expect(selections.at(-1)).toEqual({ sessionId: 'repo-0', path: 'file-0.ts' })
     fireEvent.click(view.getByRole('button', { name: /返回总览/u }))
     expect(selections.at(-1)).toBeNull()
@@ -488,7 +481,7 @@ describe('WorkbenchShell', () => {
     installMeasurement()
     const now = Date.now()
     const session = (agent: 'codex' | 'claude', status: 'running' | 'done') => ({
-      id: agent, agent, surface: 'cli' as const, title: `${agent} 会话`, cwd: '', startedAt: now - 60_000, status, prompt: '', files: [],
+      id: agent, agent, surface: 'cli' as const, title: `${agent} 会话`, cwd: '', startedAt: now - 60_000, status, prompt: '', files: [{ path: `${agent}.out`, name: `${agent}.out`, content: '', fresh: false, action: 'write' as const, at: now }],
       steps: [{ id: `${agent}-step`, at: now - 1000, action: 'read' as const, label: `${agent}.ts`, status: status === 'running' ? 'running' as const : 'done' as const }],
     })
     const monitor: MonitorSnapshot = { running: 1, sessions: [session('claude', 'running'), session('codex', 'done')],
@@ -533,13 +526,56 @@ describe('WorkbenchShell', () => {
 
     // From a session's detail a card leaves the session and filters the overview.
     fireEvent.click(view.getByRole('button', { name: zh['monitor.overview'] }))
-    fireEvent.change(view.getByRole('searchbox'), { target: { value: 'claude 会话' } })
-    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /会话 ·/u })[0]!)
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: 'claude.out' } })
+    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /文件 ·/u })[0]!)
     expect(document.querySelector('[data-monitor-region="detail"]')).not.toBeNull()
     fireEvent.click(card('codex')!)
     expect(document.querySelector('[data-monitor-region="detail"]')).toBeNull()
     expect(card('codex')!.getAttribute('aria-pressed')).toBe('true')
     vi.useRealTimers()
+  })
+
+  it('会话清单列出同一家的多个会话，点开较早的一个只看它的对话，搜索到会话也直达对话', () => {
+    installPointerCapture()
+    installMeasurement()
+    const now = Date.now()
+    const session = (id: string, minutes: number, extra = {}) => ({ id: 'codex:' + id, agent: 'codex' as const, surface: 'cli' as const, title: '任务' + id,
+      cwd: '/demo/项目' + id, startedAt: now - 3_600_000, lastRecordedAt: now - minutes * 60_000, status: 'done' as const, prompt: '', files: [], steps: [], ...extra })
+    const conversation = (id: string) => ({ sessionId: 'codex:' + id, limited: false, messages: [
+      { id: id + '-早', role: 'assistant' as const, text: '较早回复' + id, at: now - 900_000 }, { id: id + '-新', role: 'assistant' as const, text: '最新回复' + id, at: now - 600_000 }] })
+    const monitor: MonitorSnapshot = { running: 0, ready: true, sessions: [session('旧', 30), session('新', 1), session('子', 2, { parentId: 'codex:新', surface: 'subagent' })],
+      conversations: { 'codex:旧': conversation('旧'), 'codex:新': conversation('新') } }
+    const streams: string[][] = []
+    const listener = (event: Event) => streams.push((event as CustomEvent<string[]>).detail)
+    window.addEventListener('dsh:monitor-streams', listener)
+    onTestFinished(() => window.removeEventListener('dsh:monitor-streams', listener))
+    const view = render(<WorkbenchShell t={t} useActivity={selector => selector(idle)} useMonitor={selector => selector(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
+    const log = () => view.getByRole('log').textContent
+    const picker = view.getByRole('button', { name: /^2 个会话/u })
+    expect(log()).toContain('最新回复新')
+    expect(log()).not.toContain('最新回复旧')
+    fireEvent.click(picker)
+    const rows = () => within(view.getByRole('region', { name: zh['monitor.sessionList'] })).getAllByRole('button')
+    expect(rows().map(row => row.querySelector('strong')!.textContent)).toEqual(['任务新', '任务旧'])
+    expect(rows()[1]!.textContent).toContain('项目旧')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(view.queryByRole('region', { name: zh['monitor.sessionList'] })).toBeNull()
+    fireEvent.click(picker)
+    fireEvent.click(rows()[1]!)
+    expect(view.queryByRole('region', { name: zh['monitor.sessionList'] })).toBeNull()
+    expect(streams.at(-1)).toContain('codex:旧')
+    expect(view.getByText(t('monitor.focusSession', { title: '任务旧' }))).toBeTruthy()
+    expect(log()).toMatch(/最新回复旧.*较早回复旧/u)
+    expect(log()).not.toContain('最新回复新')
+    fireEvent.click(picker)
+    expect(rows()[1]!.getAttribute('aria-current')).toBe('true')
+    fireEvent.pointerDown(document.body)
+    expect(view.queryByRole('region', { name: zh['monitor.sessionList'] })).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: zh['monitor.returnAll'] }))
+    expect(log()).toContain('最新回复新')
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: '任务旧' } })
+    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getByRole('button', { name: /会话 ·/u }))
+    expect(log()).toContain('最新回复旧')
   })
 
   it('reserves a macOS titlebar band above the monitor mark', () => {
