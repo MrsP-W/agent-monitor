@@ -76,25 +76,27 @@ it('只发变化的新版与每次整份的旧版吃同一串日志事件，逐�
       () => writeFile(path('a'), line({ type: 'user', timestamp: now + 4, message: { content: '重写' } })),
       async () => {},
     ]
+    const hosts = { fresh, full }
+    const state = (key: keyof typeof snapshots) => ({
+      listing: rounds[key].at(-1),
+      view: snapshots[key].at(-1)?.sessions.map(session => [session.id, session.title, session.status, session.attention?.kind]).sort(),
+      notices: hosts[key].notify.mock.calls, title: hosts[key].title.mock.calls.at(-1),
+    })
     for (const event of events) {
       await event()
       const before = { fresh: rounds.fresh.length, full: rounds.full.length }
       await vi.advanceTimersByTimeAsync(10_000)
       await settle(() => rounds.fresh.length > before.fresh && rounds.full.length > before.full &&
-        snapshots.fresh.length > 0 && snapshots.full.length > 0)
-      // 每一轮的最新清单和健康状态、画面上的会话和托盘提醒都一致。
-      expect(rounds.fresh.at(-1)).toEqual(rounds.full.at(-1))
-      const view = (key: keyof typeof snapshots) => snapshots[key].at(-1)?.sessions.map(session => [session.id, session.title, session.status, session.attention?.kind]).sort()
-      expect(view('fresh')).toEqual(view('full'))
-      expect(fresh.notify.mock.calls).toEqual(full.notify.mock.calls)
-      expect(fresh.title.mock.calls.at(-1)).toEqual(full.title.mock.calls.at(-1))
+        snapshots.fresh.length > 0 && snapshots.full.length > 0 && JSON.stringify(state('fresh')) === JSON.stringify(state('full')))
+      // 每一轮的最新清单和健康状态、画面上的会话和托盘提醒都一致。清单先到、画面后更新，慢机器上要等两边都更新完。
+      expect(state('fresh')).toEqual(state('full'))
     }
-    // 只比每轮结束时的状态：慢机器上两边中途多扫的那一次，可能正好一个在写入前、一个在写入后。
+    // 中途多扫的次数两边可以不同，最后的画面必须是改写后的内容。
+    expect(state('fresh').view?.find(([id]) => String(id).endsWith('/a.jsonl'))?.[1]).toBe('重写')
     // 题目真的经过了托盘；改名后的日志按新会话再提醒一次，两版相同。
     expect(fresh.notify.mock.calls.map(([notice]) => notice.body)).toEqual(['继续处理吗？', '要删掉旧文件吗？', '要删掉旧文件吗？'])
-    const sum = (list: number[]) => list.reduce((total, value) => total + value, 0)
-    expect(bytes.fresh.length).toBe(bytes.full.length)
-    expect(sum(bytes.fresh.slice(1))).toBeLessThan(sum(bytes.full.slice(1)) / 2)
+    const average = (list: number[]) => list.reduce((total, value) => total + value, 0) / list.length
+    expect(average(bytes.fresh.slice(1))).toBeLessThan(average(bytes.full.slice(1)) / 2)
   } finally {
     for (const stop of stops) stop()
     fresh.dispose(); full.dispose(); vi.useRealTimers(); vi.unstubAllGlobals()
