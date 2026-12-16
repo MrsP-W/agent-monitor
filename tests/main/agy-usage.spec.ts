@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { AgyUsageReader } from '../../src/main/agy-usage.ts'
 import { ChatCli } from '../../src/main/chat-cli.ts'
+import * as loginShell from '../../src/main/login-shell-environment.ts'
 import { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
 import { quotaSlots, usageAlertReport, usageStatus } from '../../src/renderer/workbench/monitor/usage-alerts.ts'
 import { standaloneFixture } from './monitor-standalone-fixture.ts'
@@ -29,6 +30,8 @@ async function setup() {
   const system = join(home, '系统')
   const binary = join(home, '.local/bin/agy')
   const env: NodeJS.ProcessEnv = {}
+  const probe = vi.spyOn(loginShell, 'probeLoginShell').mockResolvedValue({ inspected: true, values: { PATH: '' } })
+  onTestFinished(() => probe.mockRestore())
   const cli = new ChatCli(home, env, system)
   const agy = new AgyUsageReader(cli, () => true)
   const observe = vi.fn()
@@ -43,7 +46,7 @@ async function setup() {
     await writeFile(path, '#!/bin/sh\necho "$0" >> "$HOME/calls"\n' + body + '\n', { mode: 0o700 })
   }
   const calls = async () => (await readFile(join(home, 'calls'), 'utf8')).trim().split('\n')
-  return { home, system, env, binary, cli, agy, reader, observe, install, calls, sample: (at = now) => reader.read(at, false) }
+  return { home, system, env, binary, cli, agy, reader, observe, probe, install, calls, sample: (at = now) => reader.read(at, false) }
 }
 
 it('用 agy 的分组额度替换旧账号额度，保留用量、其他助手和断更检查的原始快照', async () => {
@@ -124,7 +127,7 @@ it('找不到 agy 或指定路径不可用时不启动进程，即使默认位�
 })
 
 it('只按指定路径、用户目录、两个 Homebrew 目录的优先级发现命令', async () => {
-  const { home, system, binary, env, install, cli } = await setup()
+  const { home, system, binary, env, install, cli, probe } = await setup()
   const paths = [join(home, '手动指定'), binary, join(system, 'opt/homebrew/bin/agy'), join(system, 'usr/local/bin/agy')]
   for (const path of paths) await install(undefined, path)
   env.ANTIGRAVITY_CLI_PATH = paths[0]
@@ -133,6 +136,43 @@ it('只按指定路径、用户目录、两个 Homebrew 目录的优先级发现
     delete env.ANTIGRAVITY_CLI_PATH
     await rm(path)
   }
+  expect(probe).not.toHaveBeenCalled()
+})
+
+it('从登录 Shell PATH 发现 env node 形式的 agy 并运行，固定目录命中不探测 Shell 但运行时补齐 node 路径', async () => {
+  const { home, env, binary, cli, probe, sample } = await setup()
+  const nodeDir = join(home, '.nvm/versions/node/v22/bin')
+  const pnpmDir = join(home, 'pnpm/bin')
+  await mkdir(nodeDir, { recursive: true })
+  await mkdir(pnpmDir, { recursive: true })
+  await symlink(process.execPath, join(nodeDir, 'node'))
+  const nodeScript = `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path')
+if (process.env.OTHER_SECRET !== undefined) process.exit(2)
+process.stdout.write(fs.readFileSync(path.join(process.env.HOME, 'usage.json'), 'utf8'))
+`
+  const pathBinary = join(pnpmDir, 'agy')
+  await writeFile(pathBinary, nodeScript, { mode: 0o700 })
+  probe.mockResolvedValue({ inspected: true, values: { PATH: `:${nodeDir}:.:${pnpmDir}`, OTHER_SECRET: '不应透传' } })
+
+  expect((await cli.discover('agy'))?.path).toBe(pathBinary)
+  expect(await cli.hasAssistantExecutable()).toBe(true)
+  expect((await sample()).antigravity?.quotas).toHaveLength(4)
+
+  // 固定目录命中时 discover 不探测 Shell，但真正跑 agy usage 时仍补齐登录 Shell 的 PATH 以找到 node。
+  await mkdir(dirname(binary), { recursive: true })
+  await writeFile(binary, nodeScript, { mode: 0o700 })
+  probe.mockClear()
+  expect((await cli.discover('agy'))?.path).toBe(binary)
+  expect(probe).not.toHaveBeenCalled()
+  expect((await sample(now + 300_000)).antigravity?.quotas).toHaveLength(4)
+  expect(probe).toHaveBeenCalled()
+
+  // ANTIGRAVITY_CLI_PATH 覆盖优先级不变，指向不存在路径时不回退到登录 Shell PATH。
+  probe.mockClear()
+  env.ANTIGRAVITY_CLI_PATH = join(home, '不存在')
+  expect(await cli.discover('agy')).toBeUndefined()
+  expect(probe).not.toHaveBeenCalled()
 })
 
 it('并发刷新共用一次查询，五分钟内沿用采集时间，重新可见超过一分钟才补查', async () => {
