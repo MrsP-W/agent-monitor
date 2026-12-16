@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { ChatCli } from '../../src/main/chat-cli.ts'
 import * as loginShell from '../../src/main/login-shell-environment.ts'
@@ -107,12 +107,16 @@ it('用户目录里有跑不起来的 Claude 脚本时优先使用桌面版', as
 it.each(['Codex', 'Antigravity'])('仅有 %s 桌面程序时也能识别，系统和用户应用目录均有效', async name => {
   const home = await fixtureHome()
   const system = join(home, '系统')
+  const probe = vi.spyOn(loginShell, 'probeLoginShell').mockResolvedValue({ inspected: true, values: { PATH: '' } })
+  onTestFinished(() => probe.mockRestore())
   const cli = new ChatCli(home, {}, system)
   for (const root of [home, system]) {
+    probe.mockClear()
     const executable = join(root, 'Applications', name + '.app', 'Contents/MacOS', name)
     await mkdir(dirname(executable), { recursive: true })
     await writeFile(executable, '', { mode: 0o755 })
     expect(await cli.hasAssistantExecutable()).toBe(true)
+    expect(probe).not.toHaveBeenCalled()
     await rm(executable)
     expect(await cli.hasAssistantExecutable()).toBe(false)
   }
@@ -146,4 +150,73 @@ it('命令所在目录本身是链接、链接写的是相对上级路径时仍�
   await symlink('../lib/codex', join(home, 'dotfiles/bin/codex'))
   const cli = new ChatCli(home, {}, join(home, '系统'))
   expect((await cli.discover('codex'))?.path).toBe(binary)
+})
+
+it.each(['codex', 'claude'] as const)('固定目录没有 %s 时从登录 Shell PATH 发现 env node 脚本并运行，固定目录命中时不探测 Shell', async agent => {
+  const home = await fixtureHome()
+  const system = join(home, '系统')
+  const nodeDir = join(home, '.nvm/versions/node/test/bin')
+  const toolDir = join(home, 'pnpm/bin')
+  await mkdir(nodeDir, { recursive: true })
+  await mkdir(toolDir, { recursive: true })
+  await symlink(process.execPath, join(nodeDir, 'node'))
+  const reply = agent === 'codex' ? 'Logged in using ChatGPT' : '{"loggedIn":true,"apiProvider":"firstParty","authMethod":"claude.ai"}'
+  const script = join(toolDir, agent)
+  await writeFile(script, `#!/usr/bin/env node\nif (process.env.EXTRA_SECRET !== undefined) process.exit(2)\nconsole.log(${JSON.stringify(reply)})\n`, { mode: 0o755 })
+  const probe = vi.spyOn(loginShell, 'probeLoginShell').mockResolvedValue({
+    inspected: true,
+    values: { PATH: `:${nodeDir}:.:relative/bin:${toolDir}`, EXTRA_SECRET: '不应透传' },
+  })
+  onTestFinished(() => probe.mockRestore())
+  const cli = new ChatCli(home, Object.fromEntries(proxyKeys.map(key => [key, ''])), system)
+  expect((await cli.discover(agent))?.path).toBe(script)
+  expect(await cli.hasAssistantExecutable()).toBe(true)
+  const found = await cli.available(agent, home, home)
+  expect(found.binary?.path).toBe(script)
+  expect(found.state).toEqual({ agent, available: true })
+  expect(found.env?.PATH?.split(':')).toEqual(expect.arrayContaining([toolDir, nodeDir]))
+  expect(found.env).not.toHaveProperty('EXTRA_SECRET')
+
+  // 固定目录命中时优先返回且不再探测登录 Shell。
+  const fixed = join(home, '.local/bin', agent)
+  await mkdir(dirname(fixed), { recursive: true })
+  await writeFile(fixed, '#!/bin/sh\n', { mode: 0o755 })
+  probe.mockClear()
+  expect((await cli.discover(agent))?.path).toBe(fixed)
+  expect(await cli.hasAssistantExecutable()).toBe(true)
+  expect(probe).not.toHaveBeenCalled()
+})
+
+it('登录 Shell PATH 中的空项、相对路径和无执行权限文件被忽略，已查目录不重复查，探测失败报未安装', async () => {
+  const home = await fixtureHome()
+  const system = join(home, '系统')
+  const fixedDir = join(home, '.local/bin')
+  const nonExecDir = join(home, '无权限/bin')
+  const toolDir = join(home, 'volta/bin')
+  await mkdir(nonExecDir, { recursive: true })
+  await mkdir(toolDir, { recursive: true })
+  await writeFile(join(nonExecDir, 'codex'), '#!/bin/sh\n', { mode: 0o644 })
+  const tool = join(toolDir, 'codex')
+  await writeFile(tool, '#!/bin/sh\n', { mode: 0o755 })
+  const relToolDir = relative(process.cwd(), toolDir)
+  expect(relToolDir.startsWith('/')).toBe(false)
+
+  const probe = vi.spyOn(loginShell, 'probeLoginShell')
+  onTestFinished(() => probe.mockRestore())
+  const cli = new ChatCli(home, {}, system)
+
+  probe.mockResolvedValue({ inspected: true, values: { PATH: `::.:${relToolDir}:./bin:../bin:${nonExecDir}` } })
+  expect(await cli.discover('codex')).toBeUndefined()
+  expect(await cli.available('codex', home)).toEqual({ state: { agent: 'codex', available: false, problem: 'not-installed' } })
+  expect(await cli.hasAssistantExecutable()).toBe(false)
+
+  probe.mockResolvedValue({ inspected: false, values: { PATH: toolDir } })
+  expect(await cli.discover('codex')).toBeUndefined()
+  expect(await cli.available('codex', home)).toEqual({ state: { agent: 'codex', available: false, problem: 'not-installed' } })
+  expect(await cli.hasAssistantExecutable()).toBe(false)
+
+  probe.mockResolvedValue({ inspected: true, values: { PATH: `${fixedDir}/:${nonExecDir}:${toolDir}:${toolDir}/` } })
+  const check = vi.spyOn(cli as unknown as { executable(path: string): Promise<unknown> }, 'executable')
+  expect((await cli.discover('codex'))?.path).toBe(tool)
+  expect(check.mock.calls.filter(([path]) => path === join(fixedDir, 'codex'))).toHaveLength(1)
 })

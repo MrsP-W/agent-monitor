@@ -99,6 +99,9 @@ export class AgyUsageReader {
     const { signal } = controller
     const binary = await this.cli.discover('agy')
     if (!binary || signal.aborted) return
+    // agy 可能是 #!/usr/bin/env node 脚本，补齐登录 Shell 的 PATH 以便从访达启动时也能找到 node。
+    await this.cli.refreshShellEnvironment()
+    if (signal.aborted) return
     const cwd = await mkdtemp(join(tmpdir(), 'agent-monitor-agy-'))
     try {
       // 同时拦住遵循 BROWSER 的登录流程和 macOS 上直接调用 open 的流程。
