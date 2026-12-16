@@ -1105,3 +1105,198 @@ describe('readWindowLines', () => {
     expect(lines).toMatchObject({ complete: '', advance: 0, pending: true })
   })
 })
+
+it('上报非原生项 summary（首句或错误标签、脱敏且限 60 码点），原生项不带 summary', async () => {
+  vi.useFakeTimers()
+  const now = Date.parse('2026-12-16T04:00:00Z')
+  vi.setSystemTime(now)
+  const longQuestion = '长'.repeat(70) + '？'
+  const filesByPath = new Map<string, string>([
+    ['/ask.jsonl', [
+      line({ type: 'user', timestamp: now - 2000, cwd: '/work/demo', entrypoint: 'cli', message: { content: '发布' } }),
+      line({ type: 'assistant', timestamp: now - 1000, cwd: '/work/demo', entrypoint: 'cli', message: {
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: '\u0007先确认 api_key="sk-secret-1234567890" 需要发布吗？\n第二行不该进入摘要？' }],
+      } }),
+    ].join('')],
+    ['/long.jsonl', [
+      line({ type: 'user', timestamp: now - 2000, cwd: '/work/long', entrypoint: 'cli', message: { content: '继续' } }),
+      line({ type: 'assistant', timestamp: now - 1000, cwd: '/work/long', entrypoint: 'cli', message: {
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: longQuestion }],
+      } }),
+    ].join('')],
+    ['/err.jsonl', [
+      line({ type: 'session_meta', timestamp: now - 2000, payload: { id: 'codex-err', cwd: '/work/pay', source: 'cli' } }),
+      line({ type: 'turn.failed', timestamp: now - 1000, error: { message: 'quota exceeded' } }),
+    ].join('')],
+    ['/native.jsonl', [
+      line({ type: 'assistant', timestamp: now - 1000, cwd: '/work/ui', message: {
+        content: [{ type: 'tool_use', name: 'AskUserQuestion', id: 'q1', input: { questions: [{ question: '选哪个？' }] } }],
+      } }),
+    ].join('')],
+  ])
+  const logs: MonitorLog[] = [
+    listed({ product: 'claude', path: '/ask.jsonl' }, Buffer.byteLength(filesByPath.get('/ask.jsonl')!)),
+    listed({ product: 'claude', path: '/long.jsonl' }, Buffer.byteLength(filesByPath.get('/long.jsonl')!)),
+    listed({ product: 'codex', path: '/err.jsonl' }, Buffer.byteLength(filesByPath.get('/err.jsonl')!)),
+    listed({ product: 'claude', path: '/native.jsonl' }, Buffer.byteLength(filesByPath.get('/native.jsonl')!)),
+  ]
+  const report = vi.fn<NonNullable<MonitorBridge['reportAttention']>>(async () => true)
+  vi.stubGlobal('dshDesktop', { generationMonitor: {
+    files: async () => logs,
+    read: async (path: string, offset: number, max: number) => {
+      const text = filesByPath.get(path) ?? ''
+      const buf = Buffer.from(text).subarray(offset, offset + max)
+      return { data: buf, bytes: buf.length, size: Buffer.byteLength(text), version: '1' }
+    },
+    usage: async () => null,
+    reportAttention: report,
+    readText: async () => null,
+    health: async () => ({ claude: 'ok', codex: 'ok', antigravity: 'ok' }),
+    subscribe: () => () => {},
+  } })
+  const stop = startMonitor(() => {})
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    const items = report.mock.lastCall?.[0] ?? []
+    const ask = items.find(item => item.sessionId === 'claude:/ask.jsonl')
+    const long = items.find(item => item.sessionId === 'claude:/long.jsonl')
+    const err = items.find(item => item.sessionId === 'codex:/err.jsonl')
+    const native = items.find(item => item.sessionId === 'claude:/native.jsonl')
+    expect(ask?.summary).toBe('先确认 api_key=[redacted:credential] 需要发布吗？')
+    expect(ask?.summary).not.toContain('第二行')
+    expect(Array.from(long?.summary ?? '')).toHaveLength(60)
+    expect(err?.summary).toBe('额度不足')
+    expect(native?.nativeKind).toBe('question')
+    expect(native?.summary).toBeUndefined()
+  } finally { stop(); vi.useRealTimers(); vi.unstubAllGlobals() }
+})
+
+it('上报最近 10 分钟内正常结束的会话，排除子会话、非交互、派活、未确认、有问题和在跑的会话，滑出窗口后重算且限 50 条', async () => {
+  vi.useFakeTimers()
+  const now = Date.parse('2026-12-16T05:00:00Z')
+  vi.setSystemTime(now)
+  const filesByPath = new Map<string, string>()
+  const add = (product: MonitorLog['product'], path: string, rows: object[]) => {
+    filesByPath.set(path, rows.map(row => line(row)).join(''))
+    return listed({ product, path }, Buffer.byteLength(filesByPath.get(path)!))
+  }
+  const logs: MonitorLog[] = [
+    // 正常完成（应上报）
+    add('codex', '/ok.jsonl', [
+      { type: 'session_meta', timestamp: now - 60_000, payload: { id: 'main', cwd: '/work/alpha', source: 'cli' } },
+      { type: 'event_msg', timestamp: now - 30_000, payload: { type: 'task_complete' } },
+    ]),
+    // 超过 10 分钟（不报）
+    add('codex', '/old.jsonl', [
+      { type: 'session_meta', timestamp: now - 700_000, payload: { id: 'old', cwd: '/work/old', source: 'cli' } },
+      { type: 'event_msg', timestamp: now - 600_001, payload: { type: 'task_complete' } },
+    ]),
+    // 子会话（排除）
+    add('codex', '/sub.jsonl', [
+      { type: 'session_meta', timestamp: now - 50_000, payload: { id: 'child', parent_id: 'main', cwd: '/work/alpha', source: 'subagent' } },
+      { type: 'event_msg', timestamp: now - 20_000, payload: { type: 'task_complete' } },
+    ]),
+    // nonInteractive（排除）
+    add('claude', '/sdk.jsonl', [
+      { type: 'user', timestamp: now - 50_000, cwd: '/work/sdk', entrypoint: 'sdk-cli', message: { content: '跑一次' } },
+      { type: 'assistant', timestamp: now - 20_000, cwd: '/work/sdk', entrypoint: 'sdk-cli', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '好了' }] } },
+    ]),
+    // hubDispatched（排除）
+    add('codex', '/hub.jsonl', [
+      { type: 'session_meta', timestamp: now - 50_000, payload: { id: 'hub', cwd: '/work/hub', source: 'cli' } },
+      { type: 'response_item', timestamp: now - 40_000, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Agent 自动化中台按规则「规则甲」把这件活派给你' }] } },
+      { type: 'event_msg', timestamp: now - 20_000, payload: { type: 'task_complete' } },
+    ]),
+    // awaitingCodexMeta（前 10 秒内排除）
+    add('codex', '/nometa.jsonl', [
+      { type: 'event_msg', timestamp: now - 35_000, payload: { type: 'task_complete' } },
+    ]),
+    // Codex 一次性后台运行（排除）
+    add('codex', '/exec.jsonl', [
+      { type: 'session_meta', timestamp: now - 40_000, payload: { id: 'exec', cwd: '/work/exec', source: 'exec', originator: 'codex_exec' } },
+      { type: 'event_msg', timestamp: now - 30_000, payload: { type: 'task_complete' } },
+    ]),
+    // 有待处理问题（排除）
+    add('claude', '/question.jsonl', [
+      { type: 'user', timestamp: now - 40_000, cwd: '/work/q', entrypoint: 'cli', message: { content: '处理' } },
+      { type: 'assistant', timestamp: now - 20_000, cwd: '/work/q', entrypoint: 'cli', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '要继续吗？' }] } },
+    ]),
+    // 在跑的会话（上一轮完成但新一轮正在跑，排除）
+    add('codex', '/running.jsonl', [
+      { type: 'session_meta', timestamp: now - 40_000, payload: { id: 'run', cwd: '/work/run', source: 'cli' } },
+      { type: 'event_msg', timestamp: now - 30_000, payload: { type: 'task_complete' } },
+      { type: 'event_msg', timestamp: now - 1_000, payload: { type: 'task_started' } },
+    ]),
+  ]
+  const report = vi.fn<NonNullable<MonitorBridge['reportAttention']>>(async () => true)
+  let wake: () => void = () => {}
+  vi.stubGlobal('dshDesktop', { generationMonitor: {
+    files: async () => logs,
+    read: async (path: string, offset: number, max: number) => {
+      const text = filesByPath.get(path) ?? ''
+      const buf = Buffer.from(text).subarray(offset, offset + max)
+      return { data: buf, bytes: buf.length, size: Buffer.byteLength(text), version: '1' }
+    },
+    usage: async () => null,
+    reportAttention: report,
+    readText: async () => null,
+    health: async () => ({ claude: 'ok', codex: 'ok', antigravity: 'ok' }),
+    subscribe: (listener: () => void) => { wake = listener; return () => {} },
+  } })
+  const stop = startMonitor(() => {})
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(report.mock.lastCall?.[4]).toEqual([{
+      sessionId: 'codex:/ok.jsonl',
+      source: 'codex',
+      project: 'alpha',
+      at: now - 30_000,
+    }])
+
+    // 推进到超过 10 分钟后，lastReport 失效并重算，滑出窗口的完成项不再上报。
+    vi.setSystemTime(now - 30_000 + 10 * 60_000 + 1)
+    wake()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(report.mock.lastCall?.[4]).toEqual([])
+  } finally { stop(); vi.useRealTimers(); vi.unstubAllGlobals() }
+})
+
+it('正常结束的会话超过 50 条时只上报最新的 50 条', async () => {
+  vi.useFakeTimers()
+  const now = Date.parse('2026-12-16T06:00:00Z')
+  vi.setSystemTime(now)
+  const filesByPath = new Map<string, string>()
+  const logs: MonitorLog[] = Array.from({ length: 55 }, (_, i) => {
+    const path = `/done-${i}.jsonl`
+    const text = [
+      line({ type: 'session_meta', timestamp: now - 100_000, payload: { id: `done-${i}`, cwd: `/work/p${i}`, source: 'cli' } }),
+      line({ type: 'event_msg', timestamp: now - (60 - i) * 1000, payload: { type: 'task_complete' } }),
+    ].join('')
+    filesByPath.set(path, text)
+    return listed({ product: 'codex', path }, Buffer.byteLength(text))
+  })
+  const report = vi.fn<NonNullable<MonitorBridge['reportAttention']>>(async () => true)
+  vi.stubGlobal('dshDesktop', { generationMonitor: {
+    files: async () => logs,
+    read: async (path: string, offset: number, max: number) => {
+      const text = filesByPath.get(path) ?? ''
+      const buf = Buffer.from(text).subarray(offset, offset + max)
+      return { data: buf, bytes: buf.length, size: Buffer.byteLength(text), version: '1' }
+    },
+    usage: async () => null,
+    reportAttention: report,
+    readText: async () => null,
+    health: async () => ({ claude: 'ok', codex: 'ok', antigravity: 'ok' }),
+    subscribe: () => () => {},
+  } })
+  const stop = startMonitor(() => {})
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    const completions = report.mock.lastCall?.[4] ?? []
+    expect(completions).toHaveLength(50)
+    expect(completions[0]?.sessionId).toBe('codex:/done-54.jsonl')
+    expect(completions[49]?.sessionId).toBe('codex:/done-5.jsonl')
+  } finally { stop(); vi.useRealTimers(); vi.unstubAllGlobals() }
+})

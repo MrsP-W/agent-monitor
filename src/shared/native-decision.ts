@@ -73,7 +73,15 @@ export interface SessionAttentionReport {
   kind: 'error' | 'approval'
   nativeKind?: NativeKind
   question?: string
+  summary?: string
   timeRecorded?: boolean
+  at: number
+}
+
+export interface SessionCompletionReport {
+  sessionId: string
+  source: AttentionSource
+  project: string
   at: number
 }
 

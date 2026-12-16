@@ -2,7 +2,7 @@ import { foregroundSnapshot, subscribeForeground } from './foreground.ts'
 import { sessionDecisionLifetime } from '../../shared/chat-decision.ts'
 import { attentionLimit } from '../../shared/native-decision.ts'
 import { safeToolText } from './monitor/tool-text.ts'
-import { runningActivity } from './monitor/running.ts'
+import { logRunning, runningActivity } from './monitor/running.ts'
 import './activity.ts'
 import { createStore } from 'zustand/vanilla'
 import { sessionIssues, sessionRequests, stuckPoints } from './monitor/stuck.ts'
@@ -16,9 +16,24 @@ import { equalFields } from './monitor/equal.ts'
 import { logUsage, pollMonitor, type LogCursor, type PollCache } from './monitor/poll.ts'
 export { zh } from './locales/workbench.ts'
 
+const COMPLETION_WINDOW_MS = 10 * 60_000
+const COMPLETION_LIMIT = 50
+
 function trayProject(cwd: string): string {
   const name = cwd.split(/[/\\]/u).findLast(part => part.length > 0) ?? ''
   return Array.from(safeToolText(name.replace(/\p{Cc}/gu, '').trim())).slice(0, 40).join('')
+}
+
+function traySummary(text: string | undefined, firstSentence: boolean): string | undefined {
+  if (!text) return undefined
+  const safe = safeToolText(text)
+  const line = firstSentence
+    ? safe.split(/\r?\n|\r/u).map(part => part.replace(/\p{Cc}/gu, ' ').trim()).find(Boolean) ?? ''
+    : safe.replace(/\p{Cc}/gu, ' ').trim()
+  if (!line) return undefined
+  const picked = firstSentence ? (/^.+?(?:[。！？?!]|\.(?=\s|$))/u.exec(line)?.[0] ?? line) : line
+  const clean = picked.replace(/\p{Cc}/gu, ' ').replace(/\s+/gu, ' ').trim()
+  return clean ? Array.from(clean).slice(0, 60).join('').trim() || undefined : undefined
 }
 
 function desktopBridge(): MonitorBridge | undefined {
@@ -182,22 +197,44 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
           return !session.awaitingCodexMeta && !session.codexEntryUnconfirmed && !session.claudeTurnUnconfirmed
         })
       const questionText = new Map(points.filter(point => point.kind === 'question').map(point => [point.session?.id, point.text]))
-      const issues = [...ranked.filter(entry => entry.issue.native), ...ranked.filter(entry => !entry.issue.native)].slice(0, attentionLimit).map(({ session, issue }) => ({
-        ...(issue.id?.includes(':byte:') && { recordContent: JSON.stringify(issue.native?.questions ??
-          (issue.kind === 'approval' ? questionText.get(session.id) : issue.label) ?? '') }),
-        project: trayProject(session.cwd),
-        sessionId: session.id, source: session.agent, kind: issue.kind, at: issue.at,
-        ...(issue.timeRecorded === false && { timeRecorded: false }),
-        ...(issue.native && { nativeKind: issue.native.kind, question: Array.from(issue.native.questions[0]?.question ?? '').slice(0, 60).join('') }),
-        ...(issue.id && { issueId: issue.id }), ...(issue.stepId && { stepId: issue.stepId }),
-      }))
+      const issues = [...ranked.filter(entry => entry.issue.native), ...ranked.filter(entry => !entry.issue.native)].slice(0, attentionLimit).map(({ session, issue }) => {
+        const summary = issue.native ? undefined : traySummary(issue.kind === 'approval' ? questionText.get(session.id) : issue.label, issue.kind === 'approval')
+        return {
+          ...(issue.id?.includes(':byte:') && { recordContent: JSON.stringify(issue.native?.questions ??
+            (issue.kind === 'approval' ? questionText.get(session.id) : issue.label) ?? '') }),
+          project: trayProject(session.cwd),
+          sessionId: session.id, source: session.agent, kind: issue.kind, at: issue.at,
+          ...(issue.timeRecorded === false && { timeRecorded: false }),
+          ...(issue.native && { nativeKind: issue.native.kind, question: Array.from(issue.native.questions[0]?.question ?? '').slice(0, 60).join('') }),
+          ...(summary && { summary }),
+          ...(issue.id && { issueId: issue.id }), ...(issue.stepId && { stepId: issue.stepId }),
+        }
+      })
+      const issueSessionIds = new Set(ranked.map(({ session }) => session.id))
+      const completions = snapshot.sessions
+        .filter(session => {
+          const at = session.successAt
+          if (at === undefined || !Number.isFinite(at) || at <= 0 || now - at > COMPLETION_WINDOW_MS) return false
+          if (session.parentId || session.surface === 'subagent' || (session.agent === 'codex' && session.surface === 'exec') || session.nonInteractive || session.hubDispatched
+            || session.awaitingCodexMeta || session.codexEntryUnconfirmed || session.claudeTurnUnconfirmed) return false
+          return !issueSessionIds.has(session.id) && !logRunning(session, now)
+        })
+        .map(session => ({
+          sessionId: session.id,
+          source: session.agent,
+          project: trayProject(session.cwd),
+          at: session.successAt!,
+        }))
+        .sort((a, b) => b.at - a.at)
+        .slice(0, COMPLETION_LIMIT)
       const status = (agent: MonitorAgent) => {
         const source = snapshot.health?.[agent]
         return source?.directoryStatus ?? source?.status ?? 'unchecked'
       }
       const health = { codex: status('codex'), antigravity: status('antigravity'), claude: status('claude') }
-      const until = issues.reduce((end, issue) => issue.timeRecorded === false || issue.at <= 0 ? end : Math.min(end, issue.at + sessionDecisionLifetime + 1), Infinity)
-      lastReport = { snapshot, until, args: [issues, health, snapshot.failedSessionIds ?? [], snapshot.pendingQuestionSessionIds] }
+      const issueUntil = issues.reduce((end, issue) => issue.timeRecorded === false || issue.at <= 0 ? end : Math.min(end, issue.at + sessionDecisionLifetime + 1), Infinity)
+      const until = completions.reduce((end, item) => Math.min(end, item.at + COMPLETION_WINDOW_MS + 1), issueUntil)
+      lastReport = { snapshot, until, args: [issues, health, snapshot.failedSessionIds ?? [], snapshot.pendingQuestionSessionIds, completions] }
       return bridge.reportAttention?.(...lastReport.args).catch(() => {})
     }
   }
