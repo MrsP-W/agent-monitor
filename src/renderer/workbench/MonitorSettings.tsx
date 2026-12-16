@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type F
 import type { ExplainKeyArgs, ExplainKeyResult, ExplainKeyStatus } from '../../main/ipc.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import type { MonitorAgent, MonitorSession, MonitorSnapshot, MonitorSourceStatus } from './monitor/model.ts'
+import { useMarkdownDelegate } from '../primitives/markdown/MarkdownDelegate.tsx'
 import css from './WorkbenchShell.module.css'
 
 /** Agents in the status bar and source settings. */
@@ -12,7 +13,10 @@ type MonitorSwitch = MonitorAgent | 'error' | 'approval' | 'keepInTray'
 /** 「帮我解读」的开关、已允许解读的项目、敏感词和本月用量。 */
 export type ExplainSettings = { readonly enabled: boolean; readonly projects: readonly string[]; readonly sensitiveWords: readonly string[]
   readonly monthTokens: number; readonly monthLimit: number; readonly month: string }
-type Settings = { readonly explain?: ExplainSettings; readonly invalidCodexHomes?: readonly string[]; readonly extraCodexHomes?: readonly string[]; readonly version: string; readonly disabled: readonly MonitorSwitch[]; readonly settingsFileDamaged?: boolean }
+type MonitorOption = 'quota' | 'done' | 'openAtLogin'
+/** openAtLogin 以系统登录项的状态为准，needs-approval 表示还要在系统设置里允许。 */
+type MonitorOptions = { readonly quota: boolean; readonly done: boolean; readonly openAtLogin: 'on' | 'off' | 'needs-approval' }
+type Settings = { readonly options?: MonitorOptions; readonly explain?: ExplainSettings; readonly invalidCodexHomes?: readonly string[]; readonly extraCodexHomes?: readonly string[]; readonly version: string; readonly disabled: readonly MonitorSwitch[]; readonly settingsFileDamaged?: boolean }
 
 /** The standalone bridge returns the persisted values after each successful change. */
 export interface MonitorSettingsBridge {
@@ -33,6 +37,7 @@ export interface MonitorSettingsBridge {
    * @returns The host version and switches after the write.
    */
   set(key: MonitorSwitch, enabled: boolean): Promise<Settings>
+  setOption?(name: MonitorOption, enabled: boolean): Promise<Settings>
 }
 
 /**
@@ -57,6 +62,7 @@ export function sourceStatusKey(status: MonitorSourceStatus | undefined) {
 }
 
 type Theme = 'system' | 'night' | 'day'
+const RELEASES_URL = 'https://github.com/MrsP-W/agent-monitor/releases/latest'
 const noSwitches: readonly MonitorSwitch[] = []
 
 /**
@@ -102,6 +108,7 @@ export function useMonitorSettings(bridge?: MonitorSettingsBridge) {
     finally { setSaving(false) }
   }
   const change = (key: MonitorSwitch, enabled: boolean) => save(bridge?.set(key, enabled))
+  const changeOption = (name: MonitorOption, enabled: boolean) => save(bridge?.setOption?.(name, enabled))
   const addHome = () => save(bridge?.addCodexHome?.())
   const removeHome = (path: string) => save(bridge?.removeCodexHome?.(path))
   const allowProject = async (cwd: string): Promise<'ok' | 'sensitive' | 'project' | 'error'> => {
@@ -122,7 +129,7 @@ export function useMonitorSettings(bridge?: MonitorSettingsBridge) {
     removeWord: (word: string) => save(bridge?.removeExplainWord?.(word)),
   }
   return { explain, allowProject, invalidHomes: settings?.invalidCodexHomes, extraHomes: settings?.extraCodexHomes, addHome, removeHome, theme, night, chooseTheme, version: settings?.version, disabled: settings?.disabled ?? noSwitches,
-    busy: !settings || saving, settingsFileDamaged: settings?.settingsFileDamaged, error, change }
+    busy: !settings || saving, settingsFileDamaged: settings?.settingsFileDamaged, error, change, options: settings?.options, changeOption }
 }
 
 type Preferences = ReturnType<typeof useMonitorSettings>
@@ -131,6 +138,22 @@ function Switch({ name, label, preferences }: { name: MonitorSwitch; label: stri
   return <input className={css.settingSwitch} type="checkbox" role="switch" aria-label={label}
     checked={!preferences.disabled.includes(name)} disabled={preferences.busy}
     onChange={event => { void preferences.change(name, event.target.checked) }} />
+}
+
+function OptionRow({ name, t, preferences }: { name: MonitorOption; t: WorkbenchText; preferences: Preferences }) {
+  const value = preferences.options?.[name]
+  if (value === undefined) return null
+  const label = t(`monitor.option.${name}`)
+  return <label className={css.settingRow}>
+    <span>{label}<small>{t(value === 'needs-approval' ? 'monitor.option.needsApproval' : `monitor.option.${name}.help`)}</small></span>
+    <input className={css.settingSwitch} type="checkbox" role="switch" aria-label={label} checked={value !== false && value !== 'off'} disabled={preferences.busy}
+      onChange={event => { void preferences.changeOption(name, event.target.checked) }} />
+  </label>
+}
+
+function NotifyRow({ name, t, preferences }: { name: 'error' | 'approval' | 'keepInTray'; t: WorkbenchText; preferences: Preferences }) {
+  const label = t(`monitor.notify.${name}`)
+  return <label className={css.settingRow}><span>{label}</span><Switch name={name} preferences={preferences} label={label} /></label>
 }
 
 /**
@@ -269,6 +292,7 @@ export function MonitorSettings({ t, preferences, sessions, health, widgetUpdate
   t: WorkbenchText; preferences: Preferences; sessions: readonly MonitorSession[]; health: MonitorSnapshot['health']
   widgetUpdatedAt: number | undefined; now: number; autoloopConfigured: boolean; children: ReactNode
 }) {
+  const { openExternalLink } = useMarkdownDelegate()
   const updated = widgetUpdatedAt !== undefined && new Date(widgetUpdatedAt).toLocaleString()
   return <section className={css.monitorSettings} data-monitor-region="settings">
     <h2>{t('rail.settings')}</h2>
@@ -282,9 +306,15 @@ export function MonitorSettings({ t, preferences, sessions, health, widgetUpdate
     </section>
     <section className={css.settingsGroup}>
       <h3>{t('monitor.notifications')}</h3>
-      {(['error', 'approval', 'keepInTray'] as const).map(name => <label className={css.settingRow} key={name}>
-        <span>{t(`monitor.notify.${name}`)}</span><Switch name={name} preferences={preferences} label={t(`monitor.notify.${name}`)} />
-      </label>)}
+      <NotifyRow name="error" t={t} preferences={preferences} />
+      <NotifyRow name="approval" t={t} preferences={preferences} />
+      <OptionRow name="quota" t={t} preferences={preferences} />
+      <OptionRow name="done" t={t} preferences={preferences} />
+    </section>
+    <section className={css.settingsGroup}>
+      <h3>{t('monitor.startup')}</h3>
+      <OptionRow name="openAtLogin" t={t} preferences={preferences} />
+      <NotifyRow name="keepInTray" t={t} preferences={preferences} />
     </section>
     <section className={css.settingsGroup}>
       <h3>{t('monitor.dataSources')}</h3>
@@ -311,7 +341,8 @@ export function MonitorSettings({ t, preferences, sessions, health, widgetUpdate
     {children}
     <section className={css.settingsGroup}>
       <h3>{t('monitor.about')}</h3>
-      <div className={css.settingRow}><span>{t('monitor.version')}</span><span>{preferences.version ?? '—'}</span></div>
+      <div className={css.settingRow}><span>{t('monitor.version')}<small>{preferences.version ?? '—'}</small></span>
+        {openExternalLink && <button type="button" className={css.settingsButton} onClick={() => void openExternalLink(RELEASES_URL)}>{t('monitor.releases')}</button>}</div>
       <div className={`${css.settingRow} ${css.settingsNote}`}>{t('monitor.privacy', { hub: autoloopConfigured ? t('monitor.privacyHub') : '' })}</div>
     </section>
     {preferences.error && <p role="alert">{t('monitor.settingsError')}</p>}

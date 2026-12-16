@@ -254,14 +254,14 @@ function openSettingsPage(bridge: ModelSettingsBridge, harness = true) {
   return { view, preferences, launch }
 }
 
-it('embeds the editor in the fourth settings group and keeps its draft while changing monitor preferences', async () => {
+it('embeds the editor in its own settings group and keeps its draft while changing monitor preferences', async () => {
   const bridge = mockBridge()
   const { view, preferences, launch } = openSettingsPage(bridge)
   await view.findByText(data.profile)
   expect(view.queryByText(zh['monitor.harnessOpen'])).toBeNull()
   const settings = within(view.container.querySelector<HTMLElement>('[data-monitor-region="settings"]')!)
   expect(settings.getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
-    zh['monitor.appearance'], zh['monitor.notifications'], zh['monitor.dataSources'], zh['monitor.harnessModels'], zh['monitor.about'],
+    zh['monitor.appearance'], zh['monitor.notifications'], zh['monitor.startup'], zh['monitor.dataSources'], zh['monitor.harnessModels'], zh['monitor.about'],
   ])
   const modelGroup = settings.getByRole('region', { name: zh['monitor.harnessModels'] })
   fireEvent.change(within(modelGroup).getByLabelText(zh['model.key']), { target: { value: 'draft' } })
