@@ -14,7 +14,7 @@ export function AwaySummary({ period, items, shown, t, time, nameOf, projectOf, 
   onOpen: (item: AwayItem) => void; onDismiss: () => void
 }) {
   const [all, setAll] = useState(false)
-  useLayoutEffect(() => { if (items.length) shown.current = true }, [shown, items.length])
+  useLayoutEffect(() => { if (items.length) shown.current = true }, [shown, period, items.length])
   if (!items.length) return null
   const counts = (['waiting', 'error', 'done'] as const).flatMap(state => {
     const count = items.filter(item => item.state === state).length
@@ -22,7 +22,7 @@ export function AwaySummary({ period, items, shown, t, time, nameOf, projectOf, 
   })
   const rows = all ? items : items.slice(0, FIRST_ROWS)
   return <section className={css.away} data-monitor-region="away" aria-label={t('away.title')}>
-    <header><strong>{t('away.title')}</strong><span>{t('away.range', { from: time(period.from), to: time(period.to) })}</span><span>{counts.join(' · ')}</span>
+    <header><strong>{t('away.title')}</strong><span>{t('away.range', { from: time(period[0]!.from), to: time(period.at(-1)!.to) })}</span><span>{counts.join(' · ')}</span>
       <button type="button" onClick={onDismiss}>{t('away.dismiss')}</button></header>
     <ul>{rows.map(item => {
       const { session, point } = item
@@ -31,7 +31,7 @@ export function AwaySummary({ period, items, shown, t, time, nameOf, projectOf, 
       return <li key={item.key}><button type="button" onClick={() => onOpen(item)}>
         <em data-state={item.state}>{t(`away.state.${item.state}`)}</em>
         <span className={css.sourceLabel} data-agent={session?.agent}><b>{session ? t(agentKey(session.agent)) : t('away.hub')}</b></span>
-        <span className={css.awayTitle}>{[title, project !== title && project].filter(Boolean).join(' · ')}</span>
+        <span className={css.awayTitle}><span>{title}</span>{project && project !== title && <span>{project}</span>}</span>
         <time>{time(item.at)}</time>
       </button></li>
     })}</ul>

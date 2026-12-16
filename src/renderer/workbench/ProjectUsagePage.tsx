@@ -10,17 +10,21 @@ import css from './WorkbenchShell.module.css'
 
 const REFRESH_MS = 60_000
 const SESSION_STEP = 10
-/** 离开这一页再回来时先显示上次的数字。 */
-let latest: ProjectUsage | undefined
+/** 从会话返回时停在原来看的地方。只记看法，不留用量数字，免得授权撤销后还显示旧目录。 */
+let view: { period: UsagePeriod; open?: string | undefined } = { period: 'today' }
+const today = (at: number) => new Date(at).toDateString() === new Date().toDateString()
 
 export function ProjectUsagePage({ read, catalog, agents, t, nameOf, onOpen }: {
   read: () => Promise<ProjectUsage | null>; catalog: readonly MonitorSession[]; agents: readonly MonitorAgent[]; t: WorkbenchText
   nameOf: (session: MonitorSession) => string; onOpen: (session: MonitorSession) => void
 }) {
-  const [usage, setUsage] = useState(latest)
+  const [latest, setUsage] = useState<ProjectUsage>()
   const [failed, setFailed] = useState(false)
-  const [period, setPeriod] = useState<UsagePeriod>('today')
-  const [open, setOpen] = useState<string>()
+  const [period, setPeriod] = useState(view.period)
+  const [open, setOpen] = useState(view.open)
+  useEffect(() => { view = { period, open } }, [period, open])
+  // 过了零点，昨天的数字不能当今天的看。
+  const usage = latest && today(latest.at) ? latest : undefined
   const [limit, setLimit] = useState(SESSION_STEP)
   const foreground = useForeground()
   useEffect(() => {
@@ -28,7 +32,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, nameOf, onOpen }: {
     let live = true
     const refresh = () => read().catch(() => null).then(next => {
       if (!live) return
-      if (next) { latest = next; setUsage(next) }
+      if (next) setUsage(next)
       setFailed(!next)
     })
     void refresh()
@@ -60,12 +64,13 @@ export function ProjectUsagePage({ read, catalog, agents, t, nameOf, onOpen }: {
           const name = row.kind === 'project' ? names.get(row.key)! : t(`usage.${row.kind}`)
           return <li key={row.key}>
             <button type="button" className={css.projectRow} aria-expanded={expanded} title={row.path || undefined} onClick={() => { setOpen(expanded ? undefined : row.key); setLimit(SESSION_STEP) }}>
-              <strong>{name}</strong>
+              <strong><span aria-hidden="true">{expanded ? '▾' : '▸'}</span>{name}</strong>
               <span className={css.projectBar} aria-hidden="true">{dispatchSources.map(agent => row.agents[agent]
                 ? <i key={agent} data-agent={agent} style={{ width: `${row.agents[agent]! / largest * 100}%` }} /> : null)}</span>
               <span>{tokenCount(row.tokens, locale)}</span><span>{share(row.tokens)}</span>
             </button>
             {expanded && <div className={css.projectSessions}>
+              {Object.keys(row.agents).length > 1 && <p><span className={css.awayTitle}>{dispatchSources.filter(agent => row.agents[agent]).map(agent => `${t(agentKey(agent))} ${tokenCount(row.agents[agent]!, locale)}`).join(' · ')}</span></p>}
               {row.sessions.slice(0, limit).map(item => <button type="button" key={item.key} onClick={() => onOpen(item.session)}>
                 <span className={css.sourceLabel} data-agent={item.agent}><b>{t(agentKey(item.agent))}</b></span>
                 <span className={css.awayTitle}>{nameOf(item.session)}</span><span>{tokenCount(item.tokens, locale)}</span>

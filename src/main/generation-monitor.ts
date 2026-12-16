@@ -1128,8 +1128,41 @@ export class GenerationMonitor {
 
   /** Fresh routing catalog. A desktop link must check dormant rollouts in every monitored root. */
   async resumeCatalog(product: 'codex' | 'claude', targetRoot?: string) {
-    try { return await this.collectCatalog(product, targetRoot) }
+    try {
+      const { files, complete } = await this.collectCatalog(product, targetRoot)
+      return complete ? files : undefined
+    }
     catch (error) { if (error !== scanCancelled) throw error }
+  }
+
+  /** 项目用量要读的全部日志，个别文件不可读时照样给出其余的。归档只看当前主目录，其他目录只授权了 sessions。 */
+  async usageLogs(products: readonly ('codex' | 'claude')[]) {
+    const homes = this.extraHomes
+    const checkAccess = this.checkHomes(homes)
+    const catalogs = await Promise.all(products.map(product => this.collectCatalog(product)))
+    const grants = new Set<CodexHomeGrant>()
+    const logs = products.flatMap((agent, i) => [...catalogs[i]!.files].map(([path, file]) => {
+      if (file.grant) grants.add(file.grant)
+      return { id: agent + ':' + path, agent, path: file.path, home: file.configRoot, dev: String(file.dev), ino: String(file.ino),
+        mtime: file.mtime, created: file.created, ...(file.grant && { grant: file.grant }) }
+    }))
+    let archive: { home: string; dev: string; ino: string } | undefined
+    if (products.includes('codex')) {
+      const roots = await logRoots(this.env, this.home, undefined, homes, this.autoHomes, this.config, checkAccess)
+      try {
+        const primary = await realpath(dirname(roots.paths.codex[0]!))
+        const info = await stat(primary, { bigint: true })
+        archive = { home: primary, dev: String(info.dev), ino: String(info.ino) }
+      } catch { /* 主目录不存在，没有归档。 */ }
+    }
+    checkAccess()
+    return { logs, archive, incomplete: catalogs.some(catalog => !catalog.complete),
+      /** 交付前再核对一次授权，扫描期间目录被换掉就不交付。 */
+      verify: async () => {
+        for (const grant of grants) if (!await matchesCodexHome(grant, checkAccess)) return false
+        checkAccess()
+        return true
+      } }
   }
 
   private async collectCatalog(product: 'codex' | 'claude', targetRoot?: string) {
@@ -1139,6 +1172,7 @@ export class GenerationMonitor {
     const roots = await logRoots(this.env, this.home, problems, homes, this.autoHomes, this.config, checkAccess)
     const files = new Map<string, GrantedGenerationLog & { historical: boolean }>()
     const seen = new Set<string>()
+    let complete = true
     for (const path of roots.paths[product]) {
       try {
         checkAccess()
@@ -1154,13 +1188,13 @@ export class GenerationMonitor {
         const active = await dir.scan(product, new Date(), problems, new Set(), failed, checkAccess, !targetRoot || configRoot === targetRoot ? inactive : undefined)
         checkAccess()
         if (grant && !await matchesCodexHome(grant, checkAccess)) continue
-        if (failed.size) return undefined
+        if (failed.size) complete = false
         for (const [listed, file] of inactive) files.set(listed, { ...file, product, configRoot, checkAccess, ...(grant && { grant }), historical: true })
         for (const [listed, file] of active) files.set(listed, { ...file, product, configRoot, checkAccess, ...(grant && { grant }), historical: false })
       } catch (error) { scanFailure(error, problems, product) }
     }
     checkAccess()
-    return problems[product] ? undefined : files
+    return { files, complete: complete && !problems[product] }
   }
 
   async files(now = new Date(), sessionIds: unknown = []) {

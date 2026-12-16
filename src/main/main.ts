@@ -5,7 +5,6 @@ import { pathToFileURL } from 'node:url'
 import { GenerationMonitor, generationProcesses } from './generation-monitor.ts'
 import { validUsageAlerts } from './usage-alerts.ts'
 import { MonitorUsageReader } from './monitor-usage.ts'
-import type { UsageLog } from './log-usage.ts'
 import { AgyUsageReader } from './agy-usage.ts'
 import { CodexBarRecovery } from './codexbar-recovery.ts'
 import { attentionSources, type SessionFocus } from '../shared/native-decision.ts'
@@ -42,6 +41,7 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
   scanGeneration++
   monitor?.invalidateWindow()
   monitor?.setExtraHomes(settings.extraCodexHomes)
+  usage.resetProjects()
   tray?.changeHomes(revoked, settings.disabled, added)
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
 }, () => { void agy.cancel() })
@@ -188,18 +188,12 @@ ipcMain.handle('monitor:usage', async (event, ...args: unknown[]) => {
   const { widgetReadAt, ...snapshot } = await usage.read(undefined, monitorVisible())
   return snapshot
 })
-/** 归档的会话也算用量，只读数字和工作目录，不进会话清单。额外添加的目录只授权了 sessions，不看它的归档。 */
-async function projectUsage() {
-  const on = (agent: 'codex' | 'claude' | 'antigravity') => !settings.disabled.includes(agent)
-  const products = (['codex', 'claude'] as const).filter(on)
-  const catalogs = await Promise.all(products.map(product => monitor?.resumeCatalog(product)))
-  const homes = new Set([join(homedir(), '.codex')])
-  const logs = products.flatMap((agent, i) => [...catalogs[i] ?? []].map(([path, file]): UsageLog => {
-    if (agent === 'codex' && !file.grant) homes.add(file.configRoot)
-    return { id: agent + ':' + path, agent, path: file.path, dev: String(file.dev), ino: String(file.ino), mtime: file.mtime, created: file.created }
-  }))
-  return usage.projects({ logs, archived: on('codex') ? [...homes].map(home => join(home, 'archived_sessions')) : [],
-    incomplete: catalogs.some(files => !files) }, on('antigravity'))
+/** 归档的会话也算用量，只读数字和工作目录，不进会话清单。 */
+function projectUsage() {
+  return usage.projects(async () => {
+    const source = await monitor?.usageLogs((['codex', 'claude'] as const).filter(agent => !settings.disabled.includes(agent)))
+    return source && { ...source, antigravity: !settings.disabled.includes('antigravity') }
+  })
 }
 let refreshProcesses = true
 ipcMain.handle('monitor:processes', event => {
@@ -243,7 +237,10 @@ function showWindow(): void {
 
 function createMonitor() {
   return new GenerationMonitor(revoked => {
-    if (revoked?.length) tray?.changeHomes(revoked, settings.disabled)
+    if (revoked?.length) {
+      usage.resetProjects()
+      tray?.changeHomes(revoked, settings.disabled)
+    }
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
   }, undefined, undefined, undefined, settings.extraCodexHomes,
     () => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && !screenLocked && !suspended,

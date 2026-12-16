@@ -29,25 +29,27 @@ const temporary = (cwd: string) => /^\/(?:private\/)?(?:tmp|var)(?:\/|$)/u.test(
 export function projectRows(usage: ProjectUsage, catalog: readonly MonitorSession[], agents: readonly MonitorAgent[], period: UsagePeriod): ProjectRow[] {
   const byId = new Map(catalog.map(session => [session.id, session]))
   const antigravity = new Map(catalog.flatMap(session => {
-    const id = session.agent === 'antigravity' ? /\/brain\/([^/]+)\//u.exec(session.id)?.[1] : undefined
-    return id ? [[id, session] as const] : []
+    const id = session.agent === 'antigravity' ? /^([^:]+:).*\/brain\/([^/]+)\//u.exec(session.id) : undefined
+    return id ? [[id[1]! + id[2]!, session] as const] : []
   }))
   const owner = (item: SessionUsage) => {
-    let session = item.agent === 'antigravity' ? antigravity.get(item.id) : byId.get(item.id)
+    const own = item.agent === 'antigravity' ? antigravity.get(item.id) : byId.get(item.id)
+    let session = own
     for (const seen = new Set<string>(); session?.parentId && !seen.has(session.id);) {
       seen.add(session.id)
       const parent = byId.get(session.parentId)
       if (!parent) break
       session = parent
     }
-    return session
+    return { session, child: session !== own }
   }
   const rows = new Map<string, ProjectRow>()
   for (const item of usage.sessions) {
     const tokens = item[period]
     if (!tokens || !agents.includes(item.agent)) continue
-    const session = owner(item)
-    const cwd = item.cwd || session?.cwd || ''
+    const { session, child } = owner(item)
+    // 子代理可能在临时目录里干活，用量跟着主会话的项目走。
+    const cwd = (child && session?.cwd) || item.cwd || session?.cwd || ''
     const kind = !cwd ? 'unknown' : temporary(cwd) ? 'temporary' : 'project'
     const path = kind === 'project' ? projectPath(cwd) : ''
     const key = kind + ':' + path

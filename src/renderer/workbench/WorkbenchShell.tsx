@@ -1945,8 +1945,11 @@ export function WorkbenchShell({
   const session = sessionOf()
   const shellRef = useRef<HTMLDivElement | null>(null)
   const openWhole = (item: MonitorSession) => {
+    // 从项目用量点进来的，返回时回到那一页。
+    const origin = page === 'usage' ? { page, filter: chosenFilter, ioPage, query, monitorId, selectedPath } : undefined
     setQuery(''); setPage('overview'); setMonitorId(undefined); setSelectedPath(undefined)
-    focusOn(item, undefined, undefined, 0)
+    setFilter(value => value === item.agent ? value : 'all')
+    focusOn(item, undefined, undefined, 0, undefined, origin)
     setFocus(value => value && { ...value, whole: true })
   }
   const focusOn = (item: MonitorSession, step?: MonitorStep, messageId?: string, messageAt?: number, native?: NativeCardFocus, trayOrigin?: TrayOrigin, sequence = ++focusSequence.current) => {
