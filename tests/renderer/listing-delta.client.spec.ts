@@ -66,15 +66,16 @@ it('只发变化的新版与每次整份的旧版吃同一串日志事件，逐�
       vi.stubGlobal('dshDesktop', { generationMonitor: wrap(host, key) })
       stops.push(startMonitor(snapshot => { snapshots[key].push(snapshot) }))
     }
-    const events: (() => Promise<unknown>)[] = [
-      async () => {},
-      () => appendFile(path('a'), ask('q1', '继续处理吗？', now + 1)),
-      () => writeFile(path('c'), ask('q2', '要删掉旧文件吗？', now + 2)),
-      () => rm(path('b')),
-      () => rename(path('c'), path('d')),
-      () => appendFile(path('a'), line({ type: 'user', timestamp: now + 3, message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: '继续' }] } })),
-      () => writeFile(path('a'), line({ type: 'user', timestamp: now + 4, message: { content: '重写' } })),
-      async () => {},
+    // 每一步之后应有的会话标题、菜单栏文字和累计通知数。
+    const events: [() => Promise<unknown>, string[], string, number][] = [
+      [async () => {}, ['开始 a', '开始 b'], '', 0],
+      [() => appendFile(path('a'), ask('q1', '继续处理吗？', now + 1)), ['开始 a', '开始 b'], '等你决定 · 1', 1],
+      [() => writeFile(path('c'), ask('q2', '要删掉旧文件吗？', now + 2)), ['开始 a', '开始 b', 'c.jsonl'], '等你决定 · 2', 2],
+      [() => rm(path('b')), ['开始 a', 'c.jsonl'], '等你决定 · 2', 2],
+      [() => rename(path('c'), path('d')), ['开始 a', 'd.jsonl'], '等你决定 · 2', 3],
+      [() => appendFile(path('a'), line({ type: 'user', timestamp: now + 3, message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: '继续' }] } })), ['开始 a', 'd.jsonl'], '等你决定 · 1', 3],
+      [() => writeFile(path('a'), line({ type: 'user', timestamp: now + 4, message: { content: '重写' } })), ['重写', 'd.jsonl'], '等你决定 · 1', 3],
+      [async () => {}, ['重写', 'd.jsonl'], '等你决定 · 1', 3],
     ]
     const hosts = { fresh, full }
     const state = (key: keyof typeof snapshots) => ({
@@ -82,17 +83,19 @@ it('只发变化的新版与每次整份的旧版吃同一串日志事件，逐�
       view: snapshots[key].at(-1)?.sessions.map(session => [session.id, session.title, session.status, session.attention?.kind]).sort(),
       notices: hosts[key].notify.mock.calls, title: hosts[key].title.mock.calls.at(-1),
     })
-    for (const event of events) {
+    const arrived = (key: keyof typeof snapshots, titles: string[], title: string, notices: number) => {
+      const now = state(key)
+      return JSON.stringify(now.view?.map(([, name]) => name)) === JSON.stringify(titles) && now.title?.[0] === title && now.notices.length === notices
+    }
+    for (const [event, titles, title, notices] of events) {
       await event()
       const before = { fresh: rounds.fresh.length, full: rounds.full.length }
       await vi.advanceTimersByTimeAsync(10_000)
       await settle(() => rounds.fresh.length > before.fresh && rounds.full.length > before.full &&
-        snapshots.fresh.length > 0 && snapshots.full.length > 0 && JSON.stringify(state('fresh')) === JSON.stringify(state('full')))
+        arrived('fresh', titles, title, notices) && arrived('full', titles, title, notices) && JSON.stringify(state('fresh')) === JSON.stringify(state('full')))
       // 每一轮的最新清单和健康状态、画面上的会话和托盘提醒都一致。清单先到、画面后更新，慢机器上要等两边都更新完。
       expect(state('fresh')).toEqual(state('full'))
     }
-    // 中途多扫的次数两边可以不同，最后的画面必须是改写后的内容。
-    expect(state('fresh').view?.find(([id]) => String(id).endsWith('/a.jsonl'))?.[1]).toBe('重写')
     // 题目真的经过了托盘；改名后的日志按新会话再提醒一次，两版相同。
     expect(fresh.notify.mock.calls.map(([notice]) => notice.body)).toEqual(['继续处理吗？', '要删掉旧文件吗？', '要删掉旧文件吗？'])
     const average = (list: number[]) => list.reduce((total, value) => total + value, 0) / list.length
