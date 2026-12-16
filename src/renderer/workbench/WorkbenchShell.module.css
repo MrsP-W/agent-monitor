@@ -2914,13 +2914,13 @@
 .away header strong { color: var(--dsh-scope-ink); font-size: 12.5px; font-weight: 600; letter-spacing: .06em; }
 .away header button { margin-left: auto; padding: 0 12px; border: 1px solid var(--dsh-scope-ink); background: transparent; color: var(--dsh-scope-ink); font: inherit; line-height: 20px; cursor: pointer; }
 /* 各行共用一组列，状态、助手、时间各自对齐。 */
-.away ul { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content; column-gap: 10px; max-height: 190px; margin: 0; padding: 4px 0; overflow: auto; list-style: none; scrollbar-width: thin; }
+.away ul { display: grid; grid-template-columns: max-content minmax(0, max-content) minmax(7em, 1fr) max-content; column-gap: 10px; max-height: 190px; margin: 0; padding: 4px 0; overflow: auto; list-style: none; scrollbar-width: thin; }
 .away li, .away li button { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .away li button { align-items: center; padding: 4px 12px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; line-height: 20px; text-align: start; cursor: pointer; }
 .away em { padding: 0 6px; border: 1px solid var(--dsh-scope-rule); color: var(--dsh-scope-dim); font: 600 10.5px/16px var(--chat-mono); text-align: center; white-space: nowrap; }
 .away em[data-state='waiting'] { border-color: var(--dsh-scope-run); background: var(--dsh-scope-run); color: var(--dsh-scope-bg); }
 .away em[data-state='error'] { border-color: var(--dsh-scope-err); background: var(--dsh-scope-err); color: var(--dsh-scope-bg); }
-.away .sourceLabel { flex-wrap: nowrap; white-space: nowrap; }
+.away .sourceLabel { flex-wrap: nowrap; min-width: 0; overflow: hidden; white-space: nowrap; }
 .away time { color: var(--dsh-scope-dim); font: 11px/20px var(--chat-mono); font-variant-numeric: tabular-nums; text-align: end; }
 .away > .stuckLink { display: block; margin: 0 12px 8px; }
 /* 标题太长时先截标题，项目名留着。 */
@@ -2996,6 +2996,7 @@
   .projectList li + li::before { inset-inline: 12px; }
   .projectRow .projectBar { grid-row: 2; grid-column: 2 / -1; margin-top: 6px; }
   .projectSessions > :is(button, p) > :first-child { grid-column: 2; }
-  .projectSessions > button:not(.projectMore) { grid-template-columns: 12px 88px minmax(0, 1fr) auto 36px; }
+  /* 窄窗口里会话行不留占比那一列，标题多占一点。 */
+  .projectSessions > button:not(.projectMore) { grid-template-columns: 12px max-content minmax(0, 1fr) auto; }
   .projectSessions :is(.projectSplit, .projectMore) { padding-left: 34px; }
 }
