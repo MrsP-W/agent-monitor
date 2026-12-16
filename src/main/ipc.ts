@@ -1,4 +1,4 @@
-import type { DiscoveryHealth, SessionFocus, SessionAttentionReport } from '../shared/native-decision.ts'
+import type { DiscoveryHealth, SessionFocus, SessionAttentionReport, SessionCompletionReport } from '../shared/native-decision.ts'
 import type { ChatBridge } from '../shared/chat.ts'
 import type { AutoloopBridge } from '../shared/autoloop.ts'
 export type { AutoloopCard, AutoloopDecision, AutoloopSnapshot, AutoloopAnswerResult } from '../shared/autoloop.ts'
@@ -37,7 +37,8 @@ export type ExplainRequest =
   | { kind: 'activity'; cwd: string; parts: ExplainActivity }
 export type ExplainResult = { ok: true; text: string; cached: boolean } |
   { ok: false; reason: 'off' | 'project' | 'sensitive' | 'budget' | 'network' | 'ownKey' | 'harnessKey' | 'keyRejected' | 'keyChanged' | 'quota' | 'timeout' | 'invalid' | 'busy' }
-export interface LocalMonitorSettings { explain: ExplainSettings; invalidCodexHomes?: readonly string[]; extraCodexHomes: readonly string[]; version: string; disabled: readonly MonitorSwitch[]; settingsFileDamaged?: boolean }
+export type MonitorOption = 'quota' | 'done' | 'openAtLogin'
+export interface LocalMonitorSettings { explain: ExplainSettings; invalidCodexHomes?: readonly string[]; extraCodexHomes: readonly string[]; version: string; disabled: readonly MonitorSwitch[]; options: { quota: boolean; done: boolean; openAtLogin: 'on' | 'off' | 'needs-approval' }; settingsFileDamaged?: boolean }
 export type AddExplainProjectResult = LocalMonitorSettings | { ok: false; reason: 'sensitive' | 'project' }
 
 export interface LocalInstallations { harness: boolean; assistantExecutable: boolean }
@@ -57,12 +58,13 @@ export interface MonitorProductApi {
       removeCodexHome(path: string): Promise<LocalMonitorSettings>
       get(): Promise<LocalMonitorSettings>
       set(key: MonitorSwitch, enabled: boolean): Promise<LocalMonitorSettings>
+      setOption(name: MonitorOption, enabled: boolean): Promise<LocalMonitorSettings>
     }
     openSession?: import('../shared/native-decision.ts').OpenSession
     chat?: ChatBridge
     autoloop?: AutoloopBridge
     reportUsageAlerts: import('../shared/usage-alerts.ts').ReportUsageAlerts
-    reportAttention(items: readonly SessionAttentionReport[], health: Record<'codex' | 'antigravity' | 'claude', 'ok' | 'missing' | 'error' | 'unchecked'>, failedSessionIds: readonly string[], pendingQuestionSessionIds?: readonly string[]): Promise<boolean>
+    reportAttention(items: readonly SessionAttentionReport[], health: Record<'codex' | 'antigravity' | 'claude', 'ok' | 'missing' | 'error' | 'unchecked'>, failedSessionIds: readonly string[], pendingQuestionSessionIds?: readonly string[], completions?: readonly SessionCompletionReport[]): Promise<boolean>
     onAttentionFocus(listener: (item: SessionFocus) => void): () => void
     health(): Promise<DiscoveryHealth | null>
     usage(): Promise<LocalUsageSnapshot | null>

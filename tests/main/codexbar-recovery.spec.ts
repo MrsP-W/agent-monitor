@@ -419,7 +419,7 @@ it('静音期间新增目录切到本地日志断更，取消静音并采样后�
   await writeWidgetQuota(home, at)
   const settings = host.bridge.settings!
   await host.bridge.reportUsageAlerts([])
-  await settings.set('approval', false)
+  await settings.setOption('quota', false)
   await host.bridge.reportUsageAlerts([{ kind: 'stale', staleSince: at }])
   await host.bridge.usage()
   const extra = join(home, 'extra')
@@ -433,7 +433,7 @@ it('静音期间新增目录切到本地日志断更，取消静音并采样后�
   const status = usageStatus({ ...logs.usage, widgetQuotaAt: at }, Date.now())
   expect(status.staleSource).toBe('logs')
   await host.bridge.reportUsageAlerts(usageAlertReport(status, [{ agent: 'codex', slots: [] }]))
-  await settings.set('approval', true)
+  await settings.setOption('quota', true)
   await host.bridge.usage()
   expect(host.notify).not.toHaveBeenCalled()
   await settings.removeCodexHome(extra)

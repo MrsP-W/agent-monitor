@@ -8,7 +8,7 @@ import { MonitorUsageReader } from './monitor-usage.ts'
 import { AgyUsageReader } from './agy-usage.ts'
 import { CodexBarRecovery } from './codexbar-recovery.ts'
 import { attentionSources, type SessionFocus } from '../shared/native-decision.ts'
-import { MonitorTray, registerMonitorSettings, validateFailedSessionIds, validateTrayIssues, type TrayHealth } from './monitor-tray.ts'
+import { MonitorTray, registerMonitorSettings, validateCompletions, validateFailedSessionIds, validateTrayIssues, type TrayHealth } from './monitor-tray.ts'
 import { createModelSettings } from './model-settings.ts'
 import { createExplainKeys } from './explain-key.ts'
 import { createExplainer } from './explain.ts'
@@ -136,14 +136,15 @@ ipcMain.handle('monitor:open-external', async (event, href: unknown) => {
   if (!url || !['http:', 'https:'].includes(url.protocol)) return false
   try { await shell.openExternal(url.href); return true } catch { return false }
 })
-ipcMain.handle('monitor:attention', async (event, items: unknown, health: unknown, failedSessionIds: unknown, pending: unknown = []) => {
+ipcMain.handle('monitor:attention', async (event, items: unknown, health: unknown, failedSessionIds: unknown, pending: unknown = [], rawCompletions: unknown = []) => {
   if (!allowed(event)) return false
   if (items === 'focus-subscription' && typeof health === 'boolean') return recovery?.subscription('monitor:focus', health)
   const listing = monitor?.windowListing
   if (!tray || !monitor || !listing || !health || typeof health !== 'object') return false
   const issues = validateTrayIssues(items, listing.logs)
   const failed = validateFailedSessionIds(failedSessionIds, listing.logs, listing.failed)
-  if (!issues || !failed || !Array.isArray(pending) || pending.length > listing.ids.length) return false
+  const completions = validateCompletions(rawCompletions, listing.logs)
+  if (!issues || !failed || !completions || !Array.isArray(pending) || pending.length > listing.ids.length) return false
   const pendingIds = new Set<unknown>(pending)
   const pendingQuestions = new Set(listing.ids.filter(id => (id.startsWith('codex:') || id.startsWith('claude:')) && pendingIds.has(id)))
   const safe: TrayHealth = { ...listing.health }
@@ -157,7 +158,8 @@ ipcMain.handle('monitor:attention', async (event, items: unknown, health: unknow
   const report = ++attentionReport
   const source = monitor
   const disabled = settings.disabled
-  const current = () => generation === scanGeneration && report === attentionReport && listing === monitor?.windowListing && disabled === settings.disabled
+  const options = settings.options
+  const current = () => generation === scanGeneration && report === attentionReport && listing === monitor?.windowListing && disabled === settings.disabled && options === settings.options
   let stale = await source.deferChangedIssues(failed.ids, new Set(issues.map(issue => issue.sessionId)), current)
   if (!current()) return false
   const check = async (id: string) => {
@@ -169,7 +171,7 @@ ipcMain.handle('monitor:attention', async (event, items: unknown, health: unknow
   const deferChanges = () => { stale = source.deferStaleWindowLogs(failed.ids) || stale }
   deferChanges()
   const complete = await tray.update(issues, safe, listing.ids, disabled, failed.ids, pendingQuestions, source.initialRecordChanged,
-    { check, current, deferChanges })
+    { check, current, deferChanges }, completions)
   if (!current()) return false
   source.releaseInitialRecords(id => tray!.awaitingBaseline(id))
   return complete && !stale
@@ -194,6 +196,10 @@ ipcMain.handle('monitor:processes', event => {
 
 function monitorVisible(): boolean {
   return !screenLocked && !suspended && !!mainWindow?.isVisible() && !mainWindow.isMinimized()
+}
+
+function monitorForeground(): boolean {
+  return monitorVisible() && !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()
 }
 
 /** 外层动效只在窗口是当前窗口且看得见时播放；锁屏、休眠时窗口可能仍是当前窗口，也要停。 */
@@ -370,7 +376,7 @@ function watchRenderer(win: BrowserWindow) {
   }
 }
 
-function openWindow(): void {
+function openWindow(showOnReady = true): void {
   mainWindow = new BrowserWindow({ width: 1280, height: 820, minWidth: 390, minHeight: 500, title: 'Agent 监控台', show: false,
     backgroundColor: '#e8e8e7', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 26, y: 26 },
     webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
@@ -391,7 +397,7 @@ function openWindow(): void {
   mainWindow.on('leave-full-screen', sendFullscreen)
   mainWindow.webContents.on('did-finish-load', sendFullscreen)
   // Shown after the renderer's first paint, so a dark-theme start never flashes the light backgroundColor.
-  mainWindow.once('ready-to-show', showWindow)
+  if (showOnReady) mainWindow.once('ready-to-show', showWindow)
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   monitor = createMonitor()
   mainWindow.on('close', event => {
@@ -415,11 +421,15 @@ else {
     powerMonitor.on('resume', () => { suspended = false; sendForeground(true); sendVisible() })
     session.defaultSession.webRequest.onBeforeRequest((details, callback) =>
       callback({ cancel: /^(?:https?|wss?):/iu.test(details.url) && !explainer.allowsRequest(details) }))
-    try { tray = new MonitorTray(join(__dirname, 'tray-icon.png'), showWindow, item => focusWindow({ channel: 'monitor:focus', item }), () => app.quit(),
-      item => focusWindow({ channel: 'monitor:autoloop-focus', item }), openSession) } catch { /* no tray: window close remains a normal quit */ }
-    tray?.applySettings(settings.disabled)
+    let launchHidden = false
+    try {
+      tray = new MonitorTray(join(__dirname, 'tray-icon.png'), showWindow, item => focusWindow({ channel: 'monitor:focus', item }), () => app.quit(),
+        item => focusWindow({ channel: 'monitor:autoloop-focus', item }), openSession, monitorForeground)
+      try { launchHidden = !!app.getLoginItemSettings().wasOpenedAtLogin } catch { launchHidden = false }
+    } catch { /* no tray: window close remains a normal quit */ }
+    tray?.applySettings(settings.disabled, settings.options)
     autoloop.start()
-    openWindow()
+    openWindow(!launchHidden)
     void settings.refreshCodexHomes(() => !quitting)
     app.on('activate', () => { if (!mainWindow) openWindow(); else showWindow() })
   })
