@@ -1295,7 +1295,7 @@ it('全部原生项和前 30 个非原生项分别列出，剩余关注项可打
   bar.handlers['right-click']!()
   expect(bar.title).toBe('等你决定 · 32 · 关注 33')
   expect(bar.menu!.filter(item => item.label?.includes(' · 计划'))).toHaveLength(32)
-  expect(bar.menu!.filter(item => / · (待答复|失败)/u.test(item.label ?? ''))).toHaveLength(30)
+  expect(bar.menu!.filter(item => / · (待答复|出错)/u.test(item.label ?? ''))).toHaveLength(30)
   bar.menu!.find(item => item.label === '还有 3 项，打开监控台查看')!.click!()
   expect(open).toHaveBeenCalledOnce()
 })
