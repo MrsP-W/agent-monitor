@@ -3020,17 +3020,23 @@ it('完成提醒校验、去重、启动前旧记录不报、开关打开不补�
   expect(mock.notifications.at(-1)).toEqual({ title: 'Claude Code', body: '做完了' })
 })
 
-it('做完提醒发出前复核日志，没通过时先不记，下一轮通过后补发一次', async () => {
+it('做完提醒发出前复核日志，没通过时先不记，下一轮通过后补发一次；Antigravity 等过 10 秒补写时间再判断', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => vi.useRealTimers())
   const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn())
   tray.applySettings([], { done: true })
   const item = { sessionId: 'antigravity:/tmp/a', source: 'antigravity' as const, project: '前端', at: Date.now() + 1000 }
   const check = vi.fn(async () => false)
   const run = () => tray.update([], healthy, [item.sessionId], [], new Set(), new Set(), undefined, { check, current: () => true, deferChanges() {} }, [item])
-  await run()
+  // 一次性运行的标记可能还没写出来：不复核也不发，并要求界面重报。
+  expect(await run()).toBe(false)
+  expect(check).not.toHaveBeenCalled()
+  vi.setSystemTime(item.at + 10_000)
+  expect(await run()).toBe(false)
   expect(mock.notifications).toHaveLength(0)
   check.mockResolvedValue(true)
-  await run()
-  await run()
+  expect(await run()).toBe(true)
+  expect(await run()).toBe(true)
   expect(mock.notifications).toEqual([{ title: 'Antigravity · 前端', body: '做完了' }])
   expect(check).toHaveBeenCalledTimes(2)
 })

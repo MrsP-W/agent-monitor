@@ -11,7 +11,7 @@ import { usageNotification } from './usage-alerts.ts'
 import type { CodexBarProblem } from './codexbar-recovery.ts'
 import { sessionDecisionExpired, sessionDecisionLifetime } from '../shared/chat-decision.ts'
 import { randomUUID } from 'node:crypto'
-import { codexHomeCandidates, type ListedLog } from './generation-monitor.ts'
+import { codexHomeCandidates, PRINT_FLUSH_MS, type ListedLog } from './generation-monitor.ts'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { AutoloopCard, ExplainKeySource, ExplainSettings, LocalMonitorSettings, MonitorOption, MonitorSwitch } from './ipc.ts'
@@ -713,6 +713,7 @@ export class MonitorTray {
     // 一条通知只依赖一份日志。原生卡按上报顺序逐张发送，普通提醒按会话合并。
     const notices = fresh.filter(issue => issue.nativeKind).map(issue => [issue])
     notices.push(...Map.groupBy(fresh.filter(issue => !issue.nativeKind), issue => issue.sessionId).values())
+    let completionsPending = false
     const settled = verification && notices.length ? Promise.withResolvers<void>() : undefined
     try {
       for (const batch of notices) {
@@ -731,7 +732,11 @@ export class MonitorTray {
           this.heldIssueKeys.set(key, { sessionId: id, at: issue.timeRecorded === false ? null : issue.at })
         }
       }
-      if (completions.length && !await this.notifyCompletions(completions, disabled, canRead, verification)) return false
+      if (completions.length) {
+        const result = await this.notifyCompletions(completions, disabled, canRead, verification)
+        if (result === 'superseded') return false
+        completionsPending = result === 'pending'
+      }
     } finally {
       // 通知可能在同批最后一张卡核对前被点击，等本次同步提交完托盘再定位。
       settled?.resolve()
@@ -763,10 +768,11 @@ export class MonitorTray {
     }
     for (const source of attentionSources) if (health[source] === 'ok') this.readySources.add(source)
     if (health.codex === 'ok') this.homesAwaitingScan = []
-    return unresolved.size === 0
+    return unresolved.size === 0 && !completionsPending
   }
   private async notifyCompletions(completions: readonly SessionCompletionReport[], disabled: readonly MonitorSwitch[], canRead: (id: string) => boolean,
-    verification?: { check(id: string): Promise<boolean>; current(): boolean }): Promise<boolean> {
+    verification?: { check(id: string): Promise<boolean>; current(): boolean }): Promise<'sent' | 'pending' | 'superseded'> {
+    let pending = false
     for (const [id, at] of this.lastCompletedAt) if (at < Date.now() - COMPLETION_MEMORY_MS) this.lastCompletedAt.delete(id)
     const latest = new Map<string, SessionCompletionReport>()
     for (const item of completions) {
@@ -778,11 +784,13 @@ export class MonitorTray {
       const previous = this.lastCompletedAt.get(item.sessionId)
       if (previous !== undefined && item.at <= previous) continue
       const wanted = item.at > this.startedAt && this.doneEnabled && !disabled.includes(item.source) && !this.isForeground() && Notification.isSupported()
+      // Antigravity 一次性运行的标记写在另一份日志里，可能比转录晚出现。等过补写时间再判断。
+      if (wanted && item.source === 'antigravity' && Date.now() < item.at + PRINT_FLUSH_MS) { pending = true; continue }
       // 日志还在变或入口还没判明时先不记，下一轮重新判断。
       if (wanted && verification) {
         const ok = await verification.check(item.sessionId)
-        if (!verification.current()) return false
-        if (!ok) continue
+        if (!verification.current()) return 'superseded'
+        if (!ok) { pending = true; continue }
       }
       this.lastCompletedAt.set(item.sessionId, item.at)
       if (!wanted) continue
@@ -791,7 +799,7 @@ export class MonitorTray {
       notice.on('click', () => this.focus({ sessionId: item.sessionId, whole: true }))
       notice.show()
     }
-    return true
+    return pending ? 'pending' : 'sent'
   }
   private notifyIssues(issues: TrayIssue[], settled?: Promise<void>) {
     const first = issues[0]!

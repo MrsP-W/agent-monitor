@@ -534,7 +534,7 @@ const POLL_MS = 1500
 // For logs created and written within the same poll, keep the newest startup candidates warm.
 const INITIAL_RECENT_FILES = 3
 const PRINT_HEAD_BYTES = 32 * 1024
-const PRINT_FLUSH_MS = 10_000
+export const PRINT_FLUSH_MS = 10_000
 const PRINT_LOG_NAME = /^cli-\d{8}_\d{6}\.log$/u
 type PrintDispatch = { session: string; at: number }
 function printDispatch(name: string, text: string): PrintDispatch | undefined {
