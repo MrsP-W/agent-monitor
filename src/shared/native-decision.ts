@@ -91,4 +91,6 @@ export interface SessionFocus {
   issueId?: string
   at?: number
   openFailed?: true
+  /** 打开整个会话的最新对话，不定位到某一条。 */
+  whole?: true
 }

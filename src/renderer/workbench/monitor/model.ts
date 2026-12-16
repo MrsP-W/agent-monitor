@@ -129,6 +129,8 @@ export interface MonitorSession {
   /** Changes observed after the transcript was first discovered. */
   readonly liveActivityCount?: number
   readonly successAt?: number
+  /** 最近一轮正常结束的时间和目录。在跑、中止、失败、拒答或截断时没有。 */
+  readonly completion?: { readonly at: number; readonly sourceCwd?: string }
   readonly activityAt?: number
   readonly lastRecordedAt?: number
   /** Parent session id when this row is a subagent. */

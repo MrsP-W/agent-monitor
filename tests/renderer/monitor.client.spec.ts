@@ -1,5 +1,6 @@
 /** 将 Codex、Antigravity 和 Claude Code 日志解析为会话，再次轮询时只读新增字节。 */
 import { describe, expect, it, vi } from 'vitest'
+import type { ChatTask } from '../../src/shared/chat.ts'
 import type { MonitorSnapshot, MonitorBridge, MonitorLog } from '../../src/renderer/workbench/monitor/model.ts'
 import { MONITOR_READ_MAX } from '../../src/renderer/workbench/monitor/model.ts'
 import { createDraft as createLogDraft, deleteOldestKey, ingestLines, publishDrafts, quotaSampleTime } from '../../src/renderer/workbench/monitor/parse.ts'
@@ -1260,6 +1261,64 @@ it('上报最近 10 分钟内正常结束的会话，排除子会话、非交互
     wake()
     await vi.advanceTimersByTimeAsync(0)
     expect(report.mock.lastCall?.[4]).toEqual([])
+  } finally { stop(); vi.useRealTimers(); vi.unstubAllGlobals() }
+})
+
+it('中止、拒答、截断、待答和续跑未完的会话不算做完，同一轮的两条结束记录只算一次，项目名取提问时的目录', async () => {
+  vi.useFakeTimers()
+  const now = Date.parse('2026-12-16T05:00:00Z')
+  vi.setSystemTime(now)
+  const texts = new Map<string, string>()
+  const add = (product: MonitorLog['product'], path: string, rows: object[]) => {
+    texts.set(path, rows.map(row => line(row)).join(''))
+    return listed({ product, path }, Buffer.byteLength(texts.get(path)!))
+  }
+  const user = (cwd: string, ago: number) => ({ type: 'user', timestamp: now - ago, cwd, entrypoint: 'cli', message: { content: '处理' } })
+  const reply = (cwd: string, ago: number, text: string, stop = 'end_turn') =>
+    ({ type: 'assistant', timestamp: now - ago, cwd, entrypoint: 'cli', message: { stop_reason: stop, content: [{ type: 'text', text }] } })
+  const duration = (cwd: string, ago: number) => ({ type: 'system', subtype: 'turn_duration', timestamp: now - ago, cwd })
+  const codex = (id: string, types: string[]) => [
+    { type: 'session_meta', timestamp: now - 60_000, payload: { id, cwd: '/work/' + id, source: 'cli' } },
+    ...types.map((type, i) => ({ type: 'event_msg', timestamp: now - 50_000 + i * 1000, payload: { type } })),
+  ]
+  const logs = [
+    add('codex', '/aborted.jsonl', codex('aborted', ['task_started', 'task_complete', 'task_started', 'turn_aborted'])),
+    add('codex', '/resumed.jsonl', codex('resumed', ['task_started', 'task_complete'])),
+    add('claude', '/refusal.jsonl', [user('/work/r', 40_000), reply('/work/r', 30_000, '不行。', 'refusal'), duration('/work/r', 29_000)]),
+    add('claude', '/cut.jsonl', [user('/work/c', 40_000), reply('/work/c', 30_000, '写到一半', 'max_tokens'), duration('/work/c', 29_000)]),
+    add('claude', '/asked.jsonl', [user('/work/same', 50_000), reply('/work/same', 45_000, '要继续发布吗？')]),
+    add('claude', '/newer.jsonl', [user('/work/same', 20_000)]),
+    add('claude', '/moved.jsonl', [user('/work/甲', 40_000), reply('/work/甲', 30_000, '要发布吗？'), duration('/work/乙', 29_000)]),
+    add('claude', '/fine.jsonl', [user('/work/fine', 40_000), reply('/work/fine', 30_000, '好了。'), duration('/work/fine', 15_000)]),
+  ]
+  const report = vi.fn<NonNullable<MonitorBridge['reportAttention']>>(async () => true)
+  let push: (task: ChatTask) => void = () => {}
+  vi.stubGlobal('dshDesktop', { generationMonitor: {
+    files: async () => logs,
+    read: async (path: string, offset: number, max: number) => {
+      const all = Buffer.from(texts.get(path) ?? '')
+      const data = all.subarray(offset, offset + max)
+      return { data, bytes: data.length, size: all.length, version: '1' }
+    },
+    usage: async () => null, reportAttention: report, readText: async () => null,
+    health: async () => ({ claude: 'ok', codex: 'ok', antigravity: 'ok' }), subscribe: () => () => {},
+    chat: { state: async () => ({ agents: [], tasks: [] }), send: async () => ({}), subscribe: (listener: typeof push) => { push = listener; return () => {} } },
+  } })
+  const stop = startMonitor(() => {})
+  const task: ChatTask = { taskId: 't', requestId: 'r', mode: 'resume', agent: 'codex', sessionId: 'codex:/resumed.jsonl', phase: 'sent', delivered: true, startedAt: now - 55_000 }
+  push(task)
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    const done = () => report.mock.lastCall?.[4]?.map(item => [item.sessionId, item.at])
+    expect(done()).toEqual([['claude:/fine.jsonl', now - 30_000]])
+    expect(report.mock.lastCall?.[0].find(item => item.sessionId === 'claude:/moved.jsonl')?.project).toBe('甲')
+    push({ ...task, phase: 'failed', exitCode: 1, endedAt: now })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(done()).toHaveLength(1)
+    expect(report.mock.lastCall?.[0].find(item => item.sessionId === task.sessionId)?.summary).toBe('续跑失败')
+    push({ ...task, phase: 'done', exitCode: 0, endedAt: now + 1000 })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(done()).toContainEqual([task.sessionId, now - 49_000])
   } finally { stop(); vi.useRealTimers(); vi.unstubAllGlobals() }
 })
 

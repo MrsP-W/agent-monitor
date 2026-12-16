@@ -16,7 +16,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { AutoloopCard, ExplainKeySource, ExplainSettings, LocalMonitorSettings, MonitorOption, MonitorSwitch } from './ipc.ts'
 import { normalizeProject, realProject } from './explain.ts'
-import { isExplainSensitive } from './explain-sensitive.ts'
+import { isExplainSensitive, redactExplainText } from './explain-sensitive.ts'
 import { app, dialog, ipcMain, Menu, nativeImage, Notification, screen, Tray } from 'electron'
 
 export type TraySource = SessionAttentionReport['source']
@@ -42,8 +42,8 @@ function notificationKeys(issue: TrayIssue) {
 
 const switches: readonly MonitorSwitch[] = ['error', 'approval', 'keepInTray', 'codex', 'claude', 'antigravity']
 const isSwitch = (key: unknown): key is MonitorSwitch => switches.some(value => value === key)
-/** Claude 同一轮先写回复、再写耗时，两条都算结束。间隔这么近的只提醒一次。 */
-const SAME_COMPLETION_MS = 10_000
+/** 渲染层只上报最近 10 分钟的完成记录，留得再久就没有用了。 */
+const COMPLETION_MEMORY_MS = 3_600_000
 const optionNames: readonly MonitorOption[] = ['quota', 'done', 'openAtLogin']
 const isOption = (name: unknown): name is MonitorOption => optionNames.some(value => value === name)
 
@@ -556,7 +556,7 @@ export function validateTrayIssues(value: unknown, discovered: DiscoveredLogs): 
       typeof issueId !== 'string' || !issueId.startsWith('approval:') || typeof question !== 'string' || question.length > 120 || Array.from(question).length > 60)) continue
     const log = discovered.get(sessionId.slice(sessionId.indexOf(':') + 1))
     const generation = log?.rewrites
-    const cleanSummary = typeof summary === 'string' ? summary.replace(/\p{Cc}/gu, ' ').trim() : ''
+    const cleanSummary = typeof summary === 'string' ? Array.from(redactExplainText(summary.replace(/\p{Cc}/gu, ' ').trim())).slice(0, 60).join('') : ''
     issues.push({ sessionId, project: project.replace(/\p{Cc}/gu, '').trim(),
       ...(generation && typeof issueId === 'string' && attentionRecord(issueId) && { recordRevision: recordEpoch(generation) }),
       ...(typeof contentDigest === 'string' && { contentDigest }),
@@ -731,6 +731,7 @@ export class MonitorTray {
           this.heldIssueKeys.set(key, { sessionId: id, at: issue.timeRecorded === false ? null : issue.at })
         }
       }
+      if (completions.length && !await this.notifyCompletions(completions, disabled, canRead, verification)) return false
     } finally {
       // 通知可能在同批最后一张卡核对前被点击，等本次同步提交完托盘再定位。
       settled?.resolve()
@@ -740,7 +741,6 @@ export class MonitorTray {
     const keep = this.cached.filter(item => !readable(item))
     this.cached = [...new Map([...keep, ...next.filter(readable)].map(issue => [issueKey(issue), issue])).values()]
     this.applySettings(disabled)
-    this.notifyCompletions(completions, disabled, canRead)
     // 只延后首次扫描时的基线。等待入口的会话仍照常显示和通知错误。
     for (const id of pendingQuestions) {
       const source = sessionSource(id)
@@ -765,7 +765,9 @@ export class MonitorTray {
     if (health.codex === 'ok') this.homesAwaitingScan = []
     return unresolved.size === 0
   }
-  private notifyCompletions(completions: readonly SessionCompletionReport[], disabled: readonly MonitorSwitch[], canRead: (id: string) => boolean): void {
+  private async notifyCompletions(completions: readonly SessionCompletionReport[], disabled: readonly MonitorSwitch[], canRead: (id: string) => boolean,
+    verification?: { check(id: string): Promise<boolean>; current(): boolean }): Promise<boolean> {
+    for (const [id, at] of this.lastCompletedAt) if (at < Date.now() - COMPLETION_MEMORY_MS) this.lastCompletedAt.delete(id)
     const latest = new Map<string, SessionCompletionReport>()
     for (const item of completions) {
       if (!canRead(item.sessionId)) continue
@@ -775,13 +777,21 @@ export class MonitorTray {
     for (const item of latest.values()) {
       const previous = this.lastCompletedAt.get(item.sessionId)
       if (previous !== undefined && item.at <= previous) continue
+      const wanted = item.at > this.startedAt && this.doneEnabled && !disabled.includes(item.source) && !this.isForeground() && Notification.isSupported()
+      // 日志还在变或入口还没判明时先不记，下一轮重新判断。
+      if (wanted && verification) {
+        const ok = await verification.check(item.sessionId)
+        if (!verification.current()) return false
+        if (!ok) continue
+      }
       this.lastCompletedAt.set(item.sessionId, item.at)
-      if (item.at <= this.startedAt || (previous !== undefined && item.at - previous < SAME_COMPLETION_MS) || !this.doneEnabled || disabled.includes(item.source) || this.isForeground() || !Notification.isSupported()) continue
+      if (!wanted) continue
       const title = item.project ? `${names[item.source]} · ${item.project}` : names[item.source]
       const notice = new Notification({ title, body: '做完了' })
-      notice.on('click', () => this.focus({ sessionId: item.sessionId }))
+      notice.on('click', () => this.focus({ sessionId: item.sessionId, whole: true }))
       notice.show()
     }
+    return true
   }
   private notifyIssues(issues: TrayIssue[], settled?: Promise<void>) {
     const first = issues[0]!

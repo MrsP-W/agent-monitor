@@ -7,7 +7,7 @@ import './activity.ts'
 import { createStore } from 'zustand/vanilla'
 import { sessionIssues, sessionRequests, stuckPoints } from './monitor/stuck.ts'
 import type { ChatTask } from '../../shared/chat.ts'
-import { EMPTY_MONITOR, type MonitorAgent, type MonitorBridge, type MonitorConversation, type MonitorSnapshot, type MonitorUsageSnapshot } from './monitor/model.ts'
+import { currentSessionIssues, EMPTY_MONITOR, type MonitorAgent, type MonitorBridge, type MonitorConversation, type MonitorSnapshot, type MonitorUsageSnapshot } from './monitor/model.ts'
 import { tickReader } from './monitor/tail.ts'
 import { createConversationCursor, type ConversationCursor, pollConversation } from './monitor/conversation.ts'
 import { quotaSampleTime } from './monitor/parse.ts'
@@ -196,13 +196,13 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
           if (category !== 'question') return true
           return !session.awaitingCodexMeta && !session.codexEntryUnconfirmed && !session.claudeTurnUnconfirmed
         })
-      const questionText = new Map(points.filter(point => point.kind === 'question').map(point => [point.session?.id, point.text]))
+      const questions = new Map(points.filter(point => point.kind === 'question').map(point => [point.session?.id, point]))
       const issues = [...ranked.filter(entry => entry.issue.native), ...ranked.filter(entry => !entry.issue.native)].slice(0, attentionLimit).map(({ session, issue }) => {
-        const summary = issue.native ? undefined : traySummary(issue.kind === 'approval' ? questionText.get(session.id) : issue.label, issue.kind === 'approval')
+        const summary = issue.native ? undefined : traySummary(issue.kind === 'approval' ? questions.get(session.id)?.text : issue.label, issue.kind === 'approval')
         return {
           ...(issue.id?.includes(':byte:') && { recordContent: JSON.stringify(issue.native?.questions ??
-            (issue.kind === 'approval' ? questionText.get(session.id) : issue.label) ?? '') }),
-          project: trayProject(session.cwd),
+            (issue.kind === 'approval' ? questions.get(session.id)?.text : issue.label) ?? '') }),
+          project: trayProject((issue.native || issue.kind === 'error' ? issue.sourceCwd : questions.get(session.id)?.sourceCwd) || session.cwd),
           sessionId: session.id, source: session.agent, kind: issue.kind, at: issue.at,
           ...(issue.timeRecorded === false && { timeRecorded: false }),
           ...(issue.native && { nativeKind: issue.native.kind, question: Array.from(issue.native.questions[0]?.question ?? '').slice(0, 60).join('') }),
@@ -210,20 +210,22 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
           ...(issue.id && { issueId: issue.id }), ...(issue.stepId && { stepId: issue.stepId }),
         }
       })
-      const issueSessionIds = new Set(ranked.map(({ session }) => session.id))
+      // 有待答或出错、续跑还没返回结果的会话都不算做完。同项目的旧会话不进提醒清单，所以直接查每个会话自己的待答。
+      const unfinished = new Set([...ranked.map(({ session }) => session.id), ...requests.waitingMessages.keys(),
+        ...(snapshot.resumeTasks ?? []).filter(task => task.endedAt === undefined).map(task => task.sessionId)])
       const completions = snapshot.sessions
         .filter(session => {
-          const at = session.successAt
+          const at = session.completion?.at
           if (at === undefined || !Number.isFinite(at) || at <= 0 || now - at > COMPLETION_WINDOW_MS) return false
           if (session.parentId || session.surface === 'subagent' || (session.agent === 'codex' && session.surface === 'exec') || session.nonInteractive || session.hubDispatched
             || session.awaitingCodexMeta || session.codexEntryUnconfirmed || session.claudeTurnUnconfirmed) return false
-          return !issueSessionIds.has(session.id) && !logRunning(session, now)
+          return !unfinished.has(session.id) && !currentSessionIssues(session, now).length && !logRunning(session, now)
         })
         .map(session => ({
           sessionId: session.id,
           source: session.agent,
-          project: trayProject(session.cwd),
-          at: session.successAt!,
+          project: trayProject(session.completion!.sourceCwd || session.cwd),
+          at: session.completion!.at,
         }))
         .sort((a, b) => b.at - a.at)
         .slice(0, COMPLETION_LIMIT)

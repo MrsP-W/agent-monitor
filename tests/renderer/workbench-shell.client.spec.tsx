@@ -542,8 +542,8 @@ describe('WorkbenchShell', () => {
     const session = (id: string, minutes: number, extra = {}) => ({ id: 'codex:' + id, agent: 'codex' as const, surface: 'cli' as const, title: '任务' + id,
       cwd: '/demo/项目' + id, startedAt: now - 3_600_000, lastRecordedAt: now - minutes * 60_000, status: 'done' as const, prompt: '', files: [], steps: [], ...extra })
     const conversation = (id: string) => ({ sessionId: 'codex:' + id, limited: false, messages: [
-      { id: id + '-早', role: 'assistant' as const, text: '较早回复' + id, at: now - 900_000 }, { id: id + '-新', role: 'assistant' as const, text: '最新回复' + id, at: now - 600_000 }] })
-    const monitor: MonitorSnapshot = { running: 0, ready: true, sessions: [session('旧', 30), session('新', 1), session('子', 2, { parentId: 'codex:新', surface: 'subagent' })],
+      { id: id + '-早', role: 'assistant' as const, text: '较早回复' + id, at: now - 900_000 }, { id: id + '-新', role: 'assistant' as const, text: '最新回复' + id + '，要继续吗？', at: now - 600_000 }] })
+    const monitor: MonitorSnapshot = { running: 0, ready: true, sessions: [session('旧', 30), session('新', 1), session('子', 2, { parentId: 'codex:新', surface: 'subagent' }), session('孤', 3, { surface: 'subagent' })],
       conversations: { 'codex:旧': conversation('旧'), 'codex:新': conversation('新') } }
     const streams: string[][] = []
     const listener = (event: Event) => streams.push((event as CustomEvent<string[]>).detail)
@@ -558,6 +558,8 @@ describe('WorkbenchShell', () => {
     const rows = () => within(view.getByRole('region', { name: zh['monitor.sessionList'] })).getAllByRole('button')
     expect(rows().map(row => row.querySelector('strong')!.textContent)).toEqual(['任务新', '任务旧'])
     expect(rows()[1]!.textContent).toContain('项目旧')
+    // 回合末提问也标出来，和菜单栏提醒一致。
+    expect(rows()[1]!.textContent).toContain(zh['monitor.sessionState.waiting'])
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(view.queryByRole('region', { name: zh['monitor.sessionList'] })).toBeNull()
     fireEvent.click(picker)
@@ -566,6 +568,16 @@ describe('WorkbenchShell', () => {
     expect(streams.at(-1)).toContain('codex:旧')
     expect(view.getByText(t('monitor.focusSession', { title: '任务旧' }))).toBeTruthy()
     expect(log()).toMatch(/最新回复旧.*较早回复旧/u)
+    // 能看完整步骤和输入，返回后仍是这个会话。
+    fireEvent.click(view.getByRole('button', { name: zh['monitor.sessionDetail'] }))
+    expect(view.queryByRole('log')).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: zh['monitor.focusOpen'] }))
+    // 翻到旧内容后重新打开，从最新一条看起。
+    view.getByRole('log').scrollTop = 300
+    fireEvent.scroll(view.getByRole('log'))
+    fireEvent.click(picker)
+    fireEvent.click(rows()[1]!)
+    expect(view.getByRole('log').scrollTop).toBe(0)
     expect(log()).not.toContain('最新回复新')
     fireEvent.click(picker)
     expect(rows()[1]!.getAttribute('aria-current')).toBe('true')
@@ -573,6 +585,9 @@ describe('WorkbenchShell', () => {
     expect(view.queryByRole('region', { name: zh['monitor.sessionList'] })).toBeNull()
     fireEvent.click(view.getByRole('button', { name: zh['monitor.returnAll'] }))
     expect(log()).toContain('最新回复新')
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: '任务旧' } })
+    fireEvent.click(picker)
+    expect(view.queryByRole('region', { name: zh['monitor.searchResults'] })).toBeNull()
     fireEvent.change(view.getByRole('searchbox'), { target: { value: '任务旧' } })
     fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getByRole('button', { name: /会话 ·/u }))
     expect(log()).toContain('最新回复旧')

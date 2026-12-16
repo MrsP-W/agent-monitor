@@ -2846,9 +2846,12 @@ it('额度提醒与等你确认开关互不影响，老用户迁移后保持独�
     await writeFile(file, '{}\n')
     await host.bridge.files()
     await host.bridge.reportAttention([], healthy, [])
-    await host.bridge.reportAttention([{
-      project: '监控台', sessionId: 'claude:' + file, source: 'claude', kind: 'approval', summary: '需要发布吗？', at: Date.now(),
-    }], healthy, [])
+    const asked = { project: '监控台', sessionId: 'claude:' + file, source: 'claude', kind: 'approval', summary: '需要发布吗？', at: Date.now() } as const
+    // 刚写入的日志可能还在核对，上报会被退回，界面下一轮会重报。
+    await vi.waitFor(async () => {
+      await host.bridge.files()
+      expect(await host.bridge.reportAttention([asked], healthy, [])).toBe(true)
+    }, { timeout: 5000, interval: 100 })
     expect(host.notify).toHaveBeenCalledTimes(2)
     expect(host.notify.mock.lastCall?.[0]).toEqual({ title: 'Claude Code · 监控台', body: '等你答复：需要发布吗？' })
 
@@ -2997,11 +3000,8 @@ it('完成提醒校验、去重、启动前旧记录不报、开关打开不补�
   await tray.update([], healthy, ['codex:/tmp/s1'], [], new Set(), new Set(), undefined, undefined, [done('codex:/tmp/s1', 'codex', '监控台', start + 20_000)])
   await tray.update([], healthy, ['codex:/tmp/s1'], [], new Set(), new Set(), undefined, undefined, [done('codex:/tmp/s1', 'codex', '监控台', start + 20_000)])
   expect(mock.notifications).toEqual([{ title: 'Codex · 监控台', body: '做完了' }])
-  // Claude 同一轮先记回复、再记耗时，晚几秒的那条不再提醒。
-  await tray.update([], healthy, ['codex:/tmp/s1'], [], new Set(), new Set(), undefined, undefined, [done('codex:/tmp/s1', 'codex', '监控台', start + 24_000)])
-  expect(mock.notifications).toHaveLength(1)
   mock.noticeClicks.at(-1)!()
-  expect(focus).toHaveBeenLastCalledWith({ sessionId: 'codex:/tmp/s1' })
+  expect(focus).toHaveBeenLastCalledWith({ sessionId: 'codex:/tmp/s1', whole: true })
 
   // 前台时不发，但记下 at；切到后台再上报同 at 不补发。
   foreground = true
@@ -3018,6 +3018,28 @@ it('完成提醒校验、去重、启动前旧记录不报、开关打开不补�
   expect(mock.notifications).toHaveLength(1)
   await tray.update([], healthy, ['claude:/tmp/s2'], [], new Set(), new Set(), undefined, undefined, [done('claude:/tmp/s2', 'claude', '', start + 60_000)])
   expect(mock.notifications.at(-1)).toEqual({ title: 'Claude Code', body: '做完了' })
+})
+
+it('做完提醒发出前复核日志，没通过时先不记，下一轮通过后补发一次', async () => {
+  const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn())
+  tray.applySettings([], { done: true })
+  const item = { sessionId: 'antigravity:/tmp/a', source: 'antigravity' as const, project: '前端', at: Date.now() + 1000 }
+  const check = vi.fn(async () => false)
+  const run = () => tray.update([], healthy, [item.sessionId], [], new Set(), new Set(), undefined, { check, current: () => true, deferChanges() {} }, [item])
+  await run()
+  expect(mock.notifications).toHaveLength(0)
+  check.mockResolvedValue(true)
+  await run()
+  await run()
+  expect(mock.notifications).toEqual([{ title: 'Antigravity · 前端', body: '做完了' }])
+  expect(check).toHaveBeenCalledTimes(2)
+})
+
+it('普通提醒的摘要遮住认证头里的凭据', () => {
+  const [issue] = validateTrayIssues([{ sessionId: 'codex:/tmp/s1', source: 'codex', project: '', kind: 'approval', at: 1,
+    summary: '要用 Authorization: Bearer EXAMPLE_TOKEN 吗？' }], new Map([['/tmp/s1', { product: 'codex' }]]))!
+  expect(issue!.summary).toContain('[已隐藏]')
+  expect(issue!.summary).not.toContain('EXAMPLE_TOKEN')
 })
 
 it('开机自动启动且菜单栏可用时不弹主窗口，首扫和后台轮询照常工作，点菜单栏或 Dock 后显示', async () => {

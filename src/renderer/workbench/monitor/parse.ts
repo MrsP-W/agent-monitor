@@ -100,6 +100,8 @@ export interface LogDraft {
    * 批准和回合末问题由卡点提供；监控台续跑采用主进程实际返回的终态。 */
   failure?: MonitorAttention
   successAt?: number
+  /** 这一轮怎么结束的：正常结束记时间和目录，中止、失败、拒答或截断记 null，还没结束不记。 */
+  completion?: MonitorSession['completion'] | null
   currentTimeRecorded: boolean
   pendingExecWrappers: Set<string>
   turnStart: number
@@ -218,6 +220,11 @@ export function normalizedCodexCommand(value: unknown): string {
 }
 
 /** Only call for agent-level error records, never tool output or assistant prose. */
+function openTurn(draft: LogDraft) {
+  draft.terminal = false
+  delete draft.completion
+}
+
 function failTurn(draft: LogDraft, at: number, offset: number, diagnostic: string, position = offset) {
   const label = /timed?[_ -]?out|timeout|超时/iu.test(diagnostic) ? '会话超时'
     : /quota|rate[_ -]?limit|usage[_ -]?limit|credits|额度/iu.test(diagnostic) ? '额度不足'
@@ -227,17 +234,24 @@ function failTurn(draft: LogDraft, at: number, offset: number, diagnostic: strin
   draft.decisionPosition = position
   clearUnacknowledgedQuestions(draft)
   draft.terminal = true
+  draft.completion = null
   draft.status = 'error'
   pushStep(draft, { id, at, action: 'command', label, status: 'error' })
-  draft.failure = { id: 'failure:' + id, kind: 'error', at, stepId: id, label, timeRecorded: draft.currentTimeRecorded }
+  draft.failure = { id: 'failure:' + id, kind: 'error', at, stepId: id, label, timeRecorded: draft.currentTimeRecorded,
+    ...(draft.sources.record && { sourceCwd: draft.sources.record }) }
 }
 
-function completeTurn(draft: LogDraft, at: number) {
+/** 同一轮可能先后写下两条结束记录，以第一条为准。 */
+function completeTurn(draft: LogDraft, at: number, normal = true) {
   delete draft.failure
   clearUnacknowledgedQuestions(draft)
   draft.terminal = true
   draft.status = 'done'
   if (draft.currentTimeRecorded) draft.successAt = at
+  if (draft.completion === undefined) {
+    draft.completion = normal && draft.currentTimeRecorded && !(draft.agent === 'codex' && draft.codexTurnSurface === 'exec')
+      ? { at, ...(draft.sources.record && { sourceCwd: draft.sources.record }) } : null
+  }
 }
 
 function sameActivity(previous: MonitorStep | undefined, step: MonitorStep): boolean {
@@ -559,7 +573,7 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
     draft.turnStart = draft.steps.length
     delete draft.failure
     clearUnacknowledgedQuestions(draft)
-    draft.terminal = false
+    openTurn(draft)
     draft.status = 'running'
     return
   }
@@ -613,7 +627,7 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
   if (draft.failure && (kind === 'function_call' || kind === 'custom_tool_call' ||
     (kind === 'message' && payload.role === 'assistant'))) {
     delete draft.failure
-    draft.terminal = false
+    openTurn(draft)
   }
   const ended = ['task_complete', 'turn_complete', 'turn.completed', 'turn_aborted', 'shutdown'].includes(kind)
   const exitFailed = typeof payload.exit_code === 'number' && payload.exit_code !== 0
@@ -633,6 +647,8 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
     draft.decision = undefined
     draft.terminal = true
     draft.status = draft.failure || kind === 'turn_aborted' ? 'error' : 'done'
+    // 做完后退出不改这一轮的结果，中途退出不算做完。
+    if (kind === 'turn_aborted' || draft.completion === undefined) draft.completion = null
     return
   }
   if (kind === 'exec_command_end' || kind === 'command_execution' || kind === 'CommandExecution') {
@@ -785,7 +801,7 @@ function applyAntigravity(draft: LogDraft, value: Record<string, unknown>, at: n
     const key = Number.isSafeInteger(value.step_index) ? `step:${String(value.step_index)}` : `record:${sequence}`
     if (humanText !== '' && !draft.userTurnIds.has(key)) {
       if (chat?.role === 'user' && position >= (draft.decisionPosition ?? -1)) draft.hubDispatched = HUB_DISPATCH.test(humanText)
-      draft.userTurnIds.add(key); draft.turnStart = draft.steps.length; draft.terminal = false; delete draft.failure
+      draft.userTurnIds.add(key); draft.turnStart = draft.steps.length; openTurn(draft); delete draft.failure
       if (draft.userTurnIds.size > 1000) deleteOldestKey(draft.userTurnIds)
     }
     rememberUser(draft, humanText)
@@ -811,7 +827,7 @@ function applyAntigravity(draft: LogDraft, value: Record<string, unknown>, at: n
     failTurn(draft, at, offset, [typeName, blockText(value.error), blockText(value.content)].join(' '), position)
     return
   }
-  if ((hasTools || status === 'running') && !draft.failure) draft.terminal = false
+  if ((hasTools || status === 'running') && !draft.failure) openTurn(draft)
   if (chat?.role === 'assistant' && ['', 'DONE', 'COMPLETED'].includes(statusText) && !hasTools) completeTurn(draft, at)
   if (!Array.isArray(calls)) return
   const questions: NativeQuestion[] = []
@@ -1004,12 +1020,12 @@ function applyClaude(draft: LogDraft, value: Record<string, unknown>, at: number
   }
   if (humanUser) {
     draft.decision = undefined
-    draft.terminal = false; draft.turnStart = draft.steps.length; delete draft.failure
+    openTurn(draft); draft.turnStart = draft.steps.length; delete draft.failure
   }
   const ended = claudeTurnEnded(value)
   // 桌面钩子或后续工具调用也能在没有新用户输入时开启回合。
   if (draft.terminal && !ended && claudeStartsWork(kind, content)) {
-    draft.terminal = false
+    openTurn(draft)
     draft.turnStart = draft.steps.length
     delete draft.failure
   }
@@ -1019,9 +1035,9 @@ function applyClaude(draft: LogDraft, value: Record<string, unknown>, at: number
   }
   if (kind === 'assistant' && draft.failure) {
     delete draft.failure
-    draft.terminal = false
+    openTurn(draft)
   }
-  if (ended && !(kind === 'system' && draft.failure)) completeTurn(draft, at)
+  if (ended && !(kind === 'system' && draft.failure)) completeTurn(draft, at, !['max_tokens', 'refusal'].includes(textOf(message?.stop_reason)))
   if (kind === 'user') rememberClaudePrompt(draft, value, content)
   if (!Array.isArray(content)) return
   for (const [index, item] of content.entries()) {
@@ -1428,6 +1444,7 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
     const next: MonitorSession = {
       id: draft.id,
       ...(draft.successAt !== undefined && { successAt: draft.successAt }),
+      ...(draft.completion && !draft.replaying && { completion: draft.completion }),
       ...(draft.logVersion && { logVersion: draft.logVersion }),
       agent: draft.agent,
       surface,
