@@ -39,8 +39,9 @@ jobs:
         run: node scripts/third-party-notices.mjs --check
       - if: steps.changes.outputs.code == 'true'
         run: pnpm run typecheck
+      # 不少测试会拉起子进程并核对时序，云端机器核少，同时跑两组才不会互相抢时间。
       - if: steps.changes.outputs.code == 'true'
-        run: pnpm exec vitest run
+        run: pnpm exec vitest run --maxWorkers=2
 
   build:
     needs: linux

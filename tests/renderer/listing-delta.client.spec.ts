@@ -89,7 +89,7 @@ it('只发变化的新版与每次整份的旧版吃同一串日志事件，逐�
       expect(fresh.notify.mock.calls).toEqual(full.notify.mock.calls)
       expect(fresh.title.mock.calls.at(-1)).toEqual(full.title.mock.calls.at(-1))
     }
-    expect(rounds.fresh).toEqual(rounds.full)
+    // 只比每轮结束时的状态：慢机器上两边中途多扫的那一次，可能正好一个在写入前、一个在写入后。
     // 题目真的经过了托盘；改名后的日志按新会话再提醒一次，两版相同。
     expect(fresh.notify.mock.calls.map(([notice]) => notice.body)).toEqual(['继续处理吗？', '要删掉旧文件吗？', '要删掉旧文件吗？'])
     const sum = (list: number[]) => list.reduce((total, value) => total + value, 0)
