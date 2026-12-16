@@ -2904,54 +2904,108 @@
 }
 @media (prefers-reduced-motion: no-preference) { .paneSplit::after { transition: opacity 120ms ease-out; } }
 
-/* 离开后的汇总：和卡点同一套字，底色更淡，不抢待答卡。 */
-.away { flex: none; margin: 12px 18px 0; padding: 8px 12px; border: 1px solid var(--dsh-scope-rule); }
-.away header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font: 12px/20px var(--chat-mono); color: var(--dsh-scope-dim); }
-.away header strong { color: var(--dsh-scope-ink); font-weight: 600; }
-.away header button { margin-left: auto; padding: 1px 10px; border: 1px solid var(--dsh-scope-rule); background: transparent; color: var(--dsh-scope-ink); font: inherit; cursor: pointer; }
-.away ul { max-height: 190px; margin: 4px 0 0; padding: 0; overflow: auto; list-style: none; }
-.away li button { display: grid; grid-template-columns: 2.5em auto minmax(0, 1fr) auto; align-items: baseline; gap: 8px; width: 100%; padding: 4px 0; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; line-height: 20px; text-align: start; cursor: pointer; }
-.away em { font-style: normal; font-weight: 600; }
-.away em[data-state='waiting'] { color: var(--dsh-scope-run); }
-.away em[data-state='error'] { color: var(--dsw-static-red-600); }
-.shell[data-theme='night'] .away em[data-state='error'] { color: var(--dsw-static-red-400); }
-.away time { color: var(--dsh-scope-dim); font: 11px/16px var(--chat-mono); }
+/* 离开后的汇总：和卡点同一套字，线更淡、不铺底色，不抢待答卡。 */
+.away { flex: none; margin: 12px 18px 0; border: 1px solid var(--dsh-scope-rule); }
+.away header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 7px 8px 10px 12px;
+  border-bottom: 1px solid var(--dsh-scope-rule); font: 11.5px/20px var(--chat-mono); font-variant-numeric: tabular-nums; color: var(--dsh-scope-dim);
+  background: repeating-linear-gradient(90deg, var(--dsh-scope-rule) 0 1px, transparent 1px 8px) left bottom / 100% 4px no-repeat;
+}
+.away header strong { color: var(--dsh-scope-ink); font-size: 12.5px; font-weight: 600; letter-spacing: .06em; }
+.away header button { margin-left: auto; padding: 0 12px; border: 1px solid var(--dsh-scope-ink); background: transparent; color: var(--dsh-scope-ink); font: inherit; line-height: 20px; cursor: pointer; }
+/* 各行共用一组列，状态、助手、时间各自对齐。 */
+.away ul { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content; column-gap: 10px; max-height: 190px; margin: 0; padding: 4px 0; overflow: auto; list-style: none; scrollbar-width: thin; }
+.away li, .away li button { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+.away li button { align-items: center; padding: 4px 12px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; line-height: 20px; text-align: start; cursor: pointer; }
+.away em { padding: 0 6px; border: 1px solid var(--dsh-scope-rule); color: var(--dsh-scope-dim); font: 600 10.5px/16px var(--chat-mono); text-align: center; white-space: nowrap; }
+.away em[data-state='waiting'] { border-color: var(--dsh-scope-run); background: var(--dsh-scope-run); color: var(--dsh-scope-bg); }
+.away em[data-state='error'] { border-color: var(--dsh-scope-err); background: var(--dsh-scope-err); color: var(--dsh-scope-bg); }
+.away .sourceLabel { flex-wrap: nowrap; white-space: nowrap; }
+/* 栏窄时分两行：上面状态、标题、时间，下面助手，标题才有地方。 */
+.away { container-type: inline-size; }
+@container (max-width: 420px) {
+  .away ul { grid-template-columns: max-content minmax(0, 1fr) max-content; max-height: 260px; }
+  .away li button > em { grid-area: 1 / 1; }
+  .away li button > .awayTitle { grid-area: 1 / 2; }
+  .away li button > time { grid-area: 1 / 3; }
+  .away li button > .sourceLabel { grid-area: 2 / 2 / auto / -1; font-size: 11px; line-height: 16px; }
+}
+.away time { color: var(--dsh-scope-dim); font: 11px/20px var(--chat-mono); font-variant-numeric: tabular-nums; text-align: end; }
+.away > .stuckLink { display: block; margin: 0 12px 8px; }
 /* 标题太长时先截标题，项目名留着。 */
 .away .awayTitle { display: flex; gap: 8px; }
 .awayTitle > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.awayTitle > span + span { flex: none; max-width: 45%; color: var(--dsh-scope-dim); }
+.awayTitle > span + span { flex: none; max-width: 45%; color: var(--dsh-scope-dim); font-size: 12px; }
 .awayTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .away button:focus-visible, .projectUsage button:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
+.away li button:focus-visible, .projectList button:focus-visible { outline-offset: -2px; }
+@media (hover: hover) { .away header button:hover { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); } }
 
-/* 项目用量：一行一个项目，条长按用量，颜色分助手。 */
-.projectUsage { flex: 1; min-width: 0; min-height: 0; padding: 4px 2px 16px; overflow: auto; --chat-mono: 'SF Mono', ui-monospace, Menlo, 'PingFang SC', monospace; }
-.projectHead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 4px 8px; font-size: 14px; line-height: 20px; color: var(--dsh-monitor-ink); }
-.projectHead [role='group'] { display: flex; border: 1px solid var(--dsh-scope-rule); }
-.projectHead [role='group'] button { padding: 4px 14px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
-.projectHead [role='group'] button[aria-pressed='true'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); }
-.projectLegend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-left: auto; }
-.projectUsage .sourceLabel { align-items: center; gap: 6px; white-space: nowrap; }
-.projectList { margin: 0; padding: 2px 20px; list-style: none; border-radius: var(--dsw-radius-md); background: var(--dsh-monitor-raised); box-shadow: var(--dsh-monitor-raised-shadow); }
-.projectList li + li { border-top: 1px solid var(--dsh-monitor-edge); }
-.projectList button { display: grid; align-items: center; gap: 4px 16px; width: 100%; border: 0; background: transparent; color: var(--dsh-monitor-ink); font: inherit; font-size: 13px; line-height: 20px; text-align: start; cursor: pointer; font-variant-numeric: tabular-nums; }
-.projectList .projectRow { grid-template-columns: minmax(120px, 220px) minmax(60px, 1fr) 64px 44px; padding: 12px 0; }
-.projectRow strong > span { display: inline-block; width: 1.4em; color: var(--dsh-monitor-muted); }
-.projectRow strong { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
-.projectRow > span:not(.projectBar) { text-align: end; }
-.projectRow > span:last-child { color: var(--dsh-monitor-muted); }
-.projectBar { display: flex; height: 10px; }
-.projectBar i { min-width: 1px; }
+/* 项目用量：和左栏用量面板同一套刻度。一行一个项目，刻度条长按用量，颜色分助手。 */
+.projectUsage { flex: 1; min-width: 0; min-height: 0; padding: 4px 2px 16px; overflow: auto; color: var(--dsh-monitor-ink); --chat-mono: 'SF Mono', ui-monospace, Menlo, 'PingFang SC', monospace; }
+.projectHead {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 20px; min-height: 26px; margin: 0 4px; padding-bottom: 11px;
+  border-bottom: 1px solid var(--dsh-scope-ink); font: 12px/18px var(--chat-mono);
+  background: repeating-linear-gradient(90deg, var(--dsh-scope-rule) 0 1px, transparent 1px 8px) left bottom / 100% 5px no-repeat;
+}
+.projectHead [role='group'] { display: flex; border: 1px solid var(--dsh-scope-ink); }
+.projectHead [role='group'] button { min-width: 64px; padding: 3px 12px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.projectHead [role='group'] button + button { border-left: 1px solid var(--dsh-scope-ink); }
+.projectHead [role='group'] button[aria-pressed='true'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); font-weight: 600; }
+.projectLegend { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-left: auto; padding-bottom: 4px; }
+.projectUsage .sourceLabel { align-items: center; flex-wrap: nowrap; gap: 6px; white-space: nowrap; }
+.projectTotal { display: flex; align-items: baseline; gap: 8px; margin: 0; color: var(--dsh-scope-dim); white-space: nowrap; }
+.projectTotal .projectTokens { color: var(--dsh-monitor-ink); font-size: 22px; line-height: 26px; letter-spacing: -.01em; }
+.projectTotal .projectTokens i { font-size: 13px; }
+.projectNote { max-width: 76ch; margin: 8px 4px 12px; color: var(--dsh-scope-dim); font-size: 12px; line-height: 18px; }
+.projectNote + .projectNote { margin-top: -6px; }
+.projectNote[role='alert'] { color: var(--dsh-scope-err); }
+.projectTokens { font-family: var(--chat-mono); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: end; }
+.projectTokens i { margin-left: 1px; font-style: normal; font-weight: 400; font-size: .85em; color: var(--dsh-scope-dim); }
+.projectList { margin: 0; padding: 4px 0; list-style: none; border-radius: var(--dsw-radius-md); background: var(--dsh-monitor-raised); box-shadow: var(--dsh-monitor-raised-shadow); }
+.projectList li { position: relative; }
+.projectList li + li::before { content: ''; position: absolute; inset: 0 20px auto; border-top: 1px solid var(--dsh-monitor-edge); }
+.projectList li[data-open] { background: color-mix(in srgb, var(--dsh-scope-ink) 4%, transparent); box-shadow: inset 2px 0 0 var(--dsh-scope-ink); }
+.projectList li[data-open]::before, .projectList li[data-open] + li::before { inset-inline: 0; }
+.projectList button { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; line-height: 20px; text-align: start; cursor: pointer; }
+.projectList .projectRow, .projectSessions > :is(button, p) { display: grid; align-items: center; column-gap: 14px; grid-template-columns: 12px minmax(120px, 240px) minmax(60px, 1fr) 72px 36px; padding: 0 20px; }
+.projectList .projectRow { min-height: 44px; padding-block: 8px; }
+.projectRow svg { color: var(--dsh-scope-dim); }
+.projectRow[aria-expanded='true'] svg { transform: rotate(90deg); color: var(--dsh-scope-ink); }
+.projectRow strong { display: -webkit-box; min-width: 0; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; font-weight: 600; line-height: 18px; }
+.projectRow strong span { color: var(--dsh-scope-dim); font-weight: 400; }
+.projectShare { color: var(--dsh-scope-dim); font: 11.5px/20px var(--chat-mono); font-variant-numeric: tabular-nums; text-align: end; }
+/* 底下一排淡刻度是满格，上面按用量点亮；刻度用同一张遮罩，换助手颜色时间隔不乱。 */
+.projectBar { display: block; height: 10px; overflow: hidden; background: repeating-linear-gradient(90deg, var(--dsh-scope-rule) 0 1px, transparent 1px 3px); }
+.projectBar > span { display: flex; min-width: max-content; height: 100%; -webkit-mask-image: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 3px); mask-image: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 3px); }
+/* 再小的用量也留三格，看得出是哪家助手。 */
+.projectBar i { flex: 0 1 0; min-width: 9px; }
 .projectBar i[data-agent='codex'] { background: var(--agent-codex); }
 .projectBar i[data-agent='claude'] { background: var(--agent-claude); }
 .projectBar i[data-agent='antigravity'] { background: var(--agent-ag); }
-.projectSessions { padding: 0 60px 10px 12px; }
-.projectSessions button, .projectSessions p { grid-template-columns: 96px minmax(0, 1fr) auto; padding: 5px 0; }
-.projectSessions p { display: grid; gap: 4px 16px; margin: 0; color: var(--dsh-monitor-muted); font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; }
-.projectSessions :is(p, button) > .awayTitle:first-child { grid-column: 1 / 3; }
-@media (hover: hover) { .projectRow:hover strong, .away li button:hover .awayTitle, .projectSessions button:hover .awayTitle { text-decoration: underline; text-underline-offset: 3px; } }
+.projectSessions { padding: 0 0 10px; }
+.projectSessions > :is(button, p) { min-height: 30px; margin: 0; padding-block: 4px; color: var(--dsh-monitor-ink); }
+.projectSessions > :is(button, p) > :first-child { grid-column: 2 / 4; }
+.projectSessions > button:not(.projectMore) { grid-template-columns: 12px 92px minmax(0, 1fr) 72px 36px; }
+.projectSessions > button:not(.projectMore) > :first-child { grid-column: 2; }
+.projectSessions .projectTokens { font-weight: 500; font-size: 12px; }
+.projectSessions p { color: var(--dsh-scope-dim); font-size: 12px; }
+.projectSessions .projectSplit { display: flex; flex-wrap: wrap; gap: 2px 18px; padding-left: 46px; padding-bottom: 6px; }
+.projectSplit .sourceLabel { font-size: 11.5px; }
+.projectSplit .projectTokens { color: var(--dsh-monitor-ink); font-size: 11.5px; }
+.projectSessions .projectMore { display: block; padding: 4px 20px 4px 46px; color: var(--dsh-scope-dim); font: 11.5px/20px var(--chat-mono); text-decoration: underline; text-underline-offset: 3px; }
+@media (hover: hover) {
+  .projectRow:hover, .projectSessions > button:hover, .away li button:hover { background: color-mix(in srgb, var(--dsh-scope-ink) 6%, transparent); }
+  .projectRow:hover svg, .projectSessions .projectMore:hover { color: var(--dsh-scope-ink); }
+}
+@media (prefers-reduced-motion: no-preference) { .projectRow svg { transition: transform 120ms ease-out; } }
 @media (max-width: 760px) {
-  .projectList { padding-inline: 12px; }
-  .projectList .projectRow { grid-template-columns: minmax(0, 1fr) auto 40px; }
-  .projectRow .projectBar { grid-row: 2; grid-column: 1 / -1; }
-  .projectSessions { padding-inline: 0; }
+  .projectHead { gap: 8px 14px; }
+  .projectList .projectRow, .projectSessions > :is(button, p) { grid-template-columns: 12px minmax(0, 1fr) auto 36px; column-gap: 10px; padding-inline: 12px; }
+  .projectList li + li::before { inset-inline: 12px; }
+  .projectRow .projectBar { grid-row: 2; grid-column: 2 / -1; margin-top: 6px; }
+  .projectSessions > :is(button, p) > :first-child { grid-column: 2; }
+  /* 窄窗口里会话行不留占比那一列，标题多占一点。 */
+  .projectSessions > button:not(.projectMore) { grid-template-columns: 12px max-content minmax(0, 1fr) auto; }
+  .projectSessions :is(.projectSplit, .projectMore) { padding-left: 34px; }
 }
