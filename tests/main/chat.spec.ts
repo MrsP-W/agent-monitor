@@ -128,7 +128,7 @@ const codexQuestion = { type: 'event_msg', timestamp: askedAt, payload: { type: 
 const claudeQuestion = (id: string, cwd: string) => ({ type: 'assistant', uuid: 'ask', timestamp: askedAt, cwd, sessionId: id,
   message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: '还要继续吗？' }] } })
 const approvalDigest = (input: object) => createHash('sha256').update(JSON.stringify(input)).digest('hex')
-async function fixture(timeout?: number) {
+async function fixture(timeout?: number, stopGrace = termGrace) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'chat-spec-')))
   const cwd = join(home, 'project with spaces')
   const codex = join(home, 'codex-app/codex')
@@ -152,7 +152,7 @@ async function fixture(timeout?: number) {
   const cli = new ChatCli(home, source, home)
   const sessions = new ChatSessions(() => monitor)
   const tasks = new Map<string,ChatTask>()
-  const chat = new ChatMonitor(sessions,cli,t => tasks.set(t.taskId,t),timeout,grace,termGrace)
+  const chat = new ChatMonitor(sessions,cli,t => tasks.set(t.taskId,t),timeout,grace,stopGrace)
   cleanups.push(async () => { await chat.shutdown(); monitor.close(); await rm(home,{force:true,recursive:true}) })
   const state = await chat.state()
   const id = (agent: ChatAgent) => agent + ':' + (agent === 'codex' ? kfile : cfile)
@@ -709,7 +709,8 @@ describe('chat with local fixture CLIs', () => {
   })
 
   it('times out with SIGINT then SIGTERM and confirms quit only while tasks are running', async () => {
-    const f = await fixture(1000)
+    // 慢机器上子进程要先记下 SIGTERM 才会被强制结束；提前退出时不等满。
+    const f = await fixture(1000, 2000)
     await f.behave('wait')
     const r = await f.chat.send(f.make('claude'))
     if (!r.ok) throw Error(r.error)
