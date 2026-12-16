@@ -535,6 +535,7 @@ const POLL_MS = 1500
 const INITIAL_RECENT_FILES = 3
 const PRINT_HEAD_BYTES = 32 * 1024
 export const PRINT_FLUSH_MS = 10_000
+const PRINT_TAIL_BYTES = 16 * 1024
 const PRINT_LOG_NAME = /^cli-\d{8}_\d{6}\.log$/u
 type PrintDispatch = { session: string; at: number }
 function printDispatch(name: string, text: string): PrintDispatch | undefined {
@@ -546,8 +547,19 @@ function printDispatch(name: string, text: string): PrintDispatch | undefined {
   if (Number.isFinite(at)) return { session: row[4]!.toLowerCase(), at }
 }
 
+/**
+ * 同一秒启动的两个后台任务会写同一个日志文件，后写的盖掉先写的发送记录，只有退出时的结束行还在。
+ * 按启动时刻补记一次，只认领随后 10 秒内的第一条提问，之后用户接手问的不算。
+ */
+function printExits(name: string, text: string): PrintDispatch[] {
+  const started = Date.parse(`${name.slice(4, 8)}-${name.slice(8, 10)}-${name.slice(10, 12)}T${name.slice(13, 15)}:${name.slice(15, 17)}:${name.slice(17, 19)}`)
+  if (!Number.isFinite(started)) return []
+  return [...text.matchAll(/\] Stream goroutine exited for ([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}),/giu)]
+    .map(row => ({ session: row[1]!.toLowerCase(), at: started }))
+}
+
 class LogDirectory {
-  private readonly printLogs = new Map<string, { stamp: string; checkAt: number; mtime: number }>()
+  private readonly printLogs = new Map<string, { stamp: string; checkAt: number; mtime: number; print: boolean; waiting: boolean; sent?: string }>()
   private readonly dispatches = new Map<string, readonly number[]>()
   private hasTranscripts = false
   pendingPrintUntil = 0
@@ -694,21 +706,34 @@ class LogDirectory {
       const file = await inspectLog(path, dir, dir, undefined, checkAccess).catch(() => null)
       if (!file || file.path !== path) return
       let checkAt = file.mtime < now - RECONCILE_MS ? now + RECONCILE_MS : now
+      let { stamp } = file
+      let { print = false, waiting = true, sent } = cached ?? {}
       if (file.stamp !== cached?.stamp) {
         const head = await readGenerationSlice(path, 0, PRINT_HEAD_BYTES, [dir], file, undefined, undefined, checkAccess)
           .catch(() => null)
         if (!head) return
-        const dispatch = printDispatch(name, Buffer.from(head.data).toString())
-        if (dispatch) {
-          const times = this.dispatches.get(dispatch.session) ?? []
-          if (!times.includes(dispatch.at)) {
-            this.dispatches.set(dispatch.session, [...times, dispatch.at].sort((a, b) => a - b))
+        const text = Buffer.from(head.data).toString()
+        const dispatch = printDispatch(name, text)
+        print ||= text.includes('] Print mode: starting ')
+        sent = dispatch?.session ?? sent
+        const tail = !print ? undefined : file.size <= PRINT_HEAD_BYTES ? text
+          : await readGenerationSlice(path, Math.max(0, file.size - PRINT_TAIL_BYTES), PRINT_TAIL_BYTES, [dir], file, undefined, undefined, checkAccess)
+            .then(slice => slice ? Buffer.from(slice.data).toString() : undefined, () => undefined)
+        // 结尾没读到时不记版本，下一轮重读。
+        if (print && tail === undefined) stamp = ''
+        const exits = tail === undefined ? [] : printExits(name, tail).filter(exit => exit.session !== sent)
+        for (const found of dispatch ? [dispatch, ...exits] : exits) {
+          const times = this.dispatches.get(found.session) ?? []
+          if (!times.includes(found.at)) {
+            this.dispatches.set(found.session, [...times, found.at].sort((a, b) => a - b))
             this.invalidate()
           }
         }
-        if (dispatch || file.size >= PRINT_HEAD_BYTES) checkAt = Infinity
+        waiting = !dispatch && file.size < PRINT_HEAD_BYTES
       }
-      this.printLogs.set(name, { stamp: file.stamp, checkAt, mtime: file.mtime })
+      // 后台任务的日志要跟到退出，才看得到结束行。一天没动过的不再看。
+      if (stamp && !waiting && (!print || file.mtime < now - 86_400_000)) checkAt = Infinity
+      this.printLogs.set(name, { stamp, checkAt, mtime: file.mtime, print, waiting, ...(sent && { sent }) })
     }
     for (let i = 0; i < names.length; i += SCAN_CONCURRENCY) {
       checkAccess()
@@ -716,7 +741,7 @@ class LogDirectory {
     }
     this.pendingPrintUntil = 0
     for (const log of this.printLogs.values()) {
-      if (log.checkAt !== Infinity) this.pendingPrintUntil = Math.max(this.pendingPrintUntil, log.mtime + PRINT_FLUSH_MS)
+      if (log.waiting) this.pendingPrintUntil = Math.max(this.pendingPrintUntil, log.mtime + PRINT_FLUSH_MS)
     }
   }
 

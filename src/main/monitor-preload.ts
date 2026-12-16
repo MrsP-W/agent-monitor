@@ -112,7 +112,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       void result.then(ok => { if (!ok && lastUsage?.result === result) lastUsage = undefined })
       return result
     },
-    async reportAttention(items, health, failedSessionIds, pendingQuestionSessionIds = [], completions = []) {
+    async reportAttention(items, health, failedSessionIds, pendingQuestionSessionIds = [], completions = [], dismissed = []) {
       const groups: FailedSessions = { codex: [], antigravity: [], claude: [] }
       for (const id of failedSessionIds) addFailedSession(groups, id)
       limitFailedSessions(groups)
@@ -123,7 +123,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       const issues = items.map(item => JSON.stringify([item.sessionId, item.issueId, item.stepId, item.source, item.kind, item.project, item.nativeKind, item.question, item.summary, item.recordContent, item.at, item.timeRecorded])).sort()
       const pending = [...pendingQuestionSessionIds].sort()
       const done = completions.map(item => JSON.stringify([item.sessionId, item.source, item.project, item.at])).sort()
-      const signature = JSON.stringify([issues, health.codex, health.claude, health.antigravity, groups, pending, done])
+      const signature = JSON.stringify([issues, health.codex, health.claude, health.antigravity, groups, pending, done, dismissed])
       if (accepted === signature) return true
       accepted = undefined
       const attempt = ++revision
@@ -132,7 +132,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
         return recordContent === undefined ? report : { ...report, contentDigest: await hashContent(recordContent) }
       }))
       if (revision !== attempt) return false
-      const ok = await ipcRenderer.invoke(channels.generationAttention, reports, health, groups, pending, completions) === true
+      const ok = await ipcRenderer.invoke(channels.generationAttention, reports, health, groups, pending, completions, dismissed) === true
       if (!ok || revision !== attempt) return ok
       for (const source of attentionSources) {
         const group = groups[source]

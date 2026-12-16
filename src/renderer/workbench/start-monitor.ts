@@ -5,7 +5,7 @@ import { safeToolText } from './monitor/tool-text.ts'
 import { logRunning, runningActivity } from './monitor/running.ts'
 import './activity.ts'
 import { createStore } from 'zustand/vanilla'
-import { sessionIssues, sessionRequests, stuckPoints } from './monitor/stuck.ts'
+import { sessionIssues, sessionRequests, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
 import type { ChatTask } from '../../shared/chat.ts'
 import { currentSessionIssues, EMPTY_MONITOR, type MonitorAgent, type MonitorBridge, type MonitorConversation, type MonitorSnapshot, type MonitorUsageSnapshot } from './monitor/model.ts'
 import { tickReader } from './monitor/tail.ts'
@@ -13,6 +13,7 @@ import { createConversationCursor, type ConversationCursor, pollConversation } f
 import { quotaSampleTime } from './monitor/parse.ts'
 import { codexSessionHome, revokedCodexSession } from '../../shared/codex-records.ts'
 import { equalFields } from './monitor/equal.ts'
+import { subscribeDismissed } from './monitor/dismissed.ts'
 import { logUsage, pollMonitor, type LogCursor, type PollCache } from './monitor/poll.ts'
 export { zh } from './locales/workbench.ts'
 
@@ -189,7 +190,8 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
       if (lastReport?.snapshot === snapshot && now < lastReport.until) return bridge.reportAttention?.(...lastReport.args).catch(() => {})
       const views = snapshot.conversations ?? {}
       const requests = sessionRequests(snapshot.sessions, views, [])
-      const points = stuckPoints(snapshot.sessions, requests.waitingMessages, requests.owners, [], views, {}, now)
+      const hidden: StuckPoint[] = []
+      const points = stuckPoints(snapshot.sessions, requests.waitingMessages, requests.owners, [], views, {}, now, hidden)
       // Native decisions are listed in full by the tray, so ordinary reminders never crowd them out of the capped report.
       const ranked = sessionIssues(snapshot.sessions, points, snapshot.resumeTasks ?? [], now)
         .filter(({ session, category }) => {
@@ -236,7 +238,8 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
       const health = { codex: status('codex'), antigravity: status('antigravity'), claude: status('claude') }
       const issueUntil = issues.reduce((end, issue) => issue.timeRecorded === false || issue.at <= 0 ? end : Math.min(end, issue.at + sessionDecisionLifetime + 1), Infinity)
       const until = completions.reduce((end, item) => Math.min(end, item.at + COMPLETION_WINDOW_MS + 1), issueUntil)
-      lastReport = { snapshot, until, args: [issues, health, snapshot.failedSessionIds ?? [], snapshot.pendingQuestionSessionIds, completions] }
+      lastReport = { snapshot, until, args: [issues, health, snapshot.failedSessionIds ?? [], snapshot.pendingQuestionSessionIds, completions,
+        hidden.slice(0, attentionLimit).map(point => [point.session!.id, point.decisionId!] as const)] }
       return bridge.reportAttention?.(...lastReport.args).catch(() => {})
     }
   }
@@ -378,6 +381,10 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
     window.addEventListener('dsh:monitor-streams', onStreams)
     window.addEventListener('dsh:monitor-file-selected', onSelection)
   }
+  const stopDismissed = typeof window === 'undefined' ? undefined : subscribeDismissed(() => {
+    lastReport = undefined
+    if (latestSnapshot) void publishCurrent(latestSnapshot)
+  })
   const stopTasks = bridge.chat?.subscribe(task => { tasks.set(task.sessionId, task); tick() })
   if (bridge.chat) void bridge.chat.state().then(state => {
     if (stopped) return
@@ -439,6 +446,7 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
     clearTimeout(timer)
     stopForeground?.()
     stopTasks?.()
+    stopDismissed?.()
     stopAttention?.()
     unsubscribe()
   }

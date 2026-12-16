@@ -8,7 +8,7 @@ import { MonitorUsageReader } from './monitor-usage.ts'
 import { AgyUsageReader } from './agy-usage.ts'
 import { CodexBarRecovery } from './codexbar-recovery.ts'
 import { attentionSources, type SessionFocus } from '../shared/native-decision.ts'
-import { MonitorTray, registerMonitorSettings, validateCompletions, validateFailedSessionIds, validateTrayIssues, type TrayHealth } from './monitor-tray.ts'
+import { MonitorTray, registerMonitorSettings, validateCompletions, validateDismissed, validateFailedSessionIds, validateTrayIssues, type TrayHealth } from './monitor-tray.ts'
 import { createModelSettings } from './model-settings.ts'
 import { createExplainKeys } from './explain-key.ts'
 import { createExplainer } from './explain.ts'
@@ -136,7 +136,7 @@ ipcMain.handle('monitor:open-external', async (event, href: unknown) => {
   if (!url || !['http:', 'https:'].includes(url.protocol)) return false
   try { await shell.openExternal(url.href); return true } catch { return false }
 })
-ipcMain.handle('monitor:attention', async (event, items: unknown, health: unknown, failedSessionIds: unknown, pending: unknown = [], rawCompletions: unknown = []) => {
+ipcMain.handle('monitor:attention', async (event, items: unknown, health: unknown, failedSessionIds: unknown, pending: unknown = [], rawCompletions: unknown = [], rawDismissed: unknown = []) => {
   if (!allowed(event)) return false
   if (items === 'focus-subscription' && typeof health === 'boolean') return recovery?.subscription('monitor:focus', health)
   const listing = monitor?.windowListing
@@ -144,7 +144,8 @@ ipcMain.handle('monitor:attention', async (event, items: unknown, health: unknow
   const issues = validateTrayIssues(items, listing.logs)
   const failed = validateFailedSessionIds(failedSessionIds, listing.logs, listing.failed)
   const completions = validateCompletions(rawCompletions, listing.logs)
-  if (!issues || !failed || !completions || !Array.isArray(pending) || pending.length > listing.ids.length) return false
+  const dismissed = validateDismissed(rawDismissed)
+  if (!issues || !failed || !completions || !dismissed || !Array.isArray(pending) || pending.length > listing.ids.length) return false
   const pendingIds = new Set<unknown>(pending)
   const pendingQuestions = new Set(listing.ids.filter(id => (id.startsWith('codex:') || id.startsWith('claude:')) && pendingIds.has(id)))
   const safe: TrayHealth = { ...listing.health }
@@ -171,7 +172,7 @@ ipcMain.handle('monitor:attention', async (event, items: unknown, health: unknow
   const deferChanges = () => { stale = source.deferStaleWindowLogs(failed.ids) || stale }
   deferChanges()
   const complete = await tray.update(issues, safe, listing.ids, disabled, failed.ids, pendingQuestions, source.initialRecordChanged,
-    { check, current, deferChanges }, completions)
+    { check, current, deferChanges }, completions, dismissed)
   if (!current()) return false
   source.releaseInitialRecords(id => tray!.awaitingBaseline(id))
   return complete && !stale

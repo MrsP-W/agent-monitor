@@ -203,6 +203,7 @@ export const zh = {
   'deck.deliveredStopped': '已发出，已停止',
   'deck.morePending': '还有 {n} 个待处理',
   'deck.more': '还有 {n} 条',
+  'deck.dismiss': '不用处理',
   'deck.expand': '展开 ▾',
   'deck.collapse': '收起',
   'chat.starting': '正在发送…',

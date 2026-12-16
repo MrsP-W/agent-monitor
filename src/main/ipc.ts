@@ -64,7 +64,7 @@ export interface MonitorProductApi {
     chat?: ChatBridge
     autoloop?: AutoloopBridge
     reportUsageAlerts: import('../shared/usage-alerts.ts').ReportUsageAlerts
-    reportAttention(items: readonly SessionAttentionReport[], health: Record<'codex' | 'antigravity' | 'claude', 'ok' | 'missing' | 'error' | 'unchecked'>, failedSessionIds: readonly string[], pendingQuestionSessionIds?: readonly string[], completions?: readonly SessionCompletionReport[]): Promise<boolean>
+    reportAttention(items: readonly SessionAttentionReport[], health: Record<'codex' | 'antigravity' | 'claude', 'ok' | 'missing' | 'error' | 'unchecked'>, failedSessionIds: readonly string[], pendingQuestionSessionIds?: readonly string[], completions?: readonly SessionCompletionReport[], dismissed?: readonly (readonly [sessionId: string, issueId: string])[]): Promise<boolean>
     onAttentionFocus(listener: (item: SessionFocus) => void): () => void
     health(): Promise<DiscoveryHealth | null>
     usage(): Promise<LocalUsageSnapshot | null>

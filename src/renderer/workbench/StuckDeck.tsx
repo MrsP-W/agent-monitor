@@ -16,6 +16,7 @@ import type { MonitorSession } from './monitor/model.ts'
 import { splitCodexReply } from './monitor/fold.ts'
 import { safeToolText } from './monitor/tool-text.ts'
 import type { StuckPoint } from './monitor/stuck.ts'
+import { dismiss } from './monitor/dismissed.ts'
 import css from './WorkbenchShell.module.css'
 
 export function SourceLabel({ session, t, nameOnly, cwd }: { cwd?: string | undefined; session?: MonitorSession | undefined; t: WorkbenchText; nameOnly?: boolean }) {
@@ -108,14 +109,17 @@ export function useResume(bridge?: ChatBridge) {
 
 type Resume = ReturnType<typeof useResume>
 
-function ResumeButtons({ point, resume, target, t }: { point: StuckPoint; resume: Resume; target?: ChatTarget | undefined; t: WorkbenchText }) {
+function ResumeButtons({ point, resume, target, t, openSession, terminal }: { openSession?: OpenSession | undefined; terminal: boolean; point: StuckPoint; resume: Resume; target?: ChatTarget | undefined; t: WorkbenchText }) {
   const session = point.session!
   const name = t(agentKey(session.agent))
   const reason = target?.reason
-  const blocked = session.agent === 'antigravity' || reason === 'running' || reason === 'open-elsewhere' ? t('chat.elsewhere', { name })
+  const elsewhere = session.agent === 'antigravity' || reason === 'running' || reason === 'open-elsewhere'
+  const blocked = elsewhere ? t('chat.elsewhere', { name })
     : target?.problem ? t(`chat.agent.${target.problem}`, { name })
     : reason ? t(`chat.block.${reason}`) : target?.canResume && target.agent === session.agent ? '' : t('chat.block.unknown')
   const last = resume.delivery(point)
+  // 在别处开着的会话这里发不了，按钮直接带过去，不留一个点不动的。
+  if (elsewhere) return <><OpenButton point={point} openSession={openSession} terminal={terminal} t={t} /><p className={css.blockReason}>{blocked}</p></>
   return <><div className={css.stuckActions}>{(point.options?.length ? point.options : ['继续']).map((label, index) =>
     <button key={label} type="button" disabled={!!blocked} onClick={() => void resume.send(point, point.options?.length ? index : 'continue')}>{label}</button>)}</div>
     {blocked && <p className={css.blockReason}>{blocked}</p>}
@@ -186,22 +190,27 @@ function nativeSessionTitle(session: MonitorSession) {
   return [title, short].filter(Boolean).join(' · ') || safeToolText(session.id)
 }
 
-function NativeCardBody({ point, t, openSession, terminal, openFailed }: { point: Extract<StuckPoint, { kind: 'native' }>; t: WorkbenchText; openSession?: OpenSession | undefined; terminal: boolean; openFailed?: true | undefined }) {
+/** 回到会话所在的窗口。末问不是原生卡，跳转时不核对卡号。 */
+function OpenButton({ point, t, openSession, terminal, openFailed }: { point: StuckPoint; t: WorkbenchText; openSession?: OpenSession | undefined; terminal: boolean; openFailed?: true | undefined }) {
   const [notice, setNotice] = useState<'missing' | 'resolved' | null>(openFailed ? 'missing' : null)
-  const session = point.session
+  const session = point.session!
   const open = async () => {
-    const result = await openSession?.(session.id, point.decisionId).catch(() => undefined)
+    const result = await openSession?.(session.id, ...(point.native ? [point.decisionId] : [])).catch(() => undefined)
     if (result?.ok) setNotice(null)
     else setNotice(result?.reason === 'decision-resolved' ? 'resolved' : 'missing')
   }
+  return <><div className={css.stuckActions}><button type="button" onClick={() => void open()}>{session.agent === 'antigravity' ? '打开 Antigravity' : terminal ? '回到终端' : '回到原会话'}</button></div>
+    {notice === 'resolved' && <p role="status" className={css.blockReason}>这张卡已处理</p>}
+    {notice === 'missing' && <p role="alert" className={css.blockReason}>没找到原窗口，请在 {t(agentKey(session.agent))} 里打开</p>}</>
+}
+
+function NativeCardBody({ point, ...open }: { point: Extract<StuckPoint, { kind: 'native' }>; t: WorkbenchText; openSession?: OpenSession | undefined; terminal: boolean; openFailed?: true | undefined }) {
   return <>{point.native.questions.map((q, i) => <div key={i} className={css.nativeQuestion}>
     {q.header && <small>{q.header}</small>}
     <p className={css.stuckSummary}>{q.question || nativeLabels[point.native.kind]}{q.multiSelect && <small> · 可多选</small>}</p>
     {!!q.options.length && <ul>{q.options.map((o, j) => <li key={j}>{o.label}{o.description && <small> · {o.description}</small>}</li>)}</ul>}
   </div>)}
-    <div className={css.stuckActions}><button type="button" onClick={() => void open()}>{session.agent === 'antigravity' ? '打开 Antigravity' : terminal ? '回到终端' : '回到原会话'}</button></div>
-    {notice === 'resolved' && <p role="status" className={css.blockReason}>这张卡已处理</p>}
-    {notice === 'missing' && <p role="alert" className={css.blockReason}>没找到原窗口，请在 {t(agentKey(session.agent))} 里打开</p>}</>
+    <OpenButton point={point} {...open} /></>
 }
 
 function StuckCard({ point, resume, target, hub, t, now, focused, openSession, processes, nativeFocus }: DeckProps & { point: StuckPoint; target?: ChatTarget | undefined; focused?: number | undefined }) {
@@ -223,13 +232,15 @@ function StuckCard({ point, resume, target, hub, t, now, focused, openSession, p
   if (!point.card && last && !last.retryable) return <div className={css.sentLine} role="status">
     <SourceLabel session={point.session} t={t} nameOnly /><span>{conclusion(point, { resume, hub, t, now })}</span></div>
   const text = point.kind === 'question' && point.session?.agent === 'codex' ? splitCodexReply(point.text)?.body ?? point.text : point.text
+  const terminal = !!point.session && !!processes?.[point.session.agent].some(p => p.terminal && p.sessionId === point.session!.id)
   return <article ref={article} tabIndex={point.native ? -1 : undefined} className={css.stuckCard} data-kind={point.native?.kind ?? point.kind}>
     <header><strong>▲ {pendingLabel(point, t)}</strong>
       <SourceLabel session={point.session} cwd={cwd} t={t} />{point.native && point.session && <span className={css.sourceLabel}>· {nativeSessionTitle(point.session)}</span>}<small>{point.at === null ? '等待时间未知' : <MinuteText now={now} format={time => `已等 ${Math.max(0, Math.floor((time - point.at!) / 60_000))} 分钟`} />}</small></header>
-    {point.kind === 'native' ? <NativeCardBody key={focused} openFailed={focused === undefined ? undefined : nativeFocus?.openFailed} point={point} t={t} openSession={openSession} terminal={!!processes?.[point.session.agent].some(p => p.terminal && p.sessionId === point.session.id)} /> : <><p className={css.stuckSummary}>{summaryText(text)}</p>
+    {point.kind === 'native' ? <NativeCardBody key={focused} openFailed={focused === undefined ? undefined : nativeFocus?.openFailed} point={point} t={t} openSession={openSession} terminal={terminal} /> : <><p className={css.stuckSummary}>{summaryText(text)}</p>
     {point.card ? <div className={css.stuckActions}><button type="button" aria-expanded={answer} onClick={() => setAnswer(!answer)}>{answer ? '收起回答' : '继续'}</button></div>
-      : <ResumeButtons point={point} resume={resume} target={target} t={t} />}
+      : <ResumeButtons point={point} resume={resume} target={target} t={t} openSession={openSession} terminal={terminal} />}
     <OriginalText text={text} options={point.card?.options} /></>}
+    {!point.card && <button type="button" className={css.stuckLink} onClick={() => dismiss(point)}>{t('deck.dismiss')}</button>}
     {explain && <button type="button" className={css.explainButton} aria-expanded={explain.open} onClick={explain.toggle}>{t(explain.open ? 'explain.cardClose' : 'explain.card')}</button>}
     {explain?.panel}
     {point.card && hub && (answer || hubRecord) && <div className={css.hubAnswer}>

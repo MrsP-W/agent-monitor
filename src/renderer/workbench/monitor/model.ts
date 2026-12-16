@@ -257,7 +257,7 @@ export interface MonitorLog {
 export interface MonitorBridge {
   chat?: import('../../../shared/chat.ts').ChatBridge
   usage(): Promise<MonitorUsageSnapshot | null>
-  reportAttention?(items: readonly SessionAttentionReport[], health: Record<MonitorAgent, MonitorSourceStatus>, failedSessionIds: readonly string[], pendingQuestionSessionIds?: readonly string[], completions?: readonly SessionCompletionReport[]): Promise<boolean>
+  reportAttention?(items: readonly SessionAttentionReport[], health: Record<MonitorAgent, MonitorSourceStatus>, failedSessionIds: readonly string[], pendingQuestionSessionIds?: readonly string[], completions?: readonly SessionCompletionReport[], dismissed?: readonly (readonly [sessionId: string, issueId: string])[]): Promise<boolean>
   onAttentionFocus?(listener: (item: SessionFocus) => void): () => void
   health?(): Promise<DiscoveryHealth | null>
   processes?(): Promise<GenerationProcesses | null>

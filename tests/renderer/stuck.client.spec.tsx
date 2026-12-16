@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { nextStep, nextStepResult } from '../fixtures/claude-next-step.ts'
 import { decisionContent, questionOptions } from '../../src/shared/chat-decision.ts'
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { dismiss } from '../../src/renderer/workbench/monitor/dismissed.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ChatBlockReason, ChatBridge, ChatSendResult, ChatTarget, ChatTask } from '../../src/shared/chat.ts'
 import { WorkbenchShell, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
@@ -94,8 +95,8 @@ it('Claude 下一步显示题干和标签，只能跳回原会话', async () => 
   const card = within(shell.deck().getByText('选择主色').closest('article')!)
   expect(card.getByText('蓝色')).toBeTruthy()
   expect(card.queryByText('这是小结')).toBeNull()
-  expect(card.getAllByRole('button').map(b => b.textContent)).toEqual(['回到原会话'])
-  await act(async () => fireEvent.click(card.getByRole('button')))
+  expect(card.getAllByRole('button').map(b => b.textContent)).toEqual(['回到原会话', zh['deck.dismiss']])
+  await act(async () => fireEvent.click(card.getByRole('button', { name: '回到原会话' })))
   expect(open).toHaveBeenCalledExactlyOnceWith(draft.id, 'approval:颜色:question:byte:0:0')
   expect(service.send).not.toHaveBeenCalled()
 })
@@ -177,13 +178,49 @@ it('失败显示原因，重试发送新请求，结果不明后重开也不会�
 it.each(['running', 'open-elsewhere', 'subagent', 'missing', 'unknown', 'read-only'] as const)('占用或阻塞 %s 时显示实际助手与原因', async reason => {
   const service = fakeChat(reason)
   const agent = reason === 'read-only' ? 'antigravity' : 'claude'
-  const shell = await mount(service.bridge, { ...snapshot, sessions: [session('notes', agent, now)] })
-  const button = shell.deck().getByRole('button', { name: '继续' }) as HTMLButtonElement
-  expect(button.disabled).toBe(true)
-  expect(shell.deck().getByText(['read-only', 'running', 'open-elsewhere'].includes(reason)
+  const open = vi.fn(async () => ({ ok: true as const }))
+  const shell = await mount(service.bridge, { ...snapshot, sessions: [session('notes', agent, now)] }, open)
+  const elsewhere = ['read-only', 'running', 'open-elsewhere'].includes(reason)
+  // 在别处开着的会话给跳转按钮，不留点不动的「继续」。
+  if (elsewhere) expect(shell.deck().queryByRole('button', { name: '继续' })).toBeNull()
+  const button = shell.deck().getByRole('button', { name: !elsewhere ? '继续' : agent === 'claude' ? '回到原会话' : '打开 Antigravity' }) as HTMLButtonElement
+  expect(button.disabled).toBe(!elsewhere)
+  expect(shell.deck().getByText(elsewhere
     ? t('chat.elsewhere', { name: agent === 'claude' ? 'Claude Code' : 'Antigravity' }) : t(`chat.block.${reason}`))).toBeTruthy()
-  fireEvent.click(button)
+  await act(async () => fireEvent.click(button))
+  expect(open.mock.calls).toEqual(elsewhere ? [['notes']] : [])
   expect(service.send).not.toHaveBeenCalled()
+})
+
+it('点「不用处理」后卡片和计数一起消失并记在本机，同一会话的新问题照常提醒', async () => {
+  const asked = (id: string, text: string) => ({ ...session('不用处理', 'antigravity', now), decisionMessage: message(id, text, now) })
+  const data = (s: MonitorSession) => ({ running: 0, sessions: [s], conversations: {} })
+  const shell = await mount(fakeChat().bridge, data(asked('旧', '先改哪个？')))
+  const count = () => shell.container.querySelector('summary')?.textContent
+  expect(count()).toContain('1')
+  await act(async () => fireEvent.click(shell.deck().getByRole('button', { name: zh['deck.dismiss'] })))
+  expect(shell.container.querySelector('article[data-kind]')).toBeNull()
+  expect(count() ?? '').not.toContain('1')
+  expect(listed([asked('旧', '先改哪个？')])).toEqual([])
+  expect(JSON.parse(localStorage.getItem('dsh-monitor-dismissed')!)).toHaveLength(1)
+  shell.update(data(asked('新', '还要继续吗？')))
+  expect(shell.container.querySelectorAll('article[data-kind]')).toHaveLength(1)
+})
+
+it('「不用处理」按原位置、时间和题干认题：日志改写不复活旧题，原位换题照常提醒', () => {
+  const asked = (rewrites: number, text: string, at: number | null = now) => listed([{ ...session('改写', 'claude', now),
+    decisionMessage: { ...message('', text, now), at, id: `1:2:${rewrites}:assistant:byte:40:0` } }])
+  dismiss(asked(0, '现在发布吗？')[0]!)
+  expect(asked(0, '现在发布吗？')).toEqual([])
+  expect(asked(3, '现在发布吗？')).toEqual([])
+  expect(asked(0, '现在发布吗？', null)).toEqual([])
+  expect(asked(0, '现在回退吗？')).toHaveLength(1)
+  expect(asked(0, '现在发布吗？', now + 1000)).toHaveLength(1)
+  const native = (label: string) => nativePoints([{ ...session('原生', 'claude', now), attentions: [{ id: 'approval:1:2:0:question:byte:9:0', kind: 'approval', at: now,
+    native: { kind: 'question', questions: [{ question: '选哪个？', header: '', multiSelect: false, options: [{ label, description: '' }] }] } }] }], {}, now)
+  dismiss(native('甲')[0]!)
+  expect(native('甲')).toEqual([])
+  expect(native('乙')).toHaveLength(1)
 })
 
 it('只有回合结束后才把普通问句列为卡点，下一轮提问可以再次处理', async () => {
@@ -495,7 +532,7 @@ it.each(['question', 'plan', 'permission'] as const)('原生 %s 只有跳回按�
   expect(cards).toHaveLength(2)
   for (const article of cards) {
     const card = within(article as HTMLElement)
-    expect(card.getAllByRole('button').map(b => b.textContent)).toEqual(['回到原会话'])
+    expect(card.getAllByRole('button').map(b => b.textContent)).toEqual(['回到原会话', zh['deck.dismiss']])
     expect(article.textContent).toContain('上午可用')
     expect(article.textContent).toContain('选择地点')
     expect(article.textContent).toContain('可多选')

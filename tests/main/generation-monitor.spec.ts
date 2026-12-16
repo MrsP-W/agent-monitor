@@ -318,6 +318,52 @@ it.each(['antigravity-cli', 'antigravity'])('%s 按运行日志区分一次性�
   } finally { monitor.close(); await rm(home, { recursive: true, force: true }) }
 })
 
+it('两个 Antigravity 后台任务同一秒启动、日志互相覆盖时，按结束行认出丢了发送记录的那个', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'monitor-agy-collide-'))
+  const root = join(home, '.gemini/antigravity-cli')
+  const lost = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kept = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', live = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const path = (id: string) => join(root, 'brain', id, '.system_generated/logs/transcript.jsonl')
+  const started = new Date(2020, 0, 1, 20, 0, 32).getTime(), now = started + 60_000
+  const turn = (step: number, at: number) => [
+    { step_index: step, created_at: new Date(at).toISOString(), status: 'DONE', type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '查一下' },
+    { step_index: step + 1, created_at: new Date(at + 1000).toISOString(), status: 'DONE', type: 'PLANNER_RESPONSE', source: 'MODEL', content: '先改哪个？' },
+  ].map(row => JSON.stringify(row) + '\n').join('')
+  const monitor = new GenerationMonitor(undefined, {}, home)
+  const cursors = new Map<string, LogCursor>()
+  const asking = async () => {
+    const { sessions } = await pollMonitor({ files: () => monitor.windowFiles(new Date(now)), read: monitor.readWindow.bind(monitor), readText: async () => null }, cursors, now)
+    const requests = sessionRequests(sessions, {}, [])
+    return [lost, kept, live].filter(id => requests.waitingMessages.has('antigravity:' + path(id)) || requests.waitingMessages.has('antigravity-cli:' + path(id)))
+  }
+  const exit = (id: string) => 'I0101 20:00:50.000000 633 server.go:1553] Stream goroutine exited for ' + id + ', sending completion signal\n'
+  try {
+    await mkdir(join(root, 'log'), { recursive: true })
+    for (const id of [lost, kept, live]) {
+      await mkdir(join(path(id), '..'), { recursive: true })
+      await writeFile(path(id), turn(0, started + (id === kept ? 9000 : 5000)))
+    }
+    const runtime = join(root, 'log/cli-20200101_200032.log')
+    await writeFile(runtime, 'I0101 20:00:32.488499 1 printmode.go:213] Print mode: starting (promptLength=1)\n'
+      + 'I0101 20:00:41.158176 1 session.go:221] Print mode: conversation=' + kept + ', sending message\n' + '运行中\n'.repeat(4000))
+    // 交互窗口退出也写结束行，没有后台启动标记的不算。
+    await writeFile(join(root, 'log/cli-20200101_200033.log'), exit(live))
+    await asking()
+    expect(await asking()).toEqual([lost, live])
+    await appendFile(runtime, exit(lost))
+    // 结尾这次没读到，下一轮要重读，不能当成没有结束行。
+    const real = vi.mocked(open).getMockImplementation()!
+    let opened = 0
+    vi.mocked(open).mockImplementation((...args) => String(args[0]).endsWith('/cli-20200101_200032.log') && ++opened === 2
+      ? Promise.reject(new Error('读不到')) : real(...args))
+    expect(await asking()).toEqual([lost, live])
+    vi.mocked(open).mockImplementation(real)
+    expect(await asking()).toEqual([live])
+    // 后台那条在第 5 秒，用户第 15 秒就接手问，照常算待答。
+    await appendFile(path(lost), turn(2, started + 15_000))
+    expect(await asking()).toEqual([lost, live])
+  } finally { monitor.close(); await rm(home, { recursive: true, force: true }) }
+})
+
 it('Antigravity 已缓存转录后补写发送记录，通知前重新读文件头并拒绝旧清单', async () => {
   const home = await mkdtemp(join(tmpdir(), 'monitor-agy-late-'))
   const root = join(home, '.gemini/antigravity-cli')

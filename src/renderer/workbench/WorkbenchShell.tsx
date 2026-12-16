@@ -48,6 +48,7 @@ import { isWaiting, OriginalText, SourceLabel, StuckDeck, useResume } from './St
 import { ExplainProvider, useExplain, type ExplainBridge } from './Explain.tsx'
 import { activityExplainSnapshot } from './monitor/explain-text.ts'
 import { currentSessionIssues } from './monitor/model.ts'
+import { dismissedSnapshot, subscribeDismissed } from './monitor/dismissed.ts'
 import { mergedOutput, streamRowId, sessionIssues, nativePoints, recentSessions, sessionRequests, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
 import {
   AutoloopConfirm, AutoloopCount, DecisionMark, useAutoloop,
@@ -1667,8 +1668,9 @@ function MonitorBoard({
   const reading = useRef<Reading>({ unseen: new Map(), paused: new Map(), positions: new Map() })
   const requests = useSessionRequests({ allSessions, conversations, autoloop })
   const resume = useResume(chat)
+  const dismissed = useSyncExternalStore(subscribeDismissed, dismissedSnapshot)
   const points = useMemo(() => stuckPoints(allSessions, requests.waitingMessages, requests.owners, autoloop?.shown ?? [], conversations ?? {}, autoloop?.records, now)
-    .filter(point => !point.session || agents.includes(point.session.agent)), [allSessions, requests, autoloop?.shown, autoloop?.records, conversations, now, agents])
+    .filter(point => !point.session || agents.includes(point.session.agent)), [allSessions, requests, autoloop?.shown, autoloop?.records, conversations, now, agents, dismissed])
   const retained: StuckPoint[] = Object.entries(resume.attempts).flatMap(([key, { sessionId, at }]) => {
     const session = catalog.find(item => item.id === sessionId)
     return session && !points.some(point => point.key === key) ? [{ key, session, kind: 'question', at, text: '' }] : []
@@ -1826,6 +1828,8 @@ export function WorkbenchShell({
 }: WorkbenchShellProps) {
   type SessionFocus = import('../../shared/native-decision.ts').SessionFocus
   const focusSequence = useRef(0)
+  // 左上角的计数也跟着「不用处理」更新。
+  useSyncExternalStore(subscribeDismissed, dismissedSnapshot)
   const [trayFocus, setTrayFocus] = useState<{ id: number; sequence: number } | { session: SessionFocus; sequence: number }>()
   const requestFocus = useCallback((target: number | SessionFocus) => {
     const sequence = ++focusSequence.current
