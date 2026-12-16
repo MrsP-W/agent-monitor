@@ -4,6 +4,8 @@
 
 Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Codex、Claude Code 和 Antigravity 放在一个窗口里：各家在干什么、还剩多少额度、哪些会话在等你，一眼就能看到。当前版本为 5.26.0。
 
+![总览：左边额度，中间对话，右边动态](docs/images/overview.png)
+
 ## 能做什么
 
 - 按时间混排每个已启用助手最近活跃的一个会话，工具步骤可展开查看。点顶部的会话数，可以切换到其他任意会话。
@@ -12,6 +14,10 @@ Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Code
 - 任务做完时可以通知你；也可以开机自动打开，只待在菜单栏。两项默认都关着，在设置里打开。
 - 快捷回复：Codex 或 Claude Code 在回复末尾提问时，点「继续」或选项会立即发出，消耗对应助手的额度，助手可以修改这个项目里的文件。
 - 可选的「帮我解读」：你点按钮时，请 OpenAI 解释待决定的问题或最近的工作节奏。默认关闭。
+
+![夜间主题下的会话清单](docs/images/sessions.png)
+
+点会话数可以打开任意会话。截图里都是虚构数据。
 
 用 [Codex](https://github.com/openai/codex)、[Claude Code](https://claude.com/claude-code) 或 [Antigravity](https://antigravity.google) 中任一家开始一次会话后，就能在这里看到记录。Claude Code 的额度来自 [CodexBar](https://github.com/steipete/CodexBar)，Codex 还可以读取本地日志里的额度，Antigravity 优先通过它自带的 `agy` 命令查询。没装 CodexBar 时照样能用，额度栏会说明缺什么。
 
