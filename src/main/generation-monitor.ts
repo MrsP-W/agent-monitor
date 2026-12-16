@@ -1146,22 +1146,24 @@ export class GenerationMonitor {
       return { id: agent + ':' + path, agent, path: file.path, home: file.configRoot, dev: String(file.dev), ino: String(file.ino),
         mtime: file.mtime, created: file.created, ...(file.grant && { grant: file.grant }) }
     }))
-    let archive: { home: string; dev: string; ino: string } | undefined
-    if (products.includes('codex')) {
+    const primaryHome = async () => {
+      if (!products.includes('codex')) return
       const roots = await logRoots(this.env, this.home, undefined, homes, this.autoHomes, this.config, checkAccess)
       try {
         const primary = await realpath(dirname(roots.paths.codex[0]!))
         const info = await stat(primary, { bigint: true })
-        archive = { home: primary, dev: String(info.dev), ino: String(info.ino) }
+        return { home: primary, dev: String(info.dev), ino: String(info.ino) }
       } catch { /* 主目录不存在，没有归档。 */ }
     }
+    const archive = await primaryHome()
     checkAccess()
     return { logs, archive, incomplete: catalogs.some(catalog => !catalog.complete),
-      /** 交付前再核对一次授权，扫描期间目录被换掉就不交付。 */
+      /** 交付前再核对一次授权，扫描期间目录被换掉或主目录改了就不交付。 */
       verify: async () => {
         for (const grant of grants) if (!await matchesCodexHome(grant, checkAccess)) return false
+        const primary = await primaryHome()
         checkAccess()
-        return true
+        return primary?.home === archive?.home && primary?.dev === archive?.dev && primary?.ino === archive?.ino
       } }
   }
 

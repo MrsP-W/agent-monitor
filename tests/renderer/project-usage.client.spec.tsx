@@ -123,6 +123,12 @@ it('过了零点不把昨天的数字当成今天的', async () => {
   const page = render(<ProjectUsagePage read={read} catalog={[]} agents={agents} t={t} nameOf={item => item.id} onOpen={() => {}} />)
   await act(async () => {})
   expect(page.getAllByRole('listitem')).toHaveLength(1)
+  // 重算失败可能是目录授权失效，旧数字当场清掉。
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+  expect(page.queryByRole('listitem')).toBeNull()
+  read.mockResolvedValueOnce({ at: now + 120_000, partial: false, sessions: [used('甲', 'claude', '/Users/me/甲', 5)] })
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+  expect(page.getAllByRole('listitem')).toHaveLength(1)
   vi.setSystemTime(now + 12 * 3_600_000)
   await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
   expect(page.queryByRole('listitem')).toBeNull()

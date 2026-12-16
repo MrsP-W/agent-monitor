@@ -32,7 +32,8 @@ export function ProjectUsagePage({ read, catalog, agents, t, nameOf, onOpen }: {
     let live = true
     const refresh = () => read().catch(() => null).then(next => {
       if (!live) return
-      if (next) setUsage(next)
+      // 统计不出来可能是目录授权失效，不留旧数字。
+      setUsage(next ?? undefined)
       setFailed(!next)
     })
     void refresh()
@@ -56,7 +57,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, nameOf, onOpen }: {
       <span className={css.projectLegend}>{dispatchSources.filter(agent => agents.includes(agent)).map(agent => <span key={agent} className={css.sourceLabel} data-agent={agent}><b>{t(agentKey(agent))}</b></span>)}</span>
     </div>
     <p className={css.sourcesNote}>{t('usage.note')}{usage?.partial && t('usage.partial')}</p>
-    {failed && <p role="alert" className={css.sourcesNote}>{t(usage ? 'usage.stale' : 'usage.failed')}</p>}
+    {failed && <p role="alert" className={css.sourcesNote}>{t('usage.failed')}</p>}
     {!usage ? !failed && <p role="status" className={css.sourcesNote}>{t('usage.loading')}</p>
       : !rows.length ? <p className={css.sourcesNote}>{t(period === 'today' ? 'usage.emptyToday' : 'usage.emptyWeek')}</p>
         : <ul className={css.projectList}>{rows.map(row => {

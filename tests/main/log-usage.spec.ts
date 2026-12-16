@@ -114,6 +114,15 @@ it('归档只看当前主目录，设了别的主目录就不读 ~/.codex 的归
   }
   expect(await read([await pinCodexHomeAsync(old)])).toEqual(['/work/主', '/work/主归档', '/work/旧'])
   expect(await read([])).toEqual(['/work/主', '/work/主归档'])
+  // 统计途中改了主目录，旧主目录的归档不交付。
+  await writeFile(join(old, 'config.toml'), `CODEX_HOME = "${primary}"\n`)
+  const monitor = new GenerationMonitor(undefined, {}, dir, undefined, [])
+  onTestFinished(() => monitor.close())
+  const source = await monitor.usageLogs(['codex'])
+  expect(source.archive?.home).toBe(primary)
+  expect(await source.verify()).toBe(true)
+  await writeFile(join(old, 'config.toml'), '\n')
+  expect(await source.verify()).toBe(false)
 })
 
 it('统计途中撤销目录授权，旧结果作废，等着的请求按新授权重算', async () => {

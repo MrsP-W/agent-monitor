@@ -224,7 +224,6 @@ export const zh = {
   'usage.partial': '有些记录没算进来，实际会更多。',
   'usage.loading': '正在统计，请稍等几秒。',
   'usage.failed': '没统计出来，一分钟后会再试。',
-  'usage.stale': '刚才没更新成功，显示的是上次的数字。',
   'usage.emptyToday': '今天还没有用量记录。',
   'usage.emptyWeek': '最近 7 天没有用量记录。',
   'usage.temporary': '临时文件夹',
