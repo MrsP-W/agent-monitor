@@ -14,6 +14,8 @@ The interface is currently available in Simplified Chinese only.
 - Shows remaining 5-hour and weekly quotas when available, and alerts you when less than 10% remains or usage is projected to run out before the reset.
 - Collects what needs you. Multiple-choice questions and plan confirmations are counted in the menu bar under "等你决定" (Waiting for your decision). Click one and Agent Monitor tries to return to its session. In Terminal it switches to the tab; for other terminal apps and Antigravity it only brings the app to the front. Questions at the end of a reply and failures are counted separately and open in Agent Monitor.
 - Optional notification when a task finishes, and optional launch at login straight to the menu bar. Both are off by default.
+- When you come back after a while, lists the sessions that started waiting for you, failed or finished while you were away. Click one to open it.
+- "项目用量" (Usage by project) shows today's and the last 7 days' token usage by project and session.
 - Quick replies: on a question at the end of a Codex or Claude Code reply, clicking "继续" (Continue) or an option sends it immediately. This uses that assistant's quota and lets it edit files in the project.
 - Optional "帮我解读" (Explain): when you click it, asks OpenAI to explain a pending question or recent activity. Off by default.
 

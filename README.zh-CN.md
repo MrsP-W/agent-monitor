@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Codex、Claude Code 和 Antigravity 放在一个窗口里：各家在干什么、还剩多少额度、哪些会话在等你，一眼就能看到。当前版本为 5.26.1。
+Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Codex、Claude Code 和 Antigravity 放在一个窗口里：各家在干什么、还剩多少额度、哪些会话在等你，一眼就能看到。当前版本为 5.27.0。
 
 ![总览：左边额度，中间对话，右边动态](docs/images/overview.png)
 
@@ -12,6 +12,8 @@ Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Code
 - 显示每家 5 小时和本周的剩余额度；剩余低于 10%，或预计在重置前用完时，发系统通知。
 - 把等你处理的事集中起来。选择题和计划确认计入菜单栏的「等你决定」，点一下会尝试跳回原会话：系统「终端」能切到对应标签页，其他终端软件和 Antigravity 只能把应用带到最前面。回复末尾的提问和失败记录另外计数，点了在监控台里查看。
 - 任务做完时可以通知你；也可以开机自动打开，只待在菜单栏。两项默认都关着，在设置里打开。
+- 离开一阵再回来，先列出这段时间里哪些会话在等你、出错了、做完了，点一条就看那个会话。
+- 「项目用量」按项目和会话列出今天和近 7 天用了多少，看得出用量花在哪里。
 - 快捷回复：Codex 或 Claude Code 在回复末尾提问时，点「继续」或选项会立即发出，消耗对应助手的额度，助手可以修改这个项目里的文件。
 - 可选的「帮我解读」：你点按钮时，请 OpenAI 解释待决定的问题或最近的工作节奏。默认关闭。
 
@@ -63,9 +65,9 @@ pnpm build
 pnpm install-app
 ```
 
-成品在 `out/5.26.1/Agent 监控台.app`。`pnpm install-app` 安装并打开应用，在 `/Applications/.agent-monitor-backups/` 保留最近 3 份旧版；无法确认新版启动成功时，会恢复安装前的状态。走代理时运行 `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`，否则可能一直挂着。
+成品在 `out/5.27.0/Agent 监控台.app`。`pnpm install-app` 安装并打开应用，在 `/Applications/.agent-monitor-backups/` 保留最近 3 份旧版；无法确认新版启动成功时，会恢复安装前的状态。走代理时运行 `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`，否则可能一直挂着。
 
-比对同一版本的两个成品可运行 `pnpm check "out/5.26.1/Agent 监控台.app" "<另一个 5.26.1 成品>"`。第一个路径为待检包，第二个为参考包，两者版本必须相同。
+比对同一版本的两个成品可运行 `pnpm check "out/5.27.0/Agent 监控台.app" "<另一个 5.27.0 成品>"`。第一个路径为待检包，第二个为参考包，两者版本必须相同。
 
 ## 接入别的助手
 

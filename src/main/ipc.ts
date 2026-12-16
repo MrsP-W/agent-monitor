@@ -68,6 +68,7 @@ export interface MonitorProductApi {
     onAttentionFocus(listener: (item: SessionFocus) => void): () => void
     health(): Promise<DiscoveryHealth | null>
     usage(): Promise<LocalUsageSnapshot | null>
+    projectUsage(): Promise<import('../shared/project-usage.ts').ProjectUsage | null>
     processes(): Promise<import('../shared/generation-process.ts').GenerationProcesses | null>
     files(): Promise<readonly import('./listing-delta.ts').ListedLog[]>
     read(path: string, offset: number, max: number): Promise<import('../shared/log-slice.ts').LogSlice | null>
