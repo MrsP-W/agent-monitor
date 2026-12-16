@@ -26,6 +26,7 @@ async function withSessions<T>(grant: CodexHomeGrant, visit: (lookup: CodexSessi
 export async function openCodexLog(grant: CodexHomeGrant, subpath: string, checkAccess?: () => void) {
   const fd = await withSessions(grant, (lookup, root) => lookup(root, subpath, false), checkAccess)
   return {
+    fd,
     stat: () => statFd(fd, { bigint: true }),
     read: (buffer: Buffer, offset: number, length: number, position: number) => readFd(fd, buffer, offset, length, position),
     close: () => closeFd(fd),

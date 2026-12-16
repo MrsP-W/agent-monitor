@@ -3,6 +3,8 @@ import { homedir } from 'node:os'
 import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import type { AgyUsageReader } from './agy-usage.ts'
+import type { LogUsageRequest } from './log-usage.ts'
+import type { ProjectUsage, SessionUsage } from '../shared/project-usage.ts'
 import type { LocalDailyUsage, LocalQuota, LocalUsage, LocalUsageSnapshot } from './ipc.ts'
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const object = (v: unknown): Record<string, unknown> | undefined => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined
@@ -148,9 +150,15 @@ function parseWidgetFile(text: string, now?: number): WidgetFile {
   } catch { return 'error' }
 }
 
+/** 一次项目用量统计的范围。verify 在交付前复核目录授权。 */
+export interface ProjectSource extends Omit<LogUsageRequest, 'now'> { antigravity: boolean; incomplete: boolean; verify(): Promise<boolean> }
+
 /** One host owns the worker and its cache of decoded Antigravity databases. */
 export class MonitorUsageReader {
-  private worker: Worker | undefined
+  private readonly workers: { local?: Worker; logs?: Worker } = {}
+  private readonly queues: { local?: Promise<unknown>; logs?: Promise<unknown> } = {}
+  private projectRevision = 0
+  private pendingProjects: Promise<ProjectUsage | null> | undefined
   private pending: Promise<LocalUsage> | undefined
   private lastLocal: LocalUsage = { state: 'missing' }
   private widgetRead: Promise<WidgetFile | 'pending'> | undefined
@@ -200,36 +208,77 @@ export class MonitorUsageReader {
     })
   }
 
-  private scan(now: number): Promise<LocalUsage> {
-    if (this.pending) return this.pending
-    if (this.closed) return Promise.resolve({ state: 'error' })
-    let worker = this.worker
+  /** 同一个线程一次只处理一个请求，后面的排队。 */
+  private request<T>(name: 'local' | 'logs', message: object, timeoutMs: number): Promise<T | undefined> {
+    const run = (this.queues[name] ?? Promise.resolve()).then(() => this.send<T>(name, message, timeoutMs))
+    this.queues[name] = run
+    return run
+  }
+
+  private send<T>(name: 'local' | 'logs', message: object, timeoutMs: number): Promise<T | undefined> {
+    if (this.closed) return Promise.resolve(undefined)
+    let worker = this.workers[name]
     if (!worker) {
-      try { worker = new Worker(this.workerFile) } catch { return Promise.resolve({ state: 'error' }) }
-      this.worker = worker
-      const reset = () => { if (this.worker === worker) this.worker = undefined }
+      // 日志由原生模块按目录句柄打开，Node 不登记这些文件号，关掉登记免得每次关闭都报警。
+      try { worker = new Worker(this.workerFile, { trackUnmanagedFds: name !== 'logs' }) } catch { return Promise.resolve(undefined) }
+      this.workers[name] = worker
+      const reset = () => { if (this.workers[name] === worker) delete this.workers[name] }
       worker.on('error', reset)
       worker.once('exit', reset)
     }
     const instance = worker
-    this.pending = new Promise<LocalUsage>((resolve) => {
+    return new Promise(resolve => {
       instance.ref()
-      const finish = (value: LocalUsage) => {
+      const finish = (value: T | undefined) => {
         clearTimeout(timeout)
         instance.off('message', finish).off('error', failed).off('exit', failed)
         instance.unref()
         resolve(value)
       }
-      const failed = () => finish({ state: 'error' })
+      const failed = () => finish(undefined)
       const timeout = setTimeout(() => {
-        this.worker = undefined
+        delete this.workers[name]
         void instance.terminate()
         failed()
-      }, 15_000)
+      }, timeoutMs)
       instance.once('message', finish).once('error', failed).once('exit', failed)
-      instance.postMessage({ home: this.home, now })
-    }).finally(() => { this.pending = undefined })
-    return this.pending
+      instance.postMessage(message)
+    })
+  }
+
+  private scan(now: number): Promise<LocalUsage> {
+    return this.pending ??= this.request<LocalUsage>('local', { home: this.home, now }, 15_000)
+      .then(value => value ?? { state: 'error' as const }).finally(() => { this.pending = undefined })
+  }
+
+  /** 目录授权变了：丢掉正在进行的统计和读过的缓存，等着的请求按新的授权重算。 */
+  resetProjects(): void {
+    this.projectRevision++
+    const worker = this.workers.logs
+    delete this.workers.logs
+    void worker?.terminate()
+  }
+
+  /** 按会话统计用量，供「项目用量」使用。首次要读一周的日志，放在单独的线程里，不耽误额度采样。 */
+  projects(load: () => Promise<ProjectSource | undefined>): Promise<ProjectUsage | null> {
+    return this.pendingProjects ??= (async () => {
+      while (!this.closed) {
+        const revision = this.projectRevision
+        const now = Date.now()
+        const usage = await this.scanProjects(load, now, () => revision === this.projectRevision).catch(() => null)
+        if (revision === this.projectRevision) return usage
+      }
+      return null
+    })().finally(() => { this.pendingProjects = undefined })
+  }
+
+  private async scanProjects(load: () => Promise<ProjectSource | undefined>, now: number, current: () => boolean): Promise<ProjectUsage | null> {
+    const source = await load()
+    if (!source || !current()) return null
+    const result = await this.request<{ sessions?: SessionUsage[]; partial?: boolean }>('logs',
+      { home: this.home, now, antigravity: source.antigravity, logs: { logs: source.logs, archive: source.archive, now } }, 120_000)
+    if (!result?.sessions || !await source.verify()) return null
+    return { at: now, sessions: result.sessions, partial: source.incomplete || !!result.partial }
   }
 
   /** 后台仍刷新额度，本地用量沿用上次扫描结果。 */
@@ -251,7 +300,8 @@ export class MonitorUsageReader {
     this.closed = true
     const read = this.reading
     read?.kill()
-    await Promise.all([this.agy?.cancel(), read?.text.catch(() => {}), this.worker?.terminate()])
-    this.worker = undefined
+    await Promise.all([this.agy?.cancel(), read?.text.catch(() => {}), this.workers.local?.terminate(), this.workers.logs?.terminate()])
+    delete this.workers.local
+    delete this.workers.logs
   }
 }

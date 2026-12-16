@@ -14,6 +14,7 @@ import { quotaSampleTime } from './monitor/parse.ts'
 import { codexSessionHome, revokedCodexSession } from '../../shared/codex-records.ts'
 import { equalFields } from './monitor/equal.ts'
 import { subscribeDismissed } from './monitor/dismissed.ts'
+import { finishedSessions, unfinishedSessions } from './monitor/finished.ts'
 import { logUsage, pollMonitor, type LogCursor, type PollCache } from './monitor/poll.ts'
 export { zh } from './locales/workbench.ts'
 
@@ -212,25 +213,14 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
           ...(issue.id && { issueId: issue.id }), ...(issue.stepId && { stepId: issue.stepId }),
         }
       })
-      // 有待答或出错、续跑还没返回结果的会话都不算做完。同项目的旧会话不进提醒清单，所以直接查每个会话自己的待答。
-      const unfinished = new Set([...ranked.map(({ session }) => session.id), ...requests.waitingMessages.keys(),
-        ...(snapshot.resumeTasks ?? []).filter(task => task.endedAt === undefined).map(task => task.sessionId)])
-      const completions = snapshot.sessions
-        .filter(session => {
-          const at = session.completion?.at
-          if (at === undefined || !Number.isFinite(at) || at <= 0 || now - at > COMPLETION_WINDOW_MS) return false
-          if (session.parentId || session.surface === 'subagent' || (session.agent === 'codex' && session.surface === 'exec') || session.nonInteractive || session.hubDispatched
-            || session.awaitingCodexMeta || session.codexEntryUnconfirmed || session.claudeTurnUnconfirmed) return false
-          return !unfinished.has(session.id) && !currentSessionIssues(session, now).length && !logRunning(session, now)
-        })
-        .map(session => ({
+      const completions = finishedSessions(snapshot.sessions, unfinishedSessions(ranked, requests.waitingMessages, snapshot.resumeTasks), now - COMPLETION_WINDOW_MS, now)
+        .slice(0, COMPLETION_LIMIT)
+        .map(({ session, completion }) => ({
           sessionId: session.id,
           source: session.agent,
-          project: trayProject(session.completion!.sourceCwd || session.cwd),
-          at: session.completion!.at,
+          project: trayProject(completion.sourceCwd || session.cwd),
+          at: completion.at,
         }))
-        .sort((a, b) => b.at - a.at)
-        .slice(0, COMPLETION_LIMIT)
       const status = (agent: MonitorAgent) => {
         const source = snapshot.health?.[agent]
         return source?.directoryStatus ?? source?.status ?? 'unchecked'

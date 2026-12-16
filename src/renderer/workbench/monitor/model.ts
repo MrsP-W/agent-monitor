@@ -260,6 +260,7 @@ export interface MonitorBridge {
   reportAttention?(items: readonly SessionAttentionReport[], health: Record<MonitorAgent, MonitorSourceStatus>, failedSessionIds: readonly string[], pendingQuestionSessionIds?: readonly string[], completions?: readonly SessionCompletionReport[], dismissed?: readonly (readonly [sessionId: string, issueId: string])[]): Promise<boolean>
   onAttentionFocus?(listener: (item: SessionFocus) => void): () => void
   health?(): Promise<DiscoveryHealth | null>
+  projectUsage?(): Promise<import('../../../shared/project-usage.ts').ProjectUsage | null>
   processes?(): Promise<GenerationProcesses | null>
   /** JSONL logs worth tailing. */
   files(): Promise<readonly MonitorLog[]>

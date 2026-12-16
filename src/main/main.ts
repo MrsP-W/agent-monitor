@@ -41,6 +41,7 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
   scanGeneration++
   monitor?.invalidateWindow()
   monitor?.setExtraHomes(settings.extraCodexHomes)
+  usage.resetProjects()
   tray?.changeHomes(revoked, settings.disabled, added)
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
 }, () => { void agy.cancel() })
@@ -181,11 +182,19 @@ ipcMain.handle('monitor:usage-alerts', (event, ...args: unknown[]) => {
   if (!allowed(event) || !tray || args.length !== 1 || (args[0] !== 'withdraw-stale' && !validUsageAlerts(args[0], Date.now()))) return false
   return tray.reportUsageAlerts(args[0])
 })
-ipcMain.handle('monitor:usage', async event => {
-  if (!allowed(event)) return null
+ipcMain.handle('monitor:usage', async (event, ...args: unknown[]) => {
+  if (!allowed(event) || args.length > 1 || (args.length === 1 && args[0] !== 'projects')) return null
+  if (args.length) return projectUsage()
   const { widgetReadAt, ...snapshot } = await usage.read(undefined, monitorVisible())
   return snapshot
 })
+/** 归档的会话也算用量，只读数字和工作目录，不进会话清单。 */
+function projectUsage() {
+  return usage.projects(async () => {
+    const source = await monitor?.usageLogs((['codex', 'claude'] as const).filter(agent => !settings.disabled.includes(agent)))
+    return source && { ...source, antigravity: !settings.disabled.includes('antigravity') }
+  })
+}
 let refreshProcesses = true
 ipcMain.handle('monitor:processes', event => {
   if (!allowed(event)) return null
@@ -228,7 +237,10 @@ function showWindow(): void {
 
 function createMonitor() {
   return new GenerationMonitor(revoked => {
-    if (revoked?.length) tray?.changeHomes(revoked, settings.disabled)
+    if (revoked?.length) {
+      usage.resetProjects()
+      tray?.changeHomes(revoked, settings.disabled)
+    }
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
   }, undefined, undefined, undefined, settings.extraCodexHomes,
     () => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && !screenLocked && !suspended,

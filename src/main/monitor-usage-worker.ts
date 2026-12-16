@@ -1,13 +1,15 @@
 import * as fs from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parentPort } from 'node:worker_threads'
 import type { LocalUsage } from './ipc.ts'
+import { LogUsage, startOfDay, type LogUsageRequest } from './log-usage.ts'
+import type { SessionUsage } from '../shared/project-usage.ts'
 
 type Item = { tokens: number; at: number; ids: string[] }
 type Field = { n: number; value: number | Uint8Array }
-const cache = new Map<string, { signature: string; rows: Item[]; partial: boolean; failed: boolean; rowCount: number; bytes: number }>()
+const cache = new Map<string, { signature: string; rows: Item[]; partial: boolean; failed: boolean; rowCount: number; bytes: number; cwd: string }>()
 function fields(bytes: Uint8Array): Field[] | null {
   let p=0; const out:Field[]=[]
   function number():number|null { let value=0, factor=1; for (let i=0;i<10 && p<bytes.length;i++) { const b=bytes[p++]!; value+=(b&127)*factor; if (!Number.isSafeInteger(value)) return null; if (!(b&128)) return value; factor*=128 } return null }
@@ -35,11 +37,11 @@ function decode(bytes:Uint8Array, missingDates: Map<Item, string>):Item|null {
   return item
 }
 
-const maxFiles = 300 // per Antigravity product
-const maxRows = 200_000
-const maxBytes = 64_000_000
-const perFileRows = 20_000
-const perFileBytes = 8_000_000
+/** 定时采样只读最近的一部分。「项目用量」按需在单独的线程里读满一周，上限放宽。 */
+const SAMPLE = { files: 300, rows: 200_000, bytes: 64_000_000, fileRows: 20_000, fileBytes: 8_000_000, blob: 1_000_000 }
+const WEEK = { files: 5_000, rows: 2_000_000, bytes: 1_000_000_000, fileRows: 200_000, fileBytes: 100_000_000, blob: 20_000_000 }
+/** 一个线程只做其中一种。maxFiles 按产品分别计算。 */
+let { files: maxFiles, rows: maxRows, bytes: maxBytes, fileRows: perFileRows, fileBytes: perFileBytes, blob: maxBlob } = SAMPLE
 
 function optionalStat(file: string): fs.Stats | undefined {
   try { return fs.lstatSync(file) } catch (error) {
@@ -60,6 +62,7 @@ function candidate(dir: string, name: string) {
 type Candidate = ReturnType<typeof candidate>
 type Summary = {
   usage: LocalUsage
+  sessions: SessionUsage[]
   entries: Candidate[]
   dayStart: number
   sampledAt: number
@@ -67,6 +70,9 @@ type Summary = {
   fileLimitReached: boolean
 }
 let summary: Summary | undefined
+/** 最近一次扫描的逐会话用量，没有日期的记录不算。 */
+let sessions: SessionUsage[] = []
+let undated = false
 
 function sameCandidates(previous: Candidate[], current: Candidate[]): boolean {
   return previous.length === current.length && current.every((entry, i) => {
@@ -80,13 +86,27 @@ function isBusy(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'errcode' in error
     && typeof error.errcode === 'number' && (error.errcode & 255) === 5
 }
-function readRows(entry: Candidate, rowBudget: number, byteBudget: number, walWait: { remaining: number }) {
+/** 会话打开的第一个项目目录。旧库没有这张表，多目录时取第一个。 */
+function workspace(db: DatabaseSync): string {
+  try {
+    const row = db.prepare('SELECT CASE WHEN length(data) <= 1000000 THEN data END AS data FROM trajectory_metadata_blob LIMIT 1').get()
+    const root = row?.data instanceof Uint8Array ? fields(row.data) : null
+    const uri = root && child(root, 1)?.find(f => f.n === 1)?.value
+    return uri instanceof Uint8Array ? fileURLToPath(Buffer.from(uri).toString()) : ''
+  } catch (error) {
+    if (isBusy(error)) throw error
+    return ''
+  }
+}
+
+function readRows(entry: Candidate, rowBudget: number, byteBudget: number, walWait: { remaining: number }, projects: boolean) {
   const rows: Item[] = []
   const missingDates = new Map<Item, string>()
   let partial = false
   let failed = false
   let bytes = 0
   let rowCount = 0
+  let cwd = ''
   if (entry.activeWal && !optionalStat(entry.file + '-shm')?.isFile()) throw new Error('Missing shared WAL index')
   const file = entry.activeWal ? entry.file : `${pathToFileURL(entry.file).href}?immutable=1`
   const db = new DatabaseSync(file, { readOnly: true })
@@ -136,7 +156,8 @@ function readRows(entry: Candidate, rowBudget: number, byteBudget: number, walWa
         db.exec('BEGIN; PRAGMA schema_version')
       } finally { walWait.remaining -= performance.now() - started }
     }
-    const generations = db.prepare('SELECT idx, CASE WHEN length(data) <= 1000000 THEN data END AS data FROM gen_metadata ORDER BY idx LIMIT ?')
+    if (projects) cwd = workspace(db)
+    const generations = db.prepare(`SELECT idx, CASE WHEN length(data) <= ${maxBlob} THEN data END AS data FROM gen_metadata ORDER BY idx LIMIT ?`)
     let index = 0
     for (const row of generations.iterate(perFileRows + 1)) {
       const data = take(row.data, index++)
@@ -156,11 +177,12 @@ function readRows(entry: Candidate, rowBudget: number, byteBudget: number, walWa
       for (const [row, key] of missingDates) row.at = dates.get(key) ?? 0
     }
   } finally { db.close() }
-  return { signature: entry.signature, rows, partial, failed, rowCount, bytes }
+  return { signature: entry.signature, rows, partial, failed, rowCount, bytes, cwd }
 }
 
-function scan(home: string, now: number): LocalUsage {
+function scan(home: string, now: number, weekOnly = false): LocalUsage {
   const entries: Candidate[] = []
+  const weekStart = startOfDay(now, 6)
   let failed = false
   let partial = false
   const newest = (a: Candidate, b: Candidate) => b.modified - a.modified || a.file.localeCompare(b.file)
@@ -176,7 +198,10 @@ function scan(home: string, now: number): LocalUsage {
     const files: Candidate[] = []
     for (const name of names) {
       if (!/^[a-zA-Z0-9_-]+\.db$/u.test(name)) continue
-      try { files.push(candidate(dir, name)) } catch { failed = true }
+      try {
+        const file = candidate(dir, name)
+        if (!weekOnly || file.modified >= weekStart) files.push(file)
+      } catch { failed = true }
     }
     if (files.length > maxFiles) partial = true
     entries.push(...files.sort(newest).slice(0, maxFiles))
@@ -188,6 +213,7 @@ function scan(home: string, now: number): LocalUsage {
   const previous = summary
   if (!failed && previous && previous.fileLimitReached === fileLimitReached && previous.dayStart === dayStart
     && now >= previous.sampledAt && now < previous.nextFutureAt && sameCandidates(previous.entries, entries)) {
+    sessions = previous.sessions
     return { ...previous.usage, observedAt: now }
   }
   summary = undefined
@@ -197,7 +223,8 @@ function scan(home: string, now: number): LocalUsage {
     if (!selected.has(file)) cache.delete(file)
     else { cachedRows += data.rowCount; cachedBytes += data.bytes }
   }
-  const records = new Map<string, Item>()
+  const records = new Map<string, { item: Item; file: string }>()
+  const details = new Map<string, { cwd: string; recent: boolean }>()
   const conflicts = new Set<string>()
   let retry = false
   const walWait = { remaining: 3_000 }
@@ -206,7 +233,7 @@ function scan(home: string, now: number): LocalUsage {
     const remaining = walWait.remaining
     const started = performance.now()
     try {
-      const fresh = readRows(entry, rowBudget, byteBudget, walWait)
+      const fresh = readRows(entry, rowBudget, byteBudget, walWait, weekOnly)
       if (candidate(dirname(entry.file), entry.name).signature === entry.signature) return fresh
     } catch (error) {
       if (!isBusy(error)) throw error
@@ -252,19 +279,22 @@ function scan(home: string, now: number): LocalUsage {
       failed ||= data.failed
       rowBudget -= data.rowCount
       byteBudget -= data.bytes
+      details.set(entry.file, { cwd: data.cwd, recent: entry.modified >= weekStart })
       for (const row of data.rows) {
         const key = `${entry.name}:${row.ids[0]}`
-        const prior = records.get(key)
+        const prior = records.get(key)?.item
         if (prior && (prior.tokens !== row.tokens || prior.at !== row.at)) {
           records.delete(key); conflicts.add(key); partial = true
-        } else if (!conflicts.has(key)) records.set(key, row)
+        } else if (!conflicts.has(key)) records.set(key, { item: row, file: entry.file })
       }
     } catch { failed = true }
   }
   const used = new Set<string>()
   let total = 0, count = 0, todayTotal = 0, latest = 0
   let nextFutureAt = Infinity
-  for (const item of records.values()) {
+  const bySession = new Map<string, SessionUsage>()
+  undated = false
+  for (const { item, file } of records.values()) {
     if (item.at > now) {
       nextFutureAt = Math.min(nextFutureAt, item.at)
       partial = true
@@ -277,20 +307,44 @@ function scan(home: string, now: number): LocalUsage {
     if (item.at > 0) {
       latest = Math.max(latest, item.at)
       if (item.at >= dayStart) todayTotal += item.tokens
-    }
+      if (item.at >= weekStart && item.tokens) {
+        // 桌面版和命令行版可以有同名会话，编号带上产品。
+        const id = basename(dirname(dirname(file))) + ':' + basename(file, '.db')
+        let row = bySession.get(id)
+        if (!row) bySession.set(id, row = { id, agent: 'antigravity', cwd: details.get(file)!.cwd, today: 0, week: 0 })
+        row.week += item.tokens
+        if (item.at >= dayStart) row.today += item.tokens
+      }
+    } else if (item.tokens && details.get(file)!.recent) undated = true
   }
+  sessions = [...bySession.values()]
   const usage: LocalUsage = { state: failed ? 'error' : count || partial ? 'ok' : 'missing', observedAt: now,
     ...(count > 0 && { tokens: total, tokenScope: 'observed' }),
     ...(todayTotal > 0 && { todayTokens: todayTotal, todayKey: `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}` }),
     ...(latest > 0 && { latestTokenAt: latest }),
     ...((partial || (failed && success)) && { partial: true }) }
   if (!failed && !retry && entries.every(entry => cache.get(entry.file)?.signature === entry.signature)) {
-    summary = { usage, entries, dayStart, sampledAt: now, nextFutureAt, fileLimitReached }
+    summary = { usage, sessions, entries, dayStart, sampledAt: now, nextFutureAt, fileLimitReached }
   }
   return usage
 }
 
-parentPort!.on('message', ({ home, now }: { home: string; now: number }) => {
-  try { parentPort!.postMessage(scan(home, now)) }
+const logUsage = new LogUsage()
+
+parentPort!.on('message', async ({ home, now, logs, antigravity }: { home: string; now: number; logs?: LogUsageRequest; antigravity?: boolean }) => {
+  try {
+    if (!logs) {
+      parentPort!.postMessage(scan(home, now))
+      return
+    }
+    ;({ files: maxFiles, rows: maxRows, bytes: maxBytes, fileRows: perFileRows, fileBytes: perFileBytes, blob: maxBlob } = WEEK)
+    const result = await logUsage.read(logs)
+    if (antigravity) {
+      const usage = scan(home, now, true)
+      result.sessions.push(...sessions)
+      result.partial ||= usage.state === 'error' || !!usage.partial || undated
+    }
+    parentPort!.postMessage(result)
+  }
   catch { parentPort!.postMessage({ state: 'error' }) }
 })

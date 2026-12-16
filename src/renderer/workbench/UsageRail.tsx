@@ -13,7 +13,7 @@ import css from './WorkbenchShell.module.css'
 const MINUTE = 60_000
 /** Columns in the daily chart; the last one is today. */
 const HISTORY_DAYS = 30
-function usageLocale(language: string): string | undefined {
+export function usageLocale(language: string): string | undefined {
   if (!language) return undefined
   const tag = language.replace(/^zh-yue(?=-|$)/iu, 'yue')
   try { return Intl.NumberFormat.supportedLocalesOf(tag)[0] }
@@ -23,7 +23,7 @@ function usageLocale(language: string): string | undefined {
   }
 }
 
-function tokenCount(value: number, locale: string | undefined, partial = false): string {
+export function tokenCount(value: number, locale: string | undefined, partial = false): string {
   const count = new Intl.NumberFormat(locale, {
     notation: 'compact', maximumFractionDigits: 1, roundingMode: partial ? 'floor' : 'halfExpand',
   }).format(value)

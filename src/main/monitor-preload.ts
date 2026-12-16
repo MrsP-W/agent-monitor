@@ -166,6 +166,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       return files
     },
     usage: () => ipcRenderer.invoke(channels.generationUsage),
+    projectUsage: () => ipcRenderer.invoke(channels.generationUsage, 'projects'),
     processes: () => ipcRenderer.invoke(channels.generationProcesses),
     read: (path, offset, max) => ipcRenderer.invoke(channels.generationRead, path, offset, max),
     readText,
