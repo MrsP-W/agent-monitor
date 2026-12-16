@@ -208,10 +208,11 @@ async function running(home: string) {
   expect((await stat(cwd)).mode & 0o777).toBe(0o700)
   for (const pid of pids) expect(process.kill(pid, 0)).toBe(true)
   return async () => {
-    await vi.waitFor(() => {
+    // 读数可能先按 5 秒上限交回，进程退出和目录清理随后才完成。
+    await vi.waitFor(async () => {
       for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u)
-    })
-    await expect(stat(cwd)).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(stat(cwd)).rejects.toMatchObject({ code: 'ENOENT' })
+    }, { timeout: 5000 })
   }
 }
 
