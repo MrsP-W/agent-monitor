@@ -2224,6 +2224,9 @@
 .shell[data-monitor] .themeButton { white-space: nowrap; }
 @media (max-width: 460px) {
   .shell[data-monitor] .workflowHead { gap: 6px; }
+  /* 放不下时让出标题，会话数是切换会话的入口。 */
+  .shell[data-monitor] .topTitle { display: none; }
+  .shell[data-monitor] .watching { flex: 1; }
   .shell[data-monitor] .themeButton { padding-inline: 7px; }
 }
 
