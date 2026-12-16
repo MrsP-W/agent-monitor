@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorkbenchShell, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 import type { MonitorSettingsBridge } from '../../src/renderer/workbench/MonitorSettings.tsx'
@@ -110,11 +110,11 @@ it('shows the defaults and recovery notice when saved settings, theme and pins a
   expect(view.queryByText(warning)).toBeNull()
 })
 
-it('shows all five groups, the app version, health and the age of the actual CodexBar snapshot', async () => {
+it('shows all six groups, the app version, health and the age of the actual CodexBar snapshot', async () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
   const { view, open, refresh } = mount()
   await open()
-  expect(view.getAllByRole('heading', { level: 3 }).map(item => item.textContent)).toEqual(['外观', '提醒', '数据来源', '模型与提供方', '关于'])
+  expect(view.getAllByRole('heading', { level: 3 }).map(item => item.textContent)).toEqual(['外观', '提醒', '启动和窗口', '数据来源', '模型与提供方', '关于'])
   expect(view.getAllByRole('switch', { checked: true })).toHaveLength(6)
   expect(view.getByText(t('monitor.privacy', { hub: '' }))).toBeTruthy()
   const time = new Date(now - 300_000).toLocaleString()
@@ -180,6 +180,9 @@ it('额度、做完和开机打开各有开关，登录项待批准时说明去�
   await toggle('开机时自动打开', true)
   expect(setOption.mock.calls).toEqual([['done', true], ['openAtLogin', true]])
   expect(view.getByText(zh['monitor.option.needsApproval'])).toBeTruthy()
+  options = { ...options, openAtLogin: 'on' }
+  fireEvent.focus(window)
+  await waitFor(() => expect(view.queryByText(zh['monitor.option.needsApproval'])).toBeNull())
   fireEvent.click(view.getByRole('button', { name: '查看最新版本' }))
   expect(open).toHaveBeenCalledWith('https://github.com/MrsP-W/agent-monitor/releases/latest')
 })

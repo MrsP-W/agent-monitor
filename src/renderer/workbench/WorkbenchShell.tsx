@@ -47,6 +47,7 @@ import type { ChatBridge } from '../../shared/chat.ts'
 import { isWaiting, OriginalText, SourceLabel, StuckDeck, useResume } from './StuckDeck.tsx'
 import { ExplainProvider, useExplain, type ExplainBridge } from './Explain.tsx'
 import { activityExplainSnapshot } from './monitor/explain-text.ts'
+import { currentSessionIssues } from './monitor/model.ts'
 import { mergedOutput, streamRowId, sessionIssues, nativePoints, recentSessions, sessionRequests, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
 import {
   AutoloopConfirm, AutoloopCount, DecisionMark, useAutoloop,
@@ -391,9 +392,11 @@ function SessionPicker({ sessions, catalog, running, current, now, t, onOpen }: 
     {open && <div className={css.searchResults} role="region" aria-label={t('monitor.sessionList')}>
       {rows.map(({ session, at }) => {
         const folder = pathTail(session.cwd)
+        const issues = currentSessionIssues(session, now)
+        const state = issues.some(issue => issue.kind === 'approval') ? 'waiting' : issues.length ? 'error' : running.has(session.id) ? 'running' : undefined
         return <button type="button" key={session.id} aria-current={session.id === current} onClick={() => { setOpen(false); onOpen(session) }}>
           <strong>{displayName(session, catalog)}</strong>
-          <span data-running={running.has(session.id) || undefined}>{[t(agentKey(session.agent)), folder, running.has(session.id) ? t('monitor.lane.running') : at > 0 && activityTime(at, now)].filter(Boolean).join(' · ')}</span>
+          <span data-state={state}>{[t(agentKey(session.agent)), folder, state ? t(`monitor.sessionState.${state}`) : at > 0 && activityTime(at, now)].filter(Boolean).join(' · ')}</span>
         </button>
       })}
       {main.length > rows.length && <p>{t('monitor.sessionListMore', { count: rows.length })}</p>}
@@ -1174,7 +1177,7 @@ function ConversationPanel({ runningState, catalog, filter, conversations, focus
       <SourceStatusBar runningState={runningState} agents={agents} filter={filter} onSelect={onFilter} t={t} waiting={waiting} />
     </div>
     <StuckDeck nativeFocus={focus} openSession={openSession} processes={processes} points={focus ? points.filter(point => point.session?.id === focus.sessionId) : points} resume={resume} chat={chat} hub={autoloop} filter={filter} t={t} now={now} showAll={() => onFilter('all')} />
-    {focus && <div className={css.focusNote}><span>{!activeConversation ? t(selectedReadError ? 'monitor.chatError' : 'monitor.chatLoading') : focus.whole ? t('monitor.focusSession', { title: displayName(current!, catalog) }) : focus.messageId && !exact ? t('monitor.focusOutside') : exact ? t('monitor.focused') : outside ? t('monitor.focusOutside') : noTime || timed.length === 0 ? t('monitor.focusNoTime') : !user || !assistant ? t('monitor.focusPartial') : t('monitor.focused')}</span><button type="button" aria-label={t(focus.trayOrigin ? 'monitor.returnToOrigin' : 'monitor.returnAll')} onClick={onClearFocus}>{t(focus.trayOrigin ? 'monitor.returnToOrigin' : 'monitor.showAll')}</button></div>}
+    {focus && <div className={css.focusNote}><span>{!activeConversation ? t(selectedReadError ? 'monitor.chatError' : 'monitor.chatLoading') : focus.whole ? t('monitor.focusSession', { title: displayName(current!, catalog) }) : focus.messageId && !exact ? t('monitor.focusOutside') : exact ? t('monitor.focused') : outside ? t('monitor.focusOutside') : noTime || timed.length === 0 ? t('monitor.focusNoTime') : !user || !assistant ? t('monitor.focusPartial') : t('monitor.focused')}</span><button type="button" aria-label={t(focus.trayOrigin ? 'monitor.returnToOrigin' : 'monitor.returnAll')} onClick={onClearFocus}>{t(focus.trayOrigin ? 'monitor.returnToOrigin' : focus.whole ? 'monitor.returnAll' : 'monitor.showAll')}</button></div>}
     {selectedReadError && entries.length > 0 && <p className={css.chatNote} role="status">{t('monitor.chatStale')}</p>}
     {!following && <button type="button" className={css.chatLatest} onClick={() => {
       const el = viewport.current

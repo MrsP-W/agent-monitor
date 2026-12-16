@@ -98,6 +98,14 @@ export function useMonitorSettings(bridge?: MonitorSettingsBridge) {
     window.addEventListener('monitor-settings-changed', refresh)
     return () => { active = false; window.removeEventListener('monitor-settings-changed', refresh) }
   }, [bridge])
+  // 去系统设置里批准登录项后切回来，状态要跟上。
+  const pendingLogin = settings?.options?.openAtLogin === 'needs-approval'
+  useEffect(() => {
+    if (!pendingLogin) return
+    const refresh = () => void bridge?.get().then(setSettings, () => setError(true))
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [pendingLogin, bridge])
   const save = async (pending: Promise<Settings> | undefined) => {
     if (!pending) return
     setSaving(true)
@@ -144,11 +152,12 @@ function OptionRow({ name, t, preferences }: { name: MonitorOption; t: Workbench
   const value = preferences.options?.[name]
   if (value === undefined) return null
   const label = t(`monitor.option.${name}`)
-  return <label className={css.settingRow}>
-    <span>{label}<small>{t(value === 'needs-approval' ? 'monitor.option.needsApproval' : `monitor.option.${name}.help`)}</small></span>
+  return <><label className={css.settingRow}>
+    <span>{label}<small>{t(`monitor.option.${name}.help`)}</small></span>
     <input className={css.settingSwitch} type="checkbox" role="switch" aria-label={label} checked={value !== false && value !== 'off'} disabled={preferences.busy}
       onChange={event => { void preferences.changeOption(name, event.target.checked) }} />
   </label>
+  {value === 'needs-approval' && <p className={css.settingsNote} role="status">{t('monitor.option.needsApproval')}</p>}</>
 }
 
 function NotifyRow({ name, t, preferences }: { name: 'error' | 'approval' | 'keepInTray'; t: WorkbenchText; preferences: Preferences }) {
