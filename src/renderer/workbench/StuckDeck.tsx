@@ -240,7 +240,7 @@ function StuckCard({ point, resume, target, hub, t, now, focused, openSession, p
     {point.card ? <div className={css.stuckActions}><button type="button" aria-expanded={answer} onClick={() => setAnswer(!answer)}>{answer ? '收起回答' : '继续'}</button></div>
       : <ResumeButtons point={point} resume={resume} target={target} t={t} openSession={openSession} terminal={terminal} />}
     <OriginalText text={text} options={point.card?.options} /></>}
-    {!point.card && <button type="button" className={css.stuckLink} onClick={() => dismiss(point.key)}>{t('deck.dismiss')}</button>}
+    {!point.card && <button type="button" className={css.stuckLink} onClick={() => dismiss(point)}>{t('deck.dismiss')}</button>}
     {explain && <button type="button" className={css.explainButton} aria-expanded={explain.open} onClick={explain.toggle}>{t(explain.open ? 'explain.cardClose' : 'explain.card')}</button>}
     {explain?.panel}
     {point.card && hub && (answer || hubRecord) && <div className={css.hubAnswer}>

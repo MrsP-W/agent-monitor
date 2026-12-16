@@ -549,14 +549,13 @@ function printDispatch(name: string, text: string): PrintDispatch | undefined {
 
 /**
  * 同一秒启动的两个后台任务会写同一个日志文件，后写的盖掉先写的发送记录，只有退出时的结束行还在。
- * 按启动时刻补记，提问都在启动后十几秒内写入。
+ * 按启动时刻补记一次，只认领随后 10 秒内的第一条提问，之后用户接手问的不算。
  */
 function printExits(name: string, text: string): PrintDispatch[] {
   const started = Date.parse(`${name.slice(4, 8)}-${name.slice(8, 10)}-${name.slice(10, 12)}T${name.slice(13, 15)}:${name.slice(15, 17)}:${name.slice(17, 19)}`)
   if (!Number.isFinite(started)) return []
-  // 每个时刻只认领随后 10 秒内的提问，补两个时刻覆盖 20 秒。
   return [...text.matchAll(/\] Stream goroutine exited for ([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}),/giu)]
-    .flatMap(row => [started, started + 10_000].map(at => ({ session: row[1]!.toLowerCase(), at })))
+    .map(row => ({ session: row[1]!.toLowerCase(), at: started }))
 }
 
 class LogDirectory {
@@ -707,6 +706,7 @@ class LogDirectory {
       const file = await inspectLog(path, dir, dir, undefined, checkAccess).catch(() => null)
       if (!file || file.path !== path) return
       let checkAt = file.mtime < now - RECONCILE_MS ? now + RECONCILE_MS : now
+      let { stamp } = file
       let { print = false, waiting = true, sent } = cached ?? {}
       if (file.stamp !== cached?.stamp) {
         const head = await readGenerationSlice(path, 0, PRINT_HEAD_BYTES, [dir], file, undefined, undefined, checkAccess)
@@ -719,6 +719,8 @@ class LogDirectory {
         const tail = !print ? undefined : file.size <= PRINT_HEAD_BYTES ? text
           : await readGenerationSlice(path, Math.max(0, file.size - PRINT_TAIL_BYTES), PRINT_TAIL_BYTES, [dir], file, undefined, undefined, checkAccess)
             .then(slice => slice ? Buffer.from(slice.data).toString() : undefined, () => undefined)
+        // 结尾没读到时不记版本，下一轮重读。
+        if (print && tail === undefined) stamp = ''
         const exits = tail === undefined ? [] : printExits(name, tail).filter(exit => exit.session !== sent)
         for (const found of dispatch ? [dispatch, ...exits] : exits) {
           const times = this.dispatches.get(found.session) ?? []
@@ -730,8 +732,8 @@ class LogDirectory {
         waiting = !dispatch && file.size < PRINT_HEAD_BYTES
       }
       // 后台任务的日志要跟到退出，才看得到结束行。一天没动过的不再看。
-      if (!waiting && (!print || file.mtime < now - 86_400_000)) checkAt = Infinity
-      this.printLogs.set(name, { stamp: file.stamp, checkAt, mtime: file.mtime, print, waiting, ...(sent && { sent }) })
+      if (stamp && !waiting && (!print || file.mtime < now - 86_400_000)) checkAt = Infinity
+      this.printLogs.set(name, { stamp, checkAt, mtime: file.mtime, print, waiting, ...(sent && { sent }) })
     }
     for (let i = 0; i < names.length; i += SCAN_CONCURRENCY) {
       checkAccess()

@@ -3,7 +3,7 @@ import { readFile, realpath } from 'node:fs/promises'
 import { isHomeGrant, matchesCodexHome, matchesPinnedCodexHome, pinCodexHome, pinCodexHomeAsync, type CodexHomeGrant } from './codex-home-grant.ts'
 import { revokedCodexSession as sessionInCodexHomes } from '../shared/codex-records.ts'
 import {
-  addFailedSession, attentionLimit, attentionRecord, attentionSources, limitFailedSessions, nativeLabels, sessionSource, shortSessionId,
+  addFailedSession, attentionLimit, attentionRecord, physicalIdentity, attentionSources, limitFailedSessions, nativeLabels, sessionSource, shortSessionId,
   type FailedSessions, type NativeKind, type OpenSession, type SessionAttentionReport, type SessionCompletionReport, type SessionFocus,
 } from '../shared/native-decision.ts'
 import { quotaAlertKey, usageStale, type UsageReport } from '../shared/usage-alerts.ts'
@@ -24,7 +24,6 @@ export type TrayIssue = Omit<SessionAttentionReport, 'recordContent'> & { conten
 export type TrayHealth = Record<TraySource, 'ok' | 'missing' | 'error' | 'unchecked'>
 const QUOTA_RESET_TOLERANCE_MS = 30 * 60_000
 const names: Record<TraySource, string> = { codex: 'Codex', antigravity: 'Antigravity', claude: 'Claude Code' }
-const physicalIdentity = (identity: string) => identity.replace(/^(\d+:\d+):\d+$/u, '$1')
 
 function issueKey(issue: TrayIssue) {
   const location = attentionRecord(issue.issueId)
@@ -567,6 +566,13 @@ export function validateTrayIssues(value: unknown, discovered: DiscoveredLogs): 
   return issues
 }
 
+const dismissedKey = (sessionId: string, issueId: string | undefined) => JSON.stringify([sessionId, issueId])
+/** 核验渲染层上报的「不用处理」卡号。 */
+export function validateDismissed(value: unknown): Set<string> | undefined {
+  if (!Array.isArray(value) || value.length > attentionLimit) return
+  return new Set(value.flatMap(item => Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string' ? [dismissedKey(item[0], item[1])] : []))
+}
+
 /** 核验渲染层上报的会话完成记录。 */
 export function validateCompletions(value: unknown, discovered: DiscoveredLogs, now = Date.now()): SessionCompletionReport[] | undefined {
   if (!Array.isArray(value) || value.length > 50) return
@@ -678,7 +684,7 @@ export class MonitorTray {
   async update(next: readonly TrayIssue[], health: TrayHealth, sessionIds: Iterable<string>, disabled: readonly MonitorSwitch[] = [], failedSessionIds: ReadonlySet<string> = new Set(), pendingQuestions: ReadonlySet<string> = new Set(),
     changedRecord: (id: string, offset: number, card: string) => boolean | Promise<boolean | undefined> = () => false,
     verification?: { check(id: string): Promise<boolean>; current(): boolean; deferChanges(): void },
-    completions: readonly SessionCompletionReport[] = []) {
+    completions: readonly SessionCompletionReport[] = [], dismissed: ReadonlySet<string> = new Set()) {
     const listed = new Set(sessionIds)
     const unresolved = new Set<string>()
     const canRead = (id: string) => health[sessionSource(id)!] === 'ok' && !failedSessionIds.has(id) && !unresolved.has(id)
@@ -743,7 +749,8 @@ export class MonitorTray {
     }
     verification?.deferChanges()
     this.retainIssueKeys(listed, canRead, pendingQuestions)
-    const keep = this.cached.filter(item => !readable(item))
+    // 读不到日志的会话保留旧卡，用户已经说不用处理的除外。
+    const keep = this.cached.filter(item => !readable(item) && !dismissed.has(dismissedKey(item.sessionId, item.issueId)))
     this.cached = [...new Map([...keep, ...next.filter(readable)].map(issue => [issueKey(issue), issue])).values()]
     this.applySettings(disabled)
     // 只延后首次扫描时的基线。等待入口的会话仍照常显示和通知错误。

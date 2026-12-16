@@ -57,6 +57,9 @@ export function shortSessionId(id: string): string | undefined {
   return id.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/giu)?.at(-1)?.slice(-8)
 }
 
+/** 去掉日志改写次数，只留文件本身的身份。 */
+export const physicalIdentity = (identity: string) => identity.replace(/^(\d+:\d+):\d+$/u, '$1')
+
 /** 清单、静默基线和托盘共用同一条记录及块位置。 */
 export function attentionRecord(id?: string) {
   const match = /^(?:(?:approval|failure):)?(.*):((?:assistant|question|plan|permission|error):byte:(\d+):\d+)$/u.exec(id ?? '')

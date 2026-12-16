@@ -28,7 +28,7 @@ vi.mock('electron', () => ({
 }))
 import { GenerationMonitor } from '../../src/main/generation-monitor.ts'
 import { pinCodexHome } from '../../src/main/codex-home-grant.ts'
-import { MonitorTray, validateCompletions, validateFailedSessionIds, validateTrayIssues } from '../../src/main/monitor-tray.ts'
+import { MonitorTray, validateCompletions, validateDismissed, validateFailedSessionIds, validateTrayIssues } from '../../src/main/monitor-tray.ts'
 
 const defaultOptions = { quota: true, done: false, openAtLogin: 'off' as const }
 
@@ -2037,6 +2037,19 @@ it('元数据触发长日志重新核对，暂缓后恢复的同一卡只通知�
   await host.bridge.reportAttention([], healthy, [], [q.sessionId])
   await host.bridge.reportAttention([q], healthy, [])
   expect(host.notify).toHaveBeenCalledTimes(1)
+})
+
+it('日志读不到时保留旧卡，点过「不用处理」的那张立即撤掉', () => {
+  const tray = new MonitorTray('/icon', vi.fn(), vi.fn(), vi.fn())
+  try {
+    const id = 'claude:/读不到'
+    const card = (issueId: string) => ({ project: '', sessionId: id, source: 'claude', kind: 'approval', issueId, at: Date.now() }) as const
+    tray.update([card('甲'), card('乙')], healthy, [id])
+    tray.update([], healthy, [id], [], new Set([id]))
+    expect(tray['cached'].map(item => item.issueId)).toEqual(['甲', '乙'])
+    tray.update([], healthy, [id], [], new Set([id]), new Set(), undefined, undefined, [], validateDismissed([[id, '甲'], '坏数据']))
+    expect(tray['cached'].map(item => item.issueId)).toEqual(['乙'])
+  } finally { tray.dispose() }
 })
 
 it('会话离开清单满宽限期后清掉无时间卡、未完成首扫和文件观测', () => {

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { nextStep, nextStepResult } from '../fixtures/claude-next-step.ts'
 import { decisionContent, questionOptions } from '../../src/shared/chat-decision.ts'
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { dismiss } from '../../src/renderer/workbench/monitor/dismissed.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ChatBlockReason, ChatBridge, ChatSendResult, ChatTarget, ChatTask } from '../../src/shared/chat.ts'
 import { WorkbenchShell, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
@@ -201,9 +202,25 @@ it('点「不用处理」后卡片和计数一起消失并记在本机，同一�
   expect(shell.container.querySelector('article[data-kind]')).toBeNull()
   expect(count() ?? '').not.toContain('1')
   expect(listed([asked('旧', '先改哪个？')])).toEqual([])
-  expect(localStorage.getItem('dsh-monitor-dismissed')).toContain('旧')
+  expect(JSON.parse(localStorage.getItem('dsh-monitor-dismissed')!)).toHaveLength(1)
   shell.update(data(asked('新', '还要继续吗？')))
   expect(shell.container.querySelectorAll('article[data-kind]')).toHaveLength(1)
+})
+
+it('「不用处理」按原位置、时间和题干认题：日志改写不复活旧题，原位换题照常提醒', () => {
+  const asked = (rewrites: number, text: string, at: number | null = now) => listed([{ ...session('改写', 'claude', now),
+    decisionMessage: { ...message('', text, now), at, id: `1:2:${rewrites}:assistant:byte:40:0` } }])
+  dismiss(asked(0, '现在发布吗？')[0]!)
+  expect(asked(0, '现在发布吗？')).toEqual([])
+  expect(asked(3, '现在发布吗？')).toEqual([])
+  expect(asked(0, '现在发布吗？', null)).toEqual([])
+  expect(asked(0, '现在回退吗？')).toHaveLength(1)
+  expect(asked(0, '现在发布吗？', now + 1000)).toHaveLength(1)
+  const native = (label: string) => nativePoints([{ ...session('原生', 'claude', now), attentions: [{ id: 'approval:1:2:0:question:byte:9:0', kind: 'approval', at: now,
+    native: { kind: 'question', questions: [{ question: '选哪个？', header: '', multiSelect: false, options: [{ label, description: '' }] }] } }] }], {}, now)
+  dismiss(native('甲')[0]!)
+  expect(native('甲')).toEqual([])
+  expect(native('乙')).toHaveLength(1)
 })
 
 it('只有回合结束后才把普通问句列为卡点，下一轮提问可以再次处理', async () => {

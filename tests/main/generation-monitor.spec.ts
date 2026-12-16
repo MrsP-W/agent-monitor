@@ -350,9 +350,16 @@ it('两个 Antigravity 后台任务同一秒启动、日志互相覆盖时，按
     await asking()
     expect(await asking()).toEqual([lost, live])
     await appendFile(runtime, exit(lost))
+    // 结尾这次没读到，下一轮要重读，不能当成没有结束行。
+    const real = vi.mocked(open).getMockImplementation()!
+    let opened = 0
+    vi.mocked(open).mockImplementation((...args) => String(args[0]).endsWith('/cli-20200101_200032.log') && ++opened === 2
+      ? Promise.reject(new Error('读不到')) : real(...args))
+    expect(await asking()).toEqual([lost, live])
+    vi.mocked(open).mockImplementation(real)
     expect(await asking()).toEqual([live])
-    // 之后用户在窗口里接着问，照常算待答。
-    await appendFile(path(lost), turn(2, started + 40_000))
+    // 后台那条在第 5 秒，用户第 15 秒就接手问，照常算待答。
+    await appendFile(path(lost), turn(2, started + 15_000))
     expect(await asking()).toEqual([lost, live])
   } finally { monitor.close(); await rm(home, { recursive: true, force: true }) }
 })
