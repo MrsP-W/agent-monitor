@@ -66,7 +66,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
   const quit = vi.fn()
   const contents = Object.assign(new EventEmitter(), {
     mainFrame: { url: '' }, isDestroyed: () => false, setWindowOpenHandler() {},
-    send: (name: string, value: unknown) => renderer.emit(name, {}, value),
+    send: (name: string, ...values: unknown[]) => renderer.emit(name, {}, ...values),
   })
   const event = { sender: contents, senderFrame: contents.mainFrame }
   const handlers = new Map<string, (event: object, ...args: unknown[]) => unknown>()

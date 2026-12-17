@@ -138,8 +138,8 @@ export interface DispatchBridge {
   listen(): Promise<GroupListen>
   /** 停下并拿到整段文字。 */
   stopListening(): Promise<GroupHeard>
-  /** 边说边出的文字（整段替换，不是追加）；返回取消订阅。 */
-  onHearing(listener: (text: string) => void): () => void
+  /** 边说边出的文字（整段替换，不是追加）；done 为 true 时是助手自己停了（到五分钟或出错），界面该收尾。返回取消订阅。 */
+  onHearing(listener: (text: string, done: boolean) => void): () => void
   /** 让这个群里的三家都停下。 */
   halt(key: string): Promise<boolean>
   /** 打开系统的选文件夹窗口，把选中的文件夹加成一个群，返回群的 key；取消时为 null。 */

@@ -33,10 +33,10 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
       api.saved.set(saved.id, saved); return saved }),
     preview: vi.fn<DispatchBridge['preview']>(async id => api.saved.get(id)?.kind === 'image' ? `data:image/png;base64,${id}` : null),
     openFile: vi.fn<DispatchBridge['openFile']>(async () => true),
-    hearing: undefined as ((text: string) => void) | undefined,
+    hearing: undefined as ((text: string, done?: boolean) => void) | undefined,
     listen: vi.fn<DispatchBridge['listen']>(async () => 'ok'),
     stopListening: vi.fn<DispatchBridge['stopListening']>(async () => ({ text: '' })),
-    onHearing: vi.fn<DispatchBridge['onHearing']>(listener => { api.hearing = listener; return () => { if (api.hearing === listener) api.hearing = undefined } }),
+    onHearing: vi.fn<DispatchBridge['onHearing']>(listener => { const own = (text: string, done = false) => listener(text, done); api.hearing = own; return () => { if (api.hearing === own) api.hearing = undefined } }),
     halt: vi.fn<DispatchBridge['halt']>(async () => true),
     addFolder: vi.fn<DispatchBridge['addFolder']>(async () => null),
     detail: vi.fn<DispatchBridge['detail']>(async id => ({ run: [...store.values()].flatMap(chat => chat.runs).find(item => item.id === id) ?? run(id, 'done', { endedAt: now - 5 * min }),
@@ -668,4 +668,45 @@ it('话筒：没权限、本机不支持、正被占用时说清怎么办；切�
   pick('网店')
   await settle()
   expect(input().value).toBe('先记一下这个')
+})
+
+it('附件：发送中离开调度页、发送失败后回来，退回的附件和草稿看得见，下一句只带看得见的附件', async () => {
+  const api = bridge()
+  const page = await open(api)
+  await pickFiles(file('截图.png', 'image/png'))
+  await settle()
+  type('看这张图')
+  let answer!: (value: 'failed') => void
+  api.say.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  await act(async () => { fireEvent.click(sendButton()) })
+  page.unmount()
+  await act(async () => { answer('failed') })
+  await open(api)
+  expect(within(tray()!).getAllByRole('listitem')).toHaveLength(1)
+  expect(input().value).toBe('看这张图')
+  fireEvent.click(screen.getByRole('button', { name: t('dispatch.attach.remove', { name: '截图.png' }) }))
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '看这张图', undefined)
+})
+
+it('话筒：点了停止、最终文字回来前不能改也不能发；助手自己停下时界面收尾', async () => {
+  const api = bridge()
+  await open(api)
+  type('首页')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
+  act(() => api.hearing!('加搜索'))
+  let final!: (value: { text: string }) => void
+  api.stopListening.mockImplementationOnce(() => new Promise(resolve => { final = resolve }))
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.stop') })) })
+  expect(input().readOnly).toBe(true)
+  expect(sendButton().disabled).toBe(true)
+  await act(async () => { final({ text: '加搜索框' }) })
+  expect(input().value).toBe('首页加搜索框')
+  expect(input().readOnly).toBe(false)
+  // 到五分钟助手自己停了：退出录音状态，最终文字从停止那一步取回。
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
+  api.stopListening.mockResolvedValueOnce({ text: '。' })
+  await act(async () => { api.hearing!('', true) })
+  expect(screen.getByRole('button', { name: t('dispatch.mic.start') })).toBeTruthy()
+  expect(input().value).toBe('首页加搜索框。')
 })

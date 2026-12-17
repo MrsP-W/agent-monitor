@@ -32,6 +32,8 @@ const memory: { key?: string | undefined; focused?: number | undefined; view: 'l
 /** 取到的缩略图，换页、重画都不再取。 */
 const thumbs = new Map<string, Promise<string | null>>()
 /** 测试之间清掉记住的看法。 */
+const watchers = new Set<() => void>()
+const changed = () => { for (const sync of watchers) sync() }
 export function resetDispatchMemory() { memory.key = undefined; memory.focused = undefined; memory.view = 'chat'; memory.opened = undefined; memory.drafts = new Map(); memory.files = new Map(); memory.chats = new Map(); thumbs.clear() }
 let serial = 0
 
@@ -126,6 +128,12 @@ export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
   const [opened, setOpened] = useState(memory.opened)
   const [drafts, setDrafts] = useState(memory.drafts)
   const [attached, setAttached] = useState(memory.files)
+  // 页面离开后才回来的结果（存好的附件、发送失败放回的草稿和附件）也要显示出来，发送只取看得见的那份。
+  useEffect(() => {
+    const sync = () => { setDrafts(memory.drafts); setAttached(memory.files) }
+    watchers.add(sync); sync()
+    return () => { watchers.delete(sync) }
+  }, [])
   const [pending, setPending] = useState<readonly Pending[]>([])
   const [sayError, setSayError] = useState<{ key: string; text: string }>()
   const [confirm, setConfirm] = useState(false)
@@ -172,14 +180,14 @@ export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
     const next = new Map(memory.drafts), text = change(next.get(group) ?? '')
     if (text) next.set(group, text); else next.delete(group)
     memory.drafts = next
-    setDrafts(next)
+    changed()
   }, [])
 
   const setFiles = useCallback((group: string, change: (files: readonly Attached[]) => readonly Attached[]) => {
     const next = new Map(memory.files), files = change(next.get(group) ?? [])
     if (files.length) next.set(group, files); else next.delete(group)
     memory.files = next
-    setAttached(next)
+    changed()
   }, [])
   const alert = useCallback((group: string, text: string) => setSayError({ key: group, text }), [])
   /** 拖进来、粘贴、点回形针选的文件都走这里：先排进待发，存好了换成正式的附件。 */
@@ -420,6 +428,8 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
   /** 话筒：开始听时记下原有草稿，边说边出的字接在它后面。 */
   const [hearing, setHearing] = useState<number>()
   const [starting, setStarting] = useState(false)
+  // 点了停止、最终文字还没回来：这时也不许改，免得回来的字盖掉新写的。
+  const [closing, setClosing] = useState(false)
   const voice = useRef<{ base: string; heard: string; on: boolean; off: () => void } | null>(null)
   const alive = useRef(true)
   const latest = useRef({ onDraft, onAlert, t })
@@ -436,7 +446,11 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
     const base = draft, state = { base, heard: '', on: true, off: () => {} }
     setStarting(true)
     // 先订阅再开始听，开头几个字不漏。
-    state.off = bridge.onHearing(text => { if (!state.on) return; state.heard = text; latest.current.onDraft(joinSpeech(base, text)) })
+    state.off = bridge.onHearing((text, done) => {
+      if (!state.on) return
+      if (done) { void finish(); return }
+      state.heard = text; latest.current.onDraft(joinSpeech(base, text))
+    })
     const result = await bridge.listen().catch(() => 'failed' as const)
     if (result !== 'ok' || !alive.current) { state.on = false; state.off() }
     if (!alive.current) { if (result === 'ok') void bridge.stopListening().catch(() => {}); return }
@@ -451,8 +465,9 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
     voice.current = null
     state.on = false
     state.off()
-    if (alive.current) setHearing(undefined)
+    if (alive.current) { setHearing(undefined); setClosing(true) }
     const heard = await bridge.stopListening().catch(() => 'failed' as const)
+    if (alive.current) setClosing(false)
     const { onDraft: write, onAlert: warn, t: text } = latest.current
     // 停不下来或出错时，已经显示的字照样留着。
     if (heard === 'failed') { if (alive.current) warn(text('dispatch.mic.failed')) }
@@ -493,7 +508,7 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
   /** 超长时不发也不截，全文留在输入框里；附件还在存或在听的时候先不发。 */
   const length = draft.trim().length, tooLong = length > maxGroupText
   const saving = files.some(item => !item.file)
-  const canSend = (length > 0 || files.length > 0) && !tooLong && !saving && hearing === undefined
+  const canSend = (length > 0 || files.length > 0) && !tooLong && !saving && hearing === undefined && !starting && !closing
   const submit = () => { if (!canSend) return; onSend(draft); setMention(undefined); input.current?.focus({ preventScroll: true }) }
   const keydown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // 中文输入法选词时的回车只是上屏，不算发送，也不算选人。
@@ -563,7 +578,7 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
         <Waiting key={item.local} item={item} bridge={bridge} t={t} onRemove={() => { onUnattach(item.local); input.current?.focus({ preventScroll: true }) }} />)}</ul>}
       <input ref={picker} type="file" multiple hidden tabIndex={-1} onChange={event => { onAttach(Array.from(event.target.files ?? [])); event.target.value = '' }} />
       <button type="button" className={css.tool} aria-label={t('dispatch.attach')} title={t('dispatch.attach')} disabled={files.length >= maxGroupFiles} onClick={() => picker.current?.click()}><IconPaperclipOutlineMedium size={16} /></button>
-      <textarea ref={input} rows={1} aria-label={t('dispatch.say.label')} aria-autocomplete="list" placeholder={t(hearing !== undefined ? 'dispatch.mic.placeholder' : 'dispatch.say.placeholder')} value={draft} readOnly={hearing !== undefined}
+      <textarea ref={input} rows={1} aria-label={t('dispatch.say.label')} aria-autocomplete="list" placeholder={t(hearing !== undefined ? 'dispatch.mic.placeholder' : 'dispatch.say.placeholder')} value={draft} readOnly={hearing !== undefined || starting || closing}
         onChange={event => typed(event.target.value, event.target.selectionStart)} onKeyDown={keydown} onPaste={pasted} onBlur={() => setMention(undefined)} />
       {hearing !== undefined
         ? <button type="button" className={css.tool} data-on="" aria-label={t('dispatch.mic.stop')} title={t('dispatch.mic.stop')} onClick={() => void finish()}><IconStopFillMedium size={12} /><time>{clipTime(Date.now() - hearing)}</time></button>

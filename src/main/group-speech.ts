@@ -19,7 +19,7 @@ export class GroupSpeech {
   private current: Recording | undefined
   private automatic: GroupHeard = 'failed'
 
-  async listen(onHearing: (text: string) => void): Promise<GroupListen> {
+  async listen(onHearing: (text: string, done: boolean) => void): Promise<GroupListen> {
     if (this.current) return 'busy'
     this.automatic = 'failed'
     let child: ReturnType<typeof launch>
@@ -49,7 +49,7 @@ export class GroupSpeech {
         case 'partial':
         case 'final':
           if (!ready || typeof message.text !== 'string') break
-          if (message.type === 'partial') onHearing(message.text)
+          if (message.type === 'partial') onHearing(message.text, false)
           else result = { text: message.text }
           return
       }
@@ -64,7 +64,11 @@ export class GroupSpeech {
       const clean = !recording.discarded && code === 0
       started.resolve(clean ? status : 'failed')
       const heard = clean ? result : 'failed'
-      if (!recording.stopping) this.automatic = heard
+      if (!recording.stopping) {
+        this.automatic = heard
+        // 自己停下的要告诉窗口收尾，不然一直显示在录音。
+        if (ready && !recording.discarded) onHearing(heard === 'failed' ? '' : heard.text, true)
+      }
       recording.heard.resolve(heard)
     })
     return started.promise

@@ -155,8 +155,8 @@ ipcMain.handle('monitor:listen', (event, ...args: unknown[]) => {
   if (!allowed(event) || !win || quitting || args.length !== 1) return 'failed'
   if (args[0] === 'stop') return speech.stopListening()
   if (args[0] !== 'start') return 'failed'
-  return speech.listen(text => {
-    if (win === mainWindow && !win.isDestroyed() && !navigating) win.webContents.send('monitor:hearing', text)
+  return speech.listen((text, done) => {
+    if (win === mainWindow && !win.isDestroyed() && !navigating) win.webContents.send('monitor:hearing', text, done)
   })
 })
 

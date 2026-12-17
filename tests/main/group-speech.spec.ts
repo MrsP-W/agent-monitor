@@ -78,7 +78,7 @@ it('按整段推送跨块的中文，取消订阅后不再推送，停止只交�
   expect(await started).toBe('ok')
   expect(receive).not.toHaveBeenCalled()
   child.stdout.write(buffer.subarray(split))
-  expect(receive.mock.calls).toEqual([['你'], ['你好']])
+  expect(receive.mock.calls).toEqual([['你', false], ['你好', false]])
   unsubscribe()
   child.send('partial', '你好阿')
   expect(receive).toHaveBeenCalledTimes(2)
@@ -89,14 +89,17 @@ it('按整段推送跨块的中文，取消订阅后不再推送，停止只交�
   expect(await voice.stopListening()).toBe('failed')
 })
 
-it('助手到时自动停下，稍后点停止仍可取回最终文字一次', async () => {
+it('助手到时自动停下，告诉窗口收尾，稍后点停止仍可取回最终文字一次', async () => {
   const { voice, helper } = await fixture()
+  const receive = vi.fn()
+  voice.onHearing(receive)
   const child = helper()
   const started = voice.listen()
   child.send('ready')
   child.send('final', '全部听写内容')
   child.close()
   expect(await started).toBe('ok')
+  await vi.waitFor(() => expect(receive).toHaveBeenLastCalledWith('全部听写内容', true))
   expect(await voice.stopListening()).toEqual({ text: '全部听写内容' })
   expect(await voice.stopListening()).toBe('failed')
 })

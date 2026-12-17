@@ -108,7 +108,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       listen: () => ipcRenderer.invoke(voice.listen, 'start'),
       stopListening: () => ipcRenderer.invoke(voice.listen, 'stop'),
       onHearing(listener) {
-        const handle = (_event: Electron.IpcRendererEvent, text: string) => listener(text)
+        const handle = (_event: Electron.IpcRendererEvent, text: string, done?: boolean) => listener(text, done === true)
         ipcRenderer.on(voice.hearing, handle)
         return () => { ipcRenderer.off(voice.hearing, handle) }
       },
