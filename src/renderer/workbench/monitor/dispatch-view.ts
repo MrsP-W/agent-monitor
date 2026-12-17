@@ -264,7 +264,7 @@ export function dispatchView(input: DispatchInput): DispatchView {
         key: 'run:' + run.id, agent: run.agent, state, ...(failed ? { ended: 'failed' as const } : run.state === 'stopped' ? { ended: 'stopped' as const } : {}),
         title: run.title, model: modelName(run.model), projectKey: draft.key, startedAt: run.startedAt, ...(run.state !== 'running' && { endedAt: ended }), lastAt: run.lastAt,
         now: nowText(run.steps, t) || (run.state === 'running' ? t('dispatch.now.none') : ''),
-        stalled: stalledMinutes(run, now), files: run.files, steps, run, session: draft.session,
+        stalled: stalledMinutes(run, now), files: run.files || undefined, steps, run, session: draft.session,
       })
     }
     const session = draft.session
@@ -276,7 +276,7 @@ export function dispatchView(input: DispatchInput): DispatchView {
     const live = running.has(session.id)
     if (need || live) {
       const raw = sessionSteps(session)
-      const title = !current ? draft.name : current.owner === 'claude' ? current.text : t('dispatch.handoff', { agent: agentName(current.owner), title: current.text })
+      const title = !current ? draft.name : need || current.owner === 'claude' ? current.text : t('dispatch.handoff', { agent: agentName(current.owner), title: current.text })
       add({
         key: 'session:' + session.id, agent: 'claude', state: need ? need.kind : 'run', title, model: '', projectKey: draft.key,
         startedAt: turnStart(session), lastAt: need?.at ?? lastAt(session),

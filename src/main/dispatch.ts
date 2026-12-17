@@ -436,7 +436,10 @@ function extractArgString(args: Record<string, unknown> | undefined, keys: reado
   if (!args) return ''
   for (const key of keys) {
     const val = args[key]
-    if (typeof val === 'string' && val.trim()) return val
+    if (typeof val !== 'string' || !val.trim()) continue
+    // Antigravity 的参数值常是再编码过一次的 JSON 字符串。
+    if (/^".*"$/su.test(val)) try { const inner: unknown = JSON.parse(val); if (typeof inner === 'string') return inner } catch { /* 原样使用 */ }
+    return val
   }
   return ''
 }
@@ -1305,7 +1308,8 @@ export class Dispatch implements DispatchBridge {
       resolved.script.startsWith('agy-ask-') ? this.loadBrainCandidates(meta.startedAt) : Promise.resolve(null),
     ])
     const run = await this.buildRun(id, resolved.dir, meta, exit, processMap, task, brainCandidates, DETAIL_STEPS)
-    return { run, task, report }
+    // 派活脚本自己加的规矩不给人看，只留 Claude 写的那一段。
+    return { run, task: extractTaskBody(meta.script, task) || task, report }
   }
 
   async stop(id: string): Promise<DispatchStop> {

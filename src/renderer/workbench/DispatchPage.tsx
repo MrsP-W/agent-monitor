@@ -308,7 +308,7 @@ function LiveBlock({ item, parts, showProject }: { item: DispatchItem; parts: Pa
       {item.now && <p className={css.lNow}>{item.now}</p>}
       <p className={css.lFacts}>
         {showProject ? project && <ProjectButton project={project} parts={parts} /> : <><Src agent={item.agent} t={t} />{item.model && <span>{item.model}</span>}</>}
-        {time && <span>{t('dispatch.spent', { span: time })}</span>}
+        {time && <span>{t(item.endedAt === undefined ? 'dispatch.spent' : 'dispatch.used', { span: time })}</span>}
         {item.files !== undefined && <span>{t('dispatch.files', { count: item.files })}</span>}
         {ago && <span>{item.state === 'run' ? t('dispatch.lastMove', { text: ago }) : ago}</span>}
       </p>
@@ -382,6 +382,8 @@ function ProjectPage({ projectKey, parts }: { projectKey: string; parts: Parts }
   </div>
 }
 
+/** 任务是随手写的纯文本，单个换行也要保留；代码块里的原样。 */
+const hardBreaks = (text: string) => text.split(/(^```[\s\S]*?^```)/mu).map((part, index) => index % 2 ? part : part.replace(/([^\n])\n(?=[^\n])/gu, '$1  \n')).join('')
 /** 任务和回报是 Markdown 纯文本。外层不给打开链接的能力，链接和图片都只当文字显示。 */
 function Markdown({ text }: { text: string }) {
   return <MarkdownDelegateProvider><div className={css.md}><MarkdownText text={text} labels={markdownLabels} variant="compact" omitHtml readOnly /></div></MarkdownDelegateProvider>
@@ -432,7 +434,7 @@ function Drawer({ item, bridge, parts, confirm, stopping, onConfirm, onStop, onC
       {live ? <>
         <section className={css.sec}><h3>{t('dispatch.sec.now')}<span>{item.state === 'run' && ago ? t('dispatch.lastMove', { text: ago }) : ago}</span></h3>
           {nowLine && <p className={css.nowBig}>{nowLine}</p>}
-          <p className={css.lFacts}>{time && <span>{t('dispatch.spent', { span: time })}</span>}{(run?.files ?? item.files) !== undefined && <span>{t('dispatch.files', { count: run?.files ?? item.files })}</span>}</p></section>
+          <p className={css.lFacts}>{time && <span>{t(item.endedAt === undefined ? 'dispatch.spent' : 'dispatch.used', { span: time })}</span>}{!!(run?.files ?? item.files) && <span>{t('dispatch.files', { count: run?.files ?? item.files })}</span>}</p></section>
         {steps.length > 0 && <section className={css.sec}><h3>{t('dispatch.sec.steps')}{item.run && <span>{t('dispatch.sec.stepsSince', { time: clockText(item.run.startedAt) })}</span>}</h3>
           <ol className={css.trail}>{[...steps].reverse().map((step, index) => <li key={index}><time>{clockText(step.at)}</time><span>{step.text}</span></li>)}</ol></section>}
       </> : <dl className={css.facts}>
@@ -443,7 +445,7 @@ function Drawer({ item, bridge, parts, confirm, stopping, onConfirm, onStop, onC
             <span>{[item.endedAt !== undefined && t('dispatch.returned', { time: clockText(item.endedAt) }), time && t('dispatch.used', { span: time })].filter(Boolean).join(' · ')}</span></span>}</dd></>}
       </dl>}
       {item.run && (!detail || detail.task.trim()) && <section className={css.sec}><h3>{t('dispatch.sec.task')}<span>{t('dispatch.sec.taskBy')}</span></h3>
-        {detail ? <Markdown text={detail.task} /> : <p className={css.none}>{t('dispatch.detailLoading')}</p>}</section>}
+        {detail ? <Markdown text={hardBreaks(detail.task)} /> : <p className={css.none}>{t('dispatch.detailLoading')}</p>}</section>}
       {report && <section className={css.sec}><h3>{t('dispatch.sec.report')}{item.endedAt !== undefined && <span>{clockText(item.endedAt)}</span>}</h3>{report}</section>}
       {item.state === 'queue' && <section className={css.sec}><h3>{t('dispatch.sec.report')}</h3><p className={css.none}>{t('dispatch.reportQueued')}</p></section>}
       {!live && item.run && steps.length > 0 && <section className={css.sec}><h3>{t('dispatch.sec.steps')}</h3>

@@ -4,7 +4,7 @@ import { equalFields } from './equal.ts'
 import { sessionSource } from '../../../shared/native-decision.ts'
 import type { MonitorAgent, MonitorBridge, MonitorLog, MonitorSnapshot, MonitorSourceHealth } from './model.ts'
 import { EMPTY_MONITOR, MONITOR_FILE_MAX, MONITOR_READ_MAX } from './model.ts'
-import { initialWindow, listedReader, MiddleScan, readWindowLines, type LogText, type WindowLines } from './tail.ts'
+import { initialWindow, listedReader, MIDDLE_SCAN_MS, MiddleScan, readWindowLines, type LogText, type WindowLines } from './tail.ts'
 import type { CodexMessageOccurrences } from './codex-conversation.ts'
 import { CLAUDE_UPDATE_PLAN, CLAUDE_WRAP_UP, clearClaudePlanBefore, observeClaudeTurn, ingestCodexHistoryLine, createDraft, ingestLines, publishDrafts, quotaSampleTime, scopedSessionId, type LogDraft } from './parse.ts'
 
@@ -159,6 +159,8 @@ export async function pollMonitor(
     else cursor.readFailed = true
   }
   let continueReading = false
+  // 一轮里各份大日志的回扫共用这段时间，每份至少读一段；几百 MB 的对话几轮就能读完，不用等几分钟。
+  const middleDeadline = performance.now() + MIDDLE_SCAN_MS
   for (const file of listed) {
     const reader = listedReader(bridge, file.size)
     const freshCursor = (): LogCursor => ({ offset: 0, observed: file, draft: createDraft(file) })
@@ -190,8 +192,11 @@ export async function pollMonitor(
     const beforeMiddle = cursor.middle?.scan.position
     const middle = cursor.middle
     if (middle) {
-      const scanned = await middle.scan.read(reader, file.path, middle.end, chunk,
+      const from = chunk
+      const resume = () => middle.scan.read(reader, file.path, middle.end, from,
         (line, offset) => ingestMiddleLine(middle.history, line, offset, now, middle.scan.lastMissingOffset), true, () => sourceGap(middle.history)).catch(() => 'failed' as const)
+      let scanned = await resume()
+      while (scanned === 'limited' && performance.now() < middleDeadline) scanned = await resume()
       if (scanned === 'failed') { retained.readFailed = true; continue }
       const claude = middle.history.agent === 'claude'
       if (scanned === 'complete' || scanned === 'incomplete') {

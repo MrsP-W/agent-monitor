@@ -160,7 +160,7 @@ describe('Dispatch 派活记录与原生步骤', () => {
         tool_calls: [
           { name: 'read_file', args: { Path: '/repo/src/main/main.ts' } },
           { name: 'edit_file', args: { Path: '/repo/src/main/dispatch.ts' } },
-          { name: 'run_command', args: { CommandLine: 'pnpm typecheck' } },
+          { name: 'run_command', args: { CommandLine: JSON.stringify('pnpm typecheck') } },
         ],
       }),
       JSON.stringify({ type: 'GENERIC', status: 'DONE' }),
