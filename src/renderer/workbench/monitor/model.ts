@@ -38,6 +38,8 @@ export interface MonitorStep {
   readonly callId?: string
   /** Shell source retained even when a command is classified as a file operation. */
   readonly command?: string
+  /** Claude 给这条命令写的一句说明。 */
+  readonly note?: string
   /** Step lifecycle. */
   readonly status: MonitorStatus
 }
@@ -146,10 +148,6 @@ export interface MonitorSession {
   readonly steps: readonly MonitorStep[]
   /** Index where the open turn began in steps. Negative when earlier steps of this turn were evicted. */
   readonly openTurnStart?: number
-  /** Claude 对话的拆活清单：每一步交给谁、做到哪了。 */
-  readonly plan?: readonly { text: string; owner: 'codex' | 'antigravity' | 'claude'; status: 'pending' | 'in_progress' | 'completed' }[]
-  /** 清单最近一次更新的时间。 */
-  readonly planAt?: number
   /** Files touched by write or edit steps. */
   readonly files: readonly MonitorFile[]
   /** Read results and pre-edit text. Omitted when the log has none. */

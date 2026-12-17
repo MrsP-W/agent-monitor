@@ -498,7 +498,8 @@ function addTool(
   if (action === 'command') {
     const command = commandText(args.command) || textOf(args.cmd) || textOf(args.Command)
     const classified = classifyCommand(command === '' ? name : command)
-    pushStep(draft, { id, at, ...(callId && {callId}), action: classified.action, label: classified.label, ...(command && { command }), status }, call)
+    const note = draft.agent === 'claude' ? textOf(args.description).trim().slice(0, 160) : ''
+    pushStep(draft, { id, at, ...(callId && {callId}), action: classified.action, label: classified.label, ...(command && { command }), ...(note && { note }), status }, call)
     return
   }
   const target = fileToolTarget(action, args)

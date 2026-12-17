@@ -14,6 +14,8 @@ export const DISPATCH_ORDER = ['codex', 'antigravity', 'claude'] as const
 export const RECENT_END_MS = 30 * 60_000
 /** 多久没动静才提醒。 */
 export const STALL_MS = 10 * 60_000
+/** 和派活记录只列最近 24 小时一致，搁下很久的清单不算项目。 */
+const DAY_MS = 24 * 60 * 60_000
 
 export type ItemState = 'wait' | 'error' | 'run' | 'stopped' | 'queue' | 'done'
 export type ProjectState = 'wait' | 'error' | 'run' | 'idle' | 'done'
@@ -149,9 +151,9 @@ function phrase(group: ReturnType<typeof groups>[number], latest: boolean, t: Te
 }
 
 /** 步骤清单的大白话写法，按时间升序。 */
-export function plainSteps(steps: readonly DispatchStep[], t: Text): ViewStep[] {
+export function plainSteps(steps: readonly DispatchStep[], t: Text, quote = true): ViewStep[] {
   const merged = groups(steps)
-  return merged.map((group, index) => ({ at: group.at, text: phrase(group, index === merged.length - 1, t) }))
+  return merged.map((group, index) => ({ at: group.at, text: phrase(group, index === merged.length - 1, t, quote) }))
 }
 
 /** 此刻：优先最近一句原话，后面若已经在跑测试或改了东西，接一小句。 */
@@ -197,11 +199,11 @@ export function weekLeft(usage: MonitorUsageSnapshot | undefined, agent: Monitor
 }
 
 function sessionSteps(session: MonitorSession): DispatchStep[] {
-  return session.steps.filter(step => step.atRecorded !== false).map((step: MonitorStep) => ({
+  return session.steps.filter(step => step.atRecorded !== false).map((step: MonitorStep) => step.note ? { at: step.at, kind: 'say', text: step.note } : {
     at: step.at, kind: step.action === 'read' ? 'read' : step.action === 'command' ? 'command' : 'edit',
     text: step.action === 'command' ? step.command ?? step.label : step.label,
     ...(step.status === 'done' ? { ok: true } : step.status === 'error' ? { ok: false } : {}),
-  }))
+  })
 }
 const isMain = (session: MonitorSession) => session.agent === 'claude' && session.surface !== 'subagent' && !session.parentId && !session.nonInteractive
 const lastAt = (session: MonitorSession) => session.activityAt ?? session.lastRecordedAt ?? session.steps.at(-1)?.at ?? session.startedAt
@@ -239,7 +241,7 @@ export function dispatchView(input: DispatchInput): DispatchView {
   for (const session of mains) {
     const key = 'session:' + session.id
     if (drafts.has(key)) continue
-    if (running.has(session.id) || needOf.has(session.id) || session.plan?.some(step => step.status !== 'completed')) {
+    if (running.has(session.id) || needOf.has(session.id) || (now - lastAt(session) < DAY_MS && session.plan?.some(step => step.status !== 'completed'))) {
       drafts.set(key, { key, name: input.nameOf(session), dir: tail(projectPath(session.cwd)), session, startedAt: session.startedAt, runs: [] })
     }
   }
@@ -260,7 +262,7 @@ export function dispatchView(input: DispatchInput): DispatchView {
       const steps = plainSteps(run.steps, t)
       add({
         key: 'run:' + run.id, agent: run.agent, state, ...(failed ? { ended: 'failed' as const } : run.state === 'stopped' ? { ended: 'stopped' as const } : {}),
-        title: run.title, model: run.model, projectKey: draft.key, startedAt: run.startedAt, ...(run.state !== 'running' && { endedAt: ended }), lastAt: run.lastAt,
+        title: run.title, model: modelName(run.model), projectKey: draft.key, startedAt: run.startedAt, ...(run.state !== 'running' && { endedAt: ended }), lastAt: run.lastAt,
         now: nowText(run.steps, t) || (run.state === 'running' ? t('dispatch.now.none') : ''),
         stalled: stalledMinutes(run, now), files: run.files, steps, run, session: draft.session,
       })
@@ -274,12 +276,12 @@ export function dispatchView(input: DispatchInput): DispatchView {
     const live = running.has(session.id)
     if (need || live) {
       const raw = sessionSteps(session)
-      const waitingOn = current && current.owner !== 'claude' ? t('dispatch.now.handoff', { agent: agentName(current.owner) }) : ''
+      const title = !current ? draft.name : current.owner === 'claude' ? current.text : t('dispatch.handoff', { agent: agentName(current.owner), title: current.text })
       add({
-        key: 'session:' + session.id, agent: 'claude', state: need ? need.kind : 'run', title: current?.text || draft.name, model: '', projectKey: draft.key,
+        key: 'session:' + session.id, agent: 'claude', state: need ? need.kind : 'run', title, model: '', projectKey: draft.key,
         startedAt: turnStart(session), lastAt: need?.at ?? lastAt(session),
-        now: need ? t(need.kind === 'wait' ? 'dispatch.now.wait' : 'dispatch.now.error', { text: firstSentence(need.text) }) : waitingOn || nowText(raw.slice(-6), t) || t('dispatch.now.none'),
-        steps: plainSteps(raw.slice(-40), t), files: session.files.length || undefined, session, need,
+        now: need ? t(need.kind === 'wait' ? 'dispatch.now.wait' : 'dispatch.now.error', { text: firstSentence(need.text) }) : nowText(raw.slice(-6), t) || t('dispatch.now.none'),
+        steps: plainSteps(raw.slice(-40), t, false), files: session.files.length || undefined, session, need,
       })
     }
     plan.forEach((step: PlanStep, index) => {
@@ -297,7 +299,7 @@ export function dispatchView(input: DispatchInput): DispatchView {
       const projectKey = parent && parent !== session && drafts.has('session:' + parent.id) ? 'session:' + parent.id : undefined
       const raw = sessionSteps(session)
       add({ key: 'session:' + session.id, agent: 'claude', state: 'run', title: input.nameOf(session), model: '', projectKey, startedAt: session.startedAt, lastAt: lastAt(session),
-        now: nowText(raw.slice(-6), t) || t('dispatch.now.none'), steps: plainSteps(raw.slice(-40), t), files: session.files.length || undefined, session: parent !== session ? parent : undefined })
+        now: nowText(raw.slice(-6), t) || t('dispatch.now.none'), steps: plainSteps(raw.slice(-40), t, false), files: session.files.length || undefined, session: parent !== session ? parent : undefined })
     }
   }
 
@@ -355,6 +357,13 @@ export function sessionNeeds(
       ...(point?.kind === 'native' && { decisionId: point.decisionId }),
     }
   })
+}
+
+/** 「gpt-6.3-astra」写成「GPT-6.3 Astra」，「claude-opus-5-5-high」写成「Claude Opus 5.5」。 */
+export function modelName(id: string): string {
+  const words = id.replace(/-(?:low|medium|high|xhigh|max)$/u, '').replace(/(\d)-(?=\d)/gu, '$1.').split('-').filter(Boolean)
+  if (words[0] === 'gpt' && words[1]) words.splice(0, 2, `GPT-${words[1]}`)
+  return words.map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
 }
 
 /** 「41 分」「1 小时 12 分」。 */

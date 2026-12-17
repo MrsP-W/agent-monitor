@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import type { DispatchRun, DispatchStep } from '../../src/shared/dispatch.ts'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { MonitorSession } from '../../src/renderer/workbench/monitor/model.ts'
-import { assignLetters, dispatchView, firstSentence, nowText, plainSteps, sessionNeeds, spanText, stalledMinutes, stateCounts, weekLeft, type DispatchInput } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
+import { assignLetters, dispatchView, firstSentence, modelName, nowText, plainSteps, sessionNeeds, spanText, stalledMinutes, stateCounts, weekLeft, type DispatchInput } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
 
 const t: DispatchInput['t'] = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
 const now = new Date(2026, 11, 17, 15).getTime()
@@ -87,10 +87,10 @@ it('出错和停下的活 30 分钟内留在上面，之后归到做完并标出
   expect(view({ snapshot: { at: now, runs } }).counts.need).toBe(0)
 })
 
-it('Claude 这件活的标题取清单里进行中的步骤；那一步在别家手上就写等它交回；卡住时只标一格', () => {
+it('Claude 这件活的标题取清单里进行中的步骤；那一步在别家手上就写等谁交回；卡住时只标一格', () => {
   const plan = [{ text: '查', owner: 'antigravity' as const, status: 'completed' as const }, { text: '改查询', owner: 'codex' as const, status: 'in_progress' as const }, { text: '验收', owner: 'claude' as const, status: 'pending' as const }]
   const waiting = view({ sessions: [session(1, { plan })], running: new Set([sid(1)]) })
-  expect(waiting.columns.find(column => column.agent === 'claude')!.items.map(item => [item.state, item.title, item.now])).toEqual([['run', '改查询', '等 Codex 交回'], ['queue', '验收', '']])
+  expect(waiting.columns.find(column => column.agent === 'claude')!.items.map(item => [item.state, item.title, item.now])).toEqual([['run', '等 Codex 交回：改查询', '还没有动静'], ['queue', '验收', '']])
   const own = [...plan, { text: '做界面', owner: 'claude' as const, status: 'in_progress' as const }]
   const stuck = view({ sessions: [session(1, { plan: own })], needs: [{ sessionId: sid(1), kind: 'error', text: '跑不通', at: now - min }] })
   expect(stuck.projects[0]).toMatchObject({ state: 'error', plan: ['done', 'run', 'queue', 'error'] })
@@ -98,6 +98,13 @@ it('Claude 这件活的标题取清单里进行中的步骤；那一步在别家
   // 没有清单时用会话标题，此刻取会话最近一步。
   const bare = view({ sessions: [session(1, { steps: [{ id: 'a', at: now - min, action: 'edit', label: 'src/页.tsx', status: 'done' }] })], running: new Set([sid(1)]) })
   expect(bare.columns.find(column => column.agent === 'claude')!.items[0]).toMatchObject({ title: '对话1', now: '改了 页.tsx' })
+  // 命令有 Claude 自己写的说明时直接用说明。
+  const noted = view({ sessions: [session(1, { steps: [{ id: 'a', at: now - min, action: 'command', label: 'git log', command: 'git log', note: '看最近的提交', status: 'done' }] })], running: new Set([sid(1)]) })
+  expect(noted.columns.find(column => column.agent === 'claude')!.items[0]).toMatchObject({ now: '看最近的提交', steps: [{ text: '看最近的提交' }] })
+})
+
+it('模型编号写成好认的名字', () => {
+  expect(['gpt-6.3-astra', 'gemini-4-neon-high', 'claude-opus-5-5-high', ''].map(modelName)).toEqual(['GPT-6.3 Astra', 'Gemini 4 Neon', 'Claude Opus 5.5', ''])
 })
 
 it('关掉的助手没有列，它的活和排队也不出现；额度取本周剩余，Antigravity 取 Gemini 那组，没有数据不画', () => {

@@ -221,7 +221,7 @@ function Segs({ project, t }: { project: DispatchProject; t: WorkbenchText }) {
     {project.plan.map((state, index) => <i key={index} data-s={state} />)}</span>
 }
 function Gauge({ left }: { left: number }) {
-  return <span className={css.gauge} data-low={left < 35 ? '' : undefined} aria-hidden="true"><i style={{ width: `${left}%` }} /></span>
+  return <span className={css.gauge} data-low={left < 30 ? '' : undefined} aria-hidden="true"><i style={{ width: `${left}%` }} /></span>
 }
 function Src({ agent, t }: { agent: MonitorAgent; t: WorkbenchText }) {
   return <span className={css.src} data-agent={agent}><b>{t(agentKey(agent))}</b></span>
@@ -442,8 +442,8 @@ function Drawer({ item, bridge, parts, confirm, stopping, onConfirm, onStop, onC
           : <span className={css.span}><span>{t('dispatch.sent', { time: clockText(item.startedAt!) })}</span><i />
             <span>{[item.endedAt !== undefined && t('dispatch.returned', { time: clockText(item.endedAt) }), time && t('dispatch.used', { span: time })].filter(Boolean).join(' · ')}</span></span>}</dd></>}
       </dl>}
-      {item.run && <section className={css.sec}><h3>{t('dispatch.sec.task')}<span>{t('dispatch.sec.taskBy')}</span></h3>
-        {detail?.task.trim() ? <Markdown text={detail.task} /> : <p className={css.none}>{t(detail ? 'dispatch.reportNone' : 'dispatch.detailLoading')}</p>}</section>}
+      {item.run && (!detail || detail.task.trim()) && <section className={css.sec}><h3>{t('dispatch.sec.task')}<span>{t('dispatch.sec.taskBy')}</span></h3>
+        {detail ? <Markdown text={detail.task} /> : <p className={css.none}>{t('dispatch.detailLoading')}</p>}</section>}
       {report && <section className={css.sec}><h3>{t('dispatch.sec.report')}{item.endedAt !== undefined && <span>{clockText(item.endedAt)}</span>}</h3>{report}</section>}
       {item.state === 'queue' && <section className={css.sec}><h3>{t('dispatch.sec.report')}</h3><p className={css.none}>{t('dispatch.reportQueued')}</p></section>}
       {!live && item.run && steps.length > 0 && <section className={css.sec}><h3>{t('dispatch.sec.steps')}</h3>
