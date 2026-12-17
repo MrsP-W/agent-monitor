@@ -70,6 +70,13 @@ export interface MonitorRead {
   readonly at?: number
 }
 
+/** 拆活清单里的一条步骤。 */
+export interface MonitorPlanItem {
+  readonly text: string
+  readonly owner: MonitorAgent
+  readonly status: 'pending' | 'in_progress' | 'completed'
+}
+
 /** One unresolved issue; id remains stable while the same issue is pending. */
 export interface MonitorAttention {
   /** 写入这条记录时的工作目录。 */
@@ -143,6 +150,10 @@ export interface MonitorSession {
   readonly files: readonly MonitorFile[]
   /** Read results and pre-edit text. Omitted when the log has none. */
   readonly reads?: readonly MonitorRead[]
+  /** 主对话通过 update_plan 和 wrap_up 维护的步骤清单。 */
+  readonly plan?: readonly MonitorPlanItem[]
+  /** 步骤清单最近一次更新的时间戳。 */
+  readonly planAt?: number
 }
 
 /** 本地会话中可见的消息或工具记录。 */
