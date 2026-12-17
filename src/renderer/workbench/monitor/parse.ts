@@ -13,6 +13,8 @@ import { isInternal, questionReplyEnvelope } from './prompt-tags.ts'
 import { claudeUserBlock, explicitTitleText, humanText } from './fold.ts'
 import { equalFields } from './equal.ts'
 import { logLineBytes } from './tail.ts'
+import { CLAUDE_UPDATE_PLAN, CLAUDE_WRAP_UP, clearClaudePlanBefore, observeClaudePlan, type ClaudePlanState } from './plan.ts'
+export { CLAUDE_UPDATE_PLAN, CLAUDE_WRAP_UP, clearClaudePlanBefore }
 import type {
   MonitorAction,
   MonitorAgent,
@@ -63,6 +65,7 @@ export interface LogDraft {
     nextTurnOffset?: number
   }
   claudeNextStepIds?: Set<string>
+  claudePlan?: ClaudePlanState
   claudeCwdOffset?: number
   claudeUserOffset?: number
   codexUserTurn?: string | number
@@ -879,7 +882,6 @@ function claudeStartsWork(kind: unknown, content: unknown) {
     content.some(block => ['thinking', 'tool_use', 'text'].includes(textOf(record(block)?.type))))
 }
 
-export const CLAUDE_WRAP_UP = 'mcp__ccd_turn__wrap_up'
 export function inClaudeNextStepTurn(draft: LogDraft, offset?: number): boolean {
   const step = draft.claudeNextStep
   return !!step && (step.nextTurnOffset === undefined || (offset !== undefined && offset < step.nextTurnOffset))
@@ -912,7 +914,9 @@ export function observeClaudeTurn(state: LogDraft, value: Record<string, unknown
   if (value.isSidechain === true) {
     state.surface = 'subagent'
     delete state.claudeSurfaceUnconfirmed
+    delete state.claudePlan
   }
+  if (state.surface !== 'subagent') observeClaudePlan(state, value, offset)
   const dispatch = claudeUserDispatch(value)
   const entrypoint = textOf(value.entrypoint)
   if (dispatch !== undefined || (value.type === 'assistant' && entrypoint)) {
@@ -1410,7 +1414,7 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
     const key = scopedSessionId(draft, draft.metaId)
     byMeta.set(key, byMeta.has(key) ? undefined : draft.id)
   }
-  const sessions = drafts.filter(draft => draft.startedAt > 0 || draft.pendingApprovals.size > 0 || draft.claudeNextStep).map((draft): MonitorSession => {
+  const sessions = drafts.filter(draft => draft.startedAt > 0 || draft.pendingApprovals.size > 0 || draft.claudeNextStep || (draft.surface !== 'subagent' && !!draft.claudePlan?.items)).map((draft): MonitorSession => {
     const parentId = draft.parentMetaId === '' ? undefined : byMeta.get(scopedSessionId(draft, draft.parentMetaId))
     const previous = draft.published
     if (previous && previous.sequence === draft.nextSequence && previous.session.parentId === parentId
@@ -1441,6 +1445,8 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
     const attentions = draft.replaying ? [] : snapshotRows(
       [...approvals, ...(draft.failure ? [draft.failure] : [])].sort((a, b) => b.at - a.at), previous?.session.attentions)
     const attention = attentions[0]
+    const plan = surface !== 'subagent' ? draft.claudePlan?.items : undefined
+    const planAt = plan ? draft.claudePlan?.at : undefined
     const next: MonitorSession = {
       id: draft.id,
       ...(draft.successAt !== undefined && { successAt: draft.successAt }),
@@ -1469,6 +1475,7 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
       ...(!draft.terminal && { openTurnStart: draft.turnStart }),
       files: snapshotRows(files, previous?.session.files),
       ...(draft.reads.length > 0 ? { reads: snapshotRows(draft.reads, previous?.session.reads) } : {}),
+      ...(plan ? { plan: snapshotRows(plan, previous?.session.plan), ...(planAt !== undefined && { planAt }) } : {}),
     }
     const session = previous && equalFields(previous.session, next) ? previous.session : next
     draft.published = { session, sequence: draft.nextSequence, from: now, until }
