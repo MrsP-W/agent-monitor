@@ -139,6 +139,10 @@ export interface MonitorSession {
   readonly steps: readonly MonitorStep[]
   /** Index where the open turn began in steps. Negative when earlier steps of this turn were evicted. */
   readonly openTurnStart?: number
+  /** Claude 对话的拆活清单：每一步交给谁、做到哪了。 */
+  readonly plan?: readonly { text: string; owner: 'codex' | 'antigravity' | 'claude'; status: 'pending' | 'in_progress' | 'completed' }[]
+  /** 清单最近一次更新的时间。 */
+  readonly planAt?: number
   /** Files touched by write or edit steps. */
   readonly files: readonly MonitorFile[]
   /** Read results and pre-edit text. Omitted when the log has none. */
@@ -261,6 +265,8 @@ export interface MonitorBridge {
   onAttentionFocus?(listener: (item: SessionFocus) => void): () => void
   health?(): Promise<DiscoveryHealth | null>
   projectUsage?(): Promise<import('../../../shared/project-usage.ts').ProjectUsage | null>
+  /** 派活记录；没有这项能力的宿主不提供。 */
+  dispatch?: import('../../../shared/dispatch.ts').DispatchBridge
   processes?(): Promise<GenerationProcesses | null>
   /** JSONL logs worth tailing. */
   files(): Promise<readonly MonitorLog[]>
