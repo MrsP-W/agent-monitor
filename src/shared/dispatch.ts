@@ -90,6 +90,8 @@ export interface GroupsSnapshot {
   groups: GroupInfo[]
   /** 刚点了这个群的系统通知，页面切过去；at 变了才算新的一次。 */
   focus?: { key: string; at: number }
+  /** 派活脚本会读分工配置，可以给角色选模型。 */
+  roles?: true
 }
 export interface GroupChat {
   key: string
@@ -103,6 +105,28 @@ export interface GroupChat {
 /** ok 已经送到；folder-missing 群的文件夹不在了；其余是 Claude Code 用不了的原因。 */
 export type GroupSay = 'ok' | 'not-installed' | 'signed-out' | 'folder-missing' | 'failed'
 
+/** 分工里的角色。名字和派活脚本读的 roles.json 里一致，改名要两边一起改。 */
+export const roleIds = ['claude-lead', 'claude-ui', 'codex-write', 'codex-read', 'codex-review', 'agy-write', 'agy-read', 'agy-plan', 'agy-copy', 'agy-research'] as const
+export type RoleId = typeof roleIds[number]
+/** 可以选的模型。efforts 是能选的思考强度，由浅到深；空的表示这个模型不分强度。Claude 的第一项 default 表示跟着 Claude 自己的设置走。 */
+export interface RoleModel { id: string; name: string; efforts: string[] }
+export interface RoleSetting {
+  id: RoleId
+  agent: Exclude<GroupSpeaker, 'me'>
+  model: string
+  /** 模型不分强度时为空。 */
+  effort: string
+  /** 和默认不一样，可以恢复默认。 */
+  changed: boolean
+  /** 现在选的模型已经不在清单里，派活会失败或换成后备，要重选。 */
+  missing?: true
+}
+export interface RolesSnapshot {
+  roles: RoleSetting[]
+  /** 没读到某一家的清单时是空的，那一家只能看不能改。 */
+  models: Record<Exclude<GroupSpeaker, 'me'>, RoleModel[]>
+}
+
 export interface DispatchBridge {
   /** 没装派活脚本或关掉了 Claude Code 时为 null，这一页不出现。 */
   groups(): Promise<GroupsSnapshot | null>
@@ -113,6 +137,10 @@ export interface DispatchBridge {
   halt(key: string): Promise<boolean>
   /** 打开系统的选文件夹窗口，把选中的文件夹加成一个群，返回群的 key；取消时为 null。 */
   addFolder(): Promise<string | null>
+  /** 每个角色用哪个模型。派活脚本还不会读分工配置时为 null，入口不出现。 */
+  roles(): Promise<RolesSnapshot | null>
+  /** 改一个角色；不带 choice 是恢复默认。下一件派出去的活就按新的来。没存上时为 null。 */
+  setRole(id: RoleId, choice?: { model: string; effort: string }): Promise<RolesSnapshot | null>
   detail(id: string): Promise<DispatchDetail | null>
   stop(id: string): Promise<DispatchStop>
 }

@@ -114,6 +114,31 @@ export function modelName(id: string): string {
   return words.map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
 }
 
+/** 三家在页面上的顺序、名字的文案和头像里的两个字母。 */
+export const dispatchAgents = ['claude', 'codex', 'antigravity'] as const
+export const agentKeys = { claude: 'monitor.claude', codex: 'monitor.codex', antigravity: 'monitor.ag' } as const
+export const agentInitials = { claude: 'CC', codex: 'CX', antigravity: 'AG' } as const
+
+/** 思考强度由浅到深。 */
+const effortScale = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+/** 换模型后用哪个强度：原来的还能选就留着，否则挑能选的里最接近的（一样近时取深的）；模型不分强度时为空。 */
+export function keepEffort(efforts: readonly string[], prior: string): string {
+  if (efforts.length === 0) return ''
+  if (efforts.includes(prior)) return prior
+  const at = effortScale.indexOf(prior)
+  // 原来没有强度或是跟着 Claude 走的：能跟就跟，不能就从「中」找起。
+  if (at < 0 && efforts.includes('default')) return 'default'
+  const from = at < 0 ? 1 : at
+  let best = efforts[0]!, gap = Infinity
+  for (const effort of efforts) {
+    const rank = effortScale.indexOf(effort)
+    if (rank < 0) continue
+    const far = Math.abs(rank - from)
+    if (far < gap || (far === gap && rank > from)) { best = effort; gap = far }
+  }
+  return best
+}
+
 /** 「41 分」「1 小时 12 分」。 */
 export function spanText(ms: number, t: Text): string {
   const minutes = Math.max(0, Math.floor(ms / 60_000))

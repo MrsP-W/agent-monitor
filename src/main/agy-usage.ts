@@ -27,10 +27,10 @@ function parseAgyUsage(text: string, observedAt: number): LocalUsage | undefined
   if (quotas.length) return { state: 'ok', observedAt, groupedQuotas: true, quotas }
 }
 
-function runUsage(path: string, cwd: string, env: NodeJS.ProcessEnv, controller: AbortController): Promise<string | undefined> {
+function run(path: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, controller: AbortController): Promise<string | undefined> {
   return new Promise((resolve, reject) => {
     const { signal } = controller
-    const child = spawn(path, ['usage', '--json'], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(path, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const output: Buffer[] = []
     let bytes = 0
     // 命令退出后也要结束仍持有输出管道的子进程，否则收不到 close。
@@ -55,6 +55,27 @@ function runUsage(path: string, cwd: string, env: NodeJS.ProcessEnv, controller:
       resolve(code === 0 && !signal.aborted ? Buffer.concat(output).toString('utf8') : undefined)
     })
   })
+}
+
+/** 在空文件夹里跑一条只读的 agy 命令；不会弹登录，也不会顺手更新自己。没装或没跑成时为空。 */
+export async function runAgy(cli: ChatCli, args: string[], controller: AbortController): Promise<string | undefined> {
+  const { signal } = controller
+  const binary = await cli.discover('agy')
+  if (!binary || signal.aborted) return
+  // agy 可能是 #!/usr/bin/env node 脚本，补齐登录 Shell 的 PATH 以便从访达启动时也能找到 node。
+  await cli.refreshShellEnvironment()
+  if (signal.aborted) return
+  const cwd = await mkdtemp(join(tmpdir(), 'agent-monitor-agy-'))
+  try {
+    // 同时拦住遵循 BROWSER 的登录流程和 macOS 上直接调用 open 的流程。
+    await symlink('/usr/bin/false', join(cwd, 'open'))
+    if (signal.aborted) return
+    const env = cli.environment('agy', cli.home, binary)
+    return await run(binary.path, args, cwd, { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+      BROWSER: '/usr/bin/false', PATH: cwd + ':' + env.PATH }, controller)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
 }
 
 export class AgyUsageReader {
@@ -96,24 +117,8 @@ export class AgyUsageReader {
   }
 
   private async query(now: number, controller: AbortController): Promise<LocalUsage | undefined> {
-    const { signal } = controller
-    const binary = await this.cli.discover('agy')
-    if (!binary || signal.aborted) return
-    // agy 可能是 #!/usr/bin/env node 脚本，补齐登录 Shell 的 PATH 以便从访达启动时也能找到 node。
-    await this.cli.refreshShellEnvironment()
-    if (signal.aborted) return
-    const cwd = await mkdtemp(join(tmpdir(), 'agent-monitor-agy-'))
-    try {
-      // 同时拦住遵循 BROWSER 的登录流程和 macOS 上直接调用 open 的流程。
-      await symlink('/usr/bin/false', join(cwd, 'open'))
-      if (signal.aborted) return
-      const env = this.cli.environment('agy', this.cli.home, binary)
-      const text = await runUsage(binary.path, cwd, { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-        BROWSER: '/usr/bin/false', PATH: cwd + ':' + env.PATH }, controller)
-      if (text) return parseAgyUsage(text, now)
-    } finally {
-      await rm(cwd, { recursive: true, force: true })
-    }
+    const text = await runAgy(this.cli, ['usage', '--json'], controller)
+    if (text) return parseAgyUsage(text, now)
   }
 
   cancel() {

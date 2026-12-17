@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { GenerationMonitor, generationProcesses } from './generation-monitor.ts'
 import { validUsageAlerts } from './usage-alerts.ts'
 import { MonitorUsageReader } from './monitor-usage.ts'
-import { AgyUsageReader } from './agy-usage.ts'
+import { AgyUsageReader, runAgy } from './agy-usage.ts'
 import { CodexBarRecovery } from './codexbar-recovery.ts'
 import { attentionSources, type SessionFocus } from '../shared/native-decision.ts'
 import { MonitorTray, registerMonitorSettings, validateCompletions, validateDismissed, validateFailedSessionIds, validateTrayIssues, type TrayHealth } from './monitor-tray.ts'
@@ -21,6 +21,7 @@ import { AutoloopMonitor } from './autoloop.ts'
 import { createListingEncoder } from './listing-delta.ts'
 import { Dispatch } from './dispatch.ts'
 import { Groups } from './groups.ts'
+import { Roles } from './roles.ts'
 import { ClaudeProjects } from './claude-projects.ts'
 
 app.setName('Agent 监控台')
@@ -47,7 +48,7 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
   usage.resetProjects()
   tray?.changeHomes(revoked, settings.disabled, added)
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
-}, () => { void agy.cancel() })
+}, () => { void agy.cancel(); void roles.cancel() })
 const modelSettings = createModelSettings(join(__dirname, 'model-schemas.json'))
 const explainKeys = createExplainKeys(app.getPath('userData'), modelSettings.installed, settings)
 ipcMain.handle('monitor:explain-key', (event, ...args: unknown[]) =>
@@ -86,9 +87,10 @@ const dispatch = new Dispatch({
     return result.canceled ? null : result.filePaths[0] ?? null
   },
 })
+const roles = new Roles(homedir(), () => settings.disabled, controller => runAgy(chatCli, ['models'], controller))
 const notices = new Set<Notification>()
 const groups = new Groups({
-  store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled,
+  store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled, roles: () => roles.claude(), configurable: () => roles.supported(),
   notify(key, name, message) {
     // 跟总览的提醒用同一组开关：等拍板、出错、做完了。
     const off = message.kind === 'ask' ? settings.disabled.includes('approval') : message.kind === 'failed' ? settings.disabled.includes('error') : !settings.options.done
@@ -105,7 +107,8 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   const [action, id, text, ask] = args
   const refused = action === 'stop' || action === 'say' ? 'failed' : action === 'halt' ? false : null
   if (!allowed(event)) return refused
-  if ((action === 'groups' || action === 'add-folder') && args.length === 1) return action === 'groups' ? groups.groups() : groups.addFolder()
+  if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
+  if (action === 'set-role') return args.length === 4 ? roles.set(id, text, ask) : refused
   if (typeof id !== 'string') return refused
   if (action === 'say') return args.length <= 4 && typeof text === 'string' && (ask === undefined || typeof ask === 'string') && !quitting ? groups.say(id, text, ask) : refused
   if (args.length !== 2) return refused
