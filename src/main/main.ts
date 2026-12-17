@@ -20,6 +20,8 @@ import { ChatSessions } from './chat-sessions.ts'
 import { AutoloopMonitor } from './autoloop.ts'
 import { createListingEncoder } from './listing-delta.ts'
 import { Dispatch } from './dispatch.ts'
+import { Groups } from './groups.ts'
+import { ClaudeProjects } from './claude-projects.ts'
 
 app.setName('Agent 监控台')
 if (!process.argv.some(arg => arg.startsWith('--user-data-dir='))) app.setPath('userData', join(app.getPath('appData'), 'Agent 监控台 v5'))
@@ -78,34 +80,40 @@ ipcMain.handle('monitor:autoloop-answer', (event, id: unknown, choice: unknown, 
 
 const dispatch = new Dispatch({
   disabled: () => settings.disabled,
-  openExternal: href => shell.openExternal(href),
   pickFolder: async () => {
     if (!mainWindow) return null
-    const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'], message: '选择项目目录，也可以新建一个' })
+    const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'], message: '选择项目文件夹，也可以新建一个' })
     return result.canceled ? null : result.filePaths[0] ?? null
   },
 })
+const notices = new Set<Notification>()
+const groups = new Groups({
+  store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled,
+  notify(key, name, message) {
+    // 跟总览的提醒用同一组开关：等拍板、出错、做完了。
+    const off = message.kind === 'ask' ? settings.disabled.includes('approval') : message.kind === 'failed' ? settings.disabled.includes('error') : !settings.options.done
+    if (off || monitorForeground() || !Notification.isSupported()) return
+    const notice = new Notification({ title: message.kind === 'ask' ? `${name}：等你拍板` : message.kind === 'failed' ? `${name}：出错停下了` : `${name}：做完了`, body: message.text.slice(0, 160) })
+    // 没人拿着的通知会被回收，点了就没反应。
+    notices.add(notice)
+    notice.on('click', () => { notices.delete(notice); groups.focus(key); showWindow() })
+    notice.on('close', () => notices.delete(notice))
+    notice.show()
+  },
+})
 ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
-  const action = args[0]
-  if (!allowed(event)) {
-    if (action === 'stop') return 'failed'
-    if (action === 'start') return false
-    return null
-  }
-  switch (action) {
-    case 'state':
-      return args.length === 1 ? dispatch.state() : null
-    case 'detail':
-      return args.length === 2 && typeof args[1] === 'string' ? dispatch.detail(args[1]) : null
-    case 'stop':
-      return args.length === 2 && typeof args[1] === 'string' ? dispatch.stop(args[1]) : 'failed'
-    case 'pick-folder':
-      return args.length === 1 ? dispatch.pickFolder() : null
-    case 'start':
-      return args.length === 3 && typeof args[1] === 'string' && typeof args[2] === 'string' ? dispatch.start(args[1], args[2]) : false
-    default:
-      return null
-  }
+  const [action, id, text, ask] = args
+  const refused = action === 'stop' || action === 'say' ? 'failed' : action === 'halt' ? false : null
+  if (!allowed(event)) return refused
+  if ((action === 'groups' || action === 'add-folder') && args.length === 1) return action === 'groups' ? groups.groups() : groups.addFolder()
+  if (typeof id !== 'string') return refused
+  if (action === 'say') return args.length <= 4 && typeof text === 'string' && (ask === undefined || typeof ask === 'string') && !quitting ? groups.say(id, text, ask) : refused
+  if (args.length !== 2) return refused
+  if (action === 'chat') return groups.chat(id)
+  if (action === 'halt') return groups.halt(id)
+  if (action === 'detail') return dispatch.detail(id)
+  if (action === 'stop') return dispatch.stop(id)
+  return refused
 })
 
 const sessions = new ChatSessions(() => monitor)
@@ -123,9 +131,9 @@ ipcMain.handle('monitor:open-session', async (event, ...args: unknown[]) => {
 const chat = new ChatMonitor(sessions, chatCli, task => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:chat-changed', task)
 })
-const allowQuit = chatQuit(chat, count => dialog.showMessageBoxSync({
-  type: 'question', message: `还有 ${count} 条指令在跑，退出会停止它们`,
-  buttons: ['停止并退出', '取消'], defaultId: 1, cancelId: 1,
+const allowQuit = chatQuit({ get count() { return chat.count + groups.count }, shutdown: () => Promise.all([chat.shutdown(), groups.shutdown()]) }, count => dialog.showMessageBoxSync({
+  type: 'question', message: `还有 ${count} 处在干活。退出会停下它们，已经改的文件留着。`,
+  buttons: ['停下并退出', '取消'], defaultId: 1, cancelId: 1,
 }) === 0, () => app.quit())
 ipcMain.handle('monitor:chat-state', (event, ...args: unknown[]) => {
   if (!allowed(event)) return null
@@ -449,7 +457,7 @@ function openWindow(showOnReady = true): void {
   mainWindow.on('close', event => {
     if (quitting) return
     if (tray && !settings.disabled.includes('keepInTray')) { event.preventDefault(); mainWindow?.hide() }
-    else if (chat.count) { event.preventDefault(); app.quit() }
+    else if (chat.count + groups.count) { event.preventDefault(); app.quit() }
   })
   mainWindow.on('closed', () => { recovery?.dispose(); recovery = undefined; monitor?.close(); monitor = undefined; mainWindow = undefined })
   recovery = watchRenderer(win)

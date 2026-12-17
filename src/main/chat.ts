@@ -46,7 +46,7 @@ function groupAlive(pid: number) {
 }
 
 // 返回留给管道排空的毫秒数。发送 SIGKILL 后，进程组和管道共用最后五秒。
-async function stopGroup(pid: number, grace: number, termGrace: number, signal: AbortSignal) {
+export async function stopGroup(pid: number, grace: number, termGrace: number, signal: AbortSignal) {
   let killDeadline = Infinity
   for (const [action, wait] of [['SIGINT', grace], ['SIGTERM', termGrace], ['SIGKILL', 5000]] as const) {
     if (signal.aborted) return 0
@@ -362,7 +362,7 @@ export class ChatMonitor {
   }
 }
 
-export function chatQuit(chat: ChatMonitor, confirm: (n: number) => boolean, quit: () => void) {
+export function chatQuit(chat: { readonly count: number; shutdown(): Promise<unknown> }, confirm: (n: number) => boolean, quit: () => void) {
   let stopping = false
   let ready = false
   return (event: { preventDefault(): void }) => {

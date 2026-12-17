@@ -1,48 +1,45 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
-import { maxIdeaLength, type DispatchBridge, type DispatchDetail, type DispatchSnapshot } from '../../shared/dispatch.ts'
-import type { OpenSession } from '../../shared/native-decision.ts'
-import { IconChevronRightOutlineMedium, IconCloseOutlineMedium, IconFolderCloseMedium, IconPlusOutlineMedium, IconRightUpOutlineMedium } from '../primitives/icons/index.tsx'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { maxGroupText, openAsks, type DispatchBridge, type DispatchDetail, type DispatchRun, type GroupChat, type GroupInfo, type GroupMessage, type GroupSpeaker, type GroupsSnapshot } from '../../shared/dispatch.ts'
+import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconCloseOutlineMedium, IconPlusOutlineMedium } from '../primitives/icons/index.tsx'
 import { MarkdownDelegateProvider } from '../primitives/markdown/MarkdownDelegate.tsx'
 import { MarkdownText, type MarkdownLabels } from '../primitives/markdown/MarkdownText.tsx'
-import { useModalLayer } from '../primitives/useModalLayer.ts'
 import { useForeground } from './foreground.ts'
-import { agentKey } from './MonitorSettings.tsx'
+import { PaneSplit } from './PaneSplit.tsx'
+import { fitGroups, GROUPS_INSET, readGroupsWidth, writeGroupsWidth } from './monitor/layout.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
-import {
-  clockText, dispatchView, plainSteps, nowText, spanText, stalledMinutes, stateCounts,
-  type DispatchColumn, type DispatchItem, type DispatchProject, type DispatchView, type ItemState, type ProjectState, type SessionNeed,
-} from './monitor/dispatch-view.ts'
-import type { MonitorAgent, MonitorSession, MonitorUsageSnapshot } from './monitor/model.ts'
+import { clockText, dayText, firstSentence, folderName, groupTurns, modelName, nowText, pickGroup, plainSteps, spanText, stalledMinutes, type GroupTurn } from './monitor/dispatch-view.ts'
 import css from './DispatchPage.module.css'
 
+/** 群清单和某件活的细节多久取一次。 */
 export const DISPATCH_REFRESH_MS = 5_000
+/** 当前群的聊天多久取一次。 */
+export const CHAT_REFRESH_MS = 2_000
 const TOAST_MS = 6_000
+/** 离底部这么近算在看最新的，新消息来了跟着滚。 */
+const NEAR_BOTTOM = 80
 const markdownLabels: MarkdownLabels = { code: { copyLabel: '复制', copiedLabel: '已复制' }, footnotes: '脚注' }
 
-type Where = { kind: 'home' } | { kind: 'agent'; agent: MonitorAgent } | { kind: 'project'; key: string }
-/** 换页再回来还停在原处；写了一半的想法和选好的目录也留着。字母牌记在这里，刷新时不跳。 */
-const memory: { where: Where; idea: string; folder: string; letters: ReadonlyMap<string, string> } = { where: { kind: 'home' }, idea: '', folder: '', letters: new Map() }
+type Agent = Exclude<GroupSpeaker, 'me'>
+/** 点开看细节的那件活；细节还没取到时先用消息里的名字。 */
+type Opened = { id: string; agent: Agent; title: string }
+/** 已经显示出来、还没在群里读回来的那句话。 */
+type Pending = { id: string; key: string; text: string; at: number; sent: boolean; answer?: string | undefined }
+
+/** 换页再回来还停在原处：选中的群、点开的活、每个群没发出去的草稿、上次看到的聊天。 */
+const memory: { key?: string | undefined; focused?: number | undefined; view: 'list' | 'chat'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; chats: Map<string, GroupChat> } = { view: 'chat', drafts: new Map(), chats: new Map() }
 /** 测试之间清掉记住的看法。 */
-export function resetDispatchMemory() { memory.where = { kind: 'home' }; memory.idea = ''; memory.folder = ''; memory.letters = new Map() }
+export function resetDispatchMemory() { memory.key = undefined; memory.focused = undefined; memory.view = 'chat'; memory.opened = undefined; memory.drafts = new Map(); memory.chats = new Map() }
+let serial = 0
 
 export interface DispatchPageProps {
   bridge: DispatchBridge
   /** 进页面前已经取到的那一份，免得先闪一下空状态。 */
-  initial?: DispatchSnapshot | null | undefined
-  sessions: readonly MonitorSession[]
-  running: ReadonlySet<string>
-  needs: readonly SessionNeed[]
-  agents: readonly MonitorAgent[]
-  usage?: MonitorUsageSnapshot | undefined
+  initial?: GroupsSnapshot | null | undefined
   t: WorkbenchText
-  nameOf: (session: MonitorSession) => string
-  /** 跳回对话所在的窗口；宿主做不到时改为在监控台里打开这段对话。 */
-  openSession?: OpenSession | undefined
-  onOpen: (session: MonitorSession) => void
 }
 
-/** 页面打开且窗口可见时每 5 秒取一次；取失败留着上次的。 */
-function usePolled<T>(read: (() => Promise<T>) | undefined, initial?: T): [T | undefined, () => void] {
+/** 页面打开且窗口在前面时定时取；取失败留着上次的。 */
+function usePolled<T>(read: (() => Promise<T>) | undefined, every: number, initial?: T): [T | undefined, () => void] {
   const [value, setValue] = useState<{ read: typeof read; value: T | undefined }>({ read, value: initial })
   const foreground = useForeground()
   const refresh = useRef(() => {})
@@ -53,368 +50,434 @@ function usePolled<T>(read: (() => Promise<T>) | undefined, initial?: T): [T | u
     const load = () => { const turn = ++asked; void read().then(next => { if (live && turn > shown) { shown = turn; setValue({ read, value: next }) } }, () => {}) }
     refresh.current = load
     load()
-    const timer = setInterval(load, DISPATCH_REFRESH_MS)
+    const timer = setInterval(load, every)
     return () => { live = false; clearInterval(timer); refresh.current = () => {} }
-  }, [read, foreground])
+  }, [read, every, foreground])
   return [value.read === read ? value.value : undefined, useCallback(() => refresh.current(), [])]
 }
 
-export function DispatchPage({ bridge, initial, sessions, running, needs, agents, usage, t, nameOf, openSession, onOpen }: DispatchPageProps) {
-  const readState = useCallback(() => bridge.state(), [bridge])
-  const [snapshot, refresh] = usePolled(readState, initial)
-  const [where, setWhere] = useState(memory.where)
-  const [openKey, setOpenKey] = useState<string>()
+const agentKeys = { claude: 'monitor.claude', codex: 'monitor.codex', antigravity: 'monitor.ag' } as const
+const initials = { claude: 'CC', codex: 'CX', antigravity: 'AG' } as const
+const nameOf = (who: GroupSpeaker, t: WorkbenchText) => who === 'me' ? t('dispatch.me') : t(agentKeys[who])
+/** 今天的只写几点几分，更早的带上日期。 */
+const stampText = (at: number, now: number, t: WorkbenchText) => { const day = dayText(at, now, t), clock = clockText(at); return day === clock ? clock : `${day} ${clock}` }
+const AGENTS = ['claude', 'codex', 'antigravity'] as const
+/** 给消息里的「@Codex」上那一家的颜色。用浏览器的文字高亮，不动 Markdown 画出来的节点；返回撤销的办法。 */
+function markMentions(box: HTMLElement, t: WorkbenchText): () => void {
+  if (typeof Highlight === 'undefined' || !CSS.highlights) return () => {}
+  const added: [Highlight, Range][] = []
+  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.nodeValue ?? ''
+    for (const agent of AGENTS) {
+      const word = '@' + t(agentKeys[agent]), name = `dispatch-at-${agent}`
+      for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + word.length)) {
+        const range = new Range()
+        range.setStart(node, at); range.setEnd(node, at + word.length)
+        let mark = CSS.highlights.get(name)
+        if (!mark) CSS.highlights.set(name, mark = new Highlight())
+        mark.add(range); added.push([mark, range])
+      }
+    }
+  }
+  return () => { for (const [mark, range] of added) mark.delete(range) }
+}
+const sameText = (a: string, b: string) => a.replace(/\s+/gu, ' ').trim() === b.replace(/\s+/gu, ' ').trim()
+
+export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
+  const readGroups = useCallback(() => bridge.groups(), [bridge])
+  const [snapshot, refreshGroups] = usePolled(readGroups, DISPATCH_REFRESH_MS, initial)
+  const groups = useMemo(() => snapshot?.groups ?? [], [snapshot]), focus = snapshot?.focus
+  const [picked, setPicked] = useState(memory.key)
+  const [view, setView] = useState(memory.view)
+  const [opened, setOpened] = useState(memory.opened)
+  const [drafts, setDrafts] = useState(memory.drafts)
+  const [pending, setPending] = useState<readonly Pending[]>([])
+  const [sayError, setSayError] = useState<{ key: string; text: string }>()
   const [confirm, setConfirm] = useState(false)
   const [stopping, setStopping] = useState(false)
-  const [creating, setCreating] = useState(false)
-  const [toast, setToast] = useState<{ text: string; alert: boolean; id: number }>()
+  const [haltAsk, setHaltAsk] = useState(false)
+  const [halting, setHalting] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [toast, setToast] = useState<{ text: string; id: number }>()
   const opener = useRef<HTMLElement | null>(null)
   const drawer = useRef<HTMLElement>(null)
-  useEffect(() => { memory.where = where }, [where])
+  /** 刚加的文件夹，等它出现在清单里就切过去。 */
+  const wanted = useRef<string>()
+
+  // 没选过或选的群不在了，按默认规矩挑一个并记住，免得清单一变就自己换群。
+  const key = groups.some(group => group.key === picked) ? picked : pickGroup(groups)
+  const info = groups.find(group => group.key === key)
+  useEffect(() => { memory.key = key; memory.view = view; memory.opened = opened }, [key, view, opened])
+  const choose = useCallback((next: string) => { setPicked(next); setView('chat'); setOpened(undefined); setConfirm(false); setHaltAsk(false) }, [])
+  useEffect(() => {
+    const target = wanted.current
+    // 点了系统通知进来的，切到发通知的那个群。
+    if (focus && focus.at !== memory.focused && groups.some(group => group.key === focus.key)) { memory.focused = focus.at; choose(focus.key) }
+    else if (target !== undefined && groups.some(group => group.key === target)) { wanted.current = undefined; choose(target) }
+    else if (key !== picked) setPicked(key)
+  }, [groups, key, picked, choose, focus])
+
+  const readChat = useMemo(() => key === undefined ? undefined : () => bridge.chat(key), [bridge, key])
+  const [fetched, refreshChat] = usePolled(readChat, CHAT_REFRESH_MS)
+  if (fetched && fetched.key === key) memory.chats.set(fetched.key, fetched)
+  // 切群时先显示上次看到的，新的到了再换。
+  const chat = key === undefined ? undefined : memory.chats.get(key)
+  // 自己说的话在群里读回来了，就不再单独显示。
+  useEffect(() => {
+    if (!fetched) return
+    setPending(list => { const next = list.filter(item => !(item.sent && item.key === fetched.key && fetched.messages.some(message => message.from === 'me' && sameText(message.text, item.text)))); return next.length === list.length ? list : next })
+  }, [fetched])
+
   useEffect(() => {
     if (!toast) return
     const timer = setTimeout(() => setToast(undefined), TOAST_MS)
     return () => clearTimeout(timer)
   }, [toast])
-  const say = useCallback((text: string, alert = false) => setToast({ text, alert, id: Date.now() }), [])
+  const setDraft = useCallback((group: string, change: (text: string) => string) => {
+    const next = new Map(memory.drafts), text = change(next.get(group) ?? '')
+    if (text) next.set(group, text); else next.delete(group)
+    memory.drafts = next
+    setDrafts(next)
+  }, [])
 
-  const view = useMemo(() => dispatchView({ now: Date.now(), snapshot, sessions, running, needs, agents, usage, letters: memory.letters, nameOf, t }),
-    [snapshot, sessions, running, needs, agents, usage, nameOf, t])
-  memory.letters = view.letters
-  const now = Date.now()
-  const projectOf = (item: DispatchItem) => view.projects.find(project => project.key === item.projectKey)
-  const items = useMemo(() => [...view.columns.flatMap(column => [...column.items, ...column.done]), ...view.projects.flatMap(project => project.items)], [view])
-  const openItem = openKey === undefined ? undefined : items.find(item => item.key === openKey)
-  // 点开的活从清单里消失（过了 24 小时），栏也跟着收起。
-  useEffect(() => { if (openKey !== undefined && !openItem && snapshot !== undefined) { setOpenKey(undefined); setConfirm(false) } }, [openKey, openItem, snapshot])
-  // 点进去的项目或助手不在了，就回首页。
-  const shown: Where = where.kind === 'project' && !view.projects.some(project => project.key === where.key) ? { kind: 'home' }
-    : where.kind === 'agent' && !view.columns.some(column => column.agent === where.agent) ? { kind: 'home' } : where
+  const send = useCallback(async (group: string, raw: string, answer?: string) => {
+    const text = raw.trim(), typed = answer === undefined
+    if (!text || text.length > maxGroupText) return
+    const id = `pending:${++serial}`
+    setPending(list => [...list, { id, key: group, text, at: Date.now(), sent: false, answer }])
+    setSayError(undefined)
+    if (typed) setDraft(group, () => '')
+    const result = await bridge.say(group, text, answer).catch(() => 'failed' as const)
+    if (result === 'ok') { setPending(list => list.map(item => item.id === id ? { ...item, sent: true } : item)); refreshChat(); refreshGroups(); return }
+    setPending(list => list.filter(item => item.id !== id))
+    // 发的时候又写了新的，旧的放回前面，都不丢。
+    if (typed) setDraft(group, now => now.trim() ? `${text}\n${now}` : text)
+    setSayError({ key: group, text: t(`dispatch.say.${result}`) })
+  }, [bridge, refreshChat, refreshGroups, setDraft, t])
 
   const closeDrawer = useCallback(() => {
-    setOpenKey(undefined); setConfirm(false)
+    setOpened(undefined); setConfirm(false)
     const target = opener.current
     opener.current = null
     if (target?.isConnected) target.focus({ preventScroll: true })
   }, [])
-  const open = (item: DispatchItem, event: { currentTarget: HTMLElement }) => {
-    // 再点一次选中的那张就收起。
-    if (openKey === item.key) { opener.current = event.currentTarget; closeDrawer(); return }
+  const open = useCallback((next: Opened, event: { currentTarget: HTMLElement }) => {
     opener.current = event.currentTarget
-    setConfirm(false); setOpenKey(item.key)
-  }
-  useEffect(() => { if (openKey !== undefined) drawer.current?.focus({ preventScroll: true }) }, [openKey])
-  const go = (next: Where) => { setOpenKey(undefined); setConfirm(false); setWhere(next) }
-  // Esc 一层一层关：先收起停下确认，再关滑出栏，最后从点进去的那一页回首页。新项目弹层自己管 Esc。
+    setConfirm(false)
+    // 再点一次同一件就收起。
+    setOpened(now => now?.id === next.id ? undefined : next)
+  }, [])
+  useEffect(() => { if (opened) drawer.current?.focus({ preventScroll: true }) }, [opened?.id])
+  // Esc 一层一层关：先收起两种停下确认，再关滑出栏。
   useEffect(() => {
     const keydown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || creating || event.metaKey || event.ctrlKey || event.altKey) return
-      if (confirm) setConfirm(false)
-      else if (openKey !== undefined) closeDrawer()
-      else if (shown.kind !== 'home') setWhere({ kind: 'home' })
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return
+      if (haltAsk) setHaltAsk(false)
+      else if (confirm) setConfirm(false)
+      else if (opened) closeDrawer()
       else return
       event.preventDefault()
     }
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
-  }, [confirm, openKey, shown.kind, creating, closeDrawer])
+  }, [haltAsk, confirm, opened, closeDrawer])
 
-  const jump = async (session: MonitorSession, need?: SessionNeed) => {
-    if (!openSession) { onOpen(session); return }
-    const result = await openSession(session.id, ...(need?.decisionId ? [need.decisionId] : [])).catch(() => undefined)
-    if (result?.ok) return
-    if (result?.reason === 'decision-resolved') say(t('dispatch.openResolved'))
-    else say(t('dispatch.openMissing', { agent: t(agentKey(session.agent)) }), true)
-  }
-  const stop = async (item: DispatchItem) => {
-    if (!item.run || stopping) return
+  const stop = async () => {
+    if (!opened || stopping) return
     setStopping(true)
-    const result = await bridge.stop(item.run.id).catch(() => 'failed' as const)
+    const result = await bridge.stop(opened.id).catch(() => 'failed' as const)
     setStopping(false)
-    if (result === 'failed') { say(t('dispatch.stopFailed'), true); return }
-    setConfirm(false)
-    refresh()
+    if (result === 'failed') { setToast({ text: t('dispatch.stopFailed'), id: Date.now() }); return }
+    setConfirm(false); refreshChat(); refreshGroups()
+  }
+  const halt = async () => {
+    if (key === undefined || halting) return
+    setHalting(true)
+    const ok = await bridge.halt(key).catch(() => false)
+    setHalting(false)
+    if (!ok) { setToast({ text: t('dispatch.haltFailed'), id: Date.now() }); return }
+    setHaltAsk(false); refreshChat(); refreshGroups()
+  }
+  const add = async () => {
+    if (adding) return
+    setAdding(true)
+    const added = await bridge.addFolder().catch(() => null)
+    setAdding(false)
+    if (added === null) return
+    wanted.current = added
+    refreshGroups()
   }
 
-  const parts: Parts = { t, now, view, projectOf, openKey, open, go, jump }
-  const count = (n: number, key: Parameters<WorkbenchText>[0], need = false) => <p className={css.count} data-need={need || undefined}><b>{n}</b>{t(key)}</p>
-  const newButton = <button type="button" className={css.btn} data-solid="" onClick={() => setCreating(true)}><IconPlusOutlineMedium size={12} />{t('dispatch.new')}</button>
-  const empty = view.projects.length === 0
-  return <section className={css.dispatch} data-monitor-region="dispatch" aria-label={t('dispatch.title')}>
-    <div className={css.page}>
-      {shown.kind === 'home' && <>
-        <div className={css.head}>
-          {empty ? count(0, 'dispatch.count.none') : <>
-            {view.counts.need > 0 && count(view.counts.need, 'dispatch.count.need', true)}
-            {count(view.counts.run, 'dispatch.count.run')}
-            {view.counts.idle > 0 && count(view.counts.idle, 'dispatch.count.idle')}
-            {count(view.counts.done, 'dispatch.count.done')}
-          </>}
-          <div className={css.acts}>{newButton}</div>
-        </div>
-        {empty ? <EmptyState view={view} t={t} action={newButton} /> : <>
-          {view.needs.length > 0 && <section className={css.need} aria-label={t('dispatch.need')}>
-            <header><strong>{t('dispatch.need')}</strong><span>{t('dispatch.needCount', { count: view.needs.length })}</span></header>
-            <ul>{view.needs.map(project => {
-              const need = project.need!
-              return <li key={project.key}>
-                <Tag state={need.kind} t={t} />
-                <ProjectButton project={project} parts={parts} />
-                <p title={needText(need, t)}>{needText(need, t)}</p>
-                <time>{need.at === null ? '' : t(need.kind === 'wait' ? 'dispatch.waited' : 'dispatch.halted', { span: spanText(now - need.at, t) })}</time>
-                <JumpButton session={project.session!} need={need} parts={parts} />
-              </li>
-            })}</ul>
-          </section>}
-          <div className={css.legend}><span>{t('dispatch.projects')}</span>{view.projects.map(project =>
-            <button type="button" key={project.key} aria-label={t('dispatch.projectOpen', { name: project.name })} title={project.name} onClick={() => go({ kind: 'project', key: project.key })}>
-              <Pm project={project} />{project.plan.length > 0 && project.state !== 'done' && <Segs project={project} t={t} />}
-              <b>{project.state === 'done' ? t('dispatch.state.done') : project.plan.length ? `${project.done}/${project.plan.length}` : t(`dispatch.state.${project.state}`)}</b>
-            </button>)}</div>
-          <div className={css.cols} style={{ '--n': view.columns.length } as CSSProperties}>{view.columns.map(column => <Column key={column.agent} column={column} parts={parts} />)}</div>
-        </>}
-      </>}
-      {shown.kind === 'agent' && <AgentPage agent={shown.agent} parts={parts} />}
-      {shown.kind === 'project' && <ProjectPage projectKey={shown.key} parts={parts} />}
+  // 群清单的宽度可以拖，记住上次拖到的；双击回到默认。
+  const page = useRef<HTMLDivElement>(null)
+  const [pageWidth, setPageWidth] = useState(0)
+  const [width, setWidth] = useState(readGroupsWidth)
+  useLayoutEffect(() => {
+    const box = page.current
+    if (!box || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => setPageWidth(box.clientWidth))
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [])
+  const fit = fitGroups(width, pageWidth)
+  const resize = (next: number | undefined) => { const value = next === undefined ? undefined : Math.round(Math.min(fit.max, Math.max(fit.min, next))); setWidth(value); writeGroupsWidth(value) }
+
+  const now = Date.now()
+  const addButton = <button type="button" className={css.btn} disabled={adding} onClick={() => void add()}><IconPlusOutlineMedium size={12} />{t('dispatch.addFolder')}</button>
+  return <section className={css.dispatch} data-monitor-region="dispatch" data-view={info && view === 'chat' ? 'chat' : 'list'} aria-label={t('dispatch.title')}>
+    <div ref={page} className={css.page} style={pageWidth > 0 ? { '--groups': `${fit.value}px` } as CSSProperties : undefined}>
+      <nav className={css.groups} aria-label={t('dispatch.groups')}>
+        <div className={css.gHead}><h2>{t('dispatch.groups')}</h2>{addButton}</div>
+        {groups.length > 0 ? <ul>{groups.map(group => <li key={group.key}><GroupRow group={group} current={group.key === key} now={now} t={t} onClick={() => choose(group.key)} /></li>)}</ul>
+          : snapshot !== undefined && <p className={css.gNone}>{t('dispatch.noGroups')}</p>}
+      </nav>
+      {pageWidth > 0 && <PaneSplit pane="groups" axis="x" label={t('resize.groups')} fit={fit} style={{ left: GROUPS_INSET + fit.value }} onResize={resize} onReset={() => resize(undefined)} />}
+      {info ? <Chat key={info.key} info={info} chat={chat} pending={pending.filter(item => item.key === info.key)} draft={drafts.get(info.key) ?? ''} error={sayError?.key === info.key ? sayError.text : undefined}
+        openId={opened?.id} haltAsk={haltAsk} halting={halting} now={now} t={t}
+        onDraft={text => { setDraft(info.key, () => text); setSayError(undefined) }} onSend={(text, answer) => void send(info.key, text, answer)} onOpen={open}
+        onHaltAsk={setHaltAsk} onHalt={() => void halt()} onBack={() => setView('list')} />
+        : <div className={css.chat} data-blank=""><p>{t('dispatch.noGroups')}</p>{addButton}</div>}
     </div>
-    {openItem && <Drawer key={openItem.key} ref_={drawer} item={openItem} bridge={bridge} parts={parts} confirm={confirm} stopping={stopping}
-      onConfirm={setConfirm} onStop={() => void stop(openItem)} onClose={closeDrawer} />}
-    {creating && <NewSheet bridge={bridge} t={t} onClose={() => setCreating(false)} onStarted={() => { setCreating(false); say(t('dispatch.new.started')) }} />}
-    {toast && <p key={toast.id} className={css.toast} role={toast.alert ? 'alert' : 'status'}>{toast.text}</p>}
+    {opened && <Drawer key={opened.id} ref_={drawer} opened={opened} live={chat?.runs.find(run => run.id === opened.id)} bridge={bridge} t={t} now={now} confirm={confirm} stopping={stopping}
+      onConfirm={setConfirm} onStop={() => void stop()} onClose={closeDrawer} />}
+    {toast && <p key={toast.id} className={css.toast} role="alert">{toast.text}</p>}
   </section>
 }
 
-type Parts = {
-  t: WorkbenchText; now: number; view: DispatchView; openKey: string | undefined
-  projectOf: (item: DispatchItem) => DispatchProject | undefined
-  open: (item: DispatchItem, event: { currentTarget: HTMLElement }) => void
-  go: (where: Where) => void
-  jump: (session: MonitorSession, need?: SessionNeed) => Promise<void>
+function Ava({ who, small, t }: { who: GroupSpeaker; small?: boolean; t: WorkbenchText }) {
+  return <span className={css.ava} data-agent={who} data-small={small ? '' : undefined} aria-hidden="true">{who === 'me' ? t('dispatch.meShort') : initials[who]}</span>
+}
+function Busy() { return <span className={css.busy} aria-hidden="true"><i /><i /><i /></span> }
+function Tag({ s, children }: { s: string; children: ReactNode }) { return <span className={css.tag} data-s={s}>{children}</span> }
+function Src({ agent, t }: { agent: Agent; t: WorkbenchText }) {
+  return <span className={css.src} data-agent={agent}><b>{t(agentKeys[agent])}</b></span>
 }
 
-const needText = (need: SessionNeed, t: WorkbenchText) => {
-  const text = need.text.split(/\r?\n/u).map(line => line.trim()).find(Boolean) ?? ''
-  return need.kind === 'wait' ? text ? t('dispatch.asks', { text }) : t('dispatch.asksBare') : text || t('dispatch.errorBare')
-}
-const stateKey = (state: ItemState | ProjectState) => `dispatch.state.${state}` as const
-/** 回车和空格也能点开卡片；卡片里的按钮自己处理。 */
-const pressable = (act: (event: { currentTarget: HTMLElement }) => void) => ({
-  role: 'button', tabIndex: 0,
-  onClick: (event: MouseEvent<HTMLElement>) => act(event),
-  onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
-    if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
-    event.preventDefault(); act(event)
-  },
-})
-const inner = (act: () => void) => (event: MouseEvent) => { event.stopPropagation(); act() }
-
-function Tag({ state, ended, t }: { state: ItemState | ProjectState; ended?: DispatchItem['ended']; t: WorkbenchText }) {
-  const label = state === 'done' && ended ? t(ended === 'failed' ? 'dispatch.state.error' : 'dispatch.state.stopped') : t(stateKey(state))
-  return <span className={css.tag} data-s={state} data-ended={state === 'done' ? ended : undefined}>{label}</span>
-}
-function Pm({ project, bare }: { project: DispatchProject; bare?: boolean }) {
-  return <span className={css.pm} data-v={(project.letter.charCodeAt(project.letter.length - 1) - 65) % 3} data-done={project.state === 'done' ? '' : undefined}><i>{project.letter}</i>{!bare && <span>{project.name}</span>}</span>
-}
-function ProjectButton({ project, parts }: { project: DispatchProject; parts: Parts }) {
-  return <button type="button" className={css.pmBtn} title={project.name} aria-label={parts.t('dispatch.projectOpen', { name: project.name })}
-    onClick={inner(() => parts.go({ kind: 'project', key: project.key }))}><Pm project={project} /></button>
-}
-function Segs({ project, t }: { project: DispatchProject; t: WorkbenchText }) {
-  return <span className={css.segs} role="img" data-many={project.plan.length > 12 ? '' : undefined} aria-label={t('dispatch.progressLabel', { states: project.plan.map(state => t(stateKey(state))).join('、') })}>
-    {project.plan.map((state, index) => <i key={index} data-s={state} />)}</span>
-}
-function Gauge({ left }: { left: number }) {
-  return <span className={css.gauge} data-low={left < 30 ? '' : undefined} aria-hidden="true"><i style={{ width: `${left}%` }} /></span>
-}
-function Src({ agent, t }: { agent: MonitorAgent; t: WorkbenchText }) {
-  return <span className={css.src} data-agent={agent}><b>{t(agentKey(agent))}</b></span>
-}
-function UTag({ column, t }: { column: Pick<DispatchColumn, 'agent' | 'no'>; t: WorkbenchText }) {
-  return <span className={css.uTag} data-agent={column.agent}>{column.no} — {t(agentKey(column.agent))}</span>
-}
-function JumpButton({ session, need, state, parts }: { session: MonitorSession; need?: SessionNeed | undefined; state?: ItemState; parts: Parts }) {
-  const kind = need?.kind ?? (state === 'wait' || state === 'error' ? state : undefined)
-  return <button type="button" className={css.btn} data-solid="" onClick={inner(() => void parts.jump(session, need))}>
-    {parts.t(kind === 'wait' ? 'dispatch.answer' : kind === 'error' ? 'dispatch.look' : 'dispatch.back')}<IconRightUpOutlineMedium size={12} /></button>
-}
-const loadText = (items: readonly DispatchItem[], t: WorkbenchText, done = false) =>
-  stateCounts(items).filter(entry => done || entry.state !== 'done').map(entry => `${t(entry.state === 'done' ? 'dispatch.ended' : stateKey(entry.state))} ${entry.count}`).join(' · ') || t('dispatch.idle')
-
-/** 做了多久：在做的算到现在，结束的算到结束。 */
-function spent(item: DispatchItem, now: number, t: WorkbenchText) {
-  return item.startedAt === undefined ? '' : spanText((item.endedAt ?? now) - item.startedAt, t)
-}
-/** 最后一次有动静是什么时候；等你和出错的写等了多久、停了多久。 */
-function agoText(item: DispatchItem, now: number, t: WorkbenchText) {
-  if (item.state === 'wait') return item.need?.at == null ? '' : t('dispatch.waited', { span: spanText(now - item.need.at, t) })
-  if (item.state === 'error' || item.state === 'stopped') { const at = item.endedAt ?? item.need?.at; return at == null ? '' : t('dispatch.halted', { span: spanText(now - at, t) }) }
-  if (item.state !== 'run' || item.stalled !== undefined || item.lastAt === undefined) return ''
-  return now - item.lastAt < 60_000 ? t('dispatch.just') : t('dispatch.ago', { span: spanText(now - item.lastAt, t) })
-}
-const stallNote = (item: DispatchItem, t: WorkbenchText) => item.stalled === undefined ? null : <span className={css.stall}>{t('dispatch.stall', { n: item.stalled })}</span>
-const itemLabel = (item: DispatchItem, t: WorkbenchText) => t('dispatch.itemOpen', { state: t(stateKey(item.state)), title: item.title })
-
-function Card({ item, parts }: { item: DispatchItem; parts: Parts }) {
-  const { t, now } = parts
-  const project = parts.projectOf(item)
-  const current = parts.openKey === item.key ? 'true' as const : undefined
-  if (item.state === 'queue') return <div className={css.card} data-s="queue" aria-current={current} aria-label={itemLabel(item, t)} title={item.title} {...pressable(event => parts.open(item, event))}>
-    <Tag state="queue" t={t} /><strong>{item.title}</strong>{project && <Pm project={project} bare />}</div>
-  return <div className={css.card} data-s={item.state} aria-current={current} aria-label={itemLabel(item, t)} {...pressable(event => parts.open(item, event))}>
-    <span className={css.cTop}><Tag state={item.state} t={t} />{stallNote(item, t)}</span><time>{spent(item, now, t)}</time>
-    <strong title={item.title}>{item.title}</strong>
-    <span className={css.note} title={item.now}>{item.now}</span><span className={css.ago}>{agoText(item, now, t)}</span>
-    {project ? <ProjectButton project={project} parts={parts} /> : <span />}<span className={css.model}>{item.model}</span>
-  </div>
-}
-
-function Column({ column, parts }: { column: DispatchColumn; parts: Parts }) {
-  const { t } = parts
-  const name = t(agentKey(column.agent))
-  const enter = () => parts.go({ kind: 'agent', agent: column.agent })
-  return <section className={css.col} aria-label={name}>
-    <button type="button" className={css.colHead} aria-label={t('dispatch.agentOpen', { name })} onClick={enter}>
-      <span className={css.chRow}><UTag column={column} t={t} /><span>{loadText(column.items, t)}<IconChevronRightOutlineMedium size={11} /></span></span>
-      {column.left !== undefined && <span className={css.left}><span>{t('dispatch.weekLeft')}</span><Gauge left={column.left} /><b>{column.left}%</b></span>}
-    </button>
-    {column.items.length ? column.items.map(item => <Card key={item.key} item={item} parts={parts} />) : <p className={css.colIdle}>{t('dispatch.idle')}</p>}
-    <button type="button" className={css.colDone} onClick={enter}><span>{t('dispatch.doneToday')}</span><span>{t('dispatch.rows', { count: column.done.length })}</span></button>
-  </section>
-}
-
-function EmptyState({ view, t, action }: { view: DispatchView; t: WorkbenchText; action: ReactNode }) {
-  return <>
-    {view.columns.length > 0 && <div className={css.trio} style={{ '--n': view.columns.length } as CSSProperties}>{view.columns.map(column => <div key={column.agent}>
-      <UTag column={column} t={t} /><span className={css.load}>{t('dispatch.idle')}</span>
-      {column.left !== undefined && <><Gauge left={column.left} /><span className={css.trioLeft}>{t('dispatch.weekLeft')} <b>{column.left}%</b></span></>}
-    </div>)}</div>}
-    <div className={css.empty}>
-      <h2>{t('dispatch.empty.title')}</h2>
-      <p>{t('dispatch.empty.body')}</p>
-      {action}
-      <ol className={css.steps}>{(['step1', 'step2', 'step3'] as const).map((key, index) => <li key={key}><b>{index + 1}</b>{t(`dispatch.empty.${key}`)}</li>)}</ol>
-    </div>
-  </>
-}
-
-/** 一件正在处理的活：此刻在干什么、做了多久、动过几个文件、最后动静，右边是最近三步。 */
-function LiveBlock({ item, parts, showProject }: { item: DispatchItem; parts: Parts; showProject: boolean }) {
-  const { t, now } = parts
-  const project = parts.projectOf(item)
-  const steps = [...item.steps].reverse()
-  const ago = agoText(item, now, t)
-  const time = spent(item, now, t)
-  return <article className={css.live} data-s={item.state} aria-current={parts.openKey === item.key ? 'true' : undefined} aria-label={itemLabel(item, t)} {...pressable(event => parts.open(item, event))}>
-    <div>
-      <div className={css.lTop}><Tag state={item.state} t={t} />{stallNote(item, t)}<strong title={item.title}>{item.title}</strong>
-        {item.need && item.session && <JumpButton session={item.session} need={item.need} parts={parts} />}</div>
-      {item.now && <p className={css.lNow}>{item.now}</p>}
-      <p className={css.lFacts}>
-        {showProject ? project && <ProjectButton project={project} parts={parts} /> : <><Src agent={item.agent} t={t} />{item.model && <span>{item.model}</span>}</>}
-        {time && <span>{t(item.endedAt === undefined ? 'dispatch.spent' : 'dispatch.used', { span: time })}</span>}
-        {item.files !== undefined && <span>{t('dispatch.files', { count: item.files })}</span>}
-        {ago && <span>{item.state === 'run' ? t('dispatch.lastMove', { text: ago }) : ago}</span>}
-      </p>
-    </div>
-    {steps.length > 0 && <ol className={css.lSteps}>
-      {steps.slice(0, 3).map((step, index) => <li key={index}><time>{clockText(step.at)}</time><span title={step.text}>{step.text}</span></li>)}
-      {steps.length > 3 && <li className={css.more}>{t('dispatch.moreSteps', { count: steps.length - 3 })}</li>}
-    </ol>}
-  </article>
-}
-function MiniRow({ item, parts, showProject }: { item: DispatchItem; parts: Parts; showProject: boolean }) {
-  const { t } = parts
-  const project = parts.projectOf(item)
-  const time = spent(item, item.endedAt ?? parts.now, t)
-  const when = item.state === 'queue' ? t('dispatch.notSent')
-    : [item.endedAt !== undefined && item.run && t('dispatch.returned', { time: clockText(item.endedAt) }), time && t('dispatch.used', { span: time })].filter(Boolean).join(' · ')
-  return <li><button type="button" className={css.mini} aria-current={parts.openKey === item.key ? 'true' : undefined} onClick={event => parts.open(item, event)}>
-    <Tag state={item.state} ended={item.ended} t={t} /><span title={item.title}>{item.title}</span>
-    {showProject ? project ? <Pm project={project} /> : <span /> : <span className={css.model}>{item.model}</span>}
-    <span className={css.tDur}>{when}</span>
-  </button></li>
-}
-const LIVE: readonly ItemState[] = ['wait', 'error', 'run', 'stopped']
-function Lives({ items, parts, showProject }: { items: readonly DispatchItem[]; parts: Parts; showProject: boolean }) {
-  return items.length ? <div className={css.lives}>{items.map(item => <LiveBlock key={item.key} item={item} parts={parts} showProject={showProject} />)}</div> : null
-}
-function Minis({ items, parts, showProject }: { items: readonly DispatchItem[]; parts: Parts; showProject: boolean }) {
-  return items.length ? <ul className={css.minis}>{items.map(item => <MiniRow key={item.key} item={item} parts={parts} showProject={showProject} />)}</ul> : null
-}
-function DetailNav({ label, tabs, right, parts }: { label: string; tabs: ReactNode; right?: ReactNode; parts: Parts }) {
-  return <div className={`${css.head} ${css.nav}`}>
-    <button type="button" className={`${css.btn} ${css.back}`} onClick={() => parts.go({ kind: 'home' })}><IconChevronRightOutlineMedium size={12} />{parts.t('dispatch.title')}</button>
-    <div className={css.tabs} role="group" aria-label={label}>{tabs}</div>
-    {right && <div className={css.acts}>{right}</div>}
-  </div>
-}
-
-function AgentPage({ agent, parts }: { agent: MonitorAgent; parts: Parts }) {
-  const { t, view } = parts
-  const column = view.columns.find(item => item.agent === agent)!
-  const live = column.items.filter(item => LIVE.includes(item.state))
-  const queue = column.items.filter(item => item.state === 'queue')
-  return <div data-dispatch-detail="agent">
-    <DetailNav parts={parts} label={t('dispatch.tabs.agents')} tabs={view.columns.map(item =>
-      <button type="button" key={item.agent} aria-pressed={item.agent === agent} onClick={() => parts.go({ kind: 'agent', agent: item.agent })}>{item.no} {t(agentKey(item.agent))}</button>)} />
-    <p className={css.sum}><span className={css.name}>{t(agentKey(agent))}</span><span>{loadText(column.items, t)}</span><span>{t('dispatch.doneToday')} {t('dispatch.rows', { count: column.done.length })}</span>
-      {column.left !== undefined && <span className={css.quota} role="img" aria-label={t('dispatch.weekLeftLabel', { n: column.left })}><span>{t('dispatch.weekLeft')}</span><Gauge left={column.left} /><b>{column.left}%</b></span>}</p>
-    <section className={css.grp}>{live.length ? <Lives items={live} parts={parts} showProject /> : <p className={css.idle}>{t('dispatch.idleAgent')}</p>}</section>
-    {queue.length > 0 && <section className={css.grp}><h3 className={css.grpHead}><strong>{t('dispatch.queue')}</strong><span>{t('dispatch.rows', { count: queue.length })}</span></h3><Minis items={queue} parts={parts} showProject /></section>}
-    {column.done.length > 0 && <section className={css.grp}><h3 className={css.grpHead}><strong>{t('dispatch.doneToday')}</strong><span>{t('dispatch.rows', { count: column.done.length })}</span></h3><Minis items={column.done} parts={parts} showProject /></section>}
-  </div>
-}
-
-function ProjectPage({ projectKey, parts }: { projectKey: string; parts: Parts }) {
-  const { t, view } = parts
-  const project = view.projects.find(item => item.key === projectKey)!
-  return <div data-dispatch-detail="project">
-    <DetailNav parts={parts} label={t('dispatch.tabs.projects')} tabs={view.projects.map(item =>
-      <button type="button" key={item.key} title={item.name} aria-pressed={item.key === projectKey} onClick={() => parts.go({ kind: 'project', key: item.key })}>{item.letter} {item.name}</button>)}
-      right={project.session && <JumpButton session={project.session} need={project.need} parts={parts} />} />
-    <p className={css.sum}><span className={css.name} title={project.name}>{project.name}</span>{project.dir && <span>{project.dir}</span>}<Tag state={project.state} t={t} />
-      {project.plan.length > 0 && <><Segs project={project} t={t} /><span>{t('dispatch.progress', { done: project.done, total: project.plan.length })}</span></>}</p>
-    {view.columns.map(column => {
-      const mine = project.items.filter(item => item.agent === column.agent)
-      return <section className={css.grp} key={column.agent}>
-        <h3 className={css.grpHead}><UTag column={column} t={t} />{mine.length > 0 && <span>{loadText(mine, t, true)}</span>}</h3>
-        {mine.length ? <><Lives items={mine.filter(item => LIVE.includes(item.state))} parts={parts} showProject={false} /><Minis items={mine.filter(item => !LIVE.includes(item.state))} parts={parts} showProject={false} /></>
-          : <p className={css.idle}>{t('dispatch.noWork')}</p>}
-      </section>
-    })}
-  </div>
+function GroupRow({ group, current, now, t, onClick }: { group: GroupInfo; current: boolean; now: number; t: WorkbenchText; onClick: () => void }) {
+  const last = group.last
+  return <button type="button" className={css.group} aria-current={current ? 'true' : undefined} title={group.name} onClick={onClick}>
+    <span className={css.gAva} aria-hidden="true">{Array.from(group.name.trim())[0]?.toUpperCase() ?? ''}</span>
+    <strong>{group.name}</strong><time>{last ? dayText(last.at, now, t) : ''}</time>
+    <span className={css.gLast}>{last ? <><b data-agent={last.from}>{nameOf(last.from, t)}</b>{firstSentence(last.text)}</> : t('dispatch.groupEmpty')}</span>
+    {group.waiting ? <Tag s="ask">{t('dispatch.groupWaiting')}</Tag> : group.busy && <span className={css.gRun}><Busy />{t('dispatch.groupBusy')}</span>}
+  </button>
 }
 
 /** 任务是随手写的纯文本，单个换行也要保留；代码块里的原样。 */
 const hardBreaks = (text: string) => text.split(/(^```[\s\S]*?^```)/mu).map((part, index) => index % 2 ? part : part.replace(/([^\n])\n(?=[^\n])/gu, '$1  \n')).join('')
-/** 任务和回报是 Markdown 纯文本。外层不给打开链接的能力，链接和图片都只当文字显示。 */
+/** 群里的话、任务和回报是 Markdown 纯文本。外层不给打开链接的能力，链接和图片都只当文字显示。 */
 function Markdown({ text }: { text: string }) {
   return <MarkdownDelegateProvider><div className={css.md}><MarkdownText text={text} labels={markdownLabels} variant="compact" omitHtml readOnly /></div></MarkdownDelegateProvider>
 }
 
-function Drawer({ item, bridge, parts, confirm, stopping, onConfirm, onStop, onClose, ref_ }: {
-  item: DispatchItem; bridge: DispatchBridge; parts: Parts; confirm: boolean; stopping: boolean
+type ChatParts = { t: WorkbenchText; now: number; openId: string | undefined; onOpen: (opened: Opened, event: { currentTarget: HTMLElement }) => void; onSend: (text: string, answer?: string) => void }
+
+function Chat({ info, chat, pending, draft, error, openId, haltAsk, halting, now, t, onDraft, onSend, onOpen, onHaltAsk, onHalt, onBack }: {
+  info: GroupInfo; chat: GroupChat | undefined; pending: readonly Pending[]; draft: string; error: string | undefined
+  openId: string | undefined; haltAsk: boolean; halting: boolean; now: number; t: WorkbenchText
+  onDraft: (text: string) => void; onSend: ChatParts['onSend']; onOpen: ChatParts['onOpen']
+  onHaltAsk: (on: boolean) => void; onHalt: () => void; onBack: () => void
+}) {
+  const messages = useMemo<readonly GroupMessage[]>(() => [...chat?.messages ?? [], ...pending.map(item => ({ id: item.id, at: item.at, from: 'me' as const, kind: 'say' as const, text: item.text, ...(item.answer !== undefined && { answer: item.answer }) }))], [chat, pending])
+  const turns = useMemo(() => groupTurns(messages), [messages])
+  /** 还没回的拍板问题才给按钮。 */
+  const open = useMemo(() => openAsks(messages), [messages])
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set())
+  const runs = chat?.runs ?? [], claude = chat?.claude
+  const busy = info.busy || runs.length > 0 || !!claude
+  const empty = messages.length === 0 && !busy && (chat !== undefined || !info.last)
+  const parts: ChatParts = { t, now, openId, onOpen, onSend }
+
+  const feed = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const stick = useRef(true)
+  const [fresh, setFresh] = useState(false)
+  const toBottom = useCallback(() => { const box = feed.current; if (box) box.scrollTop = box.scrollHeight; stick.current = true; setFresh(false) }, [])
+  const scrolled = () => { const box = feed.current!; stick.current = box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_BOTTOM; if (stick.current) setFresh(false) }
+  const lastId = chat?.messages.at(-1)?.id, lastFrom = chat?.messages.at(-1)?.from, mine = pending.length
+  const liveMark = runs.map(run => `${run.id}:${run.lastAt}`).join() + (claude ? `:${claude.lastAt}` : '')
+  const seen = useRef({ lastId, mine })
+  // 自己刚说了话、或本来就在看最新的，滚到底；往上翻着看时不动，只提示有新消息。
+  useLayoutEffect(() => {
+    const prior = seen.current
+    seen.current = { lastId, mine }
+    if (mine > prior.mine || stick.current) toBottom()
+    else if (lastId !== prior.lastId && lastFrom !== 'me') setFresh(true)
+  }, [lastId, lastFrom, mine, liveMark, toBottom])
+  useLayoutEffect(() => {
+    const box = input.current
+    if (!box) return
+    box.style.height = 'auto'
+    box.style.height = `${box.scrollHeight}px`
+  }, [draft])
+  useEffect(() => { if (empty) input.current?.focus({ preventScroll: true }) }, [empty])
+  const haltBox = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (haltAsk) haltBox.current?.querySelector<HTMLElement>('button:last-child')?.focus() }, [haltAsk])
+
+  /** 正在打的「@」：从哪到哪、清单里选中第几个。 */
+  const [mention, setMention] = useState<{ start: number; end: number; pick: number }>()
+  const options = mention ? AGENTS.filter(agent => t(agentKeys[agent]).toLowerCase().startsWith(draft.slice(mention.start + 1, mention.end).toLowerCase())) : []
+  const caretTo = useRef<number>()
+  useLayoutEffect(() => {
+    if (caretTo.current === undefined) return
+    input.current?.setSelectionRange(caretTo.current, caretTo.current)
+    caretTo.current = undefined
+  }, [draft])
+  /** 把「@名字 」写进输入框，换掉从 start 到 end 的字。 */
+  const name = (agent: Agent, start: number, end: number, spaced = false) => {
+    // 从头部点进来的，前面紧挨着字就先空一格；自己打的「@」照原样。
+    const lead = spaced && start > 0 && !/\s/u.test(draft[start - 1]!) ? ' ' : '', word = `${lead}@${t(agentKeys[agent])} `
+    onDraft(draft.slice(0, start) + word + draft.slice(end))
+    caretTo.current = start + word.length
+    setMention(undefined)
+    input.current?.focus({ preventScroll: true })
+  }
+  const typed = (value: string, caret: number) => {
+    onDraft(value)
+    const found = /@[^\s@]*$/u.exec(value.slice(0, caret))
+    setMention(found ? { start: found.index, end: caret, pick: 0 } : undefined)
+  }
+  /** 超长时不发也不截，全文留在输入框里。 */
+  const length = draft.trim().length, tooLong = length > maxGroupText
+  const submit = () => { if (tooLong) return; if (length) onSend(draft); setMention(undefined); input.current?.focus({ preventScroll: true }) }
+  const keydown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // 中文输入法选词时的回车只是上屏，不算发送，也不算选人。
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (options.length > 0 && mention) {
+      const move = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
+      if (move) setMention({ ...mention, pick: (mention.pick + move + options.length) % options.length })
+      else if (event.key === 'Enter' || event.key === 'Tab') name(options[mention.pick] ?? options[0]!, mention.start, mention.end)
+      else if (event.key === 'Escape') setMention(undefined)
+      else return
+      event.preventDefault()
+      return
+    }
+    if (event.key !== 'Enter' || event.shiftKey) return
+    event.preventDefault()
+    submit()
+  }
+  const toggle = (key: string) => setUnfolded(now => { const next = new Set(now); if (!next.delete(key)) next.add(key); return next })
+  const body = (turn: GroupTurn) => turn.messages.map(message => <Message key={message.id} message={message} asking={open.has(message.id)} parts={parts} />)
+
+  return <section className={css.chat} aria-label={info.name}>
+    <header className={css.cHead}>
+      <button type="button" className={css.back} aria-label={t('dispatch.back')} onClick={onBack}><IconChevronLeftOutlineMedium size={14} /></button>
+      <h2 title={info.dir}>{info.name}</h2>{folderName(info.dir) !== info.name && <span className={css.cDir} title={info.dir}>{folderName(info.dir)}</span>}
+      <span className={css.members} role="group" aria-label={t('dispatch.members')}>
+        {AGENTS.map(agent => <button type="button" key={agent} title={t('dispatch.mentionTip', { agent: t(agentKeys[agent]) })}
+          onClick={() => { const box = input.current; name(agent, box?.selectionStart ?? draft.length, box?.selectionEnd ?? draft.length, true) }}>
+          <Ava who={agent} small t={t} />{t(agentKeys[agent])}</button>)}
+        <span><Ava who="me" small t={t} />{t('dispatch.me')}</span></span>
+      {busy && <button type="button" className={css.btn} data-quiet="" onClick={() => onHaltAsk(true)}>{t('dispatch.halt')}</button>}
+    </header>
+    {haltAsk && busy && <div ref={haltBox} className={css.confirm} role="alertdialog" aria-label={t('dispatch.halt')}>
+      <p><b>{t('dispatch.haltTitle', { name: info.name })}</b>{t('dispatch.haltBody')}</p>
+      <div><button type="button" className={css.btn} data-danger="" disabled={halting} onClick={onHalt}>{t(halting ? 'dispatch.stopping' : 'dispatch.halt')}</button>
+        <button type="button" className={css.btn} disabled={halting} onClick={() => onHaltAsk(false)}>{t('dispatch.stopNo')}</button></div>
+    </div>}
+    <div className={css.feedWrap}>
+      <div ref={feed} className={css.feed} onScroll={scrolled}>
+        {empty ? <div className={css.hint}><h3>{t('dispatch.empty.title')}</h3><p>{t('dispatch.empty.body')}</p></div> : <div className={css.flow}>
+          {turns.map(turn => {
+            if (!turn.fold) return body(turn)
+            const { say, summary } = turn.fold, shown = unfolded.has(turn.key)
+            return <div key={turn.key} className={css.old} data-open={shown ? '' : undefined}>
+              <button type="button" aria-expanded={shown} onClick={() => toggle(turn.key)}>
+                <IconChevronRightOutlineMedium size={10} /><time>{stampText(say.at, now, t)}</time>
+                {shown ? <span className={css.oSay}>{t('dispatch.fold.close')}</span> : <>
+                  <span className={css.oSay}>{t('dispatch.fold.say', { text: firstSentence(say.text, 40) })}</span><Tag s="summary">{t('dispatch.kind.summary')}</Tag>
+                  <span className={css.oSum}><b data-agent={summary.from}>{nameOf(summary.from, t)}</b>{firstSentence(summary.text)}</span><time>{clockText(summary.at)}</time></>}
+              </button>
+              {shown && body(turn)}
+            </div>
+          })}
+          {runs.map(run => <Live key={run.id} run={run} parts={parts} />)}
+          {claude && <Live key="claude" run={{ id: '', agent: 'claude', title: '', state: 'running', steps: [], startedAt: claude.startedAt, lastAt: claude.lastAt }} text={claude.text} parts={parts} />}
+        </div>}
+      </div>
+      {fresh && <button type="button" className={css.fresh} onClick={toBottom}>{t('dispatch.fresh')}<IconChevronRightOutlineMedium size={10} /></button>}
+    </div>
+    {(tooLong || error) && <p className={css.sayAlert} role="alert">{tooLong ? t('dispatch.say.tooLong', { max: maxGroupText, n: length }) : error}</p>}
+    <form className={css.composer} onSubmit={event => { event.preventDefault(); submit() }}>
+      {options.length > 0 && mention && <ul className={css.at} role="listbox" aria-label={t('dispatch.mention')}>{options.map((agent, index) =>
+        // 按下时不让输入框失去焦点。
+        <li key={agent} role="option" aria-selected={index === mention.pick} data-agent={agent} onMouseDown={event => { event.preventDefault(); name(agent, mention.start, mention.end) }}>
+          <Ava who={agent} small t={t} />@{t(agentKeys[agent])}</li>)}</ul>}
+      <textarea ref={input} rows={1} aria-label={t('dispatch.say.label')} aria-autocomplete="list" placeholder={t('dispatch.say.placeholder')} value={draft}
+        onChange={event => typed(event.target.value, event.target.selectionStart)} onKeyDown={keydown} onBlur={() => setMention(undefined)} />
+      <button type="submit" className={css.btn} data-solid="" disabled={!length || tooLong}>{t('dispatch.say.send')}<kbd aria-hidden="true">↵</kbd></button>
+    </form>
+  </section>
+}
+
+function Message({ message, asking, parts }: { message: GroupMessage; asking: boolean; parts: ChatParts }) {
+  const { t, now } = parts
+  const who = message.from, time = <time>{stampText(message.at, now, t)}</time>
+  const bubble = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => bubble.current ? markMentions(bubble.current, t) : undefined, [message.text, t])
+  if (who === 'me') return <article className={css.msg} data-mine="" data-agent="me" data-wait={message.id.startsWith('pending:') ? '' : undefined}>
+    <Ava who="me" t={t} /><div className={css.mBody}><p className={css.mWho}><span className={css.hidden}>{t('dispatch.me')}</span>{time}</p><div ref={bubble} className={css.bubble}>{message.text}</div></div></article>
+  const kind = message.kind === 'ask' && !asking ? 'asked' : message.kind
+  const run = message.run
+  return <article className={css.msg} data-agent={who} data-kind={kind}>
+    <Ava who={who} t={t} />
+    <div className={css.mBody}>
+      <p className={css.mWho}><b>{t(agentKeys[who])}</b>{kind !== 'say' && <Tag s={kind}>{t(`dispatch.kind.${kind}`)}</Tag>}{time}</p>
+      <div ref={bubble} className={css.bubble} data-more={run ? '' : undefined}>
+        <div><Markdown text={hardBreaks(message.text)} />
+          {message.tasks && message.tasks.length > 0 && <dl className={css.plan}>{message.tasks.map((task, index) =>
+            <div key={index} data-agent={task.from}><dt>{task.from === 'claude' ? t('dispatch.self') : t(agentKeys[task.from])}</dt><dd>{task.text}</dd></div>)}</dl>}
+          {asking && message.options && message.options.length > 0 && <p className={css.choices}>
+            {message.options.map((option, index) => <button type="button" key={index} className={css.btn} data-solid={index === 0 ? '' : undefined} onClick={() => parts.onSend(option, message.id)}>{option}</button>)}
+            <span>{t('dispatch.orReply')}</span></p>}
+        </div>
+        {run && <button type="button" className={css.more} aria-pressed={parts.openId === run} onClick={event => parts.onOpen({ id: run, agent: who, title: firstSentence(message.text) }, event)}>{t('dispatch.detail')}<IconChevronRightOutlineMedium size={10} /></button>}
+      </div>
+    </div>
+  </article>
+}
+
+/** 正在干的一条：虚线框，内容原地换。Claude Code 自己那条没有细节可看。 */
+function Live({ run, text, parts }: { run: Pick<DispatchRun, 'id' | 'title' | 'state' | 'steps' | 'startedAt' | 'lastAt'> & { agent: Agent }; text?: string; parts: ChatParts }) {
+  const { t, now } = parts
+  const stalled = stalledMinutes(run, now)
+  const openIt = run.id ? (event: { currentTarget: HTMLElement }) => parts.onOpen({ id: run.id, agent: run.agent, title: run.title }, event) : undefined
+  return <article className={css.msg} data-agent={run.agent} data-kind="live">
+    <Ava who={run.agent} t={t} />
+    <div className={css.mBody}>
+      <p className={css.mWho}><b>{t(agentKeys[run.agent])}</b><Tag s="live">{t('dispatch.kind.live')}</Tag><time>{t('dispatch.updated', { time: clockText(run.lastAt) })}</time></p>
+      <div className={css.bubble} data-live="">
+        <p>{text || nowText(run.steps, t) || t('dispatch.now.none')}</p>
+        <p className={css.liveFoot}><Busy /><span>{t('dispatch.worked', { span: spanText(now - run.startedAt, t) })}</span>
+          {stalled !== undefined && (openIt ? <button type="button" className={css.stall} onClick={openIt}>{t('dispatch.stall', { n: stalled })}</button> : <span className={css.stall}>{t('dispatch.stall', { n: stalled })}</span>)}
+          {openIt && <button type="button" className={css.more} aria-pressed={parts.openId === run.id} onClick={openIt}>{t('dispatch.detail')}<IconChevronRightOutlineMedium size={10} /></button>}</p>
+      </div>
+    </div>
+  </article>
+}
+
+const runState = { running: 'run', done: 'done', failed: 'error', lost: 'error', stopped: 'stopped' } as const
+
+function Drawer({ opened, live, bridge, t, now, confirm, stopping, onConfirm, onStop, onClose, ref_ }: {
+  opened: Opened; live: DispatchRun | undefined; bridge: DispatchBridge; t: WorkbenchText; now: number; confirm: boolean; stopping: boolean
   onConfirm: (on: boolean) => void; onStop: () => void; onClose: () => void; ref_: React.RefObject<HTMLElement>
 }) {
-  const { t, now } = parts
-  const id = item.run?.id
-  const readDetail = useMemo(() => id === undefined ? undefined : () => bridge.detail(id), [bridge, id])
-  const [fetched] = usePolled<DispatchDetail | null>(readDetail)
-  // 详情没取到（或这一轮失败）时先用清单里那一份。
+  const readDetail = useMemo(() => () => bridge.detail(opened.id), [bridge, opened.id])
+  const [fetched] = usePolled<DispatchDetail | null>(readDetail, DISPATCH_REFRESH_MS)
+  // 细节没取到（或这一轮失败）时先用聊天里那一份。
   const lastDetail = useRef<DispatchDetail>()
   if (fetched) lastDetail.current = fetched
   const detail = lastDetail.current
-  const run = detail?.run ?? item.run
-  const steps = useMemo(() => run ? plainSteps(run.steps, t, true, run.state === 'running') : item.steps, [run, item.steps, t])
-  const nowLine = run ? nowText(run.steps, t, run.state === 'running') || item.now : item.now
-  const stalled = run ? stalledMinutes(run, now) : item.stalled
-  const shownItem = { ...item, stalled }
-  const project = parts.projectOf(item)
-  const live = LIVE.includes(item.state)
-  const ago = agoText(shownItem, now, t)
-  const time = spent(item, now, t)
-  const agentName = t(agentKey(item.agent))
-  const canStop = item.state === 'run' && !!item.run && item.agent !== 'claude'
+  const run = detail?.run ?? live
+  const running = run?.state === 'running'
+  const state = run && runState[run.state]
+  const agent = run?.agent ?? opened.agent, title = run?.title || opened.title, model = run ? modelName(run.model) : ''
+  const steps = useMemo(() => run ? [...plainSteps(run.steps, t, true, run.state === 'running')].reverse() : [], [run, t])
+  const stalled = run && stalledMinutes(run, now)
+  const ended = run && !running ? run.endedAt ?? run.lastAt : undefined
+  const time = run ? spanText((ended ?? now) - run.startedAt, t) : ''
+  const ago = !run || !running || stalled !== undefined ? '' : t('dispatch.lastMove', { text: now - run.lastAt < 60_000 ? t('dispatch.just') : t('dispatch.ago', { span: spanText(now - run.lastAt, t) }) })
   const stopButton = useRef<HTMLButtonElement>(null)
   const confirmBox = useRef<HTMLDivElement>(null)
   const wasConfirm = useRef(false)
@@ -423,89 +486,39 @@ function Drawer({ item, bridge, parts, confirm, stopping, onConfirm, onStop, onC
     else if (wasConfirm.current) stopButton.current?.focus()
     wasConfirm.current = confirm
   }, [confirm])
-  const report = !item.run || item.state === 'run' ? null : detail?.report.trim()
+  const trail = steps.length > 0 && <ol className={css.trail}>{steps.map((step, index) => <li key={index}><time>{clockText(step.at)}</time><span>{step.text}</span></li>)}</ol>
+  const report = !run || running ? null : detail?.report.trim()
     ? <Markdown text={detail.report} />
-    : <p className={css.none}>{t(!detail ? 'dispatch.detailLoading' : item.ended === 'failed' ? 'dispatch.reportFailed' : item.ended === 'stopped' ? 'dispatch.reportStopped' : 'dispatch.reportNone')}</p>
-  return <aside ref={ref_} className={css.drawer} aria-label={t('dispatch.drawer')} tabIndex={-1}>
+    : <p className={css.none}>{t(!detail ? 'dispatch.detailLoading' : state === 'error' ? 'dispatch.reportFailed' : state === 'stopped' ? 'dispatch.reportStopped' : 'dispatch.reportNone')}</p>
+  return <aside ref={ref_} className={css.drawer} aria-label={t('dispatch.drawer')} tabIndex={-1} data-window-drag-exclude="">
     <header>
-      <div><span className={css.cTop}><Tag state={item.state} ended={item.ended} t={t} />{stallNote(shownItem, t)}</span>
+      <div><span className={css.cTop}>{state && <Tag s={state}>{t(`dispatch.state.${state}`)}</Tag>}{stalled !== undefined && <span className={css.stall}>{t('dispatch.stall', { n: stalled })}</span>}</span>
         <button type="button" className={css.x} aria-label={t('dispatch.close')} onClick={onClose}><IconCloseOutlineMedium size={12} /></button></div>
-      <h2 title={item.title}>{item.title}</h2>
-      <div className={css.dMeta}>{project && <ProjectButton project={project} parts={parts} />}<Src agent={item.agent} t={t} />{item.model && <span className={css.model}>{item.model}</span>}</div>
+      <h2 title={title}>{title}</h2>
+      <div className={css.dMeta}><Src agent={agent} t={t} />{model && <span className={css.model}>{model}</span>}</div>
     </header>
     <div className={css.drawerBody}>
-      {live ? <>
-        <section className={css.sec}><h3>{t('dispatch.sec.now')}<span>{item.state === 'run' && ago ? t('dispatch.lastMove', { text: ago }) : ago}</span></h3>
-          {nowLine && <p className={css.nowBig}>{nowLine}</p>}
-          <p className={css.lFacts}>{time && <span>{t(item.endedAt === undefined ? 'dispatch.spent' : 'dispatch.used', { span: time })}</span>}{!!(run?.files ?? item.files) && <span>{t('dispatch.files', { count: run?.files ?? item.files })}</span>}</p></section>
-        {steps.length > 0 && <section className={css.sec}><h3>{t('dispatch.sec.steps')}{item.run && <span>{t('dispatch.sec.stepsSince', { time: clockText(item.run.startedAt) })}</span>}</h3>
-          <ol className={css.trail}>{[...steps].reverse().map((step, index) => <li key={index}><time>{clockText(step.at)}</time><span>{step.text}</span></li>)}</ol></section>}
+      {!run ? <p className={css.none}>{t(fetched === null ? 'dispatch.detailMissing' : 'dispatch.detailLoading')}</p> : running ? <>
+        <section className={css.sec}><h3>{t('dispatch.sec.now')}<span>{ago}</span></h3>
+          <p className={css.nowBig}>{nowText(run.steps, t) || t('dispatch.now.none')}</p>
+          <p className={css.lFacts}><span>{t('dispatch.spent', { span: time })}</span>{run.files > 0 && <span>{t('dispatch.files', { count: run.files })}</span>}</p></section>
+        {trail && <section className={css.sec}><h3>{t('dispatch.sec.steps')}<span>{t('dispatch.sent', { time: clockText(run.startedAt) })}</span></h3>{trail}</section>}
       </> : <dl className={css.facts}>
-        {project && <><dt>{t('dispatch.fact.project')}</dt><dd><Pm project={project} /></dd></>}
-        <dt>{t('dispatch.fact.agent')}</dt><dd><Src agent={item.agent} t={t} />{item.model && <span className={css.model}>{item.model}</span>}</dd>
-        {(item.state === 'queue' || item.startedAt !== undefined) && <><dt>{t('dispatch.fact.time')}</dt><dd>{item.state === 'queue' ? <span>{t('dispatch.notSent')}</span>
-          : <span className={css.span}><span>{t('dispatch.sent', { time: clockText(item.startedAt!) })}</span><i />
-            <span>{[item.endedAt !== undefined && t('dispatch.returned', { time: clockText(item.endedAt) }), time && t('dispatch.used', { span: time })].filter(Boolean).join(' · ')}</span></span>}</dd></>}
+        <dt>{t('dispatch.fact.agent')}</dt><dd><Src agent={agent} t={t} />{model && <span className={css.model}>{model}</span>}</dd>
+        <dt>{t('dispatch.fact.time')}</dt><dd><span className={css.span}><span>{t('dispatch.sent', { time: clockText(run.startedAt) })}</span><i />
+          <span>{t('dispatch.returned', { time: clockText(ended!) })} · {t('dispatch.used', { span: time })}</span></span></dd>
       </dl>}
-      {report && <section className={css.sec}><h3>{t('dispatch.sec.report')}{item.endedAt !== undefined && <span>{clockText(item.endedAt)}</span>}</h3>{report}</section>}
-      {item.run && (!detail || detail.task.trim()) && <section className={css.sec}><h3>{t('dispatch.sec.task')}{item.run.session && <span>{t('dispatch.sec.taskBy')}</span>}</h3>
+      {report && <section className={css.sec}><h3>{t('dispatch.sec.report')}{ended !== undefined && <span>{clockText(ended)}</span>}</h3>{report}</section>}
+      {run && (!detail || detail.task.trim()) && <section className={css.sec}><h3>{t('dispatch.sec.task')}<span>{t('dispatch.sec.taskBy')}</span></h3>
         {detail ? <Markdown text={hardBreaks(detail.task)} /> : <p className={css.none}>{t('dispatch.detailLoading')}</p>}</section>}
-      {!live && item.run && steps.length > 0 && <section className={css.sec}><h3>{t('dispatch.sec.steps')}</h3>
-        <ol className={css.trail}>{[...steps].reverse().map((step, index) => <li key={index}><time>{clockText(step.at)}</time><span>{step.text}</span></li>)}</ol></section>}
+      {run && !running && trail && <section className={css.sec}><h3>{t('dispatch.sec.steps')}</h3>{trail}</section>}
     </div>
-    {confirm && canStop ? <div ref={confirmBox} className={css.confirm} role="alertdialog" aria-label={t('dispatch.stop')}>
-      <p><b>{t('dispatch.stopTitle', { title: item.title })}</b>{t('dispatch.stopBody', { agent: agentName })}</p>
+    {running && (confirm ? <div ref={confirmBox} className={css.confirm} role="alertdialog" aria-label={t('dispatch.stop')}>
+      <p><b>{t('dispatch.stopTitle', { title })}</b>{t('dispatch.stopBody', { agent: t(agentKeys[agent]) })}</p>
       <div><button type="button" className={css.btn} data-danger="" disabled={stopping} onClick={onStop}>{t(stopping ? 'dispatch.stopping' : 'dispatch.stopYes')}</button>
         <button type="button" className={css.btn} disabled={stopping} onClick={() => onConfirm(false)}>{t('dispatch.stopNo')}</button></div>
-    </div> : (item.session || canStop) && <div className={css.drawerFoot}>
-      {item.session && <JumpButton session={item.session} need={item.need} parts={parts} />}
-      {canStop && <button ref={stopButton} type="button" className={`${css.btn} ${css.stop}`} data-quiet="" onClick={() => onConfirm(true)}>{t('dispatch.stop')}</button>}
-    </div>}
+    </div> : <div className={css.drawerFoot}>
+      <button ref={stopButton} type="button" className={`${css.btn} ${css.stop}`} data-quiet="" onClick={() => onConfirm(true)}>{t('dispatch.stop')}</button>
+    </div>)}
   </aside>
-}
-
-function NewSheet({ bridge, t, onClose, onStarted }: { bridge: DispatchBridge; t: WorkbenchText; onClose: () => void; onStarted: () => void }) {
-  const dialog = useRef<HTMLDivElement>(null)
-  const [idea, setIdea] = useState(memory.idea)
-  const [folder, setFolder] = useState(memory.folder)
-  const [busy, setBusy] = useState<'pick' | 'start'>()
-  const [failed, setFailed] = useState(false)
-  useEffect(() => { memory.idea = idea; memory.folder = folder }, [idea, folder])
-  // 正在打开时不能改也不能关，免得后写的字没送到就被清掉。
-  const starting = busy === 'start'
-  const close = () => { if (!starting) onClose() }
-  useModalLayer(dialog, true, close)
-  const pick = async () => {
-    if (busy) return
-    setBusy('pick')
-    const picked = await bridge.pickFolder().catch(() => null)
-    setBusy(undefined)
-    if (picked) { setFolder(picked); setFailed(false) }
-  }
-  const start = async () => {
-    if (busy || !idea.trim() || !folder) return
-    setBusy('start'); setFailed(false)
-    const ok = await bridge.start(idea.trim(), folder).catch(() => false)
-    setBusy(undefined)
-    if (!ok) { setFailed(true); return }
-    memory.idea = ''
-    setIdea('')
-    onStarted()
-  }
-  const left = maxIdeaLength - idea.length
-  return <div className={css.veil} onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
-    <div ref={dialog} className={css.sheet} role="dialog" aria-modal="true" aria-label={t('dispatch.new')}>
-      <header><h2>{t('dispatch.new')}</h2><button type="button" className={css.x} aria-label={t('dispatch.close')} disabled={starting} onClick={close}><IconCloseOutlineMedium size={12} /></button></header>
-      <div className={css.sheetBody}>
-        <textarea className={css.idea} data-modal-autofocus="" aria-label={t('dispatch.new.idea')} placeholder={t('dispatch.new.placeholder')} maxLength={maxIdeaLength} readOnly={starting} value={idea}
-          onChange={event => { setIdea(event.target.value.slice(0, maxIdeaLength)); setFailed(false) }} />
-        {left <= 200 && <p className={css.ideaLeft}>{t('dispatch.new.left', { count: left })}</p>}
-        <div className={css.dir}><IconFolderCloseMedium size={15} /><span title={folder || undefined} data-none={folder ? undefined : ''}>{folder ? <bdi>{folder}</bdi> : t('dispatch.new.noFolder')}</span>
-          <button type="button" className={css.btn} data-quiet={folder ? '' : undefined} disabled={!!busy} onClick={() => void pick()}>{t(folder ? 'dispatch.new.repick' : 'dispatch.new.pick')}</button></div>
-        <div className={css.go}><button type="button" className={css.btn} data-solid="" disabled={!!busy || !idea.trim() || !folder} onClick={() => void start()}>{t('dispatch.new.start')}<IconRightUpOutlineMedium size={12} /></button>
-          <p>{t('dispatch.new.hint')}</p></div>
-        {failed && <p className={css.sheetAlert} role="alert">{t('dispatch.new.failed')}</p>}
-      </div>
-    </div>
-  </div>
 }

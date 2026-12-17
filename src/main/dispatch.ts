@@ -7,8 +7,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { completeUtf8Length } from '../shared/log-slice.ts'
 import {
-  maxIdeaLength,
-  type DispatchBridge,
   type DispatchDetail,
   type DispatchRun,
   type DispatchSnapshot,
@@ -88,7 +86,6 @@ export interface DispatchOptions {
   now?: () => number
   inspectProcesses?: (pids: readonly number[]) => Promise<ReadonlyMap<number, DispatchProcessInfo>>
   kill?: (pid: number, signal: NodeJS.Signals) => void
-  openExternal?: (url: string) => Promise<void>
   pickFolder?: () => Promise<string | null>
   stopTimeoutMs?: number
   stopPollMs?: number
@@ -526,19 +523,17 @@ function evictOld<K, V>(map: Map<K, V>, max = MAX_CACHE_ENTRIES): void {
   }
 }
 
-export class Dispatch implements DispatchBridge {
+export class Dispatch {
   private readonly home: string
   private readonly now: () => number
   private readonly inspectProcesses: (pids: readonly number[]) => Promise<ReadonlyMap<number, DispatchProcessInfo>>
   private readonly killProcess: (pid: number, signal: NodeJS.Signals) => void
-  private readonly openExternal: (url: string) => Promise<void>
   private readonly pickFolderDialog: () => Promise<string | null>
   private readonly stopTimeoutMs: number
   private readonly stopPollMs: number
   private readonly sleep: (ms: number) => Promise<void>
   private readonly disabled: () => readonly string[]
 
-  private readonly pickedFolders = new Set<string>()
   private readonly dispatchCache = new Map<string, FileCache<ParsedDispatch | null>>()
   private readonly exitCache = new Map<string, FileCache<ParsedExit | null>>()
   private readonly textCache = new Map<string, FileCache<string>>()
@@ -553,7 +548,6 @@ export class Dispatch implements DispatchBridge {
     this.now = options.now ?? (() => Date.now())
     this.inspectProcesses = options.inspectProcesses ?? defaultInspectProcesses
     this.killProcess = options.kill ?? ((pid, signal) => { process.kill(pid, signal) })
-    this.openExternal = options.openExternal ?? (async () => { throw new Error('openExternal unavailable') })
     this.pickFolderDialog = options.pickFolder ?? (async () => null)
     this.stopTimeoutMs = options.stopTimeoutMs ?? 12_000
     this.stopPollMs = options.stopPollMs ?? 500
@@ -1254,32 +1248,9 @@ export class Dispatch implements DispatchBridge {
       if (typeof selected !== 'string' || !selected || selected.includes('\0') || !isAbsolute(selected)) return null
       const canonical = await realpath(selected)
       if (!(await stat(canonical)).isDirectory()) return null
-      this.pickedFolders.add(canonical)
       return canonical
     } catch {
       return null
-    }
-  }
-
-  async start(idea: string, folder: string): Promise<boolean> {
-    if (typeof idea !== 'string' || typeof folder !== 'string') return false
-    if (idea.includes('\0') || folder.includes('\0') || !isAbsolute(folder)) return false
-    const trimmed = idea.trim()
-    if (trimmed.length < 1 || trimmed.length > maxIdeaLength) return false
-    let canonical: string
-    try {
-      canonical = await realpath(folder)
-      if (!(await stat(canonical)).isDirectory()) return false
-    } catch {
-      return false
-    }
-    if (!this.pickedFolders.has(canonical)) return false
-    const href = `claude://code/new?q=${encodeURIComponent(trimmed)}&folder=${encodeURIComponent(canonical)}`
-    try {
-      await this.openExternal(href)
-      return true
-    } catch {
-      return false
     }
   }
 }

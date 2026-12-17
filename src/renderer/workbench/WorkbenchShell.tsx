@@ -54,7 +54,6 @@ import { projectPath } from './monitor/project-usage.ts'
 import { AwaySummary } from './AwaySummary.tsx'
 import { ProjectUsagePage } from './ProjectUsagePage.tsx'
 import { DispatchPage } from './DispatchPage.tsx'
-import { sessionNeeds } from './monitor/dispatch-view.ts'
 import { mergedOutput, streamRowId, sessionIssues, nativePoints, recentSessions, sessionRequests, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
 import {
   AutoloopConfirm, AutoloopCount, DecisionMark, useAutoloop,
@@ -351,6 +350,9 @@ function laneKey(lane: SessionLane): WorkbenchKey {
   if (lane === 'idle') return 'monitor.lane.idle'
   return 'monitor.lane.expired'
 }
+
+/** 多久看一次有没有群在等回话。 */
+export const DISPATCH_NAV_MS = 15_000
 
 function originKey(surface: MonitorSession['surface']): WorkbenchKey {
   if (surface === 'exec' || surface === 'cli') return 'monitor.origin.exec'
@@ -1386,7 +1388,7 @@ type MonitorBoardProps = {
   onOpenSession: (session: MonitorSession) => void
   projectUsage?: WorkbenchShellProps['projectUsage']
   /** 已确认装了派活脚本时才有。 */
-  dispatch?: { bridge: NonNullable<WorkbenchShellProps['dispatch']>; initial: import('../../shared/dispatch.ts').DispatchSnapshot } | undefined
+  dispatch?: { bridge: NonNullable<WorkbenchShellProps['dispatch']>; initial: import('../../shared/dispatch.ts').GroupsSnapshot } | undefined
   usage: MonitorSnapshot['usage']
   onOpenDetail: (session: MonitorSession) => void
   onFilter: (next: 'all' | 'codex' | 'antigravity' | 'claude', showConversation?: boolean) => void
@@ -1690,8 +1692,6 @@ function MonitorBoard({
     const session = catalog.find(item => item.id === sessionId)
     return session && !points.some(point => point.key === key) ? [{ key, session, kind: 'question', at, text: '' }] : []
   })
-  const dispatchNeeds = useMemo(() => page === 'dispatch' ? sessionNeeds(sessionIssues(catalog, points, resumeTasks ?? [], now), points) : [], [page, catalog, points, resumeTasks, now])
-  const dispatchName = useCallback((session: MonitorSession) => redactText(displayName(session, catalog)).text, [catalog])
   const [harnessError, setHarnessError] = useState(false)
   const away = useAwayPeriod()
   const openFile = (path: string) => { onOpenFile(path); onIoPage('output') }
@@ -1705,8 +1705,7 @@ function MonitorBoard({
       </div>}
     </MonitorSettings>
   }
-  if (page === 'dispatch' && dispatch) return <DispatchPage bridge={dispatch.bridge} initial={dispatch.initial} sessions={catalog} running={runningState.ids} needs={dispatchNeeds}
-    agents={agents} usage={usage} t={t} nameOf={dispatchName} openSession={openSession} onOpen={onOpenSession} />
+  if (page === 'dispatch' && dispatch) return <DispatchPage bridge={dispatch.bridge} initial={dispatch.initial} t={t} />
   if (page === 'usage' && projectUsage) return <ProjectUsagePage read={projectUsage} catalog={catalog} agents={agents} t={t} nameOf={session => redactText(displayName(session, catalog)).text} onOpen={onOpenSession} />
   if (page === 'sources') {
     return (
@@ -1894,14 +1893,23 @@ export function WorkbenchShell({
   const filter = chosenFilter !== 'all' && !agents.includes(chosenFilter) ? 'all' : chosenFilter
   const activity = useActivity(view => view)
   const foreground = useForeground()
-  // 没装派活脚本时 state() 是 null，左栏不出现「调度」。窗口回到前面时再问一次，页面打开后由它自己每 5 秒取。
-  const [dispatchSeen, setDispatchSeen] = useState<import('../../shared/dispatch.ts').DispatchSnapshot | null>()
+  // 没装派活脚本时 groups() 是 null，左栏不出现「调度」。窗口在前面时不管在哪一页都每 15 秒看一次，有群等回话就在左栏标出来。
+  const [dispatchSeen, setDispatchSeen] = useState<import('../../shared/dispatch.ts').GroupsSnapshot | null>()
+  const dispatchFocus = useRef<number>()
   useEffect(() => {
     if (!dispatch || !foreground) return
     let live = true
-    void dispatch.state().then(next => { if (live) setDispatchSeen(next) }, () => {})
-    return () => { live = false }
+    const load = () => { void dispatch.groups().then(next => {
+      if (!live) return
+      setDispatchSeen(next)
+      // 点了群的系统通知：直接打开这一页，页面自己切到那个群。
+      if (next?.focus && next.focus.at !== dispatchFocus.current) { dispatchFocus.current = next.focus.at; setPage('dispatch') }
+    }, () => {}) }
+    load()
+    const timer = setInterval(load, DISPATCH_NAV_MS)
+    return () => { live = false; clearInterval(timer) }
   }, [dispatch, foreground])
+  const dispatchWaiting = !!dispatchSeen?.groups.some(group => group.waiting)
   const dispatchOn = useMemo(() => dispatch && dispatchSeen ? { bridge: dispatch, initial: dispatchSeen } : undefined, [dispatch, dispatchSeen])
   useEffect(() => { if (page === 'dispatch' && !dispatchOn) setPage('overview') }, [page, dispatchOn])
   const lastPresented = useRef<MonitorSnapshot>()
@@ -1966,8 +1974,8 @@ export function WorkbenchShell({
   const session = sessionOf()
   const shellRef = useRef<HTMLDivElement | null>(null)
   const openWhole = (item: MonitorSession) => {
-    // 从调度、项目用量点进来的，返回时回到那一页。
-    const origin = page === 'usage' || page === 'dispatch' ? { page, filter: chosenFilter, ioPage, query, monitorId, selectedPath } : undefined
+    // 从项目用量点进来的，返回时回到那一页。
+    const origin = page === 'usage' ? { page, filter: chosenFilter, ioPage, query, monitorId, selectedPath } : undefined
     setQuery(''); setPage('overview'); setMonitorId(undefined); setSelectedPath(undefined)
     setFilter(value => value === item.agent ? value : 'all')
     focusOn(item, undefined, undefined, 0, undefined, origin)
@@ -2127,8 +2135,8 @@ export function WorkbenchShell({
                 <IconLayersOutlineMedium size={16} />
                 <span>{t('monitor.overview')}</span>
               </button>
-              {dispatchOn && <button type="button" className={css.navItem} aria-label={t('dispatch.title')} aria-current={page === 'dispatch' ? 'page' : undefined} onClick={() => setPage('dispatch')}>
-                <IconBranchOutlineMedium size={16} /><span>{t('dispatch.title')}</span>
+              {dispatchOn && <button type="button" className={css.navItem} aria-label={t(dispatchWaiting ? 'dispatch.navWaiting' : 'dispatch.title')} aria-current={page === 'dispatch' ? 'page' : undefined} onClick={() => setPage('dispatch')}>
+                <IconBranchOutlineMedium size={16} /><span>{t('dispatch.title')}</span>{dispatchWaiting && <i className={css.navMark} data-nav-mark="" aria-hidden="true" />}
               </button>}
               {projectUsage && <button type="button" className={css.navItem} aria-label={t('usage.title')} aria-current={page === 'usage' ? 'page' : undefined} onClick={() => setPage('usage')}>
                 <IconGaugeOutlineMedium size={16} /><span>{t('usage.title')}</span>

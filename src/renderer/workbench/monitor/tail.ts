@@ -116,7 +116,7 @@ export function rolloutHeader(prefix: string) {
 }
 
 export const MIDDLE_SCAN_BYTES = 16 * 1024 * 1024
-export const MIDDLE_SCAN_MS = 250
+const MIDDLE_SCAN_MS = 250
 export const MAX_RECORD_BYTES = 4 * 1024 * 1024
 
 /**

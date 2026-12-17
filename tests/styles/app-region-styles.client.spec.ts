@@ -231,4 +231,21 @@ describe('window drag-region ownership', () => {
     }
     expect(found.sort()).toEqual(CHROME_ROWS.map(row => `${row.markup} ${row.selector}`).sort())
   })
+
+  it('从顶到底的浮层都让开了窗口拖动区，上面的关闭按钮才点得动', () => {
+    const owned = (file: string, name: string) => {
+      const markup = join(PACKAGES_DIR, file.replace(/\.module\.css$/u, '.tsx'))
+      return openingTags(readFileSync(markup, 'utf8')).some(tag => new RegExp(`css\\.${name}\\b`, 'u').test(tag) && tag.includes('data-window-drag-exclude'))
+    }
+    const covering = packageStylesheets().map(underPackages).filter(file => file.startsWith('workbench/')).flatMap(file =>
+      parseRules(readFileSync(join(PACKAGES_DIR, file), 'utf8')).flatMap((rule) => {
+        const value = (name: string) => rule.declarations.find(([property]) => property === name)?.[1]
+        const name = /^\.([\w-]+)$/u.exec(rule.selectors.at(-1) ?? '')?.[1]
+        const full = /^\d+(?:px)?(?: |$)(?!.*auto)/u.test(value('inset') ?? '') || (value('top') === '0' && value('bottom') === '0')
+        if (!name || !full || !/^(?:absolute|fixed)$/u.test(value('position') ?? '') || Number(value('z-index')) < 3 || value('z-index') === undefined || value('pointer-events') === 'none') return []
+        return [{ file, name, ok: value('-webkit-app-region') === 'no-drag' || owned(file, name) }]
+      }))
+    expect(covering.map(item => item.name)).toEqual(expect.arrayContaining(['drawer', 'scrim', 'opsOverlay']))
+    expect(covering.filter(item => !item.ok).map(item => `${item.file} 的 .${item.name} 盖住了窗口顶部，给它的元素加上 data-window-drag-exclude`)).toEqual([])
+  })
 })

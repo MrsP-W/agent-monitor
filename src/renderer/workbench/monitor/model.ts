@@ -38,8 +38,6 @@ export interface MonitorStep {
   readonly callId?: string
   /** Shell source retained even when a command is classified as a file operation. */
   readonly command?: string
-  /** Claude 给这条命令写的一句说明。 */
-  readonly note?: string
   /** Step lifecycle. */
   readonly status: MonitorStatus
 }
@@ -70,15 +68,6 @@ export interface MonitorRead {
   readonly content: string
   /** Unix epoch milliseconds of the read, when the log has one. */
   readonly at?: number
-}
-
-/** 拆活清单里的一条步骤。 */
-export interface MonitorPlanItem {
-  readonly text: string
-  readonly owner: MonitorAgent
-  readonly status: 'pending' | 'in_progress' | 'completed'
-  /** 第一次做完的时间；日志没记时间时没有。 */
-  readonly doneAt?: number
 }
 
 /** One unresolved issue; id remains stable while the same issue is pending. */
@@ -154,10 +143,6 @@ export interface MonitorSession {
   readonly files: readonly MonitorFile[]
   /** Read results and pre-edit text. Omitted when the log has none. */
   readonly reads?: readonly MonitorRead[]
-  /** 主对话通过 update_plan 和 wrap_up 维护的步骤清单。 */
-  readonly plan?: readonly MonitorPlanItem[]
-  /** 步骤清单最近一次更新的时间戳。 */
-  readonly planAt?: number
 }
 
 /** 本地会话中可见的消息或工具记录。 */
@@ -276,7 +261,7 @@ export interface MonitorBridge {
   onAttentionFocus?(listener: (item: SessionFocus) => void): () => void
   health?(): Promise<DiscoveryHealth | null>
   projectUsage?(): Promise<import('../../../shared/project-usage.ts').ProjectUsage | null>
-  /** 派活记录；没有这项能力的宿主不提供。 */
+  /** 项目群；没有这项能力的宿主不提供。 */
   dispatch?: import('../../../shared/dispatch.ts').DispatchBridge
   processes?(): Promise<GenerationProcesses | null>
   /** JSONL logs worth tailing. */
