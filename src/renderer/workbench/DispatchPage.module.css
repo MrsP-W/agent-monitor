@@ -92,7 +92,7 @@
 .need ul { display: grid; grid-template-columns: max-content minmax(0, max-content) minmax(0, 1fr) max-content max-content; gap: 0 12px; margin: 0; padding: 5px 0; list-style: none; }
 .need li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: 4px 8px 4px 12px; font-size: 13.5px; line-height: 20px; }
 .need li .pmBtn { max-width: 220px; }
-.need li p { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.need li p { display: -webkit-box; margin: 0; min-width: 0; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .need li time { color: var(--s-dim); font: 11.5px/20px var(--mono); white-space: nowrap; }
 
 .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 10px 0; font: 11.5px/18px var(--mono); color: var(--s-dim); }

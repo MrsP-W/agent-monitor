@@ -77,6 +77,8 @@ export interface MonitorPlanItem {
   readonly text: string
   readonly owner: MonitorAgent
   readonly status: 'pending' | 'in_progress' | 'completed'
+  /** 第一次做完的时间；日志没记时间时没有。 */
+  readonly doneAt?: number
 }
 
 /** One unresolved issue; id remains stable while the same issue is pending. */

@@ -48,8 +48,9 @@ function usePolled<T>(read: (() => Promise<T>) | undefined, initial?: T): [T | u
   const refresh = useRef(() => {})
   useEffect(() => {
     if (!read || !foreground) return
-    let live = true
-    const load = () => { void read().then(next => { if (live) setValue({ read, value: next }) }, () => {}) }
+    let live = true, asked = 0, shown = 0
+    // 定时和手动刷新可能重叠，晚到的旧结果不盖掉新的。
+    const load = () => { const turn = ++asked; void read().then(next => { if (live && turn > shown) { shown = turn; setValue({ read, value: next }) } }, () => {}) }
     refresh.current = load
     load()
     const timer = setInterval(load, DISPATCH_REFRESH_MS)
@@ -97,6 +98,8 @@ export function DispatchPage({ bridge, initial, sessions, running, needs, agents
     if (target?.isConnected) target.focus({ preventScroll: true })
   }, [])
   const open = (item: DispatchItem, event: { currentTarget: HTMLElement }) => {
+    // 再点一次选中的那张就收起。
+    if (openKey === item.key) { opener.current = event.currentTarget; closeDrawer(); return }
     opener.current = event.currentTarget
     setConfirm(false); setOpenKey(item.key)
   }
@@ -235,7 +238,7 @@ function JumpButton({ session, need, state, parts }: { session: MonitorSession; 
     {parts.t(kind === 'wait' ? 'dispatch.answer' : kind === 'error' ? 'dispatch.look' : 'dispatch.back')}<IconRightUpOutlineMedium size={12} /></button>
 }
 const loadText = (items: readonly DispatchItem[], t: WorkbenchText, done = false) =>
-  stateCounts(items).filter(entry => done || entry.state !== 'done').map(entry => `${t(stateKey(entry.state))} ${entry.count}`).join(' · ') || t('dispatch.idle')
+  stateCounts(items).filter(entry => done || entry.state !== 'done').map(entry => `${t(entry.state === 'done' ? 'dispatch.ended' : stateKey(entry.state))} ${entry.count}`).join(' · ') || t('dispatch.idle')
 
 /** 做了多久：在做的算到现在，结束的算到结束。 */
 function spent(item: DispatchItem, now: number, t: WorkbenchText) {
@@ -402,8 +405,8 @@ function Drawer({ item, bridge, parts, confirm, stopping, onConfirm, onStop, onC
   if (fetched) lastDetail.current = fetched
   const detail = lastDetail.current
   const run = detail?.run ?? item.run
-  const steps = useMemo(() => run ? plainSteps(run.steps, t) : item.steps, [run, item.steps, t])
-  const nowLine = run ? nowText(run.steps, t) || item.now : item.now
+  const steps = useMemo(() => run ? plainSteps(run.steps, t, true, run.state === 'running') : item.steps, [run, item.steps, t])
+  const nowLine = run ? nowText(run.steps, t, run.state === 'running') || item.now : item.now
   const stalled = run ? stalledMinutes(run, now) : item.stalled
   const shownItem = { ...item, stalled }
   const project = parts.projectOf(item)
@@ -444,10 +447,9 @@ function Drawer({ item, bridge, parts, confirm, stopping, onConfirm, onStop, onC
           : <span className={css.span}><span>{t('dispatch.sent', { time: clockText(item.startedAt!) })}</span><i />
             <span>{[item.endedAt !== undefined && t('dispatch.returned', { time: clockText(item.endedAt) }), time && t('dispatch.used', { span: time })].filter(Boolean).join(' · ')}</span></span>}</dd></>}
       </dl>}
-      {item.run && (!detail || detail.task.trim()) && <section className={css.sec}><h3>{t('dispatch.sec.task')}<span>{t('dispatch.sec.taskBy')}</span></h3>
-        {detail ? <Markdown text={hardBreaks(detail.task)} /> : <p className={css.none}>{t('dispatch.detailLoading')}</p>}</section>}
       {report && <section className={css.sec}><h3>{t('dispatch.sec.report')}{item.endedAt !== undefined && <span>{clockText(item.endedAt)}</span>}</h3>{report}</section>}
-      {item.state === 'queue' && <section className={css.sec}><h3>{t('dispatch.sec.report')}</h3><p className={css.none}>{t('dispatch.reportQueued')}</p></section>}
+      {item.run && (!detail || detail.task.trim()) && <section className={css.sec}><h3>{t('dispatch.sec.task')}{item.run.session && <span>{t('dispatch.sec.taskBy')}</span>}</h3>
+        {detail ? <Markdown text={hardBreaks(detail.task)} /> : <p className={css.none}>{t('dispatch.detailLoading')}</p>}</section>}
       {!live && item.run && steps.length > 0 && <section className={css.sec}><h3>{t('dispatch.sec.steps')}</h3>
         <ol className={css.trail}>{[...steps].reverse().map((step, index) => <li key={index}><time>{clockText(step.at)}</time><span>{step.text}</span></li>)}</ol></section>}
     </div>
@@ -469,7 +471,10 @@ function NewSheet({ bridge, t, onClose, onStarted }: { bridge: DispatchBridge; t
   const [busy, setBusy] = useState<'pick' | 'start'>()
   const [failed, setFailed] = useState(false)
   useEffect(() => { memory.idea = idea; memory.folder = folder }, [idea, folder])
-  useModalLayer(dialog, true, onClose)
+  // 正在打开时不能改也不能关，免得后写的字没送到就被清掉。
+  const starting = busy === 'start'
+  const close = () => { if (!starting) onClose() }
+  useModalLayer(dialog, true, close)
   const pick = async () => {
     if (busy) return
     setBusy('pick')
@@ -488,11 +493,11 @@ function NewSheet({ bridge, t, onClose, onStarted }: { bridge: DispatchBridge; t
     onStarted()
   }
   const left = maxIdeaLength - idea.length
-  return <div className={css.veil} onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+  return <div className={css.veil} onMouseDown={event => { if (event.target === event.currentTarget) close() }}>
     <div ref={dialog} className={css.sheet} role="dialog" aria-modal="true" aria-label={t('dispatch.new')}>
-      <header><h2>{t('dispatch.new')}</h2><button type="button" className={css.x} aria-label={t('dispatch.close')} onClick={onClose}><IconCloseOutlineMedium size={12} /></button></header>
+      <header><h2>{t('dispatch.new')}</h2><button type="button" className={css.x} aria-label={t('dispatch.close')} disabled={starting} onClick={close}><IconCloseOutlineMedium size={12} /></button></header>
       <div className={css.sheetBody}>
-        <textarea className={css.idea} data-modal-autofocus="" aria-label={t('dispatch.new.idea')} placeholder={t('dispatch.new.placeholder')} maxLength={maxIdeaLength} value={idea}
+        <textarea className={css.idea} data-modal-autofocus="" aria-label={t('dispatch.new.idea')} placeholder={t('dispatch.new.placeholder')} maxLength={maxIdeaLength} readOnly={starting} value={idea}
           onChange={event => { setIdea(event.target.value.slice(0, maxIdeaLength)); setFailed(false) }} />
         {left <= 200 && <p className={css.ideaLeft}>{t('dispatch.new.left', { count: left })}</p>}
         <div className={css.dir}><IconFolderCloseMedium size={15} /><span title={folder || undefined} data-none={folder ? undefined : ''}>{folder ? <bdi>{folder}</bdi> : t('dispatch.new.noFolder')}</span>

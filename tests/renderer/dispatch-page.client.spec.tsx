@@ -75,10 +75,17 @@ it('这一版没有分工按钮；没有项目时是空状态，新项目两样�
   api.start.mockResolvedValueOnce(false)
   await act(async () => { fireEvent.click(page.getByRole('button', { name: t('dispatch.new.start') })) })
   expect(api.start).toHaveBeenLastCalledWith('做个小工具', '/Users/me/shop-web')
-  expect(within(page.getByRole('dialog')).getByRole('alert').textContent).toBe('没打开 Claude，确认它已经安装')
+  expect(within(page.getByRole('dialog')).getByRole('alert').textContent).toBe('没打开 Claude 桌面应用，请确认已安装')
+  // 正在打开时不能接着改、也关不掉，免得后写的字丢了。
+  let opened!: (ok: boolean) => void
+  api.start.mockImplementationOnce(() => new Promise(resolve => { opened = resolve }))
   await act(async () => { fireEvent.click(page.getByRole('button', { name: t('dispatch.new.start') })) })
+  expect((page.getByRole('textbox', { name: t('dispatch.new.idea') }) as HTMLTextAreaElement).readOnly).toBe(true)
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(page.queryByRole('dialog')).not.toBeNull()
+  await act(async () => { opened(true) })
   expect(page.queryByRole('dialog')).toBeNull()
-  expect(page.getByRole('status').textContent).toBe('已在 Claude 里打开，按发送就开始')
+  expect(page.getByRole('status').textContent).toBe('已在 Claude Code 打开，按发送就开始')
 })
 
 it('点开在做的活看详情，任务里的链接和图片只当文字；停下要确认，按下后不能重复点，没停下来有提示', async () => {
@@ -96,7 +103,7 @@ it('点开在做的活看详情，任务里的链接和图片只当文字；停�
   expect(api.detail).toHaveBeenCalledTimes(2)
   fireEvent.click(within(drawer).getByRole('button', { name: t('dispatch.stop') }))
   const confirm = within(drawer).getByRole('alertdialog')
-  expect(confirm.textContent).toBe('停下「优惠金额计算」？Codex 不再往下做，已经改的内容留着。Claude Code 会收到通知，再决定接下来怎么办。停下先不停')
+  expect(confirm.textContent).toBe('停下「优惠金额计算」？Codex 会停下，已经改的文件留着。Claude Code 会收到这件活结束的通知。停下先不停')
   // Esc 先只收起确认。
   fireEvent.keyDown(document, { key: 'Escape' })
   expect(within(drawer).queryByRole('alertdialog')).toBeNull()
@@ -109,7 +116,7 @@ it('点开在做的活看详情，任务里的链接和图片只当文字；停�
   fireEvent.click(within(drawer).getByRole('button', { name: t('dispatch.stopping') }))
   expect(api.stop).toHaveBeenCalledTimes(1)
   await act(async () => { finish('failed') })
-  expect(page.getByRole('alert').textContent).toBe('没停下来，再试一次或回对话里说')
+  expect(page.getByRole('alert').textContent).toBe('没停下来，再试一次，或去 Claude Code 里停下')
   const before = api.state.mock.calls.length
   await act(async () => { fireEvent.click(within(drawer).getByRole('button', { name: t('dispatch.stopYes') })) })
   expect(api.stop).toHaveBeenCalledTimes(2)
@@ -124,8 +131,8 @@ it('需要你的项目能跳回对话，跳不回去按现有说法提示；Clau
   const page = render(<DispatchPage {...props({ openSession, running: new Set(), needs: [{ sessionId: main.id, kind: 'wait', text: '能不能和满减一起用？', at: now - 12 * min, decisionId: 'approval:1' }] })} />)
   await settle()
   const need = page.getByRole('region', { name: t('dispatch.need') })
-  expect(need.textContent).toContain('Claude Code 问你：能不能和满减一起用？')
-  expect(need.textContent).toContain('等了 12 分')
+  expect(need.textContent).toContain('Claude Code 等你定：能不能和满减一起用？')
+  expect(need.textContent).toContain('等了 12 分钟')
   await act(async () => { fireEvent.click(within(need).getByRole('button', { name: t('dispatch.answer') })) })
   expect(openSession).toHaveBeenCalledWith(main.id, 'approval:1')
   openSession.mockResolvedValueOnce({ ok: false, reason: 'missing-window' })

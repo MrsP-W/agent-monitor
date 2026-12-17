@@ -141,8 +141,9 @@ function phrase(group: ReturnType<typeof groups>[number], latest: boolean, t: Te
   const step = group.steps.at(-1)!
   if (group.kind === 'say') { const said = firstSentence(step.text); return quote ? t('dispatch.step.say', { text: said }) : said }
   if (group.kind === 'edit') {
-    const files = new Set(group.steps.map(item => item.text))
-    return files.size > 1 ? t('dispatch.step.edits', { count: files.size }) : t('dispatch.step.edit', { name: tail(step.text) || step.text })
+    const files = new Set(group.steps.filter(item => item.ok !== false).map(item => item.text))
+    const only = [...files][0] ?? step.text
+    return files.size > 1 ? t('dispatch.step.edits', { count: files.size }) : t(files.size ? 'dispatch.step.edit' : 'dispatch.step.editFail', { name: tail(only) || only })
   }
   if (group.kind === 'read') return group.steps.length > 1 ? t('dispatch.step.reads', { count: group.steps.length }) : t('dispatch.step.read')
   if (group.kind === 'test') return step.ok === undefined ? t(latest ? 'dispatch.step.testing' : 'dispatch.step.test') : t(step.ok ? 'dispatch.step.testPass' : 'dispatch.step.testFail')
@@ -151,21 +152,21 @@ function phrase(group: ReturnType<typeof groups>[number], latest: boolean, t: Te
 }
 
 /** 步骤清单的大白话写法，按时间升序。 */
-export function plainSteps(steps: readonly DispatchStep[], t: Text, quote = true): ViewStep[] {
+export function plainSteps(steps: readonly DispatchStep[], t: Text, quote = true, running = true): ViewStep[] {
   const merged = groups(steps)
-  return merged.map((group, index) => ({ at: group.at, text: phrase(group, index === merged.length - 1, t, quote) }))
+  return merged.map((group, index) => ({ at: group.at, text: phrase(group, running && index === merged.length - 1, t, quote) }))
 }
 
 /** 此刻：优先最近一句原话，后面若已经在跑测试或改了东西，接一小句。 */
-export function nowText(steps: readonly DispatchStep[], t: Text): string {
+export function nowText(steps: readonly DispatchStep[], t: Text, running = true): string {
   const merged = groups(steps)
   if (!merged.length) return ''
   const said = merged.findLastIndex(group => group.kind === 'say')
-  if (said < 0) return phrase(merged.at(-1)!, true, t)
+  if (said < 0) return phrase(merged.at(-1)!, running, t)
   const sentence = phrase(merged[said]!, false, t, false)
   const after = merged.findLastIndex((group, index) => index > said && (group.kind === 'test' || group.kind === 'edit'))
   if (after < 0) return sentence
-  const next = phrase(merged[after]!, after === merged.length - 1, t)
+  const next = phrase(merged[after]!, running && after === merged.length - 1, t)
   return `${/[。！？?!；;.…]$/u.test(sentence) ? sentence : sentence + '。'}${next}`
 }
 
@@ -192,10 +193,10 @@ export function assignLetters(previous: ReadonlyMap<string, string> | undefined,
   return next
 }
 
-/** 本周剩余；Antigravity 取 Gemini 那组。 */
+/** 本周剩余；Antigravity 取 Gemini 那组。过期的数不当成现在的画。 */
 export function weekLeft(usage: MonitorUsageSnapshot | undefined, agent: MonitorAgent, now: number): number | undefined {
   const slot = quotaSlots(usage?.[agent], now).find(item => item.window === 'week' && (agent !== 'antigravity' || !item.group || item.group === 'Gemini'))
-  return slot?.state === 'live' ? Math.round(slot.left) : undefined
+  return slot?.state === 'live' && !slot.stale ? Math.round(slot.left) : undefined
 }
 
 function sessionSteps(session: MonitorSession): DispatchStep[] {
@@ -226,6 +227,16 @@ export function dispatchView(input: DispatchInput): DispatchView {
     if (!prior || (need.kind === 'wait' && prior.kind !== 'wait') || (need.kind === prior.kind && (need.at ?? 0) > (prior.at ?? 0))) needOf.set(need.sessionId, need)
   }
 
+  // 子代理在跑时，主对话自己闲着也算在做。
+  const byId = new Map(sessions.map(session => [session.id, session]))
+  const rootOf = (session: MonitorSession) => {
+    let parent: MonitorSession | undefined = session
+    for (const seen = new Set<string>(); parent?.parentId && !seen.has(parent.id);) { seen.add(parent.id); parent = byId.get(parent.parentId) }
+    return parent
+  }
+  const helpers = agents.includes('claude') ? sessions.filter(session => session.agent === 'claude' && !isMain(session) && !session.nonInteractive && running.has(session.id)) : []
+  const helped = new Set(helpers.map(session => rootOf(session)?.id))
+
   type Draft = { key: string; name: string; dir: string; session?: MonitorSession; startedAt: number; runs: DispatchRun[] }
   const drafts = new Map<string, Draft>()
   const ownerOf = (run: DispatchRun) => run.session ? byUuid.get(run.session.toLowerCase()) : undefined
@@ -241,7 +252,7 @@ export function dispatchView(input: DispatchInput): DispatchView {
   for (const session of mains) {
     const key = 'session:' + session.id
     if (drafts.has(key)) continue
-    if (running.has(session.id) || needOf.has(session.id) || (now - lastAt(session) < DAY_MS && session.plan?.some(step => step.status !== 'completed'))) {
+    if (running.has(session.id) || helped.has(session.id) || needOf.has(session.id) || (now - lastAt(session) < DAY_MS && session.plan?.some(step => step.status !== 'completed'))) {
       drafts.set(key, { key, name: input.nameOf(session), dir: tail(projectPath(session.cwd)), session, startedAt: session.startedAt, runs: [] })
     }
   }
@@ -259,11 +270,11 @@ export function dispatchView(input: DispatchInput): DispatchView {
       const recent = now - ended < RECENT_END_MS
       const failed = run.state === 'failed' || run.state === 'lost'
       const state: ItemState = run.state === 'running' ? 'run' : failed && recent ? 'error' : run.state === 'stopped' && recent ? 'stopped' : 'done'
-      const steps = plainSteps(run.steps, t)
+      const steps = plainSteps(run.steps, t, true, run.state === 'running')
       add({
         key: 'run:' + run.id, agent: run.agent, state, ...(failed ? { ended: 'failed' as const } : run.state === 'stopped' ? { ended: 'stopped' as const } : {}),
         title: run.title, model: modelName(run.model), projectKey: draft.key, startedAt: run.startedAt, ...(run.state !== 'running' && { endedAt: ended }), lastAt: run.lastAt,
-        now: nowText(run.steps, t) || (run.state === 'running' ? t('dispatch.now.none') : ''),
+        now: nowText(run.steps, t, run.state === 'running') || (run.state === 'running' ? t('dispatch.now.none') : ''),
         stalled: stalledMinutes(run, now), files: run.files || undefined, steps, run, session: draft.session,
       })
     }
@@ -284,23 +295,24 @@ export function dispatchView(input: DispatchInput): DispatchView {
         steps: plainSteps(raw.slice(-40), t, false), files: session.files.length || undefined, session, need,
       })
     }
+    // 没列清单的对话这一轮做完后，主对话本身算一件，项目页里不会空着。
+    if (!need && !live && !helped.has(session.id) && !plan.length) {
+      const raw = sessionSteps(session)
+      add({ key: 'session:' + session.id, agent: 'claude', state: 'done', title: draft.name, now: '', model: '', projectKey: draft.key, startedAt: turnStart(session), endedAt: lastAt(session),
+        steps: plainSteps(raw.slice(-40), t, false, false), files: session.files.length || undefined, session })
+    }
     plan.forEach((step: PlanStep, index) => {
       if (step.status === 'pending' && agents.includes(step.owner)) add({ key: `plan:${draft.key}:${index}`, agent: step.owner, state: 'queue', title: step.text, now: '', model: '', projectKey: draft.key, steps: [], session })
-      if (step.status === 'completed' && step.owner === 'claude') add({ key: `plan:${draft.key}:${index}`, agent: 'claude', state: 'done', title: step.text, now: '', model: '', projectKey: draft.key, steps: [], session, ...(session.planAt !== undefined && { endedAt: session.planAt }) })
+      if (step.status === 'completed' && step.owner === 'claude') add({ key: `plan:${draft.key}:${index}`, agent: 'claude', state: 'done', title: step.text, now: '', model: '', projectKey: draft.key, steps: [], session, ...(step.doneAt !== undefined && { endedAt: step.doneAt }) })
     })
   }
   // 正在跑的子代理各算一件，挂在主对话的项目下。
-  if (agents.includes('claude')) {
-    const byId = new Map(sessions.map(session => [session.id, session]))
-    for (const session of sessions) {
-      if (session.agent !== 'claude' || isMain(session) || session.nonInteractive || !running.has(session.id)) continue
-      let parent: MonitorSession | undefined = session
-      for (const seen = new Set<string>(); parent?.parentId && !seen.has(parent.id);) { seen.add(parent.id); parent = byId.get(parent.parentId) }
-      const projectKey = parent && parent !== session && drafts.has('session:' + parent.id) ? 'session:' + parent.id : undefined
-      const raw = sessionSteps(session)
-      add({ key: 'session:' + session.id, agent: 'claude', state: 'run', title: input.nameOf(session), model: '', projectKey, startedAt: session.startedAt, lastAt: lastAt(session),
-        now: nowText(raw.slice(-6), t) || t('dispatch.now.none'), steps: plainSteps(raw.slice(-40), t, false), files: session.files.length || undefined, session: parent !== session ? parent : undefined })
-    }
+  for (const session of helpers) {
+    const parent = rootOf(session)
+    const projectKey = parent && parent !== session && drafts.has('session:' + parent.id) ? 'session:' + parent.id : undefined
+    const raw = sessionSteps(session)
+    add({ key: 'session:' + session.id, agent: 'claude', state: 'run', title: input.nameOf(session), model: '', projectKey, startedAt: session.startedAt, lastAt: lastAt(session),
+      now: nowText(raw.slice(-6), t) || t('dispatch.now.none'), steps: plainSteps(raw.slice(-40), t, false), files: session.files.length || undefined, session: parent !== session ? parent : undefined })
   }
 
   const projects: DispatchProject[] = ordered.map(draft => {
@@ -309,7 +321,7 @@ export function dispatchView(input: DispatchInput): DispatchView {
     const plan = draft.session?.plan ?? []
     // 卡住的只标一格：Claude 自己手上的那一步，没有就标第一格在进行的。
     const held = need && (plan.find(step => step.status === 'in_progress' && step.owner === 'claude') ?? plan.find(step => step.status === 'in_progress'))
-    const busy = (draft.session && running.has(draft.session.id)) || draft.runs.some(run => run.state === 'running')
+    const busy = (draft.session && (running.has(draft.session.id) || helped.has(draft.session.id))) || draft.runs.some(run => run.state === 'running')
     const state: ProjectState = need ? need.kind : busy ? 'run' : plan.some(step => step.status !== 'completed') ? 'idle' : 'done'
     return {
       key: draft.key, letter: letters.get(draft.key)!, name: draft.name, dir: draft.dir, session: draft.session, state, need, startedAt: draft.startedAt,

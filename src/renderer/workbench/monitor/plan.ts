@@ -155,31 +155,34 @@ function createClaudePlanState(): ClaudePlanState {
 
 function compactPlanOps(state: ClaudePlanState): void {
   if (state.ops.length <= PLAN_OP_CAP) return
-  // 留出尾部缓冲给尚未到达的 tool_result 失败回退，从更早的完整替换处截断历史。
-  const limit = state.ops.length - PLAN_OP_TAIL_KEEP
-  for (let i = limit; i >= 0; i--) {
-    const op = state.ops[i]!
-    if (op.kind === 'update' && op.items && !state.failedIds.has(op.id)) {
-      if (i > 0) state.ops.splice(0, i)
-      return
-    }
-  }
+  // 较早的操作合成一份清单；留出尾部给尚未到达的失败回执回退。位置取最早的一条，日志缺口落在其中时整份作废。
+  const early = state.ops.slice(0, -PLAN_OP_TAIL_KEEP)
+  const { items, at } = replay(early, state.failedIds)
+  const first = early[0]!
+  state.ops = [...(items ? [{ kind: 'update' as const, id: `merged:${first.id}`, offset: first.offset, at: at ?? 0, items }] : []), ...state.ops.slice(-PLAN_OP_TAIL_KEEP)]
 }
 
-function recomputePlan(state: ClaudePlanState): void {
+/** 依次重放操作。做完的步骤记下第一次做完的时间，后面再更新清单也不变。 */
+function replay(ops: readonly PlanOp[], failedIds: ReadonlySet<string>): { items: MonitorPlanItem[] | undefined; at: number | undefined } {
   let items: MonitorPlanItem[] | undefined
   let at: number | undefined
 
-  for (const op of state.ops) {
-    if (state.failedIds.has(op.id)) continue
+  for (const op of ops) {
+    if (failedIds.has(op.id)) continue
+    const finish = (item: MonitorPlanItem): MonitorPlanItem => item.status === 'completed' ? item : { ...item, status: 'completed', ...(op.at > 0 && { doneAt: op.at }) }
     if (op.kind === 'wrap_up') {
       if (!items) continue
-      items = items.map(item => item.status === 'completed' ? item : { ...item, status: 'completed' })
+      items = items.map(finish)
       if (op.at > 0) at = op.at
       continue
     }
     if (op.items) {
-      items = op.items.map(item => ({ ...item }))
+      const before = items
+      items = op.items.map(item => {
+        if (item.status !== 'completed' || item.doneAt !== undefined) return { ...item }
+        const doneAt = before?.find(old => old.text === item.text && old.owner === item.owner && old.status === 'completed')?.doneAt ?? op.at
+        return { ...item, ...(doneAt > 0 && { doneAt }) }
+      })
     } else if (!items) {
       // 只看到增量更新而没看到前面的整份 items 时，不猜测清单内容。
       continue
@@ -191,7 +194,7 @@ function recomputePlan(state: ClaudePlanState): void {
       for (let i = 0; i < next.length; i++) {
         if (next[i]!.status === 'in_progress') {
           lastInProgress = i
-          next[i] = { ...next[i]!, status: 'completed' }
+          next[i] = finish(next[i]!)
         }
       }
     }
@@ -199,14 +202,15 @@ function recomputePlan(state: ClaudePlanState): void {
       for (const number of op.done) {
         const index = number - 1
         if (index >= 0 && index < next.length) {
-          next[index] = { ...next[index]!, status: 'completed' }
+          next[index] = finish(next[index]!)
         }
       }
     }
     if (op.start !== undefined) {
       const index = op.start - 1
       if (index >= 0 && index < next.length) {
-        next[index] = { ...next[index]!, status: 'in_progress' }
+        const { doneAt: _, ...open } = next[index]!
+        next[index] = { ...open, status: 'in_progress' }
       }
     } else if (op.advance) {
       for (let i = lastInProgress + 1; i < next.length; i++) {
@@ -220,8 +224,11 @@ function recomputePlan(state: ClaudePlanState): void {
     if (op.at > 0) at = op.at
   }
 
-  state.items = items
-  state.at = items ? at : undefined
+  return { items, at: items ? at : undefined }
+}
+
+function recomputePlan(state: ClaudePlanState): void {
+  Object.assign(state, replay(state.ops, state.failedIds))
 }
 
 /** 丢弃日志缺口之前（含缺口位置）的清单记录，保留缺口之后重新建立的清单。 */

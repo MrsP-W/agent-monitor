@@ -44,6 +44,8 @@ const READ_CHUNK_BYTES = 256 * 1024
 const SMALL_FILE_BYTES = 64 * 1024
 const IO_CONCURRENCY = 8
 const PID_START_GRACE_MS = 5_000
+/** 脚本启动后要先做准备才登记，进程最多早这么久。更早的是碰巧同号的别的进程。 */
+const PID_START_BEFORE_MS = 10 * 60_000
 const AGY_ASK_BEFORE_MS = 2_000
 const AGY_ASK_AFTER_MS = 120_000
 const MAX_CACHE_ENTRIES = 512
@@ -91,6 +93,8 @@ export interface DispatchOptions {
   stopTimeoutMs?: number
   stopPollMs?: number
   sleep?: (ms: number) => Promise<void>
+  /** 「来源」里关掉的助手不读它的记录。 */
+  disabled?: () => readonly string[]
 }
 
 interface ParsedDispatch {
@@ -279,16 +283,6 @@ function agentFor(script: ScriptName): DispatchRun['agent'] {
   return script.startsWith('codex-') ? 'codex' : 'antigravity'
 }
 
-function scriptBinName(script: ScriptName): string {
-  return script.startsWith('agy-ask-') ? 'agy-ask' : script
-}
-
-function commandMatchesScript(command: string, script: ScriptName): boolean {
-  const name = scriptBinName(script)
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-  return new RegExp(`(?:^|[\\s/])${escaped}(?:$|[\\s-])`, 'u').test(command)
-}
-
 function parseTimestamp(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
     return value < 1e12 ? Math.floor(value * 1000) : Math.floor(value)
@@ -362,74 +356,33 @@ function fileDisplayName(path: string): string {
   return basename(cleaned) || cleaned
 }
 
-function parseCodexLine(line: string, out: RawStep[]): void {
+/** events.jsonl 里的命令带着 `/bin/zsh -lc '…'` 外壳。 */
+function codexCommand(raw: unknown): string {
+  return unwrapShellCommand(raw).replace(/^\S*\/(?:ba|z)?sh -l?c (["'])([\s\S]*)\1$/u, '$2')
+}
+
+/** events.jsonl 的一行。记录本身没有时间，由调用方按写入进度给出。 */
+function parseCodexLine(line: string, at: number, out: RawStep[]): void {
   let row: Record<string, unknown> | undefined
   try { row = asObject(JSON.parse(line)) } catch { return }
-  if (!row) return
-  const payload = asObject(row.payload)
-  if (!payload) return
-  const at = parseTimestamp(row.timestamp)
-    ?? parseTimestamp(payload.completed_at_ms)
-    ?? parseTimestamp(payload.started_at_ms)
-  if (at === null) return
-
-  if (row.type === 'response_item' && payload.type === 'message' && payload.role === 'assistant') {
-    let text = ''
-    if (typeof payload.content === 'string') {
-      text = payload.content
-    } else if (Array.isArray(payload.content)) {
-      const parts: string[] = []
-      for (const block of payload.content) {
-        const obj = asObject(block)
-        if (typeof obj?.text === 'string' && obj.text) parts.push(obj.text)
-      }
-      text = parts.join(' ')
-    }
-    const formatted = stepText('say', text)
-    if (formatted) out.push({ at, kind: 'say', text: formatted })
-    return
+  const item = asObject(row?.item)
+  if (row?.type !== 'item.completed' || !item) return
+  const ok = typeof item.exit_code === 'number' ? item.exit_code === 0
+    : item.status === 'completed' ? true : item.status === 'failed' || item.status === 'declined' ? false : undefined
+  const push = (kind: DispatchStep['kind'], raw: string, more: Partial<RawStep> = {}) => {
+    const text = stepText(kind, raw)
+    if (text) out.push({ at, kind, text, ...more })
   }
-
-  if (row.type === 'event_msg' && payload.type === 'item_completed') {
-    const item = asObject(payload.item)
-    if (!item || typeof item.type !== 'string') return
-    const itemType = item.type
-    if (itemType === 'CommandExecution' || itemType === 'command_execution') {
-      const cmd = unwrapShellCommand(item.command)
-      const kind = classifyCommand(cmd)
-      const formatted = stepText(kind, cmd)
-      if (!formatted) return
-      const ok = typeof item.exit_code === 'number'
-        ? item.exit_code === 0
-        : item.status === 'completed' ? true : item.status === 'failed' || item.status === 'declined' ? false : undefined
-      out.push({ at, kind, text: formatted, ...(ok !== undefined && { ok }) })
-      return
+  if (item.type === 'agent_message' && typeof item.text === 'string') push('say', item.text)
+  else if (item.type === 'command_execution') {
+    const command = codexCommand(item.command)
+    push(classifyCommand(command), command, ok === undefined ? {} : { ok })
+  } else if (item.type === 'file_change' && Array.isArray(item.changes)) {
+    for (const entry of item.changes) {
+      const path = asObject(entry)?.path
+      if (typeof path === 'string' && path) push('edit', fileDisplayName(path), { file: path, ...(ok !== undefined && { ok }) })
     }
-    if (itemType === 'FileChange' || itemType === 'file_change') {
-      const ok = item.status === 'completed' ? true : item.status === 'failed' ? false : undefined
-      const paths: string[] = []
-      if (Array.isArray(item.changes)) {
-        for (const entry of item.changes) {
-          const obj = asObject(entry)
-          if (typeof obj?.path === 'string' && obj.path) paths.push(obj.path)
-        }
-      } else {
-        const changes = asObject(item.changes)
-        if (changes) {
-          for (const key of Object.keys(changes)) if (key) paths.push(key)
-        }
-      }
-      for (const filePath of paths) {
-        const formatted = stepText('edit', fileDisplayName(filePath))
-        if (formatted) out.push({ at, kind: 'edit', text: formatted, file: filePath, ...(ok !== undefined && { ok }) })
-      }
-      return
-    }
-    if (itemType === 'Extension' && item.kind === 'web.search' && typeof item.query === 'string') {
-      const formatted = stepText('read', item.query)
-      if (formatted) out.push({ at, kind: 'read', text: formatted, ok: true })
-    }
-  }
+  } else if (item.type === 'web_search' && typeof item.query === 'string') push('read', item.query, { ok: true })
 }
 
 function extractArgString(args: Record<string, unknown> | undefined, keys: readonly string[]): string {
@@ -531,8 +484,13 @@ async function defaultInspectProcesses(pids: readonly number[]): Promise<Readonl
       timeout: 3000,
       maxBuffer: 2_000_000,
       env: { LC_ALL: 'C', TZ: 'UTC' },
-    }).catch(partialProcessRows)
-    for (const line of (output?.stdout ?? '').split('\n')) {
+    }).catch((error: unknown) => {
+      // 一个都没找到时 ps 以 1 退出。其余是没查成，不能当成进程已经没了。
+      const rows = partialProcessRows(error)
+      if (!rows) throw error
+      return rows
+    })
+    for (const line of output.stdout.split('\n')) {
       const match = /^\s*(\d+)\s+(\w+\s+\w+\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/u.exec(line)
       if (!match) continue
       const pid = Number(match[1])
@@ -578,6 +536,7 @@ export class Dispatch implements DispatchBridge {
   private readonly stopTimeoutMs: number
   private readonly stopPollMs: number
   private readonly sleep: (ms: number) => Promise<void>
+  private readonly disabled: () => readonly string[]
 
   private readonly pickedFolders = new Set<string>()
   private readonly dispatchCache = new Map<string, FileCache<ParsedDispatch | null>>()
@@ -586,6 +545,7 @@ export class Dispatch implements DispatchBridge {
   private readonly eventIdCache = new Map<string, FileCache<string | null>>()
   private readonly nativePathCache = new Map<string, string>()
   private readonly nativeLogCache = new Map<string, NativeLogState>()
+  private readonly reading = new Map<string, Promise<RawStep[]>>()
   private readonly brainHeaderCache = new Map<string, BrainHeader>()
 
   constructor(options: DispatchOptions = {}) {
@@ -598,6 +558,7 @@ export class Dispatch implements DispatchBridge {
     this.stopTimeoutMs = options.stopTimeoutMs ?? 12_000
     this.stopPollMs = options.stopPollMs ?? 500
     this.sleep = options.sleep ?? (ms => delay(ms))
+    this.disabled = options.disabled ?? (() => [])
   }
 
   private get runsDir(): string {
@@ -760,21 +721,21 @@ export class Dispatch implements DispatchBridge {
     return ''
   }
 
-  private async readEventSessionId(runDir: string, field: 'thread_id' | 'conversation_id'): Promise<string | null> {
+  private async readConversationId(runDir: string): Promise<string | null> {
     const filePath = join(runDir, 'events.jsonl')
     return this.readCached(this.eventIdCache, filePath, runDir, SMALL_FILE_BYTES, text => {
       for (const line of text.split('\n')) {
         if (!line.trim()) continue
         let row: Record<string, unknown> | undefined
         try { row = asObject(JSON.parse(line)) } catch { continue }
-        const val = row?.[field]
+        const val = row?.conversation_id
         if (uuid(val)) return val.toLowerCase()
       }
       return null
     })
   }
 
-  /** 原生日志只记跑完的命令。正在跑的那条只在 events.jsonl 末行，没有时间，用文件修改时间。 */
+  /** 正在跑的命令在 events.jsonl 末行，用文件修改时间。 */
   private async runningCommand(runDir: string): Promise<RawStep | undefined> {
     let handle
     try {
@@ -786,7 +747,7 @@ export class Dispatch implements DispatchBridge {
       const row = asObject(JSON.parse(line))
       const item = asObject(row?.item)
       if (row?.type !== 'item.started' || item?.type !== 'command_execution') return undefined
-      const command = unwrapShellCommand(item.command).replace(/^\S*\/(?:ba|z)?sh -l?c (["'])([\s\S]*)\1$/u, '$2')
+      const command = codexCommand(item.command)
       const kind = classifyCommand(command)
       return { at: info.mtimeMs, kind, text: stepText(kind, command) }
     } catch {
@@ -809,9 +770,13 @@ export class Dispatch implements DispatchBridge {
     return null
   }
 
+  /** 停活前靠这里认人：必须是 bash 正在执行 ~/bin 里的那个脚本，启动时间也对得上。编辑器打开同名文件不算。 */
   private isProcessAliveForRun(info: DispatchProcessInfo | undefined, meta: ParsedDispatch): boolean {
-    if (!info) return false
-    return info.startedAt <= meta.startedAt + PID_START_GRACE_MS && commandMatchesScript(info.command, meta.script)
+    if (!info || info.startedAt > meta.startedAt + PID_START_GRACE_MS || info.startedAt < meta.startedAt - PID_START_BEFORE_MS) return false
+    const name = meta.script.startsWith('agy-ask-') ? 'agy-ask' : meta.script
+    const command = /^(?:\S*\/)?bash (.+)$/su.exec(info.command)?.[1]
+    const path = join(this.home, 'bin', name)
+    return command === path || !!command?.startsWith(path + ' ')
   }
 
   private exitState(script: ScriptName, code: number): DispatchRun['state'] {
@@ -819,19 +784,6 @@ export class Dispatch implements DispatchBridge {
     if (script === 'codex-review' && (code === 2 || code === 3)) return 'done'
     if (code === 129 || code === 130 || code === 143) return 'stopped'
     return 'failed'
-  }
-
-  private async codexSessionsRoot(script: ScriptName): Promise<string | null> {
-    const dir = script === 'codex-browser'
-      ? join(this.home, '.codex', 'sessions')
-      : join(this.home, 'agent-tools', 'codex-home', 'sessions')
-    try {
-      const info = await lstat(dir)
-      if (info.isSymbolicLink() || !info.isDirectory()) return null
-      return await realpath(dir)
-    } catch {
-      return null
-    }
   }
 
   private async brainRoot(): Promise<string | null> {
@@ -843,84 +795,6 @@ export class Dispatch implements DispatchBridge {
     } catch {
       return null
     }
-  }
-
-  private async findRolloutInDay(sessionsReal: string, year: string, month: string, day: string, threadId: string): Promise<string | null> {
-    const dayDir = join(sessionsReal, year, month, day)
-    try {
-      const info = await lstat(dayDir)
-      if (info.isSymbolicLink() || !info.isDirectory()) return null
-      const entries = await readdir(dayDir)
-      const suffix = `-${threadId}.jsonl`
-      const match = entries.find(name => name.startsWith('rollout-') && name.toLowerCase().endsWith(suffix))
-      if (!match) return null
-      const full = join(dayDir, match)
-      const fileInfo = await lstat(full)
-      if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) return null
-      const real = await realpath(full)
-      return isInsideRoot(real, sessionsReal) ? real : null
-    } catch {
-      return null
-    }
-  }
-
-  private async findCodexRollout(runId: string, script: ScriptName, startedAt: number, threadId: string): Promise<{ path: string; root: string } | null> {
-    const sessionsReal = await this.codexSessionsRoot(script)
-    if (!sessionsReal) return null
-    const cacheKey = `${runId}:${threadId}`
-    const cached = this.nativePathCache.get(cacheKey)
-    if (cached && isInsideRoot(cached, sessionsReal)) {
-      try {
-        const info = await lstat(cached)
-        if (!info.isSymbolicLink() && info.isFile()) return { path: cached, root: sessionsReal }
-      } catch { /* 原路径失效后重新查找 */ }
-      this.nativePathCache.delete(cacheKey)
-    }
-
-    // 优先查启动日及其前后一天（兼容本地/UTC 跨日）。
-    const triedDays = new Set<string>()
-    for (const offset of [0, -DAY_MS, DAY_MS]) {
-      const d = new Date(startedAt + offset)
-      for (const [y, m, day] of [
-        [String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')],
-        [String(d.getUTCFullYear()), String(d.getUTCMonth() + 1).padStart(2, '0'), String(d.getUTCDate()).padStart(2, '0')],
-      ] as const) {
-        const key = `${y}/${m}/${day}`
-        if (triedDays.has(key)) continue
-        triedDays.add(key)
-        const found = await this.findRolloutInDay(sessionsReal, y, m, day, threadId)
-        if (found) {
-          this.nativePathCache.set(cacheKey, found)
-          evictOld(this.nativePathCache)
-          return { path: found, root: sessionsReal }
-        }
-      }
-    }
-
-    // 续接的会话 rollout 在最初创建那天的目录下，按日期倒序补扫。
-    const years = (await readdir(sessionsReal).catch(() => [])).filter(n => /^\d{4}$/u.test(n)).sort().reverse()
-    for (const y of years) {
-      const yearDir = join(sessionsReal, y)
-      const yInfo = await lstat(yearDir).catch(() => null)
-      if (!yInfo || yInfo.isSymbolicLink() || !yInfo.isDirectory()) continue
-      const months = (await readdir(yearDir).catch(() => [])).filter(n => /^\d{2}$/u.test(n)).sort().reverse()
-      for (const m of months) {
-        const monthDir = join(yearDir, m)
-        const mInfo = await lstat(monthDir).catch(() => null)
-        if (!mInfo || mInfo.isSymbolicLink() || !mInfo.isDirectory()) continue
-        const days = (await readdir(monthDir).catch(() => [])).filter(n => /^\d{2}$/u.test(n)).sort().reverse()
-        for (const day of days) {
-          if (triedDays.has(`${y}/${m}/${day}`)) continue
-          const found = await this.findRolloutInDay(sessionsReal, y, m, day, threadId)
-          if (found) {
-            this.nativePathCache.set(cacheKey, found)
-            evictOld(this.nativePathCache)
-            return { path: found, root: sessionsReal }
-          }
-        }
-      }
-    }
-    return null
   }
 
   private async findAgyWorkerTranscript(conversationId: string): Promise<{ path: string; root: string } | null> {
@@ -1021,11 +895,10 @@ export class Dispatch implements DispatchBridge {
     const minAt = startedAt - AGY_ASK_BEFORE_MS
     const maxAt = startedAt + AGY_ASK_AFTER_MS
     const bodyPrefix = Array.from(taskBody).slice(0, 120).join('')
-    const matched = candidates.entries.filter(({ header }) => {
-      if (header.createdAt === null || header.createdAt < minAt || header.createdAt > maxAt) return false
-      if (header.content.includes(taskBody)) return true
-      return header.truncated && bodyPrefix.length > 0 && header.content.includes(bodyPrefix)
-    })
+    const taken = new Set([...this.nativePathCache].flatMap(([id, path]) => id === runId ? [] : [path]))
+    const near = candidates.entries.filter(({ path, header }) => !taken.has(path) && header.createdAt !== null && header.createdAt >= minAt && header.createdAt <= maxAt)
+    const exact = near.filter(({ header }) => header.content.includes(taskBody))
+    const matched = exact.length ? exact : near.filter(({ header }) => header.truncated && bodyPrefix.length > 0 && header.content.includes(bodyPrefix))
     if (!matched.length) return null
     matched.sort((a, b) => {
       const da = a.header.createdAt! - startedAt
@@ -1041,8 +914,26 @@ export class Dispatch implements DispatchBridge {
     return { path: best, root: candidates.root }
   }
 
-  /** 增量异步读取原生日志，单次最多只看末尾 8 MB，半行留到下次重读。 */
-  private async readNativeSteps(
+  /** 派活脚本每 5 秒记一次「时间 进度文件大小」，据此知道每一行是什么时候写的。 */
+  private async readClock(runDir: string): Promise<{ at: number; size: number }[]> {
+    const read = await this.readSafeFile(join(runDir, 'clock'), runDir, SMALL_FILE_BYTES)
+    return (read?.text ?? '').split('\n').flatMap(line => {
+      const match = /^(\d{1,12}) (\d{1,15})$/u.exec(line)
+      return match ? [{ at: Number(match[1]) * 1000, size: Number(match[2]) }] : []
+    })
+  }
+
+  /** 首页和详情会同时读同一份日志，共用一次读取，免得步骤重复。 */
+  private readSteps(logPath: string, allowedRoot: string, format: 'codex' | 'antigravity'): Promise<RawStep[]> {
+    const running = this.reading.get(logPath)
+    if (running) return running
+    const started = this.readNewSteps(logPath, allowedRoot, format).finally(() => this.reading.delete(logPath))
+    this.reading.set(logPath, started)
+    return started
+  }
+
+  /** 增量异步读取日志，单次最多只看末尾 8 MB，半行留到下次重读。 */
+  private async readNewSteps(
     logPath: string,
     allowedRoot: string,
     format: 'codex' | 'antigravity',
@@ -1081,10 +972,11 @@ export class Dispatch implements DispatchBridge {
         state = { dev: info.dev, ino: info.ino, size, mtimeMs, offset: startOffset, steps: [], pendingTools: [] }
       }
 
-      const consumeLine = (lineBuf: Buffer) => {
+      const clock = format === 'codex' ? await this.readClock(allowedRoot) : []
+      const consumeLine = (lineBuf: Buffer, end: number) => {
         if (!lineBuf.length) return
         const line = lineBuf.toString('utf8')
-        if (format === 'codex') parseCodexLine(line, state.steps)
+        if (format === 'codex') parseCodexLine(line, clock.find(mark => mark.size >= end)?.at ?? mtimeMs, state.steps)
         else parseAgyLine(line, state.steps, state.pendingTools)
       }
 
@@ -1106,7 +998,7 @@ export class Dispatch implements DispatchBridge {
           if (skipLeadingPartial) {
             skipLeadingPartial = false
           } else if (length <= maxLineBytes) {
-            consumeLine(pending.length ? Buffer.concat([...pending, part]) : part)
+            consumeLine(pending.length ? Buffer.concat([...pending, part]) : part, state.offset + length + 1)
           }
           state.offset += length + 1
           pending = []
@@ -1128,7 +1020,7 @@ export class Dispatch implements DispatchBridge {
         if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
           try {
             JSON.parse(trimmed)
-            consumeLine(tail)
+            consumeLine(tail, state.offset + tail.length)
             state.offset += tail.length
           } catch { /* 半行，等待后续写入 */ }
         }
@@ -1138,21 +1030,23 @@ export class Dispatch implements DispatchBridge {
       evictOld(this.nativeLogCache)
       return state.steps
     } catch {
+      // 读到一半出错时已经追加过步骤，丢掉缓存，下次从头读。
+      this.nativeLogCache.clear()
       return []
     } finally {
       await handle?.close()
     }
   }
 
-  private projectSteps(rawSteps: readonly RawStep[], startedAt: number, limit: number): { steps: DispatchStep[]; files: number; lastStepAt: number } {
+  private projectSteps(rawSteps: readonly RawStep[], startedAt: number, until: number, limit: number): { steps: DispatchStep[]; files: number; lastStepAt: number } {
     const filtered = rawSteps
-      .filter(step => step.at >= startedAt)
+      .filter(step => step.at >= startedAt && step.at <= until)
       .sort((a, b) => a.at - b.at)
     const editedFiles = new Set<string>()
     let lastStepAt = 0
     for (const step of filtered) {
       if (step.at > lastStepAt) lastStepAt = step.at
-      if (step.kind === 'edit') editedFiles.add(step.file ?? step.text)
+      if (step.kind === 'edit' && step.ok !== false) editedFiles.add(step.file ?? step.text)
     }
     const sliced = filtered.slice(-limit).map((step): DispatchStep => ({
       at: step.at,
@@ -1185,20 +1079,21 @@ export class Dispatch implements DispatchBridge {
     let nativeLog: { path: string; root: string } | null = null
     const format: 'codex' | 'antigravity' = meta.script.startsWith('codex-') ? 'codex' : 'antigravity'
     if (format === 'codex') {
-      const threadId = await this.readEventSessionId(runDir, 'thread_id')
-      if (threadId) nativeLog = await this.findCodexRollout(id, meta.script, meta.startedAt, threadId)
+      nativeLog = { path: join(runDir, 'events.jsonl'), root: runDir }
     } else if (meta.script === 'agy-worker') {
-      const convId = await this.readEventSessionId(runDir, 'conversation_id')
+      const convId = await this.readConversationId(runDir)
       if (convId) nativeLog = await this.findAgyWorkerTranscript(convId)
     } else {
       const body = extractTaskBody(meta.script, taskRaw)
       nativeLog = this.matchAgyAskTranscript(id, meta.startedAt, body, brainCandidates)
     }
 
-    const logged = nativeLog ? await this.readNativeSteps(nativeLog.path, nativeLog.root, format) : []
+    const logged = nativeLog ? await this.readSteps(nativeLog.path, nativeLog.root, format) : []
     const current = state === 'running' && format === 'codex' ? await this.runningCommand(runDir) : undefined
     const rawSteps = current ? [...logged, current] : logged
-    const { steps, files, lastStepAt } = this.projectSteps(rawSteps, meta.startedAt, stepLimit)
+    // 同一个 Antigravity 会话可以续接几次，只取这一次派出到结束之间的步骤。
+    const until = endedAt === undefined || format === 'codex' ? Infinity : endedAt + PID_START_GRACE_MS
+    const { steps, files, lastStepAt } = this.projectSteps(rawSteps, meta.startedAt, until, stepLimit)
     const lastAt = Math.max(meta.startedAt, endedAt ?? 0, lastStepAt)
 
     return {
@@ -1228,7 +1123,9 @@ export class Dispatch implements DispatchBridge {
     const oldestDay = [oldest.getFullYear(), oldest.getMonth() + 1, oldest.getDate()].map(part => String(part).padStart(2, '0')).join('')
 
     const dirs: { id: string; script: ScriptName; runDir: string }[] = []
+    const disabled = this.disabled()
     for (const script of KNOWN_SCRIPTS) {
+      if (disabled.includes(agentFor(script))) continue
       const scriptDir = join(runsReal, script)
       const sInfo = await lstat(scriptDir).catch(() => null)
       if (!sInfo || sInfo.isSymbolicLink() || !sInfo.isDirectory()) continue
@@ -1259,7 +1156,7 @@ export class Dispatch implements DispatchBridge {
 
     const candidates = scanned.filter((item): item is Candidate => item !== null)
     const activePids = candidates.filter(c => !c.exit).map(c => c.meta.pid)
-    const processMap = activePids.length ? await this.inspectProcesses(activePids).catch(() => new Map<number, DispatchProcessInfo>()) : new Map<number, DispatchProcessInfo>()
+    const processMap = activePids.length ? await this.inspectProcesses(activePids) : new Map<number, DispatchProcessInfo>()
 
     const visible = candidates.filter(c => {
       if (c.meta.startedAt >= cutoff) return true
@@ -1272,10 +1169,13 @@ export class Dispatch implements DispatchBridge {
       if (parentId) hiddenParents.add(parentId)
     }
 
+    const newest = (a: Candidate, b: Candidate) => b.meta.startedAt - a.meta.startedAt || b.id.localeCompare(a.id)
+    // 还没结束的排在前面截断，免得在跑的被挤掉、停不了。
     const kept = visible
       .filter(item => !hiddenParents.has(item.id))
-      .sort((a, b) => b.meta.startedAt - a.meta.startedAt || b.id.localeCompare(a.id))
+      .sort((a, b) => Number(!!a.exit) - Number(!!b.exit) || newest(a, b))
       .slice(0, MAX_RUNS)
+      .sort(newest)
 
     const askRuns = kept.filter(item => item.meta.script.startsWith('agy-ask-'))
     const brainCandidates = askRuns.length
@@ -1295,13 +1195,13 @@ export class Dispatch implements DispatchBridge {
     const runsReal = await this.resolvedRunsRoot()
     if (!runsReal) return null
     const resolved = await this.resolveRunDir(runsReal, id)
-    if (!resolved) return null
+    if (!resolved || this.disabled().includes(agentFor(resolved.script))) return null
     const meta = await this.readDispatch(resolved.dir, resolved.script)
     if (!meta) return null
     const exit = await this.readExit(resolved.dir)
     const processMap = exit
       ? new Map<number, DispatchProcessInfo>()
-      : await this.inspectProcesses([meta.pid]).catch(() => new Map<number, DispatchProcessInfo>())
+      : await this.inspectProcesses([meta.pid])
     const [task, report, brainCandidates] = await Promise.all([
       this.readTaskText(resolved.dir, resolved.script, MAX_TEXT_BYTES),
       this.readReportText(resolved.dir, resolved.script, MAX_TEXT_BYTES),
@@ -1323,7 +1223,8 @@ export class Dispatch implements DispatchBridge {
     if (!meta) return 'failed'
     if (await this.readExit(resolved.dir)) return 'ended'
 
-    const initialMap = await this.inspectProcesses([meta.pid]).catch(() => new Map<number, DispatchProcessInfo>())
+    const initialMap = await this.inspectProcesses([meta.pid]).catch(() => null)
+    if (!initialMap) return 'failed'
     if (!this.isProcessAliveForRun(initialMap.get(meta.pid), meta)) return 'ended'
 
     try {
@@ -1337,8 +1238,8 @@ export class Dispatch implements DispatchBridge {
     for (;;) {
       this.exitCache.delete(join(resolved.dir, 'exit'))
       if (await this.readExit(resolved.dir)) return 'stopped'
-      const current = await this.inspectProcesses([meta.pid]).catch(() => new Map<number, DispatchProcessInfo>())
-      if (!this.isProcessAliveForRun(current.get(meta.pid), meta)) return 'stopped'
+      const current = await this.inspectProcesses([meta.pid]).catch(() => null)
+      if (current && !this.isProcessAliveForRun(current.get(meta.pid), meta)) return 'stopped'
       const remaining = deadline - this.now()
       if (remaining <= 0) return 'failed'
       await this.sleep(Math.min(this.stopPollMs, remaining))

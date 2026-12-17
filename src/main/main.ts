@@ -77,6 +77,7 @@ ipcMain.handle('monitor:autoloop-answer', (event, id: unknown, choice: unknown, 
   allowed(event) ? autoloop.answer(id, choice, text, serviceId, version, digest) : { ok: false, reason: 'unavailable' } as const)
 
 const dispatch = new Dispatch({
+  disabled: () => settings.disabled,
   openExternal: href => shell.openExternal(href),
   pickFolder: async () => {
     if (!mainWindow) return null

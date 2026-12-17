@@ -101,6 +101,18 @@ function createLogSource(initial: string, path = '/workspace/project/11111111-11
 }
 
 describe('Claude 拆活清单解析', () => {
+  it('每一步记下第一次做完的时间，后面再更新清单不变；超过 500 次更新后合并旧操作', () => {
+    const items = (status: string) => [{ content: '甲', status }, { content: '乙', status: 'pending' }]
+    let log = userLine('开工', NOW) + updatePlanLine('p1', { items: items('in_progress') }, NOW + 100)
+      + updatePlanLine('p2', { done: [1] }, NOW + 200) + updatePlanLine('p3', { items: items('completed') }, NOW + 300)
+    for (let i = 0; i < 700; i++) log += updatePlanLine(`s${i}`, { start: 2 }, NOW + 400 + i)
+    const plan = parseClaude(log + updatePlanLine('p4', { advance: true }, NOW + 5000))?.plan
+    expect(plan).toEqual([
+      { text: '甲', owner: 'claude', status: 'completed', doneAt: NOW + 200 },
+      { text: '乙', owner: 'claude', status: 'completed', doneAt: NOW + 5000 },
+    ])
+  })
+
   it('没有清单时不输出 plan 和 planAt 字段', () => {
     const plain = parseClaude(userLine('先看看目录', NOW) + wrapUpLine('w1', { summary: '看完了' }, NOW + 1000))
     expect(plain).toBeDefined()
@@ -130,7 +142,7 @@ describe('Claude 拆活清单解析', () => {
       { text: '整理交互文案', owner: 'antigravity', status: 'pending' },
       { text: '对比两套方案', owner: 'antigravity', status: 'pending' },
       { text: '合并代码并验收', owner: 'claude', status: 'pending' },
-      { text: '写发布说明', owner: 'claude', status: 'completed' },
+      { text: '写发布说明', owner: 'claude', status: 'completed', doneAt: expect.any(Number) },
       { text: '先核对配置项', owner: 'claude', status: 'pending' },
       { text: '请 Codex 协助复查', owner: 'claude', status: 'pending' },
     ])
@@ -253,7 +265,7 @@ describe('Claude 拆活清单解析', () => {
       + updatePlanLine('p2', { done: [1, 13], start: 2 }, NOW + 300),
     )
     expect(session?.plan).toHaveLength(12)
-    expect(session?.plan?.[0]).toEqual({ text: '测'.repeat(200), owner: 'codex', status: 'completed' })
+    expect(session?.plan?.[0]).toEqual({ text: '测'.repeat(200), owner: 'codex', status: 'completed', doneAt: expect.any(Number) })
     expect(session?.plan?.[1]).toEqual({ text: '步骤 2', owner: 'claude', status: 'in_progress' })
     expect(session?.plan?.[11]).toEqual({ text: '步骤 12', owner: 'claude', status: 'pending' })
     expect(session?.planAt).toBe(NOW + 300)
@@ -398,7 +410,7 @@ describe('pollMonitor 分段读取、中段回扫、缺口、重读与重写日�
       'log-v2',
     )
     const sNew = (await pollMonitor(source.bridge, cursors, NOW + 8000)).sessions[0]!
-    expect(sNew.plan).toEqual([{ text: '收尾', owner: 'antigravity', status: 'completed' }])
+    expect(sNew.plan).toEqual([{ text: '收尾', owner: 'antigravity', status: 'completed', doneAt: expect.any(Number) }])
     expect(sNew.planAt).toBe(NOW + 7100)
   })
 
@@ -418,7 +430,7 @@ describe('pollMonitor 分段读取、中段回扫、缺口、重读与重写日�
     const cursors = new Map<string, LogCursor>()
     const snapshot = await pollMonitor(source.bridge, cursors, NOW + 1000)
     expect(snapshot.sessions[0]?.plan).toEqual([
-      { text: '步骤一', owner: 'claude', status: 'completed' },
+      { text: '步骤一', owner: 'claude', status: 'completed', doneAt: expect.any(Number) },
       { text: '步骤二', owner: 'codex', status: 'in_progress' },
       { text: '步骤三', owner: 'claude', status: 'pending' },
     ])
@@ -451,7 +463,7 @@ describe('pollMonitor 分段读取、中段回扫、缺口、重读与重写日�
     }
     expect(cursors.get(source.log().path)?.middle).toBeUndefined()
     expect(snapshot.sessions[0]?.plan).toEqual([
-      { text: '中段一步', owner: 'claude', status: 'completed' },
+      { text: '中段一步', owner: 'claude', status: 'completed', doneAt: expect.any(Number) },
       { text: '中段二步', owner: 'codex', status: 'in_progress' },
     ])
     expect(snapshot.sessions[0]?.planAt).toBe(NOW + 300)
@@ -512,7 +524,7 @@ describe('pollMonitor 分段读取、中段回扫、缺口、重读与重写日�
     incremental.append(updatePlanLine('p3', { items: newItems }, NOW + 300) + updatePlanLine('p4', { advance: true }, NOW + 400))
     const snapC = await pollMonitor(incremental.bridge, cursorsB, NOW + 3000)
     expect(snapC.sessions[0]?.plan).toEqual([
-      { text: '缺口后一步', owner: 'claude', status: 'completed' },
+      { text: '缺口后一步', owner: 'claude', status: 'completed', doneAt: expect.any(Number) },
       { text: '缺口后二步', owner: 'claude', status: 'in_progress' },
     ])
     expect(snapC.sessions[0]?.planAt).toBe(NOW + 400)

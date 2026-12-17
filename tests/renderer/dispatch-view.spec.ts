@@ -20,15 +20,15 @@ it('步骤写成大白话：原话取第一句，连续的改动和阅读合成�
   expect(firstSentence('## 打算先改 **结算**。然后再测\n第二行')).toBe('打算先改 结算。')
   expect(plainSteps([step(9, 'read', 'a'), step(8, 'read', 'b'), step(7, 'say', '先看懂。再动手'), step(6, 'edit', 'src/a.ts'), step(5, 'edit', 'src/b.ts'), step(5, 'edit', 'src/a.ts'),
     step(4, 'test', 'pnpm test', false), step(3, 'edit', 'src/深/c.ts'), step(2, 'command', '/usr/bin/node scripts/bench.mjs --days 3'), step(1, 'test', 'pnpm test')], t).map(item => item.text))
-    .toEqual(['看代码（2 处）', '说：先看懂。', '改了 2 个文件', '跑测试，没通过', '改了 c.ts', '跑命令 node bench.mjs', '在跑测试'])
-  expect(plainSteps([step(2, 'test', 'x'), step(1, 'read', 'a')], t).map(item => item.text)).toEqual(['跑测试', '看代码'])
+    .toEqual(['看文件和资料（2 处）', '说：先看懂。', '改了 2 个文件', '跑测试，没通过', '改了 c.ts', '跑命令 node bench.mjs', '在跑测试'])
+  expect(plainSteps([step(2, 'test', 'x'), step(1, 'read', 'a')], t).map(item => item.text)).toEqual(['跑测试', '看文件和资料'])
   expect(plainSteps([step(1, 'test', 'x', true)], t)[0]!.text).toBe('跑测试，通过')
 })
 
 it('此刻优先最近的原话，后面有测试或改动就接一小句；没有原话用最近一步', () => {
   expect(nowText([step(5, 'say', '打算加在满减之后'), step(4, 'edit', 'a.ts'), step(3, 'edit', 'b.ts'), step(1, 'test', 'pnpm test')], t)).toBe('打算加在满减之后。在跑测试')
   expect(nowText([step(5, 'say', '先看看。'), step(1, 'read', 'a.ts')], t)).toBe('先看看。')
-  expect(nowText([step(5, 'read', 'a'), step(4, 'read', 'b')], t)).toBe('看代码（2 处）')
+  expect(nowText([step(5, 'read', 'a'), step(4, 'read', 'b')], t)).toBe('看文件和资料（2 处）')
   expect(nowText([], t)).toBe('')
 })
 
@@ -69,7 +69,8 @@ it('项目只算 Claude 主对话：有派出的活、在跑、等你或清单�
   const claude = result.columns.find(column => column.agent === 'claude')!
   expect(claude.items.map(item => [item.state, item.title, item.projectKey])).toEqual([
     ['wait', '对话4', 'session:' + sid(4)], ['run', '对话6', 'session:' + sid(3)], ['run', '对话3', 'session:' + sid(3)]])
-  expect(claude.done.map(item => item.title)).toEqual(['甲'])
+  // 没列清单的对话这一轮做完后，自己算一件。
+  expect(claude.done.map(item => item.title)).toEqual(['对话1', '甲'])
   expect(result.columns.find(column => column.agent === 'codex')!.items.map(item => [item.state, item.title])).toEqual([['run', '活c'], ['queue', '乙']])
 })
 
@@ -126,5 +127,15 @@ it('需要你和现有卡点同一份：批准和提问算等你，会话错误�
   expect(needs).toEqual([
     { sessionId: '甲', kind: 'wait', text: '能不能删？', at: now - min, decisionId: 'approval:1' }, { sessionId: '乙', kind: 'wait', text: '用哪个方案？', at: null },
     { sessionId: '丙', kind: 'error', text: '会话超时', at: now }])
-  expect([spanText(20_000, t), spanText(41 * min, t), spanText(72 * min, t)]).toEqual(['不到 1 分', '41 分', '1 小时 12 分'])
+  expect([spanText(20_000, t), spanText(41 * min, t), spanText(72 * min, t)]).toEqual(['不到 1 分钟', '41 分钟', '1 小时 12 分钟'])
+})
+
+it('停下的活不写「在跑测试」，没改成的文件不算改了；只有子代理在跑的对话也算在做；昨天做完的步骤不算今天', () => {
+  const halted = view({ snapshot: { at: now, runs: [run('a', 'codex', 0, 'stopped', { endedAt: now - min, steps: [step(3, 'edit', 'a.ts', false), step(2, 'test', 'pnpm test')] })] } })
+  expect(halted.columns[0]!.items[0]).toMatchObject({ now: '跑测试', steps: [{ text: '没改成 a.ts' }, { text: '跑测试' }] })
+  const helped = view({ sessions: [session(1), session(2, { surface: 'subagent', parentId: sid(1) })], running: new Set([sid(2)]) })
+  expect(helped.projects.map(project => [project.name, project.state, project.items.map(item => item.title)])).toEqual([['对话1', 'run', ['对话2']]])
+  const plan = [{ text: '旧', owner: 'claude' as const, status: 'completed' as const, doneAt: now - 20 * 60 * min }, { text: '新', owner: 'claude' as const, status: 'completed' as const, doneAt: now - min }]
+  const done = view({ sessions: [session(1, { plan })], running: new Set([sid(1)]) }).columns.find(column => column.agent === 'claude')!.done
+  expect(done.map(item => item.title)).toEqual(['新'])
 })

@@ -48,15 +48,18 @@ async function createRun(
   return dir
 }
 
-async function writeRollout(home: string, browser: boolean, ymd: string, threadId: string, lines: readonly string[]): Promise<string> {
-  const base = browser ? join(home, '.codex', 'sessions') : join(home, 'agent-tools', 'codex-home', 'sessions')
-  const [y, m, d] = ymd.split('/')
-  const dir = join(base, y!, m!, d!)
-  await mkdir(dir, { recursive: true })
-  const file = join(dir, `rollout-2025-10-09T00-00-00-${threadId}.jsonl`)
-  await writeFile(file, lines.join('\n') + '\n')
-  return file
+/** Codex 派活记录：进度文件和脚本记下的「时间 大小」。 */
+function codexEvents(entries: readonly (readonly [number, Record<string, unknown>])[]): Record<string, string> {
+  let body = '', clock = ''
+  for (const [at, item] of entries) {
+    body += JSON.stringify({ type: 'item.completed', item }) + '\n'
+    clock += `${at / 1000} ${Buffer.byteLength(body)}\n`
+  }
+  return { 'events.jsonl': body, clock }
 }
+const say = (text: string) => ({ type: 'agent_message', text })
+const ran = (command: string, exit_code = 0) => ({ type: 'command_execution', command: `/bin/zsh -lc '${command}'`, exit_code, status: exit_code ? 'failed' : 'completed' })
+const edited = (paths: readonly string[], status = 'completed') => ({ type: 'file_change', changes: paths.map(path => ({ path, kind: 'update' })), status })
 
 async function writeTranscript(home: string, id: string, lines: readonly string[]): Promise<string> {
   const dir = join(home, '.gemini', 'antigravity-cli', 'brain', id, '.system_generated', 'logs')
@@ -91,8 +94,6 @@ describe('Dispatch 派活记录与原生步骤', () => {
 
   it('解析各脚本记录、角色、标题、步骤分类、截断与 200KB 上限', async () => {
     const home = await makeTempHome()
-    const tidWrite = '11111111-1111-4111-8111-111111111111'
-    const tidBrowser = '22222222-2222-4222-8222-222222222222'
     const cidAgy = '33333333-3333-4333-8333-333333333333'
     const cidAsk = '44444444-4444-4444-8444-444444444444'
 
@@ -106,19 +107,16 @@ describe('Dispatch 派活记录与原生步骤', () => {
       'task.md': longTitle + '\n详情内容',
       'report.md': hugeReport,
       'exit': `0 ${BASE_SEC}`,
-      'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: tidWrite }) + '\n',
+      ...codexEvents([
+        [BASE_MS - 9000, say(longSay)],
+        [BASE_MS - 8000, ran('git diff main...HEAD')],
+        [BASE_MS - 7000, edited(['/repo/src/a.ts', '/repo/src/b.ts'])],
+        [BASE_MS - 6000, edited(['/repo/src/a.ts'])],
+        [BASE_MS - 5000, ran('pnpm exec vitest run tests/main')],
+        [BASE_MS - 4000, ran('rg -n foo src/')],
+        [BASE_MS - 3000, ran(longCmd, 1)],
+      ]),
     })
-    const rolloutLines = [
-      JSON.stringify({ timestamp: iso(BASE_MS - 9000), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: longSay }] } }),
-      JSON.stringify({ timestamp: iso(BASE_MS - 8000), type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', command: ['/bin/zsh', '-lc', 'git diff main...HEAD'], exit_code: 0 } } }),
-      JSON.stringify({ timestamp: iso(BASE_MS - 7000), type: 'event_msg', payload: { type: 'item_completed', item: { type: 'FileChange', changes: { '/repo/src/a.ts': { type: 'update' }, '/repo/src/b.ts': { type: 'update' } }, status: 'completed' } } }),
-      JSON.stringify({ timestamp: iso(BASE_MS - 6000), type: 'event_msg', payload: { type: 'item_completed', item: { type: 'FileChange', changes: { '/repo/src/a.ts': { type: 'update' } }, status: 'completed' } } }),
-      JSON.stringify({ timestamp: iso(BASE_MS - 5000), type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', command: ['/bin/zsh', '-lc', 'pnpm exec vitest run tests/main'], exit_code: 0 } } }),
-      JSON.stringify({ timestamp: iso(BASE_MS - 4000), type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', command: ['/bin/zsh', '-lc', 'rg -n foo src/'], exit_code: 0 } } }),
-      JSON.stringify({ timestamp: iso(BASE_MS - 3000), type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', command: ['/bin/zsh', '-lc', longCmd], exit_code: 1 } } }),
-    ]
-    const ymd = new Date(BASE_MS - 10_000).toISOString().slice(0, 10).replace(/-/gu, '/')
-    await writeRollout(home, false, ymd, tidWrite, rolloutLines)
 
     // 2. codex-worker 只读模式
     await createRun(home, 'codex-worker', '20251009-000011-102', { startedAt: BASE_SEC - 9, pid: 102 }, {
@@ -135,15 +133,12 @@ describe('Dispatch 派活记录与原生步骤', () => {
       'exit': `3 ${BASE_SEC - 1}`,
     })
 
-    // 4. codex-browser（读 ~/.codex/sessions）
+    // 4. codex-browser
     await createRun(home, 'codex-browser', '20251009-000014-105', { startedAt: BASE_SEC - 6, pid: 105, dir: '/work/browser-dir' }, {
       'task.md': '检查网页控制台状态。',
-      'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: tidBrowser }) + '\n',
+      ...codexEvents([[BASE_MS - 5000, say('已抓取页面结果')]]),
       'exit': `0 ${BASE_SEC - 1}`,
     })
-    await writeRollout(home, true, ymd, tidBrowser, [
-      JSON.stringify({ timestamp: iso(BASE_MS - 5000), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '已抓取页面结果' }] } }),
-    ])
 
     // 5. agy-worker
     await createRun(home, 'agy-worker', '20251009-000015-106', { startedAt: BASE_SEC - 5, pid: 106 }, {
@@ -209,7 +204,7 @@ describe('Dispatch 派活记录与原生步骤', () => {
     const detail = await dispatch.detail('codex-worker/20251009-000010-101')
     expect(detail).not.toBeNull()
     expect(detail!.run.steps).toHaveLength(8) // 1 say + 1 read + 2 edit + 1 edit + 1 test + 1 read + 1 command
-    expect(detail!.run.steps[0]!.kind).toBe('say')
+    expect(detail!.run.steps[0]).toMatchObject({ at: BASE_MS - 9000, kind: 'say' })
     expect(Array.from(detail!.run.steps[0]!.text).length).toBe(400)
     expect(detail!.run.steps[0]!.text).not.toContain('\n')
     expect(detail!.run.steps[1]).toMatchObject({ kind: 'read', text: 'git diff main...HEAD', ok: true })
@@ -257,16 +252,20 @@ describe('Dispatch 派活记录与原生步骤', () => {
     await createRun(home, 'codex-worker', '20251009-000006-206', { startedAt: BASE_SEC - 10, pid: 206 }, { 'task.md': '被 HUP 停掉', 'exit': `129 ${BASE_SEC}` })
     await createRun(home, 'codex-worker', '20251009-000007-207', { startedAt: BASE_SEC - 10, pid: 207 }, { 'task.md': '被 INT 停掉', 'exit': `130 ${BASE_SEC}` })
     await createRun(home, 'codex-worker', '20251009-000008-208', { startedAt: BASE_SEC - 10, pid: 208 }, { 'task.md': '失败退出', 'exit': `1 ${BASE_SEC}` })
+    await createRun(home, 'codex-worker', '20251009-000011-211', { startedAt: BASE_SEC - 10, pid: 211 }, { 'task.md': '编辑器打开了脚本' })
+    await createRun(home, 'codex-worker', '20251009-000012-212', { startedAt: BASE_SEC - 10, pid: 212 }, { 'task.md': '早就在跑的同名脚本' })
     // 超过 24 小时但仍在运行 vs 超过 24 小时已结束
     await createRun(home, 'codex-worker', '20251007-000009-209', { startedAt: BASE_SEC - 90_000, pid: 209 }, { 'task.md': '长跑任务' })
     await createRun(home, 'codex-worker', '20251007-000010-210', { startedAt: BASE_SEC - 90_000, pid: 210 }, { 'task.md': '旧已结束', 'exit': `0 ${BASE_SEC - 89_000}` })
 
     const procs = new Map<number, DispatchProcessInfo>([
-      [201, { startedAt: (BASE_SEC - 10) * 1000 + 2000, command: '/bin/bash /home/u/bin/codex-worker /w task' }],
-      [202, { startedAt: (BASE_SEC - 10) * 1000, command: '/bin/bash /home/u/bin/agy-ask --read /w task' }],
-      [203, { startedAt: (BASE_SEC - 10) * 1000 + 6000, command: '/bin/bash /home/u/bin/codex-worker /w other' }],
+      [201, { startedAt: (BASE_SEC - 10) * 1000 + 2000, command: `/bin/bash ${home}/bin/codex-worker /w task` }],
+      [202, { startedAt: (BASE_SEC - 10) * 1000, command: `/bin/bash ${home}/bin/agy-ask --read /w task` }],
+      [203, { startedAt: (BASE_SEC - 10) * 1000 + 6000, command: `/bin/bash ${home}/bin/codex-worker /w other` }],
       [204, { startedAt: (BASE_SEC - 10) * 1000, command: '/usr/bin/python3 server.py' }],
-      [209, { startedAt: (BASE_SEC - 90_000) * 1000, command: '/bin/bash /home/u/bin/codex-worker /w long' }],
+      [211, { startedAt: (BASE_SEC - 10) * 1000, command: `/usr/bin/vim ${home}/bin/codex-worker` }],
+      [212, { startedAt: (BASE_SEC - 3600) * 1000, command: `/bin/bash ${home}/bin/codex-worker /w old` }],
+      [209, { startedAt: (BASE_SEC - 90_000) * 1000, command: `/bin/bash ${home}/bin/codex-worker /w long` }],
     ])
 
     const dispatch = new Dispatch({ home, now: () => BASE_MS, inspectProcesses: async () => procs })
@@ -281,6 +280,8 @@ describe('Dispatch 派活记录与原生步骤', () => {
       '20251009-000006-206': 'stopped',
       '20251009-000007-207': 'stopped',
       '20251009-000008-208': 'failed',
+      '20251009-000011-211': 'lost',
+      '20251009-000012-212': 'lost',
       '20251007-000009-209': 'running',
     })
   })
@@ -290,35 +291,44 @@ describe('Dispatch 派活记录与原生步骤', () => {
     const started = JSON.stringify({ type: 'item.started', item: { type: 'command_execution', command: "/bin/zsh -lc 'pnpm test'" } })
     const run = await createRun(home, 'codex-worker', '20251009-000001-201', { pid: 201 }, { 'task.md': '修测试', 'events.jsonl': started + '\n' })
     const dispatch = new Dispatch({ home, now: () => BASE_MS,
-      inspectProcesses: async () => new Map([[201, { startedAt: BASE_MS, command: '/bin/bash /home/u/bin/codex-worker /w task' }]]) })
+      inspectProcesses: async () => new Map([[201, { startedAt: BASE_MS, command: `/bin/bash ${home}/bin/codex-worker /w task` }]]) })
     expect((await dispatch.state())!.runs[0]!.steps).toEqual([{ at: expect.any(Number), kind: 'test', text: 'pnpm test' }])
     await appendFile(join(run, 'events.jsonl'), JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'pnpm test' } }) + '\n')
-    expect((await dispatch.state())!.runs[0]!.steps).toEqual([])
+    expect((await dispatch.state())!.runs[0]!.steps).toEqual([{ at: expect.any(Number), kind: 'test', text: 'pnpm test' }])
   })
 
-  it('续接记录只取 startedAt 之后的步骤，并能跨日期找到旧 rollout', async () => {
+  it('续接同一个会话时，每次派活只取自己起止之间的步骤，没改成的文件不算', async () => {
     const home = await makeTempHome()
-    const tid = '55555555-5555-4555-8555-555555555555'
-    await createRun(home, 'codex-worker', '20251009-120000-301', { startedAt: BASE_SEC, pid: 301 }, {
-      'task.md': '续接修复边界问题',
-      'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: tid }) + '\n',
-      'exit': `0 ${BASE_SEC + 30}`,
-    })
-    await writeRollout(home, false, '2025/10/01', tid, [
-      JSON.stringify({ timestamp: iso(BASE_MS - 60_000), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '上一轮的话' }] } }),
-      JSON.stringify({ timestamp: iso(BASE_MS - 30_000), type: 'event_msg', payload: { type: 'item_completed', item: { type: 'FileChange', changes: { '/repo/old.ts': { type: 'update' } }, status: 'completed' } } }),
-      JSON.stringify({ timestamp: iso(BASE_MS + 5000), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '本轮续接发言' }] } }),
-      JSON.stringify({ timestamp: iso(BASE_MS + 10_000), type: 'event_msg', payload: { type: 'item_completed', item: { type: 'FileChange', changes: { '/repo/new.ts': { type: 'update' } }, status: 'completed' } } }),
+    const id = '55555555-5555-4555-8555-555555555555'
+    const init = { 'events.jsonl': JSON.stringify({ event: 'init', conversation_id: id }) + '\n' }
+    await createRun(home, 'agy-worker', '20251009-120000-301', { startedAt: BASE_SEC, pid: 301 }, { ...init, 'exit': `0 ${BASE_SEC + 30}` })
+    await createRun(home, 'agy-worker', '20251009-120100-302', { startedAt: BASE_SEC + 60, pid: 302 }, { ...init, 'exit': `0 ${BASE_SEC + 90}` })
+    const reply = (at: number, content: string, path: string) => JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: iso(at), content, tool_calls: [{ name: 'edit_file', args: { Path: path } }] })
+    await writeTranscript(home, id, [
+      reply(BASE_MS + 5000, '第一次', '/repo/old.ts'), JSON.stringify({ type: 'GENERIC', status: 'DONE' }),
+      reply(BASE_MS + 65_000, '第二次', '/repo/new.ts'), JSON.stringify({ type: 'ERROR_MESSAGE' }),
     ])
+    const runs = (await new Dispatch({ home, now: () => BASE_MS + 120_000 }).state())!.runs
+    expect(runs.map(item => [item.steps.map(one => one.text), item.files, item.lastAt])).toEqual([
+      [['第二次', 'new.ts'], 0, BASE_MS + 90_000], [['第一次', 'old.ts'], 1, BASE_MS + 30_000]])
+  })
 
-    const dispatch = new Dispatch({ home, now: () => BASE_MS + 60_000 })
-    const snap = await dispatch.state()
-    expect(snap!.runs).toHaveLength(1)
-    expect(snap!.runs[0]!.files).toBe(1)
-    expect(snap!.runs[0]!.steps).toEqual([
-      { at: BASE_MS + 5000, kind: 'say', text: '本轮续接发言' },
-      { at: BASE_MS + 10_000, kind: 'edit', text: 'new.ts', ok: true },
-    ])
+  it('不读 Codex 的会话目录；关掉的助手不读记录；查不了进程时报错，不把活当成没了', async () => {
+    const home = await makeTempHome()
+    const thread = '66666666-6666-4666-8666-666666666667'
+    const day = join(home, 'agent-tools', 'codex-home', 'sessions', '2025', '10', '09')
+    await mkdir(day, { recursive: true })
+    await writeFile(join(day, `rollout-2025-10-09T00-00-00-${thread}.jsonl`), JSON.stringify({ timestamp: iso(BASE_MS + 1000), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '没授权的内容' }] } }) + '\n')
+    await createRun(home, 'codex-worker', '20251009-120000-303', { pid: 303 }, { 'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: thread }) + '\n', 'exit': `0 ${BASE_SEC + 5}` })
+    const now = () => BASE_MS + 10_000
+    expect((await new Dispatch({ home, now }).state())!.runs[0]!.steps).toEqual([])
+    const off = new Dispatch({ home, now, disabled: () => ['codex'] })
+    expect((await off.state())!.runs).toEqual([])
+    expect(await off.detail('codex-worker/20251009-120000-303')).toBeNull()
+    await createRun(home, 'codex-worker', '20251009-120001-304', { pid: 304 }, {})
+    const blind = new Dispatch({ home, now, inspectProcesses: async () => { throw new Error('ps 超时') } })
+    await expect(blind.state()).rejects.toThrow('ps 超时')
+    expect(await blind.stop('codex-worker/20251009-120001-304')).toBe('failed')
   })
 
   it('agy-ask 转给 codex-worker 时显示子记录并隐藏父记录', async () => {
@@ -382,6 +392,20 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect(byId.get('agy-ask-read/20251009-110000-503')?.steps).toEqual([])
   })
 
+  it('同时派出两件一样的 agy-ask，各对各的日志', async () => {
+    const home = await makeTempHome()
+    const prompt = '【只读排查】说明。用中文。\n\n查同一个问题'
+    for (const [pid, id] of [[511, 'a'], [512, 'b']] as const) {
+      await createRun(home, 'agy-ask-read', `20251009-110000-${pid}`, { pid }, { 'prompt.md': prompt, 'exit': `0 ${BASE_SEC + 10}` })
+      await writeTranscript(home, `${id.repeat(8)}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`, [
+        JSON.stringify({ type: 'USER_INPUT', created_at: iso(BASE_MS + 1000), content: prompt }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: iso(BASE_MS + 2000), content: '结论' + id }),
+      ])
+    }
+    const runs = (await new Dispatch({ home, now: () => BASE_MS + 20_000 }).state())!.runs
+    expect(runs.map(run => run.steps[0]!.text).sort()).toEqual(['结论a', '结论b'])
+  })
+
   it('容忍坏 JSON、缺 dispatch.json、半行增量补齐与 8MB 原生日志截尾', async () => {
     const home = await makeTempHome()
     // 缺 dispatch.json 与坏 dispatch.json 均跳过不影响正常记录
@@ -390,18 +414,15 @@ describe('Dispatch 派活记录与原生步骤', () => {
     await mkdir(badDir, { recursive: true })
     await writeFile(join(badDir, 'dispatch.json'), '{broken json')
 
-    const tid = '66666666-6666-4666-8666-666666666666'
-    await createRun(home, 'codex-worker', '20251009-120002-602', { startedAt: BASE_SEC, pid: 602 }, {
+    const run = await createRun(home, 'codex-worker', '20251009-120002-602', { startedAt: BASE_SEC, pid: 602 }, {
       'task.md': '增量读测试',
-      'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: tid }) + '\n',
       'exit': 'not-a-valid-exit',
     })
-    const ymd = new Date(BASE_MS).toISOString().slice(0, 10).replace(/-/gu, '/')
-    const firstLine = JSON.stringify({ timestamp: iso(BASE_MS + 1000), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '第一步' }] } })
-    const secondLine = JSON.stringify({ timestamp: iso(BASE_MS + 2000), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '半行补齐后的第二步' }] } })
-    const half = secondLine.slice(0, 40)
-    const rolloutPath = await writeRollout(home, false, ymd, tid, ['{bad line', firstLine])
-    await appendFile(rolloutPath, half)
+    const line = (text: string) => JSON.stringify({ type: 'item.completed', item: say(text) })
+    const first = '{bad line\n' + line('第一步') + '\n', second = line('半行补齐后的第二步')
+    const events = join(run, 'events.jsonl'), clock = join(run, 'clock')
+    await writeFile(events, first + second.slice(0, 40))
+    await writeFile(clock, `${BASE_SEC + 1} ${Buffer.byteLength(first)}\n`)
 
     const dispatch = new Dispatch({ home, now: () => BASE_MS + 5000 })
     const s1 = await dispatch.state()
@@ -410,25 +431,22 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect(s1!.runs[0]!.steps).toEqual([{ at: BASE_MS + 1000, kind: 'say', text: '第一步' }])
 
     // 补全半行后，增量读补出第二步且不重复第一步
-    await appendFile(rolloutPath, secondLine.slice(40) + '\n')
-    const s2 = await dispatch.state()
+    await appendFile(events, second.slice(40) + '\n')
+    await appendFile(clock, `${BASE_SEC + 2} ${Buffer.byteLength(first + second) + 1}\n`)
+    // 首页和详情同时读同一份日志，步骤也不重复。
+    const [s2] = await Promise.all([dispatch.state(), dispatch.detail('codex-worker/20251009-120002-602')])
     expect(s2!.runs[0]!.steps).toEqual([
       { at: BASE_MS + 1000, kind: 'say', text: '第一步' },
       { at: BASE_MS + 2000, kind: 'say', text: '半行补齐后的第二步' },
     ])
 
     // 超过 8MB 的大日志只读末尾 8MB
-    const tidBig = '77777777-7777-4777-8777-777777777777'
     await createRun(home, 'codex-worker', '20251009-120003-603', { startedAt: BASE_SEC, pid: 603 }, {
       'task.md': '大日志测试',
-      'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: tidBig }) + '\n',
+      ...codexEvents([[BASE_MS + 1000, say('开头早被滚出 8MB')],
+        ...Array.from({ length: 2200 }, () => [BASE_MS + 2000, { type: 'tool_call', pad: 'a'.repeat(4000) }] as const), [BASE_MS + 3000, say('末尾可读步骤')]]),
       'exit': `0 ${BASE_SEC + 5}`,
     })
-    const earlyLine = JSON.stringify({ timestamp: iso(BASE_MS + 1000), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '开头早被滚出 8MB' }] } })
-    const filler = JSON.stringify({ timestamp: iso(BASE_MS + 2000), type: 'noop', payload: { pad: 'a'.repeat(4000) } })
-    const tailLine = JSON.stringify({ timestamp: iso(BASE_MS + 3000), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '末尾可读步骤' }] } })
-    const bigLines = [earlyLine, ...Array.from({ length: 2200 }, () => filler), tailLine]
-    await writeRollout(home, false, ymd, tidBig, bigLines)
 
     const bigDetail = await dispatch.detail('codex-worker/20251009-120003-603')
     expect(bigDetail!.run.steps).toEqual([{ at: BASE_MS + 3000, kind: 'say', text: '末尾可读步骤' }])
@@ -492,9 +510,9 @@ describe('Dispatch 派活记录与原生步骤', () => {
       sleep: async ms => { clock += ms },
       inspectProcesses: async pids => {
         const map = new Map<number, DispatchProcessInfo>()
-        if (pids.includes(801) && alive801) map.set(801, { startedAt: BASE_MS, command: '/bin/bash ~/bin/codex-worker /w t' })
-        if (pids.includes(803)) map.set(803, { startedAt: BASE_MS + 10_000, command: '/bin/bash ~/bin/codex-worker /w new' })
-        if (pids.includes(804)) map.set(804, { startedAt: BASE_MS, command: '/bin/bash ~/bin/codex-worker /w stuck' })
+        if (pids.includes(801) && alive801) map.set(801, { startedAt: BASE_MS, command: `/bin/bash ${home}/bin/codex-worker /w t` })
+        if (pids.includes(803)) map.set(803, { startedAt: BASE_MS + 10_000, command: `/bin/bash ${home}/bin/codex-worker /w new` })
+        if (pids.includes(804)) map.set(804, { startedAt: BASE_MS, command: `/bin/bash ${home}/bin/codex-worker /w stuck` })
         return map
       },
       kill: (pid, signal) => {
