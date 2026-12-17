@@ -21,6 +21,7 @@ import { AutoloopMonitor } from './autoloop.ts'
 import { createListingEncoder } from './listing-delta.ts'
 import { Dispatch } from './dispatch.ts'
 import { Groups } from './groups.ts'
+import { GroupSpeech } from './group-speech.ts'
 import { ClaudeProjects } from './claude-projects.ts'
 
 app.setName('Agent 监控台')
@@ -114,6 +115,17 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   if (action === 'detail') return dispatch.detail(id)
   if (action === 'stop') return dispatch.stop(id)
   return refused
+})
+
+const speech = new GroupSpeech()
+ipcMain.handle('monitor:listen', (event, ...args: unknown[]) => {
+  const win = mainWindow
+  if (!allowed(event) || !win || quitting || args.length !== 1) return 'failed'
+  if (args[0] === 'stop') return speech.stopListening()
+  if (args[0] !== 'start') return 'failed'
+  return speech.listen(text => {
+    if (win === mainWindow && !win.isDestroyed() && !navigating) win.webContents.send('monitor:hearing', text)
+  })
 })
 
 const sessions = new ChatSessions(() => monitor)
@@ -328,6 +340,7 @@ function watchRenderer(win: BrowserWindow) {
   }
   win.webContents.on('did-start-navigation', details => {
     if (disposed || !details.isMainFrame || details.isSameDocument) return
+    speech.dispose()
     navigating = true
     invalidateListing()
   })
@@ -375,6 +388,7 @@ function watchRenderer(win: BrowserWindow) {
   }
   win.webContents.on('did-finish-load', () => { loaded = true; waitForStability() })
   win.webContents.on('render-process-gone', (_event, details) => {
+    speech.dispose()
     loaded = false
     clearTimeout(stableTimer)
     cancelHang()
@@ -455,11 +469,12 @@ function openWindow(showOnReady = true): void {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   monitor = createMonitor()
   mainWindow.on('close', event => {
+    speech.dispose()
     if (quitting) return
     if (tray && !settings.disabled.includes('keepInTray')) { event.preventDefault(); mainWindow?.hide() }
     else if (chat.count + groups.count) { event.preventDefault(); app.quit() }
   })
-  mainWindow.on('closed', () => { recovery?.dispose(); recovery = undefined; monitor?.close(); monitor = undefined; mainWindow = undefined })
+  mainWindow.on('closed', () => { speech.dispose(); recovery?.dispose(); recovery = undefined; monitor?.close(); monitor = undefined; mainWindow = undefined })
   recovery = watchRenderer(win)
 }
 
@@ -490,6 +505,7 @@ else {
   app.on('before-quit', event => {
     if (!allowQuit(event)) return
     quitting = true
+    speech.dispose()
     recovery?.dispose()
     monitor?.close()
     codexBar.dispose()

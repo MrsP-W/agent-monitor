@@ -164,7 +164,14 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
 
   const valid = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
   assert.equal(handlers.size, require('./monitor-ipc.json').requests.length)
-  assert.equal(require('./monitor-ipc.json').events.length, 8)
+  assert.equal(require('./monitor-ipc.json').events.length, 9)
+  const listen = handlers.get('monitor:listen')
+  for (const action of ['start', 'stop']) {
+    assert.equal(await listen({ ...valid, sender: {} }, action), 'failed')
+    assert.equal(await listen({ ...valid, senderFrame: {} }, action), 'failed')
+    assert.equal(await listen(valid, action, 'extra'), 'failed')
+  }
+  assert.equal(await listen(valid, 'unknown'), 'failed')
   assert.equal((await handlers.get('monitor:explain')(valid, {})).reason, 'off')
   assert.deepEqual([...handlers.keys()].sort(), require('./monitor-ipc.json').requests.map(name => 'monitor:' + name))
   assert.equal((await handlers.get('monitor:autoloop')(valid)).running, false)
