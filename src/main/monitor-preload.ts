@@ -90,6 +90,14 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       groups: () => ipcRenderer.invoke(dispatch, 'groups'),
       chat: key => ipcRenderer.invoke(dispatch, 'chat', key),
       say: (key, text, ask) => ipcRenderer.invoke(dispatch, 'say', key, text, ask),
+      // 附件：待实现，先占位。
+      attach: async () => 'failed' as const,
+      preview: async () => null,
+      openFile: async () => false,
+      // 语音：待实现，先占位。
+      listen: async () => 'unavailable' as const,
+      stopListening: async () => 'failed' as const,
+      onHearing: () => () => {},
       halt: key => ipcRenderer.invoke(dispatch, 'halt', key),
       addFolder: () => ipcRenderer.invoke(dispatch, 'add-folder'),
       detail: id => ipcRenderer.invoke(dispatch, 'detail', id),
