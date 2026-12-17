@@ -19,6 +19,7 @@ import { sampleProcesses } from './generation-processes.ts'
 import { ChatSessions } from './chat-sessions.ts'
 import { AutoloopMonitor } from './autoloop.ts'
 import { createListingEncoder } from './listing-delta.ts'
+import { Dispatch } from './dispatch.ts'
 
 app.setName('Agent 监控台')
 if (!process.argv.some(arg => arg.startsWith('--user-data-dir='))) app.setPath('userData', join(app.getPath('appData'), 'Agent 监控台 v5'))
@@ -74,6 +75,38 @@ ipcMain.handle('monitor:autoloop', (event, refresh: unknown, subscribed: unknown
 })
 ipcMain.handle('monitor:autoloop-answer', (event, id: unknown, choice: unknown, text: unknown, serviceId: unknown, version: unknown, digest: unknown) =>
   allowed(event) ? autoloop.answer(id, choice, text, serviceId, version, digest) : { ok: false, reason: 'unavailable' } as const)
+
+const dispatch = new Dispatch({
+  disabled: () => settings.disabled,
+  openExternal: href => shell.openExternal(href),
+  pickFolder: async () => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'], message: '选择项目目录，也可以新建一个' })
+    return result.canceled ? null : result.filePaths[0] ?? null
+  },
+})
+ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
+  const action = args[0]
+  if (!allowed(event)) {
+    if (action === 'stop') return 'failed'
+    if (action === 'start') return false
+    return null
+  }
+  switch (action) {
+    case 'state':
+      return args.length === 1 ? dispatch.state() : null
+    case 'detail':
+      return args.length === 2 && typeof args[1] === 'string' ? dispatch.detail(args[1]) : null
+    case 'stop':
+      return args.length === 2 && typeof args[1] === 'string' ? dispatch.stop(args[1]) : 'failed'
+    case 'pick-folder':
+      return args.length === 1 ? dispatch.pickFolder() : null
+    case 'start':
+      return args.length === 3 && typeof args[1] === 'string' && typeof args[2] === 'string' ? dispatch.start(args[1], args[2]) : false
+    default:
+      return null
+  }
+})
 
 const sessions = new ChatSessions(() => monitor)
 const openSession = sessionOpener({ headers: sessions.headers, lookup: id => sessions.lookup(id),

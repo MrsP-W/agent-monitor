@@ -117,7 +117,7 @@ def check(bundle):
     inventory = json.loads((source / 'tests/fixtures/monitor-ipc.json').read_text())
     channels = set(inventory['requests'])
     events = set(inventory['events'])
-    require((len(channels), len(events)) == (19, 8), 'IPC 清单应包含 19 个请求和 8 个推送')
+    require((len(channels), len(events)) == (20, 8), 'IPC 清单应包含 20 个请求和 8 个推送')
     check_model_schemas(app / 'model-schemas.json')
     require((app / 'model-resolver.cjs').is_file(), '缺少离线模型解析器')
     preload = (app / 'preload.cjs').read_text()

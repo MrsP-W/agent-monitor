@@ -63,6 +63,7 @@ export interface MonitorProductApi {
     openSession?: import('../shared/native-decision.ts').OpenSession
     chat?: ChatBridge
     autoloop?: AutoloopBridge
+    dispatch?: import('../shared/dispatch.ts').DispatchBridge
     reportUsageAlerts: import('../shared/usage-alerts.ts').ReportUsageAlerts
     reportAttention(items: readonly SessionAttentionReport[], health: Record<'codex' | 'antigravity' | 'claude', 'ok' | 'missing' | 'error' | 'unchecked'>, failedSessionIds: readonly string[], pendingQuestionSessionIds?: readonly string[], completions?: readonly SessionCompletionReport[], dismissed?: readonly (readonly [sessionId: string, issueId: string])[]): Promise<boolean>
     onAttentionFocus(listener: (item: SessionFocus) => void): () => void

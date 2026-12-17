@@ -40,6 +40,7 @@ declare global {
         explain: NonNullable<WorkbenchShellProps['explain']>
         reportUsageAlerts: NonNullable<WorkbenchShellProps['reportUsageAlerts']>
         projectUsage: NonNullable<WorkbenchShellProps['projectUsage']>
+        dispatch?: WorkbenchShellProps['dispatch']
         openSession: import('../shared/native-decision.ts').OpenSession
         chat?: import('../shared/chat.ts').ChatBridge
         settings: NonNullable<WorkbenchShellProps['settingsBridge']>
@@ -68,6 +69,7 @@ function App() {
   return <MarkdownDelegateProvider openExternalLink={window.dshDesktop.openExternal}><WorkbenchShell installations={installations} onEnterSettings={refreshInstallations} t={t} useActivity={select => select(activity)} useMonitor={useMonitor}
     reportUsageAlerts={window.dshDesktop.generationMonitor.reportUsageAlerts}
     projectUsage={window.dshDesktop.generationMonitor.projectUsage}
+    dispatch={window.dshDesktop.generationMonitor.dispatch}
     openSession={window.dshDesktop.generationMonitor.openSession} explain={window.dshDesktop.generationMonitor.explain} settingsBridge={window.dshDesktop.generationMonitor.settings} autoloopBridge={window.dshDesktop.generationMonitor.autoloop} chatBridge={window.dshDesktop.generationMonitor.chat} renderModelSettings={installations?.harness ? renderModelSettings : undefined}
     sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} /></MarkdownDelegateProvider>
 }

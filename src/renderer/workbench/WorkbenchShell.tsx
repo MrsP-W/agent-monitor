@@ -53,6 +53,8 @@ import { awayItems, useAwayPeriod } from './monitor/away.ts'
 import { projectPath } from './monitor/project-usage.ts'
 import { AwaySummary } from './AwaySummary.tsx'
 import { ProjectUsagePage } from './ProjectUsagePage.tsx'
+import { DispatchPage } from './DispatchPage.tsx'
+import { sessionNeeds } from './monitor/dispatch-view.ts'
 import { mergedOutput, streamRowId, sessionIssues, nativePoints, recentSessions, sessionRequests, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
 import {
   AutoloopConfirm, AutoloopCount, DecisionMark, useAutoloop,
@@ -117,6 +119,8 @@ export type WorkbenchShellProps = {
   reportUsageAlerts?: import('../../shared/usage-alerts.ts').ReportUsageAlerts
   /** 按会话统计今天和近 7 天的用量；缺省时不出现「项目用量」。 */
   projectUsage?: (() => Promise<import('../../shared/project-usage.ts').ProjectUsage | null>) | undefined
+  /** 派活记录和新项目入口；缺省或本机没装派活脚本时不出现「调度」。 */
+  dispatch?: import('../../shared/dispatch.ts').DispatchBridge | undefined
   /** Unanswered agent-autoloop cards and the owner's answers, kept by the host process. */
   autoloopBridge?: AutoloopBridge | undefined
   /** 点「帮我解读」「在干什么」时由主进程调用 OpenAI；缺省时不出现这两个按钮。 */
@@ -1353,7 +1357,7 @@ type MonitorBoardProps = {
   filter: 'all' | 'codex' | 'antigravity' | 'claude'
   /** Identifies the source filter, search and enabled sources that chose `sessions`. */
   eventScope: string
-  page: 'overview' | 'usage' | 'sources' | 'settings'
+  page: 'overview' | 'dispatch' | 'usage' | 'sources' | 'settings'
   file: ActivityFile | null
   now: number
   night: boolean
@@ -1381,6 +1385,9 @@ type MonitorBoardProps = {
   onClearFocus: () => void
   onOpenSession: (session: MonitorSession) => void
   projectUsage?: WorkbenchShellProps['projectUsage']
+  /** 已确认装了派活脚本时才有。 */
+  dispatch?: { bridge: NonNullable<WorkbenchShellProps['dispatch']>; initial: import('../../shared/dispatch.ts').DispatchSnapshot } | undefined
+  usage: MonitorSnapshot['usage']
   onOpenDetail: (session: MonitorSession) => void
   onFilter: (next: 'all' | 'codex' | 'antigravity' | 'claude', showConversation?: boolean) => void
   onOpenFile: (path: string) => void
@@ -1656,7 +1663,7 @@ function AttentionMenu({ attentionItems, cards, openCard, catalog, t, onFocus }:
 function MonitorBoard({
   t, sessions, catalog, selected, filter, page, file, now, night, conversations, runningState,
   ioPage, onIoPage, processes, focus, ready, restore, health, onFilter, onOpenFile, onBack, onFocus, onClearFocus, onOpenSession, onOpenDetail, onRestored, preferences,
-  noAssistants, agents, allSessions, resumeTasks, widgetUpdatedAt, openHarness, renderModelSettings, eventScope, autoloop, chat, openSession, layout, onLayout, projectUsage,
+  noAssistants, agents, allSessions, resumeTasks, widgetUpdatedAt, openHarness, renderModelSettings, eventScope, autoloop, chat, openSession, layout, onLayout, projectUsage, dispatch, usage,
 }: MonitorBoardProps) {
   const board = useRef<HTMLDivElement>(null)
   const [boardSize, setBoardSize] = useState({ width: 0, height: 0 })
@@ -1683,6 +1690,8 @@ function MonitorBoard({
     const session = catalog.find(item => item.id === sessionId)
     return session && !points.some(point => point.key === key) ? [{ key, session, kind: 'question', at, text: '' }] : []
   })
+  const dispatchNeeds = useMemo(() => page === 'dispatch' ? sessionNeeds(sessionIssues(catalog, points, resumeTasks ?? [], now), points) : [], [page, catalog, points, resumeTasks, now])
+  const dispatchName = useCallback((session: MonitorSession) => redactText(displayName(session, catalog)).text, [catalog])
   const [harnessError, setHarnessError] = useState(false)
   const away = useAwayPeriod()
   const openFile = (path: string) => { onOpenFile(path); onIoPage('output') }
@@ -1696,6 +1705,8 @@ function MonitorBoard({
       </div>}
     </MonitorSettings>
   }
+  if (page === 'dispatch' && dispatch) return <DispatchPage bridge={dispatch.bridge} initial={dispatch.initial} sessions={catalog} running={runningState.ids} needs={dispatchNeeds}
+    agents={agents} usage={usage} t={t} nameOf={dispatchName} openSession={openSession} onOpen={onOpenSession} />
   if (page === 'usage' && projectUsage) return <ProjectUsagePage read={projectUsage} catalog={catalog} agents={agents} t={t} nameOf={session => redactText(displayName(session, catalog)).text} onOpen={onOpenSession} />
   if (page === 'sources') {
     return (
@@ -1838,7 +1849,7 @@ function MonitorStreams({ useMonitor, agents, focusId }: {
 
 export function WorkbenchShell({
   t, useActivity, sessionOf, startSession, openSessions, openFiles, openSettings, openHarness, renderModelSettings,
-  installations, onEnterSettings, useMonitor, reportUsageAlerts, projectUsage, settingsBridge, autoloopBridge, chatBridge, openSession, explain, SessionProvider, renderSlot,
+  installations, onEnterSettings, useMonitor, reportUsageAlerts, projectUsage, dispatch, settingsBridge, autoloopBridge, chatBridge, openSession, explain, SessionProvider, renderSlot,
 }: WorkbenchShellProps) {
   type SessionFocus = import('../../shared/native-decision.ts').SessionFocus
   const focusSequence = useRef(0)
@@ -1873,7 +1884,7 @@ export function WorkbenchShell({
   const [focus, setFocus] = useState<ConversationFocus | undefined>()
   const [restore, setRestore] = useState<ConversationRestore | undefined>()
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState<'overview' | 'usage' | 'sources' | 'settings'>('overview')
+  const [page, setPage] = useState<'overview' | 'dispatch' | 'usage' | 'sources' | 'settings'>('overview')
   useEffect(() => {
     if (page === 'settings') onEnterSettings?.()
   }, [page, onEnterSettings])
@@ -1883,6 +1894,16 @@ export function WorkbenchShell({
   const filter = chosenFilter !== 'all' && !agents.includes(chosenFilter) ? 'all' : chosenFilter
   const activity = useActivity(view => view)
   const foreground = useForeground()
+  // 没装派活脚本时 state() 是 null，左栏不出现「调度」。窗口回到前面时再问一次，页面打开后由它自己每 5 秒取。
+  const [dispatchSeen, setDispatchSeen] = useState<import('../../shared/dispatch.ts').DispatchSnapshot | null>()
+  useEffect(() => {
+    if (!dispatch || !foreground) return
+    let live = true
+    void dispatch.state().then(next => { if (live) setDispatchSeen(next) }, () => {})
+    return () => { live = false }
+  }, [dispatch, foreground])
+  const dispatchOn = useMemo(() => dispatch && dispatchSeen ? { bridge: dispatch, initial: dispatchSeen } : undefined, [dispatch, dispatchSeen])
+  useEffect(() => { if (page === 'dispatch' && !dispatchOn) setPage('overview') }, [page, dispatchOn])
   const lastPresented = useRef<MonitorSnapshot>()
   const monitor = useMonitor?.(view => {
     const previous = lastPresented.current
@@ -1945,8 +1966,8 @@ export function WorkbenchShell({
   const session = sessionOf()
   const shellRef = useRef<HTMLDivElement | null>(null)
   const openWhole = (item: MonitorSession) => {
-    // 从项目用量点进来的，返回时回到那一页。
-    const origin = page === 'usage' ? { page, filter: chosenFilter, ioPage, query, monitorId, selectedPath } : undefined
+    // 从调度、项目用量点进来的，返回时回到那一页。
+    const origin = page === 'usage' || page === 'dispatch' ? { page, filter: chosenFilter, ioPage, query, monitorId, selectedPath } : undefined
     setQuery(''); setPage('overview'); setMonitorId(undefined); setSelectedPath(undefined)
     setFilter(value => value === item.agent ? value : 'all')
     focusOn(item, undefined, undefined, 0, undefined, origin)
@@ -2106,6 +2127,9 @@ export function WorkbenchShell({
                 <IconLayersOutlineMedium size={16} />
                 <span>{t('monitor.overview')}</span>
               </button>
+              {dispatchOn && <button type="button" className={css.navItem} aria-label={t('dispatch.title')} aria-current={page === 'dispatch' ? 'page' : undefined} onClick={() => setPage('dispatch')}>
+                <IconBranchOutlineMedium size={16} /><span>{t('dispatch.title')}</span>
+              </button>}
               {projectUsage && <button type="button" className={css.navItem} aria-label={t('usage.title')} aria-current={page === 'usage' ? 'page' : undefined} onClick={() => setPage('usage')}>
                 <IconGaugeOutlineMedium size={16} /><span>{t('usage.title')}</span>
               </button>}
@@ -2232,6 +2256,8 @@ export function WorkbenchShell({
             onFocus={focusOn}
             onOpenSession={openWhole}
             projectUsage={projectUsage}
+            dispatch={dispatchOn}
+            usage={monitor.usage}
             onOpenDetail={item => { setMonitorId(item.id); setSelectedPath(undefined) }}
             autoloop={autoloop.available ? autoloop : undefined}
             onClearFocus={() => {
