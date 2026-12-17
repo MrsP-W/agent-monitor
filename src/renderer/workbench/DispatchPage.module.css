@@ -24,9 +24,9 @@
 .dispatch *, .dispatch *::before, .dispatch *::after { box-sizing: border-box; }
 .dispatch button { font: inherit; color: inherit; cursor: pointer; }
 .dispatch button:disabled { cursor: default; opacity: .45; }
-.dispatch :is(button, textarea):focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
+.dispatch :is(button, textarea, select):focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
 .dispatch svg { display: block; flex: none; }
-:where(.dispatch) :is(h2, h3, p, ul, dl, dd) { margin: 0; padding: 0; }
+:where(.dispatch) :is(h2, h3, h4, p, ul, dl, dd) { margin: 0; padding: 0; }
 :where(.dispatch) ul { list-style: none; }
 .dispatch time { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dispatch [data-agent='codex'] { --c: var(--a-codex); }
@@ -43,6 +43,7 @@
 .dispatch .btn[data-quiet] { border-color: var(--s-rule); color: var(--s-dim); }
 .dispatch .btn[data-danger] { border-color: var(--s-err); background: var(--s-err); color: var(--s-bg); font-weight: 600; }
 :global([data-dsh-workbench][data-theme='night']) .dispatch .btn[data-quiet] { border-color: color-mix(in srgb, var(--s-ink) 55%, transparent); color: var(--s-ink); }
+.dispatch .btn[aria-pressed='true'] { background: var(--s-ink); color: var(--s-bg); font-weight: 600; }
 .btn kbd { font: inherit; opacity: .7; }
 
 /* 状态牌：靠文字、填充和边框区分，不只靠颜色。 */
@@ -74,10 +75,13 @@
 .dispatch .more[aria-pressed='true'] { color: var(--s-ink); font-weight: 600; }
 
 /* 左边：群清单 */
-.groups { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.groups { display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
 .gHead { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; height: 44px; padding: 0 2px 6px; border-bottom: 1px solid var(--s-ink); background: var(--ticks) left bottom / 100% 5px no-repeat; }
 .gHead h2 { font: 600 13px/18px var(--mono); letter-spacing: .08em; }
 .dispatch .gHead .btn { height: 24px; padding: 0 9px; }
+.gHead > span { display: flex; flex: none; gap: 6px; }
+/* 群清单拖到最窄时两个按钮还要并排放得下：收掉加号和字距。 */
+@container (max-width: 232px) { .gHead .btn svg { display: none; } .gHead h2 { letter-spacing: 0; } .dispatch .gHead .btn { padding: 0 8px; } }
 .groups ul { display: grid; flex: 1; align-content: start; gap: 4px; min-height: 0; margin-top: 10px; padding: 0 2px 4px 0; overflow-y: auto; }
 .gNone { margin-top: 14px; padding: 0 2px; color: var(--s-dim); font-size: 12.5px; }
 .dispatch .group { display: grid; grid-template-columns: 36px minmax(0, 1fr) max-content; gap: 2px 10px; align-items: center; width: 100%; padding: 10px; border: 2px solid transparent; background: transparent; text-align: start; }
@@ -103,6 +107,8 @@
 .dispatch .members > :is(button, span) { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px; border: 0; background: transparent; color: var(--s-dim); font: inherit; }
 .members + .btn { margin-left: 4px; }
 .dispatch .back { display: none; flex: none; place-items: center; width: 28px; height: 28px; margin-left: -6px; padding: 0; border: 0; background: transparent; color: var(--s-ink); }
+/* 分工页在宽屏也要有地方退回聊天。 */
+.dispatch .back[data-always] { display: grid; }
 @container (max-width: 760px) { .members { display: none; } .cHead > .btn { margin-left: auto; } }
 .feedWrap { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .feed { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 12px 20px 14px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
@@ -154,6 +160,47 @@
 .old[data-open] .oSay { flex: 1; max-width: none; color: var(--s-dim); font: 11.5px/18px var(--mono); }
 .oSum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oSum b { margin-right: 6px; color: var(--c); font: 500 12px/20px var(--mono); }
+
+/* 分工页：和聊天同一张卡片。三家各一段，每个角色一行，右边选模型和思考强度。 */
+.roles { flex: 1; min-height: 0; padding: 14px 20px 24px; overflow-y: auto; overscroll-behavior: contain; }
+.rIntro { max-width: 660px; color: var(--muted); font-size: 13.5px; line-height: 22px; text-wrap: pretty; }
+.rWait { margin-top: 18px; color: var(--s-dim); font-size: 13px; }
+.rGroup { margin-top: 22px; }
+.rGroup h3 { display: flex; align-items: center; gap: 8px; padding-bottom: 7px; border-bottom: 1px solid var(--s-ink); color: var(--c); font: 600 13px/18px var(--mono); letter-spacing: .02em; }
+.rNone { display: inline-block; margin-top: 10px; padding: 1px 8px; border: 1px dashed var(--s-run); color: var(--s-run); font-size: 12.5px; line-height: 20px; }
+.role { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 4px 24px; align-items: center; padding: 11px 0 12px; border-bottom: 1px solid var(--edge); }
+.rText h4 { display: flex; align-items: center; gap: 8px; min-height: 20px; font-size: 14px; line-height: 20px; font-weight: 600; }
+.rText h4 > span { display: inline-flex; }
+.rText p { margin-top: 1px; color: var(--muted); font-size: 12.5px; line-height: 19px; text-wrap: pretty; }
+/* 三格定宽，各行的框上下对齐；没有强度或不用恢复默认的格子空着。 */
+.rPick { display: grid; grid-template-columns: 190px 214px 52px; gap: 8px; align-items: center; }
+.rPick > label { grid-column: 2; }
+.rPick > button { grid-column: 3; justify-self: start; }
+.rNote { grid-column: 2; color: var(--s-err); font-size: 12.5px; line-height: 18px; }
+.pick { display: flex; align-items: center; min-width: 0; height: 30px; border: 1px solid var(--s-ink); border-radius: 0; background-color: var(--raised); color: var(--s-ink); font: 12.5px/18px var(--mono); }
+.pick > span { flex: none; padding-left: 10px; color: var(--s-dim); }
+/* 自己画的小三角，日间夜间都跟着字的颜色。 */
+select.pick, .pick > select { appearance: none; margin: 0; padding: 0 26px 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-repeat: no-repeat; background-size: 5px 5px; background-position: right 14px center, right 9px center; }
+.pick > select { flex: 1; align-self: stretch; min-width: 0; padding-left: 8px; border: 0; border-radius: 0; background-color: transparent; color: inherit; font: inherit; }
+.dispatch .pick > select:focus-visible { outline: none; }
+.pick:has(> select:focus-visible) { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
+.pick:is([aria-invalid='true'], [data-bad]) { border-color: var(--s-err); }
+.dispatch .pick select:disabled, .dispatch select.pick:disabled { cursor: default; opacity: 1; }
+select.pick:disabled:not([data-readonly]), .pick[data-off] { opacity: .5; }
+/* 清单没读到：只是看，不像能点的样子。 */
+.pick[data-readonly] { border-style: dashed; border-color: var(--s-rule); background-color: transparent; color: var(--ink); }
+select.pick[data-readonly], .pick[data-readonly] > select { background-image: none; padding-right: 10px; }
+:global([data-dsh-workbench][data-theme='night']) .dispatch .pick[data-readonly] { border-color: color-mix(in srgb, var(--s-ink) 45%, transparent); }
+@container (max-width: 780px) {
+  .role { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .rNote { grid-column: 1; }
+}
+@container (max-width: 500px) {
+  .rPick { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .rPick > label { grid-column: 2; }
+  .rPick > button { grid-column: 1 / -1; }
+}
 
 /* 输入框 */
 .sayAlert { flex: none; margin: 0 20px 6px; color: var(--s-err); font-size: 12.5px; line-height: 18px; }
@@ -230,6 +277,7 @@
   .dispatch[data-view='chat'] .groups, .dispatch[data-view='list'] .chat { display: none; }
   .dispatch .back { display: grid; }
   .cHead, .chat > .confirm { margin-inline: 12px; }
+  .roles { padding-inline: 12px; }
   .feed { padding-inline: 12px; }
   .composer { margin: 0 12px 12px; }
   .sayAlert { margin-inline: 12px; }
@@ -238,6 +286,7 @@
 }
 @media (hover: hover) {
   .dispatch .group:not([aria-current]):hover, .dispatch .old > button:hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
+  .dispatch .gHead .btn:not([aria-pressed='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .dispatch .more:hover { color: var(--s-ink); text-decoration: underline; text-underline-offset: 3px; }
   .dispatch .members > button:hover { color: var(--s-ink); background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .at li:not([aria-selected='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
