@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('dshDesktop', {
     generationSettings: 'monitor:settings', openSession: 'monitor:open-session', explain: 'monitor:explain', explainKey: 'monitor:explain-key',
     chat: { state: 'monitor:chat-state', send: 'monitor:chat-send', changed: 'monitor:chat-changed' },
     autoloop: { state: 'monitor:autoloop', answer: 'monitor:autoloop-answer', changed: 'monitor:autoloop-changed', focus: 'monitor:autoloop-focus' },
+    dispatch: 'monitor:dispatch',
     generationFiles: 'monitor:files', generationRead: 'monitor:read', generationUsage: 'monitor:usage',
     generationUsageAlerts: 'monitor:usage-alerts', generationProcesses: 'monitor:processes', generationChanged: 'monitor:changed',
   }, async () => null),

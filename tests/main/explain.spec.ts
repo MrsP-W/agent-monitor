@@ -67,7 +67,7 @@ it('按绝对路径和子目录边界放行', () => {
 
 it('主窗口经预加载桥读写设置，拦住关闭、未放行、超额和伪造窗口的调用', async () => {
   const { settings, explain, explainFetch, handlers, event } = await fixture(['approval'])
-  expect(inventory.requests).toHaveLength(19)
+  expect(inventory.requests).toHaveLength(20)
   expect(inventory.events).toHaveLength(8)
   expect([...handlers.keys()].sort()).toEqual(inventory.requests.map(name => 'monitor:' + name).sort())
   expect((await settings.get()).explain).toEqual({ enabled: false, projects: [], sensitiveWords: [], month: expect.stringMatching(/^\d{4}-\d{2}$/), monthTokens: 0, monthLimit: 2_000_000 })

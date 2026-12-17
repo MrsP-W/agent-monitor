@@ -45,6 +45,6 @@ export interface DispatchBridge {
   stop(id: string): Promise<DispatchStop>
   /** 打开系统的选目录窗口，取消时为 null。 */
   pickFolder(): Promise<string | null>
-  /** 在 Claude 里开一个填好想法的新对话。folder 只能是 pickFolder 选过的目录或已有 Claude 对话的目录。 */
+  /** 在 Claude 里开一个填好想法的新对话。folder 只能是这次打开应用后 pickFolder 选过的目录。 */
   start(idea: string, folder: string): Promise<boolean>
 }

@@ -12,6 +12,7 @@ type Channels = Record<'generationAttention' | 'generationFocus' | 'generationFi
   generationSettings?: string
   chat?: { state: string; send: string; changed: string }
   autoloop?: { state: string; answer: string; changed: string; focus: string }
+  dispatch?: string
 }
 
 /**
@@ -49,6 +50,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
   const openSession = channels.openSession
   const chat = channels.chat
   const autoloop = channels.autoloop
+  const dispatch = channels.dispatch
   function subscribeFocus<T>(channel: string, request: string, listener: (item: T) => void) {
     const handle = (_event: Electron.IpcRendererEvent, item: T) => listener(item)
     ipcRenderer.on(channel, handle)
@@ -83,6 +85,13 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
         return () => { ipcRenderer.off(autoloop.changed, handle) }
       },
       onFocus: listener => subscribeFocus(autoloop.focus, autoloop.state, listener),
+    } }),
+    ...(dispatch && { dispatch: {
+      state: () => ipcRenderer.invoke(dispatch, 'state'),
+      detail: id => ipcRenderer.invoke(dispatch, 'detail', id),
+      stop: id => ipcRenderer.invoke(dispatch, 'stop', id),
+      pickFolder: () => ipcRenderer.invoke(dispatch, 'pick-folder'),
+      start: (idea, folder) => ipcRenderer.invoke(dispatch, 'start', idea, folder),
     } }),
     ...(settings && { settings: {
       get: () => ipcRenderer.invoke(settings),
