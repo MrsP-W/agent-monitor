@@ -1,7 +1,7 @@
 {
   "requests": [
-    "attention", "autoloop", "autoloop-answer", "chat-send", "chat-state", "explain", "explain-key", "files", "installations", "model-key",
-    "model-read", "model-save", "open-external", "open-session", "processes", "read", "settings", "usage", "usage-alerts"
+    "attention", "autoloop", "autoloop-answer", "chat-send", "chat-state", "dispatch", "explain", "explain-key", "files", "installations",
+    "model-key", "model-read", "model-save", "open-external", "open-session", "processes", "read", "settings", "usage", "usage-alerts"
   ],
   "events": ["autoloop-changed", "autoloop-focus", "changed", "chat-changed", "focus", "foreground", "fullscreen", "visible"]
 }
