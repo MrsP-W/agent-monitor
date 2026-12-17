@@ -60,8 +60,8 @@ async function setup(projects?: DispatchProjectSource[]) {
   const available = vi.fn(async () => ({ state: { agent: 'claude' as const, available: true } as { agent: 'claude'; available: boolean; problem?: 'signed-out' }, binary: { path: bin, revision: '', directories: [] }, env: { PATH: process.env.PATH, FAKE_LOG: log } as NodeJS.ProcessEnv }))
   const source = projects ?? [{ key: 'cg-1', name: '网店', chats: [{ dir, hidden: false }] }]
   const pick = { dir }
-  const open = () => {
-    const groups = new Groups({ store, home, idleMs: 60, lostMs: 200, notify, disabled: () => disabled, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
+  const open = (now = Date.now) => {
+    const groups = new Groups({ now, store, home, idleMs: 60, lostMs: 200, notify, disabled: () => disabled, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
       dispatch: { state: async () => ({ at: 0, runs }), stop, pickFolder: async () => pick.dir, detail: async id => ({ run: runs.find(run => run.id === id)!, task: '', report: '给总指挥：改快了一半。\n\n细节' }) } })
     cleanups.push(() => groups.shutdown())
     return groups
@@ -240,4 +240,25 @@ it('话已经送到、记录却没存上时照样算发出去了，不让总指�
   expect(await groups.say('cg-1', '甲')).toBe('ok')
   expect((await at.said(groups)).filter(item => item[2] === '甲')).toHaveLength(1)
   expect((await groups.groups())!.groups[0]!.waiting).toBe(false)
+})
+
+it('话刚说出去、进程还没开起来时也算在干活，退出前会先问', async () => {
+  const at = await setup(), groups = at.open(), ready = await at.available(), gate = Promise.withResolvers<typeof ready>()
+  at.available.mockReturnValueOnce(gate.promise)
+  const saying = groups.say('cg-1', '问我')
+  expect(groups.count).toBe(1)
+  gate.resolve(ready)
+  expect(await saying).toBe('ok')
+  await until(() => expect(groups.count).toBe(0))
+})
+
+it('点了通知后，左栏隔 15 秒来取也还带着要切到的群，过一阵就不再带', async () => {
+  const at = await setup()
+  let now = 1_000_000
+  const groups = at.open(() => now)
+  groups.focus('cg-1')
+  now += 15_000
+  expect((await groups.groups())!.focus).toEqual({ key: 'cg-1', at: 1_000_000 })
+  now += 60_000
+  expect((await groups.groups())!.focus).toBeUndefined()
 })

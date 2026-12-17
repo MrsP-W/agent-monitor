@@ -14,6 +14,8 @@ import type { Dispatch } from './dispatch.ts'
 const IDLE_MS = 20_000
 const SWEEP_MS = 3_000
 const KEEP = 400
+/** 点了通知后这么久内都告诉页面；左栏每 15 秒才来取一次，要比它长。 */
+const FOCUS_MS = 40_000
 /** 进程刚没、退出记录还没写好的那一会儿，不急着说它出错。 */
 const LOST_MS = 10_000
 /** 退出时最多等这么久，停不下来也要让应用关掉。 */
@@ -127,13 +129,15 @@ export class Groups {
   private readonly lost = new Map<string, number>()
   /** 派出去的活还在跑的群。 */
   private running = new Set<string>()
+  /** 话刚说出去、还没送到的群：这时退出也要先问。 */
+  private readonly starting = new Set<string>()
   private saving: Promise<unknown> = Promise.resolve()
   private focused: { key: string; at: number } | undefined
   private closed = false
   private readonly now: () => number
   constructor(private readonly options: GroupsOptions) { this.now = options.now ?? Date.now }
 
-  get count() { return new Set([...this.running, ...[...this.live].filter(([, item]) => item.turn || item.tasks > 0).map(([key]) => key)]).size }
+  get count() { return new Set([...this.starting, ...this.running, ...[...this.live].filter(([, item]) => item.turn || item.tasks > 0).map(([key]) => key)]).size }
   /** 点了这个群的通知：页面下一次来取时带上，直接切过去。 */
   focus(key: string) { this.focused = { key, at: this.now() } }
 
@@ -235,7 +239,7 @@ export class Groups {
       return { key, name, dir, ...(messages.length && { last: messages.at(-1)! }), waiting: openAsks(messages).size > 0,
         busy: !!live?.turn || !!live?.tasks || (!!session && runs.some(run => run.session === session && run.state === 'running')) }
     }))
-    return { at: this.now(), groups, ...(this.focused && this.now() - this.focused.at < 10_000 && { focus: this.focused }) }
+    return { at: this.now(), groups, ...(this.focused && this.now() - this.focused.at < FOCUS_MS && { focus: this.focused }) }
   }
 
   async chat(key: string): Promise<GroupChat | null> {
@@ -264,6 +268,8 @@ export class Groups {
     // 同一个群连着说几句时按顺序送，免得开出两个进程。
     const turn = (this.turns.get(key) ?? Promise.resolve()).then(() => this.deliver(key, words, ask)).catch((): GroupSay => 'failed')
     this.turns.set(key, turn)
+    this.starting.add(key)
+    void turn.then(() => { if (this.turns.get(key) === turn) this.starting.delete(key) })
     return turn
   }
 
