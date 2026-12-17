@@ -1,9 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFile, mkdir, readdir, readFile, stat } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { constants } from 'node:fs'
+import { appendFile, lstat, mkdir, open, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { basename, dirname, extname, isAbsolute, join } from 'node:path'
+import { types } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { maxGroupText, openAsks, type DispatchRun, type GroupChat, type GroupInfo, type GroupMessage, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
+import { maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, type DispatchRun, type GroupAttach, type GroupChat, type GroupFile, type GroupInfo, type GroupMessage, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
 import type { ClaudeProjects } from './claude-projects.ts'
 import type { ChatCli } from './chat-cli.ts'
 import { classify } from './chat-output.ts'
@@ -20,6 +22,109 @@ const FOCUS_MS = 40_000
 const LOST_MS = 10_000
 /** 退出时最多等这么久，停不下来也要让应用关掉。 */
 const QUIT_MS = 20_000
+/** 直接给 Claude 看图的单张图片上限。 */
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+/** 缩略图长边上限（像素）。 */
+const PREVIEW_MAX_EDGE = 480
+const FILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+const KEY_HASH = /^[0-9a-f]{24}$/u
+
+export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
+export type GroupAttachInput = { path: string } | { name: string; bytes: Uint8Array }
+
+/** 仅依赖 nativeImage 缩图用到的最小接口，避免主逻辑直接绑定 Electron。 */
+export interface PreviewNativeImage {
+  createFromPath(path: string): {
+    isEmpty(): boolean
+    getSize(): { width: number; height: number }
+    resize(options: { width?: number; height?: number }): { toDataURL(): string }
+    toDataURL(): string
+  }
+}
+
+/** 用 Electron nativeImage 把图片缩到长边不超过 480 像素并返回 data: 地址。 */
+export function renderPreviewImage(nativeImage: PreviewNativeImage | undefined, filePath: string): string | null {
+  if (!nativeImage) return null
+  try {
+    const image = nativeImage.createFromPath(filePath)
+    if (image.isEmpty()) return null
+    const { width, height } = image.getSize()
+    if (!width || !height) return null
+    const scaled = Math.max(width, height) > PREVIEW_MAX_EDGE
+      ? image.resize(width >= height ? { width: PREVIEW_MAX_EDGE } : { height: PREVIEW_MAX_EDGE })
+      : image
+    const url = scaled.toDataURL()
+    return url.startsWith('data:') ? url : null
+  } catch {
+    return null
+  }
+}
+
+/** 按文件开头魔数判定是否为可直接给 Claude 看的图片，超过 5 MB 一律按普通文件处理。 */
+export function detectImageMediaType(bytes: Uint8Array, size: number): ImageMediaType | null {
+  if (size <= 0 || size > MAX_IMAGE_BYTES) return null
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png'
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
+    && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return 'image/gif'
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp'
+  return null
+}
+
+/** 去掉路径分隔符和控制字符，避免越界或非法文件名。 */
+function sanitizeFileName(raw: string): string {
+  const cleaned = raw.replace(/[/\\\u0000-\u001f\u007f]+/gu, '').trim()
+  if (!cleaned || cleaned === '.' || cleaned === '..') return 'file'
+  if (Buffer.byteLength(cleaned, 'utf8') <= 200) return cleaned
+  const ext = extname(cleaned)
+  const safeExt = ext && Buffer.byteLength(ext, 'utf8') <= 32 ? ext : ''
+  const stem = safeExt ? cleaned.slice(0, -safeExt.length) : cleaned
+  const maxStemBytes = 200 - Buffer.byteLength(safeExt, 'utf8')
+  let kept = ''
+  for (const ch of stem) {
+    if (Buffer.byteLength(kept + ch, 'utf8') > maxStemBytes) break
+    kept += ch
+  }
+  const result = (kept || 'file') + safeExt
+  return result === '.' || result === '..' ? 'file' : result
+}
+
+async function readBoundedFile(path: string, limit: number): Promise<Buffer | 'too-big' | 'failed'> {
+  let handle
+  try {
+    const pre = await stat(path)
+    if (!pre.isFile()) return 'failed'
+    if (pre.size > limit) return 'too-big'
+    handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    const info = await handle.stat()
+    if (!info.isFile()) return 'failed'
+    if (info.size > limit) return 'too-big'
+    const chunks: Buffer[] = []
+    let total = 0
+    const scratch = Buffer.allocUnsafe(Math.min(Math.max(info.size, 1), 256 * 1024))
+    for (;;) {
+      const { bytesRead } = await handle.read(scratch, 0, scratch.length, null)
+      if (bytesRead === 0) break
+      total += bytesRead
+      if (total > limit) return 'too-big'
+      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)))
+    }
+    return Buffer.concat(chunks, total)
+  } catch {
+    return 'failed'
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+interface StoredFile {
+  keyHash: string
+  path: string
+  file: GroupFile
+  mediaType: ImageMediaType | null
+}
 
 /** 群里的规矩。只补群聊怎么说话，怎么分工仍按总指挥自己的规则文件。 */
 export const groupRules = `你在「Agent 监控台」的项目群里。群成员：总指挥（就是你的用户本人）、你（Claude Code，负责分工）、Codex、Antigravity。总指挥在群里说一句话，你按他的分工规则安排三家干活，谁做完谁自己汇报。
@@ -109,6 +214,10 @@ export interface GroupsOptions {
   disabled: () => readonly string[]
   /** 等拍板、全做完、出错时告诉总指挥。 */
   notify: (key: string, name: string, message: GroupMessage) => void
+  /** 为图片附件生成缩略图（data: 地址）。 */
+  previewImage?: (path: string) => string | null
+  /** 用系统默认程序打开附件，成功返回空串，失败返回错误原因。 */
+  openPath?: (path: string) => Promise<string>
   now?: () => number
   idleMs?: number
   lostMs?: number
@@ -120,6 +229,7 @@ export class Groups {
   private readonly messages = new Map<string, Promise<GroupMessage[]>>()
   private readonly live = new Map<string, Live>()
   private readonly turns = new Map<string, Promise<unknown>>()
+  private readonly attachments = new Map<string, StoredFile>()
   private sweeping: Promise<DispatchRun[]> | undefined
   private swept = 0
   private timer: NodeJS.Timeout | undefined
@@ -155,7 +265,127 @@ export class Groups {
     this.saving = saved
     return saved
   }
-  private logPath(key: string) { return join(this.options.store, createHash('sha256').update(key).digest('hex').slice(0, 24) + '.jsonl') }
+  private keyHash(key: string) { return createHash('sha256').update(key).digest('hex').slice(0, 24) }
+  private logPath(key: string) { return join(this.options.store, this.keyHash(key) + '.jsonl') }
+  private get filesRoot() { return join(this.options.store, 'files') }
+
+  private async inspectStoredFile(keyHash: string, id: string): Promise<StoredFile | null> {
+    const dir = join(this.filesRoot, keyHash, id)
+    const dirInfo = await lstat(dir).catch(() => null)
+    if (!dirInfo || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return null
+    const names = (await readdir(dir).catch(() => [])).filter(name => !name.endsWith('.tmp'))
+    for (const name of names) {
+      const filePath = join(dir, name)
+      if (dirname(filePath) !== dir || basename(filePath) !== name) continue
+      const info = await lstat(filePath).catch(() => null)
+      if (!info || info.isSymbolicLink() || !info.isFile() || info.size > maxGroupFileBytes) continue
+      let head = Buffer.alloc(0)
+      if (info.size > 0) {
+        let handle
+        try {
+          handle = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW)
+          const buf = Buffer.alloc(Math.min(12, info.size))
+          const { bytesRead } = await handle.read(buf, 0, buf.length, 0)
+          head = buf.subarray(0, bytesRead)
+        } catch {
+          continue
+        } finally {
+          await handle?.close().catch(() => {})
+        }
+      }
+      const mediaType = detectImageMediaType(head, info.size)
+      const record: StoredFile = {
+        keyHash,
+        path: filePath,
+        file: { id, name, kind: mediaType ? 'image' : 'file', size: info.size },
+        mediaType,
+      }
+      this.attachments.set(id, record)
+      return record
+    }
+    return null
+  }
+
+  private async lookupFile(id: string, key?: string): Promise<StoredFile | null> {
+    if (!FILE_ID.test(id)) return null
+    const expectedHash = key === undefined ? undefined : this.keyHash(key)
+    const cached = this.attachments.get(id)
+    if (cached) {
+      if (expectedHash !== undefined && cached.keyHash !== expectedHash) return null
+      const info = await lstat(cached.path).catch(() => null)
+      if (info && !info.isSymbolicLink() && info.isFile() && info.size === cached.file.size) return cached
+      this.attachments.delete(id)
+    }
+    if (expectedHash !== undefined) return this.inspectStoredFile(expectedHash, id)
+    const rootInfo = await lstat(this.filesRoot).catch(() => null)
+    if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) return null
+    for (const hash of await readdir(this.filesRoot).catch(() => [])) {
+      if (!KEY_HASH.test(hash)) continue
+      const hashInfo = await lstat(join(this.filesRoot, hash)).catch(() => null)
+      if (!hashInfo || hashInfo.isSymbolicLink() || !hashInfo.isDirectory()) continue
+      const found = await this.inspectStoredFile(hash, id)
+      if (found) return found
+    }
+    return null
+  }
+
+  async attach(key: string, source: GroupAttachInput): Promise<GroupAttach> {
+    if (this.closed || this.options.disabled().includes('claude')) return 'failed'
+    if (!(await this.list()).some(item => item.key === key)) return 'failed'
+    let bytes: Uint8Array
+    let rawName: string
+    if ('path' in source) {
+      if (typeof source.path !== 'string' || !source.path || source.path.includes('\0') || !isAbsolute(source.path)) return 'failed'
+      const read = await readBoundedFile(source.path, maxGroupFileBytes)
+      if (typeof read === 'string') return read
+      bytes = read
+      rawName = basename(source.path)
+    } else {
+      if (typeof source.name !== 'string' || source.name.includes('\0') || !types.isUint8Array(source.bytes)) return 'failed'
+      if (source.bytes.byteLength > maxGroupFileBytes) return 'too-big'
+      bytes = source.bytes
+      rawName = source.name
+    }
+    const name = sanitizeFileName(rawName)
+    const id = randomUUID()
+    const hash = this.keyHash(key)
+    const dir = join(this.filesRoot, hash, id)
+    const targetPath = join(dir, name)
+    if (dirname(targetPath) !== dir || basename(targetPath) !== name) return 'failed'
+    try {
+      await writeFileAtomic(targetPath, bytes, { mode: 0o600, dirMode: 0o700 })
+    } catch {
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+      return 'failed'
+    }
+    const mediaType = detectImageMediaType(bytes, bytes.byteLength)
+    const file: GroupFile = { id, name, kind: mediaType ? 'image' : 'file', size: bytes.byteLength }
+    this.attachments.set(id, { keyHash: hash, path: targetPath, file, mediaType })
+    return file
+  }
+
+  async preview(id: string): Promise<string | null> {
+    if (this.closed || !this.options.previewImage) return null
+    const found = await this.lookupFile(id)
+    if (!found || found.file.kind !== 'image') return null
+    try {
+      const url = this.options.previewImage(found.path)
+      return typeof url === 'string' && url.startsWith('data:') ? url : null
+    } catch {
+      return null
+    }
+  }
+
+  async openFile(id: string): Promise<boolean> {
+    if (this.closed || !this.options.openPath) return false
+    const found = await this.lookupFile(id)
+    if (!found) return false
+    try {
+      return (await this.options.openPath(found.path)) === ''
+    } catch {
+      return false
+    }
+  }
   private log(key: string) {
     let list = this.messages.get(key)
     if (!list) this.messages.set(key, list = readFile(this.logPath(key), 'utf8').then(text => text.split('\n').flatMap(line => {
@@ -262,25 +492,49 @@ export class Groups {
     return key
   }
 
-  say(key: string, text: string, ask?: string): Promise<GroupSay> {
+  say(key: string, text: string, ask?: string, files?: readonly string[]): Promise<GroupSay> {
     const words = text.trim()
-    if (this.closed || !words || words.length > maxGroupText || words.includes('\0')) return Promise.resolve('failed')
+    const fileIds = files ?? []
+    if (this.closed || words.length > maxGroupText || words.includes('\0') || fileIds.length > maxGroupFiles) return Promise.resolve('failed')
+    if (!words && !fileIds.length) return Promise.resolve('failed')
+    if (ask !== undefined && !words) return Promise.resolve('failed')
+    if (fileIds.some(id => typeof id !== 'string' || !FILE_ID.test(id))) return Promise.resolve('failed')
     // 同一个群连着说几句时按顺序送，免得开出两个进程。
-    const turn = (this.turns.get(key) ?? Promise.resolve()).then(() => this.deliver(key, words, ask)).catch((): GroupSay => 'failed')
+    const turn = (this.turns.get(key) ?? Promise.resolve()).then(() => this.deliver(key, words, ask, fileIds)).catch((): GroupSay => 'failed')
     this.turns.set(key, turn)
     this.starting.add(key)
     void turn.then(() => { if (this.turns.get(key) === turn) this.starting.delete(key) })
     return turn
   }
 
-  private async deliver(key: string, text: string, ask?: string): Promise<GroupSay> {
+  private async deliver(key: string, text: string, ask?: string, fileIds: readonly string[] = []): Promise<GroupSay> {
     if (this.closed || this.options.disabled().includes('claude')) return 'failed'
     const group = (await this.list()).find(item => item.key === key)
     if (!group) return 'failed'
     // 点的是哪一题就说清是哪一题，几个问题同时在等时不会答串。
     const asked = ask === undefined ? undefined : (await this.log(key)).find(message => message.id === ask)
     if (ask !== undefined && (!asked || !openAsks(await this.sorted(key)).has(ask))) return 'failed'
-    const words = asked ? `你问的这一条：\n${bare(asked.text)}\n\n我选：${text}` : text
+    const attached: { item: StoredFile; base64?: string }[] = []
+    for (const id of fileIds) {
+      const item = await this.lookupFile(id, key)
+      if (!item) return 'failed'
+      if (item.file.kind === 'image' && item.mediaType) {
+        const raw = await readBoundedFile(item.path, MAX_IMAGE_BYTES)
+        if (typeof raw === 'string' || !detectImageMediaType(raw, raw.byteLength)) return 'failed'
+        attached.push({ item, base64: raw.toString('base64') })
+      } else {
+        attached.push({ item })
+      }
+    }
+    const baseText = asked ? `你问的这一条：\n${bare(asked.text)}\n\n我选：${text}` : text
+    const attachmentText = attached.length ? '附件：\n' + attached.map(({ item }) => `- ${item.file.name}：${item.path}`).join('\n') : ''
+    const words = baseText && attachmentText ? `${baseText}\n\n${attachmentText}` : baseText || attachmentText
+    const content: ({ type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: ImageMediaType; data: string } })[] = [
+      { type: 'text', text: words },
+      ...attached.flatMap(({ item, base64 }) => base64 && item.mediaType
+        ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: item.mediaType, data: base64 } }]
+        : []),
+    ]
     let live = this.live.get(key)
     if (live?.closing || live?.halted) { await live.exited; live = undefined }
     if (!live) {
@@ -293,11 +547,12 @@ export class Groups {
     live.owed = true
     live.turn ??= { startedAt: this.now(), lastAt: this.now(), text: '' }
     const at = this.now(), target = live
+    const savedFiles = attached.map(({ item }) => item.file)
     const sending = (async () => {
       const sent = await Promise.race([target.exited.then(() => false), new Promise<boolean>(resolve => {
-        target.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: words }] } }) + '\n', error => resolve(!error))
+        target.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n', error => resolve(!error))
       })])
-      if (sent) await this.post(key, { from: 'me', kind: 'say', text, at, ...(ask !== undefined && { answer: ask }) })
+      if (sent) await this.post(key, { from: 'me', kind: 'say', text, at, ...(ask !== undefined && { answer: ask }), ...(savedFiles.length && { files: savedFiles }) })
       return sent
     })()
     live.sending = sending.catch(() => {})

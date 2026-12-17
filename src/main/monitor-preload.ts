@@ -1,7 +1,8 @@
 import { addFailedSession, attentionSources, type DiscoveryHealth, limitFailedSessions, type FailedSessions } from '../shared/native-decision.ts'
 import { hashContent } from '../shared/chat-decision.ts'
 import { revokedCodexSession } from '../shared/codex-records.ts'
-import { ipcRenderer } from 'electron'
+import { maxGroupFileBytes } from '../shared/dispatch.ts'
+import { ipcRenderer, webUtils } from 'electron'
 import type { AddExplainProjectResult, LocalMonitorSettings, MonitorProductApi } from './ipc.ts'
 import { createListingDecoder, type ListingReply } from './listing-delta.ts'
 
@@ -89,11 +90,20 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
     ...(dispatch && { dispatch: {
       groups: () => ipcRenderer.invoke(dispatch, 'groups'),
       chat: key => ipcRenderer.invoke(dispatch, 'chat', key),
-      say: (key, text, ask) => ipcRenderer.invoke(dispatch, 'say', key, text, ask),
-      // 附件：待实现，先占位。
-      attach: async () => 'failed' as const,
-      preview: async () => null,
-      openFile: async () => false,
+      say: (key, text, ask, files) => ipcRenderer.invoke(dispatch, 'say', key, text, ask, files),
+      async attach(key, file) {
+        if (!file || typeof file !== 'object' || typeof file.name !== 'string' || typeof file.size !== 'number' || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size) || file.size < 0) return 'failed' as const
+        if (file.size > maxGroupFileBytes) return 'too-big' as const
+        let path = ''
+        try { path = webUtils.getPathForFile(file) } catch { path = '' }
+        if (path) return ipcRenderer.invoke(dispatch, 'attach', key, { path })
+        let bytes: Uint8Array
+        try { bytes = new Uint8Array(await file.arrayBuffer()) } catch { return 'failed' as const }
+        if (bytes.byteLength > maxGroupFileBytes) return 'too-big' as const
+        return ipcRenderer.invoke(dispatch, 'attach', key, { name: file.name, bytes })
+      },
+      preview: id => ipcRenderer.invoke(dispatch, 'preview', id),
+      openFile: id => ipcRenderer.invoke(dispatch, 'open-file', id),
       // 语音：待实现，先占位。
       listen: async () => 'unavailable' as const,
       stopListening: async () => 'failed' as const,

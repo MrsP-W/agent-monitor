@@ -1,9 +1,10 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { groupRules, Groups, parseSpeech, plainReport } from '../../src/main/groups.ts'
-import type { DispatchProjectSource, DispatchRun, GroupMessage } from '../../src/shared/dispatch.ts'
+import { groupRules, Groups, parseSpeech, plainReport, renderPreviewImage } from '../../src/main/groups.ts'
+import { maxGroupFileBytes, maxGroupFiles, type DispatchProjectSource, type DispatchRun, type GroupMessage } from '../../src/shared/dispatch.ts'
 
 /** 整套测试一起跑时起进程会慢，多等一会儿。 */
 const until = (check: () => unknown) => vi.waitFor(check, 8000)
@@ -35,7 +36,7 @@ const out = row => process.stdout.write(JSON.stringify(row) + '\\n')
 const say = text => out({ type: 'assistant', message: { role: 'assistant', model: 'x', content: [{ type: 'text', text }] } })
 const done = () => out({ type: 'result', subtype: 'success', is_error: false })
 let buffer = ''
-process.stdin.on('data', chunk => { buffer += chunk; let i; while ((i = buffer.indexOf('\\n')) >= 0) { const text = JSON.parse(buffer.slice(0, i)).message.content[0].text; buffer = buffer.slice(i + 1)
+process.stdin.on('data', chunk => { buffer += chunk; let i; while ((i = buffer.indexOf('\\n')) >= 0) { const msg = JSON.parse(buffer.slice(0, i)); if (process.env.FAKE_INPUT) fs.appendFileSync(process.env.FAKE_INPUT, JSON.stringify(msg) + '\\n'); const text = msg.message.content[0].text; buffer = buffer.slice(i + 1)
   out({ type: 'system', subtype: 'init' })
   if (text === '开工') { out({ type: 'assistant', message: { role: 'assistant', model: 'x', content: [{ type: 'tool_use', name: 'Bash', input: { description: '派给 Codex' } }] } })
     out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{}] }); say('【分工】先改。\\n- Codex：改快点'); say('已派出，等它交回。'); done() }
@@ -52,24 +53,27 @@ process.stdin.on('end', () => process.exit(0))
 async function setup(projects?: DispatchProjectSource[]) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'groups-')))
   cleanups.push(() => rm(home, { recursive: true, force: true }))
-  const dir = join(home, 'shop'), bin = join(home, 'claude'), log = join(home, 'calls.jsonl'), store = join(home, 'store')
+  const dir = join(home, 'shop'), bin = join(home, 'claude'), log = join(home, 'calls.jsonl'), inputLog = join(home, 'inputs.jsonl'), store = join(home, 'store')
   await mkdir(dir)
   await writeFile(bin, cli)
   await chmod(bin, 0o755)
   const runs: DispatchRun[] = [], disabled: string[] = [], notify = vi.fn<(key: string, name: string, message: GroupMessage) => void>(), stop = vi.fn(async (id: string) => { runs.find(run => run.id === id)!.state = 'stopped'; return 'stopped' as const })
-  const available = vi.fn(async () => ({ state: { agent: 'claude' as const, available: true } as { agent: 'claude'; available: boolean; problem?: 'signed-out' }, binary: { path: bin, revision: '', directories: [] }, env: { PATH: process.env.PATH, FAKE_LOG: log } as NodeJS.ProcessEnv }))
+  const previewImage = vi.fn((filePath: string) => `data:image/png;base64,${Buffer.from(filePath).toString('base64')}`)
+  const openPath = vi.fn(async (_filePath: string) => '')
+  const available = vi.fn(async () => ({ state: { agent: 'claude' as const, available: true } as { agent: 'claude'; available: boolean; problem?: 'signed-out' }, binary: { path: bin, revision: '', directories: [] }, env: { PATH: process.env.PATH, FAKE_LOG: log, FAKE_INPUT: inputLog } as NodeJS.ProcessEnv }))
   const source = projects ?? [{ key: 'cg-1', name: '网店', chats: [{ dir, hidden: false }] }]
   const pick = { dir }
   const open = (now = Date.now) => {
-    const groups = new Groups({ now, store, home, idleMs: 60, lostMs: 200, notify, disabled: () => disabled, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
+    const groups = new Groups({ now, store, home, idleMs: 60, lostMs: 200, notify, previewImage, openPath, disabled: () => disabled, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
       dispatch: { state: async () => ({ at: 0, runs }), stop, pickFolder: async () => pick.dir, detail: async id => ({ run: runs.find(run => run.id === id)!, task: '', report: '给总指挥：改快了一半。\n\n细节' }) } })
     cleanups.push(() => groups.shutdown())
     return groups
   }
   const said = async (groups: Groups, key = 'cg-1') => (await groups.chat(key))!.messages.map(message => [message.from, message.kind, message.text])
   const calls = async () => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { args: string[]; cwd: string })
+  const inputs = async () => (await readFile(inputLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { type: string; message: { role: string; content: ({ type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } })[] } })
   const session = async () => JSON.parse(await readFile(join(store, 'groups.json'), 'utf8'))['cg-1'].session as string
-  return { home, dir, pick, source, runs, disabled, notify, stop, available, open, said, calls, session }
+  return { home, dir, store, pick, source, runs, disabled, notify, stop, previewImage, openPath, available, open, said, calls, inputs, session }
 }
 const run = (id: string, session: string, more: Partial<DispatchRun> = {}): DispatchRun => ({ id, agent: 'codex', role: 'write', model: '', title: '改查询', dir: '', session, state: 'running', startedAt: Date.now(), lastAt: Date.now(), steps: [], files: 0, ...more })
 
@@ -261,4 +265,146 @@ it('点了通知后，左栏隔 15 秒来取也还带着要切到的群，过一
   expect((await groups.groups())!.focus).toEqual({ key: 'cg-1', at: 1_000_000 })
   now += 60_000
   expect((await groups.groups())!.focus).toBeUndefined()
+})
+
+const PNG_HEAD = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])
+const JPEG_HEAD = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+const GIF_HEAD = Buffer.from('GIF89a\x01\x00\x01\x00', 'binary')
+const WEBP_HEAD = Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ', 'binary')
+
+it('附件拷存、权限、文件名清洗、魔数与 5 MB 判定、预览缩图与系统打开，重启后仍能反查', async () => {
+  const at = await setup(), groups = at.open()
+  const hash = createHash('sha256').update('cg-1').digest('hex').slice(0, 24)
+  const localPng = join(at.home, '报错.png')
+  const fakePng = join(at.home, '假图片.png')
+  const hugePng = join(at.home, '大图.png')
+  await writeFile(localPng, PNG_HEAD)
+  await writeFile(fakePng, '其实不是图片')
+  const overFiveMb = Buffer.alloc(5 * 1024 * 1024 + 1)
+  PNG_HEAD.copyWithin(0, 0)
+  Buffer.from(PNG_HEAD).copy(overFiveMb, 0)
+  await writeFile(hugePng, overFiveMb)
+
+  const png = await groups.attach('cg-1', { path: localPng })
+  const jpeg = await groups.attach('cg-1', { name: '../dir\\图\x07\n片.jpg', bytes: JPEG_HEAD })
+  const gif = await groups.attach('cg-1', { name: 'anim.bin', bytes: new Uint8Array(GIF_HEAD) })
+  const webp = await groups.attach('cg-1', { name: 'pic.webp', bytes: new Uint8Array(WEBP_HEAD) })
+  const fake = await groups.attach('cg-1', { path: fakePng })
+  const huge = await groups.attach('cg-1', { path: hugePng })
+
+  expect(png).toMatchObject({ name: '报错.png', kind: 'image', size: PNG_HEAD.length })
+  expect(jpeg).toMatchObject({ name: '..dir图片.jpg', kind: 'image', size: JPEG_HEAD.length })
+  expect(gif).toMatchObject({ name: 'anim.bin', kind: 'image', size: GIF_HEAD.length })
+  expect(webp).toMatchObject({ name: 'pic.webp', kind: 'image', size: WEBP_HEAD.length })
+  expect(fake).toMatchObject({ name: '假图片.png', kind: 'file' })
+  expect(huge).toMatchObject({ name: '大图.png', kind: 'file', size: overFiveMb.length })
+  if (typeof png === 'string' || typeof jpeg === 'string' || typeof fake === 'string' || typeof huge === 'string') throw new Error('expected GroupFile')
+
+  const storedDir = join(at.store, 'files', hash, png.id)
+  const storedPath = join(storedDir, '报错.png')
+  expect((await stat(storedDir)).mode & 0o777).toBe(0o700)
+  expect((await stat(storedPath)).mode & 0o777).toBe(0o600)
+  expect(await readFile(storedPath)).toEqual(Buffer.from(PNG_HEAD))
+
+  // preview 只对 image 返回 data: 地址；openFile 对两类都调用 openPath。
+  expect(await groups.preview(png.id)).toMatch(/^data:/u)
+  expect(at.previewImage).toHaveBeenCalledWith(storedPath)
+  expect(await groups.preview(fake.id)).toBeNull()
+  expect(await groups.preview(huge.id)).toBeNull()
+  expect(await groups.openFile(png.id)).toBe(true)
+  expect(await groups.openFile(fake.id)).toBe(true)
+  expect(at.openPath).toHaveBeenCalledWith(storedPath)
+  at.openPath.mockResolvedValueOnce('打不开')
+  expect(await groups.openFile(png.id)).toBe(false)
+
+  // 重启后不依赖内存缓存也能反查附件。
+  await groups.shutdown()
+  const again = at.open()
+  expect(await again.preview(jpeg.id)).toMatch(/^data:/u)
+  expect(await again.preview(fake.id)).toBeNull()
+  expect(await again.openFile(fake.id)).toBe(true)
+
+  // nativeImage 长边超过 480 才缩，横图按宽、竖图按高、小图原样、空图回 null。
+  const resize = vi.fn(() => ({ toDataURL: () => 'data:image/png;base64,resized' }))
+  expect(renderPreviewImage({ createFromPath: () => ({ isEmpty: () => false, getSize: () => ({ width: 960, height: 480 }), resize, toDataURL: () => 'data:image/png;base64,raw' }) }, '/a.png')).toBe('data:image/png;base64,resized')
+  expect(resize).toHaveBeenLastCalledWith({ width: 480 })
+  expect(renderPreviewImage({ createFromPath: () => ({ isEmpty: () => false, getSize: () => ({ width: 300, height: 900 }), resize, toDataURL: () => 'data:image/png;base64,raw' }) }, '/b.png')).toBe('data:image/png;base64,resized')
+  expect(resize).toHaveBeenLastCalledWith({ height: 480 })
+  resize.mockClear()
+  expect(renderPreviewImage({ createFromPath: () => ({ isEmpty: () => false, getSize: () => ({ width: 480, height: 320 }), resize, toDataURL: () => 'data:image/png;base64,raw' }) }, '/c.png')).toBe('data:image/png;base64,raw')
+  expect(resize).not.toHaveBeenCalled()
+  expect(renderPreviewImage({ createFromPath: () => ({ isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }), resize, toDataURL: () => '' }) }, '/empty.png')).toBeNull()
+})
+
+it('超大附件与非法来源被拒绝，乱 id 和跨群 id 在预览、打开、发送时都被拒绝', async () => {
+  const at = await setup([
+    { key: 'cg-1', name: '甲', chats: [{ dir: join(tmpdir(), 'a'), hidden: false }] },
+    { key: 'cg-2', name: '乙', chats: [{ dir: join(tmpdir(), 'b'), hidden: false }] },
+  ])
+  at.source[0]!.chats[0]!.dir = at.dir
+  at.source[1]!.chats[0]!.dir = at.dir
+  const groups = at.open()
+
+  const tooBigLocal = join(at.home, 'too-big.bin')
+  await writeFile(tooBigLocal, Buffer.alloc(maxGroupFileBytes + 1))
+  expect(await groups.attach('cg-1', { path: tooBigLocal })).toBe('too-big')
+  expect(await groups.attach('cg-1', { name: 'big.bin', bytes: new Uint8Array(maxGroupFileBytes + 1) })).toBe('too-big')
+  expect(await groups.attach('cg-1', { path: at.dir })).toBe('failed')
+  expect(await groups.attach('cg-1', { path: 'relative.png' })).toBe('failed')
+  expect(await groups.attach('不存在的群', { name: 'a.png', bytes: PNG_HEAD })).toBe('failed')
+
+  const otherGroupFile = await groups.attach('cg-2', { name: 'other.png', bytes: PNG_HEAD })
+  if (typeof otherGroupFile === 'string') throw new Error('expected GroupFile')
+
+  const badIds = ['', '../escape', 'a/b', 'a\\b', '/etc/passwd', 'not-a-uuid', '00000000-0000-0000-0000-000000000000']
+  for (const bad of badIds) {
+    expect(await groups.preview(bad)).toBeNull()
+    expect(await groups.openFile(bad)).toBe(false)
+    expect(await groups.say('cg-1', '看看', undefined, [bad])).toBe('failed')
+  }
+  // 跨群附件 id 不能发到当前群；超过上限个数也被拒绝。
+  expect(await groups.say('cg-1', '看看', undefined, [otherGroupFile.id])).toBe('failed')
+  const own = await groups.attach('cg-1', { name: 'ok.png', bytes: PNG_HEAD })
+  if (typeof own === 'string') throw new Error('expected GroupFile')
+  expect(await groups.say('cg-1', '太多了', undefined, Array.from({ length: maxGroupFiles + 1 }, () => own.id))).toBe('failed')
+  expect((await groups.chat('cg-1'))!.messages).toEqual([])
+})
+
+it('say 带图片和文件时把清单和 base64 图片块写进 stdin，只有附件没文字也能发，记录里带 files', async () => {
+  const at = await setup(), groups = at.open()
+  const hash = createHash('sha256').update('cg-1').digest('hex').slice(0, 24)
+  const img = await groups.attach('cg-1', { name: '截图.png', bytes: PNG_HEAD })
+  const doc = await groups.attach('cg-1', { name: '日志.txt', bytes: Buffer.from('error line 1') })
+  if (typeof img === 'string' || typeof doc === 'string') throw new Error('expected GroupFile')
+
+  const imgPath = join(at.store, 'files', hash, img.id, '截图.png')
+  const docPath = join(at.store, 'files', hash, doc.id, '日志.txt')
+
+  // 有文字 + 图片 + 普通文件
+  expect(await groups.say('cg-1', '帮我看看这个报错', undefined, [img.id, doc.id])).toBe('ok')
+  await until(async () => expect((await at.inputs()).length).toBe(1))
+  const [first] = await at.inputs()
+  expect(first!.message.content).toEqual([
+    { type: 'text', text: `帮我看看这个报错\n\n附件：\n- 截图.png：${imgPath}\n- 日志.txt：${docPath}` },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(PNG_HEAD).toString('base64') } },
+  ])
+
+  // 只有附件没有文字也能发
+  expect(await groups.say('cg-1', '   ', undefined, [img.id])).toBe('ok')
+  await until(async () => expect((await at.inputs()).length).toBe(2))
+  const [, second] = await at.inputs()
+  expect(second!.message.content).toEqual([
+    { type: 'text', text: `附件：\n- 截图.png：${imgPath}` },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(PNG_HEAD).toString('base64') } },
+  ])
+
+  // 群记录里两条 me 消息都带着完整的 GroupFile 数组
+  const mine = (await groups.chat('cg-1'))!.messages.filter(message => message.from === 'me')
+  expect(mine.map(message => ({ text: message.text, files: message.files }))).toEqual([
+    { text: '帮我看看这个报错', files: [img, doc] },
+    { text: '', files: [img] },
+  ])
+
+  // 没文字也没附件仍被拒绝
+  expect(await groups.say('cg-1', '   ', undefined, [])).toBe('failed')
 })
