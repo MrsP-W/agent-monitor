@@ -14,6 +14,7 @@ type Channels = Record<'generationAttention' | 'generationFocus' | 'generationFi
   chat?: { state: string; send: string; changed: string }
   autoloop?: { state: string; answer: string; changed: string; focus: string }
   dispatch?: string
+  voice: { listen: string; hearing: string }
 }
 
 /**
@@ -51,7 +52,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
   const openSession = channels.openSession
   const chat = channels.chat
   const autoloop = channels.autoloop
-  const dispatch = channels.dispatch
+  const { dispatch, voice } = channels
   function subscribeFocus<T>(channel: string, request: string, listener: (item: T) => void) {
     const handle = (_event: Electron.IpcRendererEvent, item: T) => listener(item)
     ipcRenderer.on(channel, handle)
@@ -104,10 +105,13 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       },
       preview: id => ipcRenderer.invoke(dispatch, 'preview', id),
       openFile: id => ipcRenderer.invoke(dispatch, 'open-file', id),
-      // 语音：待实现，先占位。
-      listen: async () => 'unavailable' as const,
-      stopListening: async () => 'failed' as const,
-      onHearing: () => () => {},
+      listen: () => ipcRenderer.invoke(voice.listen, 'start'),
+      stopListening: () => ipcRenderer.invoke(voice.listen, 'stop'),
+      onHearing(listener) {
+        const handle = (_event: Electron.IpcRendererEvent, text: string) => listener(text)
+        ipcRenderer.on(voice.hearing, handle)
+        return () => { ipcRenderer.off(voice.hearing, handle) }
+      },
       halt: key => ipcRenderer.invoke(dispatch, 'halt', key),
       addFolder: () => ipcRenderer.invoke(dispatch, 'add-folder'),
       detail: id => ipcRenderer.invoke(dispatch, 'detail', id),

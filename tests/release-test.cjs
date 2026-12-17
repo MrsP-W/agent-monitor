@@ -154,6 +154,8 @@ test('成品对照保留作用域、属性、逻辑、字形绑定和 CSS 层叠
     '<script type="module">button.focus();button.setAttribute("aria-label","菜单");throw Error("中文")</script>'
   for (const [i, dir] of dirs.entries()) {
     fs.mkdirSync(dir, { recursive: true })
+    fs.mkdirSync(path.join(dir, '../../MacOS'))
+    fs.writeFileSync(path.join(dir, '../../MacOS/group-speech'), '语音助手')
     for (const name of ['package.json', 'model-schemas.json', 'tray-icon.png', 'codex-session-tree.node']) fs.writeFileSync(path.join(dir, name), '{}')
     for (const name of ['main', 'preload', 'monitor-usage-worker', 'model-resolver']) {
       const local = i ? 'oldName' : 'newName'
@@ -174,9 +176,10 @@ test('成品对照保留作用域、属性、逻辑、字形绑定和 CSS 层叠
   const main = path.join(dirs[0], 'main.cjs')
   fs.writeFileSync(main, fs.readFileSync(main, 'utf8').replace('.value+1', '.other+2'))
   fs.writeFileSync(path.join(dirs[0], 'codex-session-tree.node'), 'changed')
+  fs.writeFileSync(path.join(dirs[0], '../../MacOS/group-speech'), '修改过的助手')
   const changed = compare()
   assert.equal(changed.status, 1)
-  for (const label of ['CSS 选择器', '@keyframes', '@font-face', 'data URL', '中文字符串', 'data-/aria-', 'main.cjs', 'codex-session-tree.node', '渲染脚本']) {
+  for (const label of ['CSS 选择器', '@keyframes', '@font-face', 'data URL', '中文字符串', 'data-/aria-', 'main.cjs', 'codex-session-tree.node', 'group-speech', '渲染脚本']) {
     assert.ok(changed.stderr.includes(label), label)
   }
   fs.writeFileSync(path.join(dirs[0], 'renderer.html'), html.replace('.row[data-active]{color:red}.row{color:blue}',

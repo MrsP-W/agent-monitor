@@ -146,8 +146,9 @@ function compare(candidate, reference) {
     same(name, code(candidate), code(reference))
   }
   const assets = ['package.json', 'model-schemas.json', 'tray-icon.png']
-  const addon = 'codex-session-tree.node'
-  if ([candidate, reference].some(app => existsSync(join(resources(app), addon)))) assets.push(addon)
+  for (const native of ['codex-session-tree.node', '../../MacOS/group-speech']) {
+    if ([candidate, reference].some(app => existsSync(join(resources(app), native)))) assets.push(native)
+  }
   for (const name of assets) {
     same(name, sha256(read(candidate, name)), sha256(read(reference, name)))
   }
