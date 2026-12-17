@@ -87,11 +87,13 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       onFocus: listener => subscribeFocus(autoloop.focus, autoloop.state, listener),
     } }),
     ...(dispatch && { dispatch: {
-      state: () => ipcRenderer.invoke(dispatch, 'state'),
+      groups: () => ipcRenderer.invoke(dispatch, 'groups'),
+      chat: key => ipcRenderer.invoke(dispatch, 'chat', key),
+      say: (key, text, ask) => ipcRenderer.invoke(dispatch, 'say', key, text, ask),
+      halt: key => ipcRenderer.invoke(dispatch, 'halt', key),
+      addFolder: () => ipcRenderer.invoke(dispatch, 'add-folder'),
       detail: id => ipcRenderer.invoke(dispatch, 'detail', id),
       stop: id => ipcRenderer.invoke(dispatch, 'stop', id),
-      pickFolder: () => ipcRenderer.invoke(dispatch, 'pick-folder'),
-      start: (idea, folder) => ipcRenderer.invoke(dispatch, 'start', idea, folder),
     } }),
     ...(settings && { settings: {
       get: () => ipcRenderer.invoke(settings),

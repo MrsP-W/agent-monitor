@@ -74,3 +74,19 @@ export function readLayout(): PaneLayout {
 export function writeLayout(layout: PaneLayout): void {
   try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)) } catch { /* 这次窗口里仍然有效。 */ }
 }
+
+/** 调度页群清单的宽度，按像素记；没拖过时跟着页面宽度走。 */
+export const GROUPS_KEY = 'dsh-dispatch-groups'
+/** 群清单和聊天之间的间隔、页面左边的留白，和样式表里的数值一致。 */
+export const GROUPS_GAP = 18
+export const GROUPS_INSET = 6
+export function fitGroups(saved: number | undefined, page: number): PaneFit {
+  const room = page - 2 * GROUPS_INSET - GROUPS_GAP
+  return fitPane(saved ?? Math.min(300, Math.max(220, (page - 2 * GROUPS_INSET) * 0.27)), room, 180, 360, 480)
+}
+export function readGroupsWidth(): number | undefined {
+  try { const stored: unknown = JSON.parse(localStorage.getItem(GROUPS_KEY) ?? 'null'); return valid(stored, 80, 800) ? stored : undefined } catch { return undefined }
+}
+export function writeGroupsWidth(width: number | undefined): void {
+  try { if (width === undefined) localStorage.removeItem(GROUPS_KEY); else localStorage.setItem(GROUPS_KEY, JSON.stringify(width)) } catch { /* 这次窗口里仍然有效。 */ }
+}

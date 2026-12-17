@@ -1,20 +1,14 @@
 import { expect, it } from 'vitest'
-import type { DispatchRun, DispatchStep } from '../../src/shared/dispatch.ts'
+import type { DispatchStep, GroupInfo, GroupMessage } from '../../src/shared/dispatch.ts'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import type { MonitorSession } from '../../src/renderer/workbench/monitor/model.ts'
-import { assignLetters, dispatchView, firstSentence, modelName, nowText, plainSteps, sessionNeeds, spanText, stalledMinutes, stateCounts, weekLeft, type DispatchInput } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
+import { dayText, firstSentence, folderName, groupTurns, modelName, nowText, pickGroup, plainSteps, spanText, stalledMinutes, type DispatchText } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
 
-const t: DispatchInput['t'] = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
+const t: DispatchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
 const now = new Date(2026, 11, 17, 15).getTime()
 const min = 60_000
-const uuid = (n: number) => `0000000${n}-aaaa-bbbb-cccc-00000000000${n}`
-const sid = (n: number) => `claude:/h/projects/p/${uuid(n)}.jsonl`
-const session = (n: number, more: Partial<MonitorSession> = {}): MonitorSession =>
-  ({ id: sid(n), agent: 'claude', surface: 'cli', title: '对话' + n, cwd: '/Users/me/项目' + n, startedAt: now - n * 10 * min, status: 'done', prompt: '', steps: [], files: [], ...more })
 const step = (ago: number, kind: DispatchStep['kind'], text: string, ok?: boolean): DispatchStep => ({ at: now - ago * min, kind, text, ...(ok === undefined ? {} : { ok }) })
-const run = (id: string, agent: DispatchRun['agent'], n: number, state: DispatchRun['state'], more: Partial<DispatchRun> = {}): DispatchRun =>
-  ({ id, agent, role: 'write', model: '模型', title: '活' + id, dir: '/Users/me/别处/.burn-wt/x', session: n ? uuid(n).toUpperCase() : '', state, startedAt: now - 40 * min, lastAt: now - min, steps: [], files: 0, ...more })
-const view = (more: Partial<DispatchInput>) => dispatchView({ now, snapshot: { at: now, runs: [] }, sessions: [], running: new Set(), needs: [], agents: ['codex', 'claude', 'antigravity'], nameOf: item => item.title, t, ...more })
+const say = (id: string, from: GroupMessage['from'], kind: GroupMessage['kind'] = 'say', ago = 0): GroupMessage => ({ id, at: now - ago * min, from, kind, text: id })
+const group = (key: string, more: Partial<GroupInfo> = {}): GroupInfo => ({ key, name: key, dir: '/Users/me/' + key, busy: false, waiting: false, ...more })
 
 it('步骤写成大白话：原话取第一句，连续的改动和阅读合成一句，命令只留前两个词', () => {
   expect(firstSentence('## 打算先改 **结算**。然后再测\n第二行')).toBe('打算先改 结算。')
@@ -42,100 +36,39 @@ it('10 分钟没动静才提醒，最后一步是没结果的测试或命令时�
   expect(stalledMinutes({ ...quiet, state: 'done', steps: [] }, now)).toBeUndefined()
 })
 
-it('字母牌按开始时间分配，已有的不动，空出来的字母给后来的', () => {
-  const first = assignLetters(undefined, ['甲', '乙', '丙'])
-  expect([...first]).toEqual([['甲', 'A'], ['乙', 'B'], ['丙', 'C']])
-  expect([...assignLetters(first, ['乙', '丙', '丁'])]).toEqual([['乙', 'B'], ['丙', 'C'], ['丁', 'A']])
-  expect([...assignLetters(undefined, Array.from({ length: 28 }, (_, i) => String(i))).values()].slice(-3)).toEqual(['Z', 'AA', 'AB'])
-})
-
-it('项目只算 Claude 主对话：有派出的活、在跑、等你或清单没做完；找不到对话的活按目录归组', () => {
-  const sessions = [
-    session(1), session(2, { plan: [{ text: '甲', owner: 'claude', status: 'completed' }, { text: '乙', owner: 'codex', status: 'pending' }] }),
-    session(3), session(4), session(5, { plan: [{ text: '完', owner: 'claude', status: 'completed' }] }),
-    session(6, { surface: 'subagent', parentId: sid(3) }), session(7, { nonInteractive: true }), { ...session(8), agent: 'codex' as const },
-  ]
-  const result = view({ sessions, running: new Set([sid(3), sid(6), sid(7), sid(8)]), needs: [{ sessionId: sid(4), kind: 'wait', text: '行不行？', at: now - 5 * min }],
-    snapshot: { at: now, runs: [run('a', 'codex', 1, 'done', { endedAt: now - 30 * min }), run('b', 'antigravity', 0, 'running', { startedAt: now - 35 * min }), run('c', 'codex', 0, 'running', { dir: '/Users/me/别处/.claude/worktrees/y', startedAt: now - 38 * min })] } })
-  expect(result.projects.map(project => [project.letter, project.name, project.state])).toEqual([
-    ['A', '对话4', 'wait'], ['B', '别处', 'run'], ['C', '对话3', 'run'], ['D', '对话2', 'idle'], ['E', '对话1', 'done']])
-  expect(result.projects[1]!.session).toBeUndefined()
-  expect(result.counts).toEqual({ need: 1, run: 2, done: 1, idle: 1 })
-  expect(result.needs.map(project => project.name)).toEqual(['对话4'])
-  // 清单进度：2 步做完 1 步；没有清单的不画。
-  expect(result.projects[3]).toMatchObject({ plan: ['done', 'queue'], done: 1 })
-  expect(result.projects[0]!.plan).toEqual([])
-  // 正在跑的子代理算在 Claude 列，挂在主对话的项目下。
-  const claude = result.columns.find(column => column.agent === 'claude')!
-  expect(claude.items.map(item => [item.state, item.title, item.projectKey])).toEqual([
-    ['wait', '对话4', 'session:' + sid(4)], ['run', '对话6', 'session:' + sid(3)], ['run', '对话3', 'session:' + sid(3)]])
-  // 没列清单的对话这一轮做完后，自己算一件。
-  expect(claude.done.map(item => item.title)).toEqual(['对话1', '甲'])
-  expect(result.columns.find(column => column.agent === 'codex')!.items.map(item => [item.state, item.title])).toEqual([['run', '活c'], ['queue', '乙']])
-})
-
-it('出错和停下的活 30 分钟内留在上面，之后归到做完并标出来；昨天交回的不算今天做完', () => {
-  const runs = [
-    run('新错', 'codex', 0, 'failed', { endedAt: now - 29 * min }), run('旧错', 'codex', 0, 'lost', { lastAt: now - 31 * min }),
-    run('新停', 'codex', 0, 'stopped', { endedAt: now - 5 * min }), run('旧停', 'codex', 0, 'stopped', { endedAt: now - 60 * min }),
-    run('昨天', 'codex', 0, 'done', { endedAt: now - 20 * 60 * min }), run('今天', 'codex', 0, 'done', { endedAt: now - 2 * min }),
-  ]
-  const codex = view({ snapshot: { at: now, runs } }).columns[0]!
-  expect(codex.items.map(item => [item.title, item.state])).toEqual([['活新错', 'error'], ['活新停', 'stopped']])
-  expect(codex.done.map(item => [item.title, item.ended])).toEqual([['活今天', undefined], ['活旧错', 'failed'], ['活旧停', 'stopped']])
-  expect(stateCounts(codex.items)).toEqual([{ state: 'error', count: 1 }, { state: 'stopped', count: 1 }])
-  // 单件活失败不算需要你。
-  expect(view({ snapshot: { at: now, runs } }).counts.need).toBe(0)
-})
-
-it('Claude 这件活的标题取清单里进行中的步骤；那一步在别家手上就写等谁交回；卡住时只标一格', () => {
-  const plan = [{ text: '查', owner: 'antigravity' as const, status: 'completed' as const }, { text: '改查询', owner: 'codex' as const, status: 'in_progress' as const }, { text: '验收', owner: 'claude' as const, status: 'pending' as const }]
-  const waiting = view({ sessions: [session(1, { plan })], running: new Set([sid(1)]) })
-  expect(waiting.columns.find(column => column.agent === 'claude')!.items.map(item => [item.state, item.title, item.now])).toEqual([['run', '等 Codex 交回：改查询', '还没有动静'], ['queue', '验收', '']])
-  const own = [...plan, { text: '做界面', owner: 'claude' as const, status: 'in_progress' as const }]
-  const stuck = view({ sessions: [session(1, { plan: own })], needs: [{ sessionId: sid(1), kind: 'error', text: '跑不通', at: now - min }] })
-  expect(stuck.projects[0]).toMatchObject({ state: 'error', plan: ['done', 'run', 'queue', 'error'] })
-  expect(stuck.columns.find(column => column.agent === 'claude')!.items[0]).toMatchObject({ state: 'error', title: '做界面', now: '出错停下了：跑不通' })
-  // 没有清单时用会话标题，此刻取会话最近一步。
-  const bare = view({ sessions: [session(1, { steps: [{ id: 'a', at: now - min, action: 'edit', label: 'src/页.tsx', status: 'done' }] })], running: new Set([sid(1)]) })
-  expect(bare.columns.find(column => column.agent === 'claude')!.items[0]).toMatchObject({ title: '对话1', now: '改了 页.tsx' })
-  // 命令有 Claude 自己写的说明时直接用说明。
-  const noted = view({ sessions: [session(1, { steps: [{ id: 'a', at: now - min, action: 'command', label: 'git log', command: 'git log', note: '看最近的提交', status: 'done' }] })], running: new Set([sid(1)]) })
-  expect(noted.columns.find(column => column.agent === 'claude')!.items[0]).toMatchObject({ now: '看最近的提交', steps: [{ text: '看最近的提交' }] })
-})
 
 it('模型编号写成好认的名字', () => {
   expect(['gpt-6.3-astra', 'gemini-4-neon-high', 'claude-opus-5-5-high', ''].map(modelName)).toEqual(['GPT-6.3 Astra', 'Gemini 4 Neon', 'Claude Opus 5.5', ''])
 })
 
-it('关掉的助手没有列，它的活和排队也不出现；额度取本周剩余，Antigravity 取 Gemini 那组，没有数据不画', () => {
-  const quota = (usedPercent: number, windowMinutes: number, group?: 'Gemini' | 'Claude/GPT') => ({ usedPercent, windowMinutes, observedAt: now, source: 'codexbar' as const, ...(group && { group }) })
-  const usage = { codex: { quotas: [quota(40, 300), quota(69, 10080)] }, antigravity: { groupedQuotas: true as const, quotas: [quota(37, 10080, 'Gemini'), quota(90, 10080, 'Claude/GPT')] } }
-  const result = view({ agents: ['codex', 'claude'], usage, sessions: [session(1, { plan: [{ text: '给反重力', owner: 'antigravity', status: 'pending' }] })], snapshot: { at: now, runs: [run('x', 'antigravity', 1, 'running')] } })
-  expect(result.columns.map(column => [column.agent, column.no, column.left])).toEqual([['codex', '01', 31], ['claude', '03', undefined]])
-  expect(result.columns.flatMap(column => column.items)).toEqual([])
-  expect(weekLeft(usage, 'antigravity', now)).toBe(63)
-  expect(weekLeft(undefined, 'codex', now)).toBeUndefined()
-})
-
-it('需要你和现有卡点同一份：批准和提问算等你，会话错误算出错；时长写成几分、几小时几分', () => {
-  const approval = { id: 'approval:1', kind: 'approval' as const, at: now - min }
-  const needs = sessionNeeds([
-    { session: { id: '甲' }, issue: approval }, { session: { id: '乙' }, issue: { id: 'q', kind: 'approval', at: 5, timeRecorded: false, label: '等你回答' } },
-    { session: { id: '丙' }, issue: { kind: 'error', at: now, label: '会话超时' } },
-  ], [{ kind: 'native', session: { id: '甲' }, text: '能不能删？', decisionId: 'approval:1', approval }, { kind: 'question', session: { id: '乙' }, text: '用哪个方案？', decisionId: 'q' }])
-  expect(needs).toEqual([
-    { sessionId: '甲', kind: 'wait', text: '能不能删？', at: now - min, decisionId: 'approval:1' }, { sessionId: '乙', kind: 'wait', text: '用哪个方案？', at: null },
-    { sessionId: '丙', kind: 'error', text: '会话超时', at: now }])
+it('停下的活不写「在跑测试」，没改成的文件不算改了；时长写成几分、几小时几分', () => {
+  const steps = [step(3, 'edit', 'a.ts', false), step(2, 'test', 'pnpm test')]
+  expect(nowText(steps, t, false)).toBe('跑测试')
+  expect(plainSteps(steps, t, true, false).map(item => item.text)).toEqual(['改 a.ts 没成功', '跑测试'])
   expect([spanText(20_000, t), spanText(41 * min, t), spanText(72 * min, t)]).toEqual(['不到 1 分钟', '41 分钟', '1 小时 12 分钟'])
 })
 
-it('停下的活不写「在跑测试」，没改成的文件不算改了；只有子代理在跑的对话也算在做；昨天做完的步骤不算今天', () => {
-  const halted = view({ snapshot: { at: now, runs: [run('a', 'codex', 0, 'stopped', { endedAt: now - min, steps: [step(3, 'edit', 'a.ts', false), step(2, 'test', 'pnpm test')] })] } })
-  expect(halted.columns[0]!.items[0]).toMatchObject({ now: '跑测试', steps: [{ text: '没改成 a.ts' }, { text: '跑测试' }] })
-  const helped = view({ sessions: [session(1), session(2, { surface: 'subagent', parentId: sid(1) })], running: new Set([sid(2)]) })
-  expect(helped.projects.map(project => [project.name, project.state, project.items.map(item => item.title)])).toEqual([['对话1', 'run', ['对话2']]])
-  const plan = [{ text: '旧', owner: 'claude' as const, status: 'completed' as const, doneAt: now - 20 * 60 * min }, { text: '新', owner: 'claude' as const, status: 'completed' as const, doneAt: now - min }]
-  const done = view({ sessions: [session(1, { plan })], running: new Set([sid(1)]) }).columns.find(column => column.agent === 'claude')!.done
-  expect(done.map(item => item.title)).toEqual(['新'])
+it('群清单里的时间：今天写几点几分，昨天写「昨天」，更早写日期；文件夹名取路径最后一级', () => {
+  expect([now - 5 * min, new Date(2026, 11, 17, 0, 1).getTime(), new Date(2026, 11, 16, 23, 59).getTime(), new Date(2026, 11, 15, 23, 59).getTime(), new Date(2026, 11, 8, 12).getTime()].map(at => dayText(at, now, t)))
+    .toEqual(['14:55', '00:01', '昨天', '12/15', '12/8'])
+  expect([folderName('/Users/me/网店/'), folderName('C:\\活\\shop'), folderName('/')]).toEqual(['网店', 'shop', '/'])
+})
+
+it('进页面先看等回话的群，没有就看最近说过话的，再没有看第一个', () => {
+  const quiet = group('甲'), old = group('乙', { last: say('旧', 'claude', 'say', 90) }), fresh = group('丙', { last: say('新', 'codex', 'report', 5) })
+  expect(pickGroup([quiet, old, fresh, group('丁', { waiting: true, last: say('问', 'claude', 'ask', 300) })])).toBe('丁')
+  expect(pickGroup([quiet, old, fresh])).toBe('丙')
+  expect(pickGroup([quiet, group('戊')])).toBe('甲')
+  expect(pickGroup([])).toBeUndefined()
+})
+
+it('以总指挥的每句话为起点算一件事：有总结又不是最新的才缩成一行', () => {
+  const messages = [say('早先的总结', 'claude', 'summary'), say('事一', 'me'), say('分工', 'claude', 'plan'), say('汇报', 'codex', 'report'), say('总结一', 'claude', 'summary'),
+    say('事二', 'me'), say('答', 'claude'), say('事三', 'me'), say('总结三', 'claude', 'summary')]
+  const turns = groupTurns(messages)
+  expect(turns.map(turn => [turn.key, turn.messages.length, turn.fold && `${turn.fold.say.id}→${turn.fold.summary.id}`])).toEqual([
+    ['早先的总结', 1, undefined], ['事一', 4, '事一→总结一'], ['事二', 2, undefined], ['事三', 2, undefined]])
+  expect(groupTurns([])).toEqual([])
+  // 回答拍板问题的那句不另起一件事。
+  expect(groupTurns([say('起名', 'me'), say('选哪个', 'claude', 'ask'), say('甲', 'me'), say('定了', 'claude', 'summary'), say('下一件', 'me')]).map(turn => [turn.key, turn.messages.length, !!turn.fold])).toEqual([['起名', 4, true], ['下一件', 1, false]])
 })

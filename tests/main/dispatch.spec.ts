@@ -2,7 +2,6 @@ import { appendFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { maxIdeaLength } from '../../src/shared/dispatch.ts'
 import { classifyCommand, Dispatch, type DispatchProcessInfo } from '../../src/main/dispatch.ts'
 import { standaloneFixture } from './monitor-standalone-fixture.ts'
 
@@ -534,42 +533,14 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect(signals).toEqual([[801, 'SIGTERM'], [804, 'SIGTERM']])
   })
 
-  it('pickFolder 与 start 严格校验目录白名单、长度与 URL 编码', async () => {
+  it('pickFolder 只认真实存在的文件夹，取消时为空', async () => {
     const home = await makeTempHome()
-    const pickedDir = join(home, 'my project space')
-    const forbiddenDir = join(home, 'forbidden')
-    const regularFile = join(home, 'plain.txt')
-    await Promise.all([mkdir(pickedDir), mkdir(forbiddenDir), writeFile(regularFile, 'x')])
-    const realPicked = await realpath(pickedDir)
-
-    const opened: string[] = []
-    let pickReply: string | null = pickedDir
-    const dispatch = new Dispatch({
-      home,
-      pickFolder: async () => pickReply,
-      openExternal: async url => { opened.push(url) },
-    })
-
-    // 未选中前拒绝
-    expect(await dispatch.start('hello world', pickedDir)).toBe(false)
-    // 选中后记住真实路径
-    expect(await dispatch.pickFolder()).toBe(realPicked)
-    pickReply = null
-    expect(await dispatch.pickFolder()).toBeNull()
-
-    expect(await dispatch.start('  帮我 查一下 a+b&c  ', pickedDir)).toBe(true)
-    expect(opened.at(-1)).toBe(`claude://code/new?q=${encodeURIComponent('帮我 查一下 a+b&c')}&folder=${encodeURIComponent(realPicked)}`)
-    expect(opened.at(-1)).toContain('%20')
-    expect(opened.at(-1)).not.toContain('+')
-
-    // 各类非法参数拒绝
-    expect(await dispatch.start('   ', pickedDir)).toBe(false)
-    expect(await dispatch.start('a'.repeat(maxIdeaLength + 1), pickedDir)).toBe(false)
-    expect(await dispatch.start('a'.repeat(maxIdeaLength), pickedDir)).toBe(true)
-    expect(await dispatch.start('hi', forbiddenDir)).toBe(false)
-    expect(await dispatch.start('hi', 'relative/dir')).toBe(false)
-    expect(await dispatch.start('hi', join(home, 'missing'))).toBe(false)
-    expect(await dispatch.start('hi', regularFile)).toBe(false)
+    const picked = join(home, 'my project space')
+    await Promise.all([mkdir(picked), writeFile(join(home, 'plain.txt'), 'x')])
+    let reply: string | null = picked
+    const dispatch = new Dispatch({ home, pickFolder: async () => reply })
+    expect(await dispatch.pickFolder()).toBe(await realpath(picked))
+    for (const bad of [null, 'relative/dir', join(home, 'missing'), join(home, 'plain.txt')]) { reply = bad; expect(await dispatch.pickFolder()).toBeNull() }
   })
 
   it('classifyCommand 准确区分 test、read 与 command', () => {
@@ -589,43 +560,26 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect(classifyCommand('pnpm build')).toBe('command')
   })
 
-  it('主进程 IPC 接线校验来源窗口和参数，只认选过的目录', async () => {
+  it('主进程 IPC 接线校验来源窗口和参数，加过的文件夹成为一个群', async () => {
     const home = await makeTempHome()
-    const pickedRepo = join(home, 'picked-repo')
-    const otherRepo = join(home, 'other-repo')
-    await Promise.all([mkdir(pickedRepo), mkdir(otherRepo)])
-    const realPickedRepo = await realpath(pickedRepo)
-
+    const picked = join(home, 'picked-repo')
+    await mkdir(picked)
     const host = await standaloneFixture(home)
     try {
-      expect(host.bridge.dispatch).toBeDefined()
-      const state = await host.bridge.dispatch!.state()
-      expect(state).not.toBeNull()
-      expect(state!.runs).toEqual([])
+      const bridge = host.bridge.dispatch!
+      expect((await bridge.groups())!.groups).toEqual([])
+      host.chooseRoot.mockResolvedValueOnce({ canceled: false, filePaths: [picked] })
+      const key = (await bridge.addFolder())!
+      expect((await bridge.groups())!.groups).toEqual([{ key, name: 'picked-repo', dir: await realpath(picked), waiting: false, busy: false }])
+      expect(await bridge.chat(key)).toEqual({ key, messages: [], runs: [] })
+      expect(await bridge.chat('dir:/没有的')).toBeNull()
+      expect(await bridge.say('dir:/没有的', '你好')).toBe('failed')
 
-      // 没选过的目录被拒绝
-      expect(await host.bridge.dispatch!.start('检查状态', otherRepo)).toBe(false)
-
-      // pickFolder 后放行
-      host.chooseRoot.mockResolvedValueOnce({ canceled: false, filePaths: [pickedRepo] })
-      expect(await host.bridge.dispatch!.pickFolder()).toBe(realPickedRepo)
-      expect(await host.bridge.dispatch!.start('新的 任务', pickedRepo)).toBe(true)
-      expect(host.openExternal).toHaveBeenLastCalledWith(
-        `claude://code/new?q=${encodeURIComponent('新的 任务')}&folder=${encodeURIComponent(realPickedRepo)}`,
-      )
-
-      // 非法调用方与非法参数拦截
       const handler = host.handlers.get('monitor:dispatch')!
       const forged = { ...host.event, sender: {} }
-      expect(await handler(forged, 'state')).toBeNull()
-      expect(await handler(forged, 'detail', 'codex-worker/20251009-000001-1')).toBeNull()
-      expect(await handler(forged, 'stop', 'codex-worker/20251009-000001-1')).toBe('failed')
-      expect(await handler(forged, 'pick-folder')).toBeNull()
-      expect(await handler(forged, 'start', 'hi', pickedRepo)).toBe(false)
-      expect(await handler(host.event, 'bad-action')).toBeNull()
-      expect(await handler(host.event, 'detail', 42)).toBeNull()
-      expect(await handler(host.event, 'stop', 42)).toBe('failed')
-      expect(await handler(host.event, 'start', 'hi')).toBe(false)
+      for (const [args, refused] of [[['groups'], null], [['chat', key], null], [['say', key, '你好'], 'failed'], [['halt', key], false], [['add-folder'], null],
+        [['detail', 'codex-worker/20251009-000001-1'], null], [['stop', 'codex-worker/20251009-000001-1'], 'failed']] as const) expect(await handler(forged, ...args)).toBe(refused)
+      for (const [args, refused] of [[['bad-action'], null], [['detail', 42], null], [['stop', 42], 'failed'], [['say', key], 'failed'], [['say', key, 42], 'failed'], [['chat'], null]] as const) expect(await handler(host.event, ...args)).toBe(refused)
     } finally {
       host.dispose()
     }

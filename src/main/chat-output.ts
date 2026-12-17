@@ -1,7 +1,7 @@
 import type { ChatAgent, ChatError, ChatTask } from '../shared/chat.ts'
 import { outputLimit } from './chat-cli.ts'
 
-function classify(value: unknown): ChatError | undefined {
+export function classify(value: unknown): ChatError | undefined {
   if (typeof value !== 'string') return
   if (/already has an active writer/iu.test(value)) return 'open-elsewhere'
   if (/quota|usage.limit|rate.limit|out of credits|hit your limit|insufficient.credit|limit.reached|too many requests|\b429\b/iu.test(value)) return 'quota'

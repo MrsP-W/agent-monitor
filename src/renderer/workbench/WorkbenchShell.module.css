@@ -2401,6 +2401,9 @@
 }
 .navItem svg { flex: none; width: 16px; height: 16px; }
 .navItem[aria-current='page'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); font-weight: 600; }
+/* 调度里有群在等回话：一个小方块，选中那一项上换成反色才看得见。 */
+.navMark { flex: none; width: 7px; height: 7px; margin-left: auto; background: var(--dsh-scope-run); }
+.navItem[aria-current='page'] .navMark { background: currentColor; }
 .navItem:focus-visible, .usageToggle:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 .usageCard:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 
@@ -2486,7 +2489,8 @@
     width: 30px; height: 30px; margin: 0 auto 10px;
     background-position: 6px 13px, 12px 7px, 18px 10px;
   }
-  .navItem { flex-direction: column; justify-content: center; gap: 2px; height: 48px; padding: 0; font-size: 10px; }
+  .navItem { position: relative; flex-direction: column; justify-content: center; gap: 2px; height: 48px; padding: 0; font-size: 10px; }
+  .navMark { position: absolute; top: 7px; right: 9px; }
   .usageRoot { display: block; flex: none; }
   .usageMinis { display: grid; gap: 5px; margin: 0 1px 8px; padding-top: 9px; border-top: 1px solid var(--dsh-scope-ink); }
   .usageMini { display: flex; justify-content: space-between; align-items: center; font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; }
@@ -2891,6 +2895,7 @@
   .paneSplit[data-pane-split='rail'] { top: var(--dsh-monitor-band); bottom: var(--dsh-monitor-gutter); left: calc(var(--dsh-monitor-gutter) + var(--mon-rail, 220px)); width: var(--dsh-monitor-gutter); }
   .paneSplit[data-pane-split='chat'] { top: 0; bottom: 0; left: var(--mon-chat); width: var(--dsh-monitor-gutter); }
   .paneSplit[data-pane-split='ops'] { top: var(--mon-ops); left: calc(var(--mon-chat) + var(--dsh-monitor-gutter)); right: 0; height: var(--dsh-monitor-gutter); }
+  .paneSplit[data-pane-split='groups'] { top: 0; bottom: 0; width: 18px; }
   .paneSplit:focus-visible::after { opacity: 1; color: var(--dsh-scope-run); }
   .paneSplit:active::after { opacity: .7; }
   /* 拖动时光标不随经过的模块变化，文字不被选中。 */
