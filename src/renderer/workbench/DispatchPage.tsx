@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
-import { maxGroupText, openAsks, type DispatchBridge, type DispatchDetail, type DispatchRun, type GroupChat, type GroupInfo, type GroupMessage, type GroupSpeaker, type GroupsSnapshot } from '../../shared/dispatch.ts'
-import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconCloseOutlineMedium, IconPlusOutlineMedium } from '../primitives/icons/index.tsx'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, type DispatchBridge, type DispatchDetail, type DispatchRun, type GroupChat, type GroupFile, type GroupInfo, type GroupMessage, type GroupSpeaker, type GroupsSnapshot } from '../../shared/dispatch.ts'
+import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconMicrophoneOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
 import { MarkdownDelegateProvider } from '../primitives/markdown/MarkdownDelegate.tsx'
 import { MarkdownText, type MarkdownLabels } from '../primitives/markdown/MarkdownText.tsx'
 import { useForeground } from './foreground.ts'
@@ -23,12 +23,16 @@ type Agent = Exclude<GroupSpeaker, 'me'>
 /** 点开看细节的那件活；细节还没取到时先用消息里的名字。 */
 type Opened = { id: string; agent: Agent; title: string }
 /** 已经显示出来、还没在群里读回来的那句话。 */
-type Pending = { id: string; key: string; text: string; at: number; sent: boolean; answer?: string | undefined }
+type Pending = { id: string; key: string; text: string; at: number; sent: boolean; answer?: string | undefined; files?: readonly GroupFile[] | undefined }
+/** 输入框上方待发的一个附件；还在存的没有 file。 */
+type Attached = { local: string; name: string; size: number; image: boolean; file?: GroupFile }
 
-/** 换页再回来还停在原处：选中的群、点开的活、每个群没发出去的草稿、上次看到的聊天。 */
-const memory: { key?: string | undefined; focused?: number | undefined; view: 'list' | 'chat'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; chats: Map<string, GroupChat> } = { view: 'chat', drafts: new Map(), chats: new Map() }
+/** 换页再回来还停在原处：选中的群、点开的活、每个群没发出去的草稿和附件、上次看到的聊天。 */
+const memory: { key?: string | undefined; focused?: number | undefined; view: 'list' | 'chat'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; files: ReadonlyMap<string, readonly Attached[]>; chats: Map<string, GroupChat> } = { view: 'chat', drafts: new Map(), files: new Map(), chats: new Map() }
+/** 取到的缩略图，换页、重画都不再取。 */
+const thumbs = new Map<string, Promise<string | null>>()
 /** 测试之间清掉记住的看法。 */
-export function resetDispatchMemory() { memory.key = undefined; memory.focused = undefined; memory.view = 'chat'; memory.opened = undefined; memory.drafts = new Map(); memory.chats = new Map() }
+export function resetDispatchMemory() { memory.key = undefined; memory.focused = undefined; memory.view = 'chat'; memory.opened = undefined; memory.drafts = new Map(); memory.files = new Map(); memory.chats = new Map(); thumbs.clear() }
 let serial = 0
 
 export interface DispatchPageProps {
@@ -83,6 +87,35 @@ function markMentions(box: HTMLElement, t: WorkbenchText): () => void {
   return () => { for (const [mark, range] of added) mark.delete(range) }
 }
 const sameText = (a: string, b: string) => a.replace(/\s+/gu, ' ').trim() === b.replace(/\s+/gu, ' ').trim()
+const sameFiles = (a: readonly GroupFile[] = [], b: readonly GroupFile[] = []) => a.map(file => file.name).join('\n') === b.map(file => file.name).join('\n')
+/** 只发了附件的话，在群清单和缩起的一行里写成「[图片]」「[文件] 名字」「[3 个附件]」。 */
+const saidText = (message: Pick<GroupMessage, 'text' | 'files'>, t: WorkbenchText) => {
+  const files = message.files ?? []
+  if (message.text.trim() || files.length === 0) return message.text
+  return files.length > 1 ? t('dispatch.file.many', { n: files.length }) : files[0]!.kind === 'image' ? t('dispatch.file.image') : t('dispatch.file.one', { name: files[0]!.name })
+}
+const sizeText = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1).replace(/\.0$/u, '')} MB`
+/** 说的话接在原有草稿后面：两边都是英文字母或数字才空一格，中文直接接上。 */
+const joinSpeech = (base: string, heard: string) => !heard ? base : !base || /\s$/u.test(base) || !/[A-Za-z0-9]$/u.test(base) || !/^[A-Za-z0-9]/u.test(heard) ? base + heard : `${base} ${heard}`
+const clipTime = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
+
+/** 图片附件的缩略图：undefined 还在取，null 取不到。 */
+function usePreview(bridge: DispatchBridge, id: string | undefined): string | null | undefined {
+  const [shown, setShown] = useState<{ id: string | undefined; url: string | null }>()
+  useEffect(() => {
+    if (id === undefined) return
+    let live = true, asked = thumbs.get(id)
+    if (!asked) {
+      asked = bridge.preview(id).catch(() => null)
+      thumbs.set(id, asked)
+      // 取不到的不记，下次再画时重取。
+      void asked.then(url => { if (url === null && thumbs.get(id) === asked) thumbs.delete(id) })
+    }
+    void asked.then(url => { if (live) setShown({ id, url }) })
+    return () => { live = false }
+  }, [bridge, id])
+  return shown && shown.id === id ? shown.url : undefined
+}
 
 export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
   const readGroups = useCallback(() => bridge.groups(), [bridge])
@@ -92,6 +125,7 @@ export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
   const [view, setView] = useState(memory.view)
   const [opened, setOpened] = useState(memory.opened)
   const [drafts, setDrafts] = useState(memory.drafts)
+  const [attached, setAttached] = useState(memory.files)
   const [pending, setPending] = useState<readonly Pending[]>([])
   const [sayError, setSayError] = useState<{ key: string; text: string }>()
   const [confirm, setConfirm] = useState(false)
@@ -126,7 +160,7 @@ export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
   // 自己说的话在群里读回来了，就不再单独显示。
   useEffect(() => {
     if (!fetched) return
-    setPending(list => { const next = list.filter(item => !(item.sent && item.key === fetched.key && fetched.messages.some(message => message.from === 'me' && sameText(message.text, item.text)))); return next.length === list.length ? list : next })
+    setPending(list => { const next = list.filter(item => !(item.sent && item.key === fetched.key && fetched.messages.some(message => message.from === 'me' && sameText(message.text, item.text) && sameFiles(message.files, item.files)))); return next.length === list.length ? list : next })
   }, [fetched])
 
   useEffect(() => {
@@ -141,20 +175,62 @@ export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
     setDrafts(next)
   }, [])
 
+  const setFiles = useCallback((group: string, change: (files: readonly Attached[]) => readonly Attached[]) => {
+    const next = new Map(memory.files), files = change(next.get(group) ?? [])
+    if (files.length) next.set(group, files); else next.delete(group)
+    memory.files = next
+    setAttached(next)
+  }, [])
+  const alert = useCallback((group: string, text: string) => setSayError({ key: group, text }), [])
+  /** 拖进来、粘贴、点回形针选的文件都走这里：先排进待发，存好了换成正式的附件。 */
+  const attach = useCallback((group: string, list: readonly File[]) => {
+    if (list.length === 0) return
+    const room = maxGroupFiles - (memory.files.get(group)?.length ?? 0), taken = list.slice(0, Math.max(0, room))
+    if (taken.length < list.length) alert(group, t('dispatch.attach.tooMany', { max: maxGroupFiles }))
+    const max = maxGroupFileBytes / 1024 / 1024
+    for (const file of taken) {
+      const name = file.name || t('dispatch.file.image')
+      if (file.size > maxGroupFileBytes) { alert(group, t('dispatch.attach.tooBig', { name, max })); continue }
+      const local = `local:${++serial}`
+      setFiles(group, now => [...now, { local, name, size: file.size, image: file.type.startsWith('image/') }])
+      void bridge.attach(group, file).catch(() => 'failed' as const).then(result => {
+        // 存的时候已经去掉了，就不再放回来。
+        if (!memory.files.get(group)?.some(item => item.local === local)) return
+        if (typeof result === 'string') {
+          setFiles(group, now => now.filter(item => item.local !== local))
+          alert(group, t(result === 'too-big' ? 'dispatch.attach.tooBig' : 'dispatch.attach.failed', { name, max }))
+          return
+        }
+        setFiles(group, now => now.map(item => item.local === local ? { ...item, name: result.name, size: result.size, image: result.kind === 'image', file: result } : item))
+      })
+    }
+  }, [alert, bridge, setFiles, t])
+
   const send = useCallback(async (group: string, raw: string, answer?: string) => {
     const text = raw.trim(), typed = answer === undefined
-    if (!text || text.length > maxGroupText) return
+    // 点拍板选项只回那一句，不带待发的附件。
+    const waiting = typed ? memory.files.get(group) ?? [] : []
+    if (waiting.some(item => !item.file)) return
+    const files = waiting.map(item => item.file!)
+    if ((!text && files.length === 0) || text.length > maxGroupText) return
     const id = `pending:${++serial}`
-    setPending(list => [...list, { id, key: group, text, at: Date.now(), sent: false, answer }])
+    setPending(list => [...list, { id, key: group, text, at: Date.now(), sent: false, answer, ...(files.length > 0 && { files }) }])
     setSayError(undefined)
-    if (typed) setDraft(group, () => '')
-    const result = await bridge.say(group, text, answer).catch(() => 'failed' as const)
+    if (typed) { setDraft(group, () => ''); setFiles(group, () => []) }
+    const said = files.length > 0 ? bridge.say(group, text, answer, files.map(file => file.id)) : bridge.say(group, text, answer)
+    const result = await said.catch(() => 'failed' as const)
     if (result === 'ok') { setPending(list => list.map(item => item.id === id ? { ...item, sent: true } : item)); refreshChat(); refreshGroups(); return }
     setPending(list => list.filter(item => item.id !== id))
-    // 发的时候又写了新的，旧的放回前面，都不丢。
-    if (typed) setDraft(group, now => now.trim() ? `${text}\n${now}` : text)
+    // 发的时候又写了新的，旧的放回前面，都不丢；附件也一样。
+    if (typed) {
+      if (text) setDraft(group, now => now.trim() ? `${text}\n${now}` : text)
+      if (waiting.length) setFiles(group, now => [...waiting, ...now])
+    }
     setSayError({ key: group, text: t(`dispatch.say.${result}`) })
-  }, [bridge, refreshChat, refreshGroups, setDraft, t])
+  }, [bridge, refreshChat, refreshGroups, setDraft, setFiles, t])
+  const openFile = useCallback((id: string) => {
+    void bridge.openFile(id).catch(() => false).then(ok => { if (!ok) setToast({ text: t('dispatch.file.openFailed'), id: Date.now() }) })
+  }, [bridge, t])
 
   const closeDrawer = useCallback(() => {
     setOpened(undefined); setConfirm(false)
@@ -233,9 +309,10 @@ export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
           : snapshot !== undefined && <p className={css.gNone}>{t('dispatch.noGroups')}</p>}
       </nav>
       {pageWidth > 0 && <PaneSplit pane="groups" axis="x" label={t('resize.groups')} fit={fit} style={{ left: GROUPS_INSET + fit.value }} onResize={resize} onReset={() => resize(undefined)} />}
-      {info ? <Chat key={info.key} info={info} chat={chat} pending={pending.filter(item => item.key === info.key)} draft={drafts.get(info.key) ?? ''} error={sayError?.key === info.key ? sayError.text : undefined}
-        openId={opened?.id} haltAsk={haltAsk} halting={halting} now={now} t={t}
-        onDraft={text => { setDraft(info.key, () => text); setSayError(undefined) }} onSend={(text, answer) => void send(info.key, text, answer)} onOpen={open}
+      {info ? <Chat key={info.key} info={info} chat={chat} pending={pending.filter(item => item.key === info.key)} draft={drafts.get(info.key) ?? ''} files={attached.get(info.key) ?? []} error={sayError?.key === info.key ? sayError.text : undefined}
+        openId={opened?.id} haltAsk={haltAsk} halting={halting} now={now} t={t} bridge={bridge}
+        onDraft={text => { setDraft(info.key, () => text); setSayError(undefined) }} onSend={(text, answer) => void send(info.key, text, answer)} onOpen={open} onOpenFile={openFile}
+        onAttach={list => attach(info.key, list)} onUnattach={local => setFiles(info.key, now => now.filter(item => item.local !== local))} onAlert={text => alert(info.key, text)}
         onHaltAsk={setHaltAsk} onHalt={() => void halt()} onBack={() => setView('list')} />
         : <div className={css.chat} data-blank=""><p>{t('dispatch.noGroups')}</p>{addButton}</div>}
     </div>
@@ -259,7 +336,7 @@ function GroupRow({ group, current, now, t, onClick }: { group: GroupInfo; curre
   return <button type="button" className={css.group} aria-current={current ? 'true' : undefined} title={group.name} onClick={onClick}>
     <span className={css.gAva} aria-hidden="true">{Array.from(group.name.trim())[0]?.toUpperCase() ?? ''}</span>
     <strong>{group.name}</strong><time>{last ? dayText(last.at, now, t) : ''}</time>
-    <span className={css.gLast}>{last ? <><b data-agent={last.from}>{nameOf(last.from, t)}</b>{firstSentence(last.text)}</> : t('dispatch.groupEmpty')}</span>
+    <span className={css.gLast}>{last ? <><b data-agent={last.from}>{nameOf(last.from, t)}</b>{firstSentence(saidText(last, t))}</> : t('dispatch.groupEmpty')}</span>
     {group.waiting ? <Tag s="ask">{t('dispatch.groupWaiting')}</Tag> : group.busy && <span className={css.gRun}><Busy />{t('dispatch.groupBusy')}</span>}
   </button>
 }
@@ -271,15 +348,16 @@ function Markdown({ text }: { text: string }) {
   return <MarkdownDelegateProvider><div className={css.md}><MarkdownText text={text} labels={markdownLabels} variant="compact" omitHtml readOnly /></div></MarkdownDelegateProvider>
 }
 
-type ChatParts = { t: WorkbenchText; now: number; openId: string | undefined; onOpen: (opened: Opened, event: { currentTarget: HTMLElement }) => void; onSend: (text: string, answer?: string) => void }
+type ChatParts = { t: WorkbenchText; now: number; openId: string | undefined; bridge: DispatchBridge; onOpen: (opened: Opened, event: { currentTarget: HTMLElement }) => void; onSend: (text: string, answer?: string) => void; onOpenFile: (id: string) => void }
 
-function Chat({ info, chat, pending, draft, error, openId, haltAsk, halting, now, t, onDraft, onSend, onOpen, onHaltAsk, onHalt, onBack }: {
-  info: GroupInfo; chat: GroupChat | undefined; pending: readonly Pending[]; draft: string; error: string | undefined
-  openId: string | undefined; haltAsk: boolean; halting: boolean; now: number; t: WorkbenchText
-  onDraft: (text: string) => void; onSend: ChatParts['onSend']; onOpen: ChatParts['onOpen']
+function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halting, now, t, bridge, onDraft, onSend, onOpen, onOpenFile, onAttach, onUnattach, onAlert, onHaltAsk, onHalt, onBack }: {
+  info: GroupInfo; chat: GroupChat | undefined; pending: readonly Pending[]; draft: string; files: readonly Attached[]; error: string | undefined
+  openId: string | undefined; haltAsk: boolean; halting: boolean; now: number; t: WorkbenchText; bridge: DispatchBridge
+  onDraft: (text: string) => void; onSend: ChatParts['onSend']; onOpen: ChatParts['onOpen']; onOpenFile: ChatParts['onOpenFile']
+  onAttach: (files: readonly File[]) => void; onUnattach: (local: string) => void; onAlert: (text: string) => void
   onHaltAsk: (on: boolean) => void; onHalt: () => void; onBack: () => void
 }) {
-  const messages = useMemo<readonly GroupMessage[]>(() => [...chat?.messages ?? [], ...pending.map(item => ({ id: item.id, at: item.at, from: 'me' as const, kind: 'say' as const, text: item.text, ...(item.answer !== undefined && { answer: item.answer }) }))], [chat, pending])
+  const messages = useMemo<readonly GroupMessage[]>(() => [...chat?.messages ?? [], ...pending.map(item => ({ id: item.id, at: item.at, from: 'me' as const, kind: 'say' as const, text: item.text, ...(item.answer !== undefined && { answer: item.answer }), ...(item.files && { files: [...item.files] }) }))], [chat, pending])
   const turns = useMemo(() => groupTurns(messages), [messages])
   /** 还没回的拍板问题才给按钮。 */
   const open = useMemo(() => openAsks(messages), [messages])
@@ -287,7 +365,7 @@ function Chat({ info, chat, pending, draft, error, openId, haltAsk, halting, now
   const runs = chat?.runs ?? [], claude = chat?.claude
   const busy = info.busy || runs.length > 0 || !!claude
   const empty = messages.length === 0 && !busy && (chat !== undefined || !info.last)
-  const parts: ChatParts = { t, now, openId, onOpen, onSend }
+  const parts: ChatParts = { t, now, openId, bridge, onOpen, onSend, onOpenFile }
 
   const feed = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -338,9 +416,85 @@ function Chat({ info, chat, pending, draft, error, openId, haltAsk, halting, now
     const found = /@[^\s@]*$/u.exec(value.slice(0, caret))
     setMention(found ? { start: found.index, end: caret, pick: 0 } : undefined)
   }
-  /** 超长时不发也不截，全文留在输入框里。 */
+
+  /** 话筒：开始听时记下原有草稿，边说边出的字接在它后面。 */
+  const [hearing, setHearing] = useState<number>()
+  const [starting, setStarting] = useState(false)
+  const voice = useRef<{ base: string; heard: string; on: boolean; off: () => void } | null>(null)
+  const alive = useRef(true)
+  const latest = useRef({ onDraft, onAlert, t })
+  latest.current = { onDraft, onAlert, t }
+  const [caretEnd, setCaretEnd] = useState(0)
+  useLayoutEffect(() => {
+    const box = input.current
+    if (!caretEnd || !box) return
+    box.focus({ preventScroll: true })
+    box.setSelectionRange(box.value.length, box.value.length)
+  }, [caretEnd])
+  const listen = async () => {
+    if (starting || voice.current) return
+    const base = draft, state = { base, heard: '', on: true, off: () => {} }
+    setStarting(true)
+    // 先订阅再开始听，开头几个字不漏。
+    state.off = bridge.onHearing(text => { if (!state.on) return; state.heard = text; latest.current.onDraft(joinSpeech(base, text)) })
+    const result = await bridge.listen().catch(() => 'failed' as const)
+    if (result !== 'ok' || !alive.current) { state.on = false; state.off() }
+    if (!alive.current) { if (result === 'ok') void bridge.stopListening().catch(() => {}); return }
+    setStarting(false)
+    if (result !== 'ok') { onDraft(base); onAlert(t(`dispatch.mic.${result}`)); return }
+    voice.current = state
+    setHearing(Date.now())
+  }
+  const finish = useCallback(async () => {
+    const state = voice.current
+    if (!state) return
+    voice.current = null
+    state.on = false
+    state.off()
+    if (alive.current) setHearing(undefined)
+    const heard = await bridge.stopListening().catch(() => 'failed' as const)
+    const { onDraft: write, onAlert: warn, t: text } = latest.current
+    // 停不下来或出错时，已经显示的字照样留着。
+    if (heard === 'failed') { if (alive.current) warn(text('dispatch.mic.failed')) }
+    else write(joinSpeech(state.base, heard.text || state.heard))
+    if (alive.current) setCaretEnd(n => n + 1)
+  }, [bridge])
+  // 切群、离开页面时停下，听到的字留在原来那个群的草稿里。
+  useEffect(() => { alive.current = true; return () => { alive.current = false; void finish() } }, [finish])
+  const [, setClock] = useState(0)
+  useEffect(() => {
+    if (hearing === undefined) return
+    const timer = setInterval(() => setClock(n => n + 1), 1000)
+    // 录音中按 Esc 先停录音，比页面上一层层关的那套先收到。
+    const keydown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return
+      event.preventDefault()
+      void finish()
+    }
+    document.addEventListener('keydown', keydown, true)
+    return () => { clearInterval(timer); document.removeEventListener('keydown', keydown, true) }
+  }, [hearing, finish])
+
+  /** 附件：回形针、拖进来、粘贴截图。 */
+  const picker = useRef<HTMLInputElement>(null)
+  const [drop, setDrop] = useState(false)
+  const carries = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files')
+  const dragOver = (event: DragEvent<HTMLElement>) => { if (!carries(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDrop(true) }
+  const dragLeave = (event: DragEvent<HTMLElement>) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop(false) }
+  const dropped = (event: DragEvent<HTMLElement>) => { if (!carries(event)) return; event.preventDefault(); setDrop(false); onAttach(Array.from(event.dataTransfer.files)); input.current?.focus({ preventScroll: true }) }
+  const pasted = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const list = Array.from(event.clipboardData.files)
+    // 从网页、表格里复制的内容常常同时带图和字，这时照常贴字。
+    if (list.length === 0 || event.clipboardData.types.includes('text/html')) return
+    event.preventDefault()
+    onAttach(list)
+  }
+
+  /** 超长时不发也不截，全文留在输入框里；附件还在存或在听的时候先不发。 */
   const length = draft.trim().length, tooLong = length > maxGroupText
-  const submit = () => { if (tooLong) return; if (length) onSend(draft); setMention(undefined); input.current?.focus({ preventScroll: true }) }
+  const saving = files.some(item => !item.file)
+  const canSend = (length > 0 || files.length > 0) && !tooLong && !saving && hearing === undefined
+  const submit = () => { if (!canSend) return; onSend(draft); setMention(undefined); input.current?.focus({ preventScroll: true }) }
   const keydown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // 中文输入法选词时的回车只是上屏，不算发送，也不算选人。
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -360,7 +514,7 @@ function Chat({ info, chat, pending, draft, error, openId, haltAsk, halting, now
   const toggle = (key: string) => setUnfolded(now => { const next = new Set(now); if (!next.delete(key)) next.add(key); return next })
   const body = (turn: GroupTurn) => turn.messages.map(message => <Message key={message.id} message={message} asking={open.has(message.id)} parts={parts} />)
 
-  return <section className={css.chat} aria-label={info.name}>
+  return <section className={css.chat} aria-label={info.name} onDragEnter={dragOver} onDragOver={dragOver} onDragLeave={dragLeave} onDrop={dropped}>
     <header className={css.cHead}>
       <button type="button" className={css.back} aria-label={t('dispatch.back')} onClick={onBack}><IconChevronLeftOutlineMedium size={14} /></button>
       <h2 title={info.dir}>{info.name}</h2>{folderName(info.dir) !== info.name && <span className={css.cDir} title={info.dir}>{folderName(info.dir)}</span>}
@@ -386,7 +540,7 @@ function Chat({ info, chat, pending, draft, error, openId, haltAsk, halting, now
               <button type="button" aria-expanded={shown} onClick={() => toggle(turn.key)}>
                 <IconChevronRightOutlineMedium size={10} /><time>{stampText(say.at, now, t)}</time>
                 {shown ? <span className={css.oSay}>{t('dispatch.fold.close')}</span> : <>
-                  <span className={css.oSay}>{t('dispatch.fold.say', { text: firstSentence(say.text, 40) })}</span><Tag s="summary">{t('dispatch.kind.summary')}</Tag>
+                  <span className={css.oSay}>{t('dispatch.fold.say', { text: firstSentence(saidText(say, t), 40) })}</span><Tag s="summary">{t('dispatch.kind.summary')}</Tag>
                   <span className={css.oSum}><b data-agent={summary.from}>{nameOf(summary.from, t)}</b>{firstSentence(summary.text)}</span><time>{clockText(summary.at)}</time></>}
               </button>
               {shown && body(turn)}
@@ -399,14 +553,22 @@ function Chat({ info, chat, pending, draft, error, openId, haltAsk, halting, now
       {fresh && <button type="button" className={css.fresh} onClick={toBottom}>{t('dispatch.fresh')}<IconChevronRightOutlineMedium size={10} /></button>}
     </div>
     {(tooLong || error) && <p className={css.sayAlert} role="alert">{tooLong ? t('dispatch.say.tooLong', { max: maxGroupText, n: length }) : error}</p>}
-    <form className={css.composer} onSubmit={event => { event.preventDefault(); submit() }}>
+    <form className={css.composer} data-drop={drop ? '' : undefined} onSubmit={event => { event.preventDefault(); submit() }}>
       {options.length > 0 && mention && <ul className={css.at} role="listbox" aria-label={t('dispatch.mention')}>{options.map((agent, index) =>
         // 按下时不让输入框失去焦点。
         <li key={agent} role="option" aria-selected={index === mention.pick} data-agent={agent} onMouseDown={event => { event.preventDefault(); name(agent, mention.start, mention.end) }}>
           <Ava who={agent} small t={t} />@{t(agentKeys[agent])}</li>)}</ul>}
-      <textarea ref={input} rows={1} aria-label={t('dispatch.say.label')} aria-autocomplete="list" placeholder={t('dispatch.say.placeholder')} value={draft}
-        onChange={event => typed(event.target.value, event.target.selectionStart)} onKeyDown={keydown} onBlur={() => setMention(undefined)} />
-      <button type="submit" className={css.btn} data-solid="" disabled={!length || tooLong}>{t('dispatch.say.send')}<kbd aria-hidden="true">↵</kbd></button>
+      {drop && <p className={css.dropHint} aria-hidden="true">{t('dispatch.attach.drop')}</p>}
+      {files.length > 0 && <ul className={css.tray} aria-label={t('dispatch.attach.list')}>{files.map(item =>
+        <Waiting key={item.local} item={item} bridge={bridge} t={t} onRemove={() => { onUnattach(item.local); input.current?.focus({ preventScroll: true }) }} />)}</ul>}
+      <input ref={picker} type="file" multiple hidden tabIndex={-1} onChange={event => { onAttach(Array.from(event.target.files ?? [])); event.target.value = '' }} />
+      <button type="button" className={css.tool} aria-label={t('dispatch.attach')} title={t('dispatch.attach')} disabled={files.length >= maxGroupFiles} onClick={() => picker.current?.click()}><IconPaperclipOutlineMedium size={16} /></button>
+      <textarea ref={input} rows={1} aria-label={t('dispatch.say.label')} aria-autocomplete="list" placeholder={t(hearing !== undefined ? 'dispatch.mic.placeholder' : 'dispatch.say.placeholder')} value={draft} readOnly={hearing !== undefined}
+        onChange={event => typed(event.target.value, event.target.selectionStart)} onKeyDown={keydown} onPaste={pasted} onBlur={() => setMention(undefined)} />
+      {hearing !== undefined
+        ? <button type="button" className={css.tool} data-on="" aria-label={t('dispatch.mic.stop')} title={t('dispatch.mic.stop')} onClick={() => void finish()}><IconStopFillMedium size={12} /><time>{clipTime(Date.now() - hearing)}</time></button>
+        : <button type="button" className={css.tool} aria-label={t('dispatch.mic.start')} title={t('dispatch.mic.start')} disabled={starting} onClick={() => void listen()}><IconMicrophoneOutlineMedium size={16} /></button>}
+      <button type="submit" className={css.btn} data-solid="" disabled={!canSend} title={saving ? t('dispatch.attach.saving') : undefined}>{t('dispatch.say.send')}<kbd aria-hidden="true">↵</kbd></button>
     </form>
   </section>
 }
@@ -417,7 +579,9 @@ function Message({ message, asking, parts }: { message: GroupMessage; asking: bo
   const bubble = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => bubble.current ? markMentions(bubble.current, t) : undefined, [message.text, t])
   if (who === 'me') return <article className={css.msg} data-mine="" data-agent="me" data-wait={message.id.startsWith('pending:') ? '' : undefined}>
-    <Ava who="me" t={t} /><div className={css.mBody}><p className={css.mWho}><span className={css.hidden}>{t('dispatch.me')}</span>{time}</p><div ref={bubble} className={css.bubble}>{message.text}</div></div></article>
+    <Ava who="me" t={t} /><div className={css.mBody}><p className={css.mWho}><span className={css.hidden}>{t('dispatch.me')}</span>{time}</p><div ref={bubble} className={css.bubble}>
+      {message.files && message.files.length > 0 && <ul className={css.sent} aria-label={t('dispatch.attach.sent')}>{message.files.map(file => <li key={file.id}><Sent file={file} parts={parts} /></li>)}</ul>}
+      {message.text}</div></div></article>
   const kind = message.kind === 'ask' && !asking ? 'asked' : message.kind
   const run = message.run
   return <article className={css.msg} data-agent={who} data-kind={kind}>
@@ -436,6 +600,29 @@ function Message({ message, asking, parts }: { message: GroupMessage; asking: bo
       </div>
     </div>
   </article>
+}
+
+/** 发过的一个附件：图片显示缩略图，取不到时和别的文件一样显示成卡片；点了用系统程序打开。 */
+function Sent({ file, parts }: { file: GroupFile; parts: ChatParts }) {
+  const { t } = parts
+  const url = usePreview(parts.bridge, file.kind === 'image' ? file.id : undefined)
+  const [broken, setBroken] = useState(false)
+  const label = t('dispatch.file.open', { name: file.name })
+  if (file.kind === 'image' && url !== null && !broken) return <button type="button" className={css.shot} aria-label={label} title={file.name} onClick={() => parts.onOpenFile(file.id)}>
+    {url ? <img src={url} alt={file.name} onError={() => setBroken(true)} /> : <span aria-hidden="true" />}</button>
+  return <button type="button" className={css.card} aria-label={label} title={file.name} onClick={() => parts.onOpenFile(file.id)}>
+    <IconDeliverDocMedium size={16} /><span><b>{file.name}</b><small>{sizeText(file.size)}</small></span></button>
+}
+
+/** 输入框上方待发的一个附件：图片是小缩略图，其他文件写名字和大小；还在存的淡一点。 */
+function Waiting({ item, bridge, t, onRemove }: { item: Attached; bridge: DispatchBridge; t: WorkbenchText; onRemove: () => void }) {
+  const url = usePreview(bridge, item.image && item.file ? item.file.id : undefined)
+  const saving = !item.file
+  return <li className={css.chip} data-image={item.image && url ? '' : undefined} data-wait={saving ? '' : undefined} aria-busy={saving} title={item.name}>
+    {item.image && url ? <img src={url} alt={item.name} /> : <>
+      <IconDeliverDocMedium size={14} /><span><b>{item.name}</b><small>{saving ? t('dispatch.attach.saving') : sizeText(item.size)}</small></span></>}
+    <button type="button" className={css.x} aria-label={t('dispatch.attach.remove', { name: item.name })} title={t('dispatch.attach.remove', { name: item.name })} onClick={onRemove}><IconCloseOutlineMedium size={10} /></button>
+  </li>
 }
 
 /** 正在干的一条：虚线框，内容原地换。Claude Code 自己那条没有细节可看。 */
