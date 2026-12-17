@@ -33,7 +33,7 @@ async function createRun(
   if (meta !== null) {
     await writeFile(join(dir, 'dispatch.json'), JSON.stringify({
       script,
-      pid: 1001,
+      pid: Number(runName.split('-').at(-1)),
       startedAt: BASE_SEC,
       session: 'sess-a',
       dir: '/work/demo-app',
@@ -499,6 +499,8 @@ describe('Dispatch 派活记录与原生步骤', () => {
     await createRun(home, 'codex-worker', '20251009-140002-803', { startedAt: BASE_SEC, pid: 803 }, { 'task.md': '进程号已复用' })
     await createRun(home, 'codex-worker', '20251009-140003-804', { startedAt: BASE_SEC, pid: 804 }, { 'task.md': '拒不退出' })
 
+    await createRun(home, 'codex-worker', '20251009-140004-805', { startedAt: BASE_SEC, pid: 804 }, { 'task.md': '目录名和登记的进程号对不上' })
+
     let alive801 = true
     let clock = BASE_MS + 2000
     const signals: [number, NodeJS.Signals][] = []
@@ -525,6 +527,8 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect(await dispatch.stop('codex-worker/20251009-140001-802')).toBe('ended')
     expect(await dispatch.stop('codex-worker/20251009-140002-803')).toBe('ended')
     expect(await dispatch.stop('codex-worker/20251009-140003-804')).toBe('failed')
+
+    expect(await dispatch.stop('codex-worker/20251009-140004-805')).toBe('failed')
 
     // 仅给 801 和 804 发了正向 pid 的 SIGTERM，没有发给已复用 pid 803，也没有 SIGKILL 或负 pid
     expect(signals).toEqual([[801, 'SIGTERM'], [804, 'SIGTERM']])

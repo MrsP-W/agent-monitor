@@ -675,6 +675,8 @@ export class Dispatch implements DispatchBridge {
       const pid = row.pid
       const startedSec = row.startedAt
       if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) return null
+      // 目录名末尾就是登记它的进程号。对不上说明记录不可信，不能拿来停活。
+      if (basename(runDir).split('-').at(-1) !== String(pid)) return null
       if (typeof startedSec !== 'number' || !Number.isFinite(startedSec) || startedSec <= 0) return null
       return {
         script,
