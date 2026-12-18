@@ -5,12 +5,14 @@ import { appendFile, lstat, mkdir, open, readdir, readFile, rm, stat } from 'nod
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { types } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
+import { maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
+import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import type { ClaudeProjects } from './claude-projects.ts'
 import type { ChatCli } from './chat-cli.ts'
 import { classify } from './chat-output.ts'
 import { stopGroup } from './chat.ts'
-import type { Dispatch } from './dispatch.ts'
+import { SNAPSHOT_STEPS, type Dispatch } from './dispatch.ts'
+import { RunProjects, type ProjectGroup } from './run-projects.ts'
 import type { RoleChoice } from './roles.ts'
 
 /** 全部说完、没有活在后台时，多等一会儿再收掉进程：总指挥接着说就不用重开。 */
@@ -207,12 +209,17 @@ function isReviewDone(run: DispatchRun): boolean {
   return run.role === 'review' && (run.state === 'done' || run.exitCode === 2 || run.exitCode === 3)
 }
 
+/** 审查跑完了，但还有要改的问题。 */
+const unresolved = (run: DispatchRun) => isReviewDone(run) && (run.exitCode === 2 || run.exitCode === 3)
+
 function formatReviewMessage(run: DispatchRun, rawReport: string): string {
   const count = reviewBlockerCount(rawReport)
   if (run.exitCode === 3) {
+    // 写明审的是哪一处：几处审查同时来问时，看的人和接话的 Claude 都分得清答的是哪个。
+    const name = run.title ? `「${run.title}」` : '代码审查'
     return count !== undefined && count > 0
-      ? `代码审查两轮后还剩 ${count} 处问题，要你拍板。`
-      : '代码审查两轮后还有问题，要你拍板。'
+      ? `${name}两轮后还剩 ${count} 处问题，要你拍板。`
+      : `${name}两轮后还有问题，要你拍板。`
   }
   if (run.exitCode === 2 || (run.exitCode === undefined && count !== undefined && count > 0)) {
     return count !== undefined && count > 0
@@ -249,9 +256,13 @@ function formatFailureMessage(run: DispatchRun): string {
   }
 }
 
-/** 把派活结束后的结果整理成发到项目群里的消息。审查不贴原文，失败/停下写清大白话原因。 */
-export function formatRunMessage(run: DispatchRun, rawReport = ''): Pick<GroupMessage, 'kind' | 'text'> {
-  if (isReviewDone(run)) return { kind: 'report', text: formatReviewMessage(run, rawReport) }
+/** 把派活结束后的结果整理成发到项目群里的消息。审查不贴原文，两轮后仍有问题发成拍板，失败/停下写清大白话原因。 */
+export function formatRunMessage(run: DispatchRun, rawReport = ''): Pick<GroupMessage, 'kind' | 'text' | 'options'> {
+  if (isReviewDone(run)) {
+    const text = formatReviewMessage(run, rawReport)
+    if (run.exitCode === 3) return { kind: 'ask', text, options: ['继续修再审一轮', '按现在的上线'] }
+    return { kind: 'report', text }
+  }
   if (run.state === 'done') {
     const report = plainReport(rawReport)
     return { kind: 'report', text: report || (run.title ? `「${run.title}」做完了。` : '这件活做完了。') }
@@ -278,6 +289,7 @@ interface Entry {
 interface Recovery { pending: DispatchRun[]; ended: string[] }
 interface Sweep {
   runs: DispatchRun[]
+  byGroup?: { signature: string; result: Promise<Map<string, DispatchRun[]>> }
   /** 和群里补发的汇报用同一次检查，避免两次检查之间刚好交回。 */
   recovery: Map<string, Recovery>
 }
@@ -384,6 +396,37 @@ function finished(run: DispatchRun, report: string) {
   return `${workerName(run)}「${run.title}」${result}，报告：${report.trim().split(/\r?\n/u)[0] || '没有报告'}`
 }
 
+const boardOrder = { ask: 0, blocked: 1, running: 2, done: 3 }
+const endTime = (run: DispatchRun) => run.endedAt ?? run.lastAt
+const recentSteps = (run: DispatchRun) => run.steps.length > SNAPSHOT_STEPS ? { ...run, steps: run.steps.slice(-SNAPSHOT_STEPS) } : run
+
+/** 不把命令行、文件路径等操作细节当作看板结论。 */
+function boardText(raw: string, fallback: string) {
+  const text = firstSentence(raw)
+  return !text || /(?:[\w.~-]\/\w|\/Users\/|\b\w+\.(?:[cm]?[jt]sx?|jsonl?|md|py|sh|css|html)\b|\b(?:git|pnpm|npm|npx|node|bash|zsh)\s+\S)/iu.test(text) ? fallback : text
+}
+
+function questions(key: string, name: string, messages: GroupMessage[]): BoardItem[] {
+  const open = openAsks(messages)
+  const asks: BoardItem[] = []
+  for (const message of messages) {
+    if (!open.has(message.id) || message.from === 'me') continue
+    asks.push({ id: 'ask:' + message.id, project: key, projectName: name, kind: 'ask',
+      text: message.text, from: message.from, at: message.at,
+      source: { type: 'message', id: message.id }, ...(message.options && { options: message.options }) })
+  }
+  return asks
+}
+
+/** 除了拍板，总看板还从群里列哪些消息：今天的总结，和 Claude 最后一条正好是出错。 */
+function boardMessages(messages: readonly GroupMessage[], today: string) {
+  const last = messages.findLast(message => message.from === 'claude')
+  return messages.filter((message): message is GroupMessage & { from: Exclude<GroupMessage['from'], 'me'> } => message.from !== 'me'
+    && ((message === last && message.kind === 'failed') || (message.kind === 'summary' && new Date(message.at).toDateString() === today)))
+}
+/** Claude 正在干的那件事，从看板点过来停在哪条消息上。 */
+const speaking = (messages: readonly GroupMessage[]) => messages.findLast(message => message.from === 'me' || message.from === 'claude') ?? messages.at(-1)
+
 export interface GroupsOptions {
   /** 群聊记录放哪里。 */
   store: string
@@ -398,6 +441,8 @@ export interface GroupsOptions {
   configurable: () => Promise<boolean>
   /** 等拍板、全做完、出错时告诉总指挥。 */
   notify: (key: string, name: string, message: GroupMessage) => void
+  /** 菜单栏逐题计数，即使窗口藏起来也要跟着群消息更新。 */
+  onAsks?: (asks: BoardItem[]) => void
   /** 为图片附件生成缩略图（data: 地址）。 */
   previewImage?: (path: string) => string | null
   /** 用系统默认程序打开附件，成功返回空串，失败返回错误原因。 */
@@ -420,6 +465,8 @@ export class Groups {
   private readonly turns = new Map<string, Promise<unknown>>()
   private readonly attachments = new Map<string, StoredFile>()
   private sweeping: Promise<Sweep> | undefined
+  private readonly projects = new RunProjects()
+  private readonly conclusions = new Map<string, Promise<string>>()
   private swept = 0
   private timer: NodeJS.Timeout | undefined
   private names = new Map<string, string>()
@@ -606,13 +653,20 @@ export class Groups {
       if (full.from !== 'me') throw error
     }
     list.push(full)
+    if (full.kind === 'ask' || full.from === 'me') await this.publishAsks()
     if (full.kind === 'ask' || full.kind === 'summary' || (full.kind === 'failed' && full.from === 'claude')) this.options.notify(key, this.names.get(key) ?? basename((await this.index())[key]?.dir ?? ''), full)
   }
 
+  private async publishAsks() {
+    if (!this.options.onAsks) return
+    const asks = await Promise.all([...this.names].map(async ([key, name]) => questions(key, name, await this.sorted(key))))
+    this.options.onAsks(asks.flat())
+  }
+
   /** 左栏里的项目，加上在这里手动加的文件夹。 */
-  private async list(): Promise<{ key: string; name: string; dir: string }[]> {
+  private async list(): Promise<ProjectGroup[]> {
     const index = await this.index()
-    const groups: { key: string; name: string; dir: string }[] = []
+    const groups: ProjectGroup[] = []
     for (const project of await this.options.projects.read()) {
       const shown = project.chats.filter(chat => !chat.hidden)
       if (!shown.length && project.key.startsWith('dir:') && !index[project.key]) continue
@@ -622,9 +676,13 @@ export class Groups {
       const dir = index[project.key]?.dir ?? this.dirs.get(project.key) ?? (project.key.startsWith('dir:') ? project.key.slice(4) : undefined) ?? [...counts].sort((a, b) => b[1] - a[1])[0]?.[0]
       if (!dir) continue
       this.dirs.set(project.key, dir)
-      groups.push({ key: project.key, name: project.name, dir })
+      groups.push({ key: project.key, name: project.name, dir, registered: [...new Set(project.chats.map(chat => chat.dir))] })
     }
-    for (const [key, entry] of Object.entries(index)) if (entry.added && !groups.some(group => group.key === key)) groups.push({ key, name: entry.added, dir: entry.dir })
+    for (const [key, entry] of Object.entries(index)) if (entry.added && !groups.some(group => group.key === key)) groups.push({ key, name: entry.added, dir: entry.dir, registered: [] })
+    for (const group of groups) {
+      const session = index[group.key]?.session
+      if (session) group.session = session
+    }
     this.names = new Map(groups.map(group => [group.key, group.name]))
     return groups
   }
@@ -632,6 +690,10 @@ export class Groups {
   /** 启动时就接回被打断的群，不用先打开调度页。 */
   async resume() {
     if (this.closed || this.options.disabled().includes('claude')) return
+    if (this.options.onAsks && await this.options.dispatch.available()) {
+      await this.list()
+      await this.publishAsks()
+    }
     const interrupted = Object.entries(await this.index()).filter(([key, entry]) => entry.interrupted && entry.session && !this.live.get(key)?.replaying)
     if (!interrupted.length) return
     const snapshot = this.sweep()
@@ -771,31 +833,117 @@ export class Groups {
         }
       }
       for (const id of this.lost.keys()) if (!runs.some(run => run.id === id && run.state === 'lost')) this.lost.delete(id)
+      const ids = new Set(runs.map(run => run.id))
+      for (const id of this.conclusions.keys()) if (!ids.has(id)) this.conclusions.delete(id)
       this.running = running
       return { runs, recovery }
     })()
   }
 
   async groups(): Promise<GroupsSnapshot | null> {
-    if (this.options.disabled().includes('claude') || !await this.options.dispatch.available()) return null
-    const { runs } = await this.sweep(), index = await this.index()
-    const groups = await Promise.all((await this.list()).map(async ({ key, name, dir }): Promise<GroupInfo> => {
-      const messages = await this.sorted(key), session = index[key]?.session, live = this.live.get(key)
-      return { key, name, dir, ...(session && { session }), ...(messages.length && { last: messages.at(-1)! }), waiting: openAsks(messages).size > 0,
+    if (this.options.disabled().includes('claude') || !await this.options.dispatch.available()) {
+      this.options.onAsks?.([])
+      return null
+    }
+    const { runs } = await this.sweep()
+    const rows = await Promise.all((await this.list()).map(async ({ key, name, dir, session }) => {
+      const messages = await this.sorted(key), live = this.live.get(key)
+      const asks = questions(key, name, messages)
+      const group: GroupInfo = { key, name, dir, ...(session && { session }), ...(messages.length && { last: messages.at(-1)! }), waiting: asks.length > 0,
         busy: (!!live && busy(live)) || (!!session && runs.some(run => run.session === session && run.state === 'running')) }
+      return { group, asks }
     }))
+    this.options.onAsks?.(rows.flatMap(row => row.asks))
+    const groups = rows.map(row => row.group)
     return { at: this.now(), groups, ...(this.focused && this.now() - this.focused.at < FOCUS_MS && { focus: this.focused }), ...(await this.options.configurable() && { roles: true as const }) }
   }
 
   async chat(key: string): Promise<GroupChat | null> {
-    if (this.options.disabled().includes('claude') || !(await this.list()).some(group => group.key === key)) return null
-    const { runs } = await this.sweep(), session = (await this.index())[key]?.session
+    if (this.options.disabled().includes('claude')) return null
+    const groups = await this.list(), group = groups.find(item => item.key === key)
+    if (!group) return null
+    const runs = (await this.byGroup(groups)).get(key) ?? [], { session } = group
     const live = this.live.get(key), turn = live?.turn
     const usage = live ? live.usage : session ? await this.savedContext(await this.sessionLog(session)) : undefined
     const context: GroupContext | undefined = usage && { ...usage, limit: live?.limit ?? (await this.options.roles()).lead.context,
       ...((live?.manual || live?.compacting) && { compacting: true }) }
-    return { key, ...(context && { context }), messages: (await this.sorted(key)).slice(-KEEP),
-      runs: session ? runs.filter(run => run.session === session && run.state === 'running') : [], ...(turn && { claude: { ...turn } }) }
+    const today = new Date(this.now()).toDateString()
+    const messages = await this.sorted(key), open = openAsks(messages), shown = new Set<GroupMessage>(boardMessages(messages, today))
+    const anchor = turn && speaking(messages)
+    // 总看板上列着的，不管多久以前都要带上，点了才跳得过去；没答的问题在群里也才有选项可点。
+    const oldest = messages.findIndex(message => open.has(message.id) || shown.has(message) || message === anchor), from = Math.max(0, messages.length - KEEP)
+    return { key, ...(context && { context }), messages: messages.slice(oldest < 0 ? from : Math.min(oldest, from)),
+      runs: runs.filter(run => run.session === session && run.state === 'running').map(recentSteps),
+      outside: runs.filter(run => run.session !== session && (run.state === 'running' || new Date(endTime(run)).toDateString() === today))
+        .sort((a, b) => b.startedAt - a.startedAt).map(recentSteps), ...(turn && { claude: { ...turn } }) }
+  }
+
+  private async byGroup(groups: ProjectGroup[]) {
+    const sweep = await this.sweep()
+    const signature = JSON.stringify(groups)
+    if (sweep.byGroup?.signature !== signature) sweep.byGroup = { signature, result: this.projects.assign(groups, sweep.runs) }
+    return sweep.byGroup.result
+  }
+
+  /** 群内已经发过的汇报直接用；群外只在第一次看交付时读报告。 */
+  private async conclusion(run: DispatchRun, messages: GroupMessage[]) {
+    const posted = messages.findLast(message => message.run === run.id && message.kind === 'report')
+    if (posted) return posted.text
+    let result = this.conclusions.get(run.id)
+    if (!result) {
+      // 这次没读到就先用默认的说法，不记住，下一轮再读；一件读不到不能让整张看板打不开。
+      result = this.options.dispatch.detail(run.id).catch(() => null).then(detail => {
+        if (!detail) this.conclusions.delete(run.id)
+        return formatRunMessage(run, detail?.report).text
+      })
+      this.conclusions.set(run.id, result)
+    }
+    return result
+  }
+
+  /** 跨项目总看板。 */
+  async board(): Promise<BoardSnapshot | null> {
+    if (this.options.disabled().includes('claude') || !await this.options.dispatch.available()) return null
+    const groups = await this.list(), byGroup = await this.byGroup(groups)
+    const at = this.now(), today = new Date(at).toDateString()
+    const items: BoardItem[] = []
+    for (const { key, name, session } of groups) {
+      const messages = await this.sorted(key), runs = byGroup.get(key) ?? []
+      items.push(...questions(key, name, messages))
+      for (const message of boardMessages(messages, today)) {
+        const blocked = message.kind === 'failed'
+        const kind = blocked ? 'blocked' : 'done'
+        items.push({ id: kind + ':' + message.id, project: key, projectName: name, kind,
+          text: boardText(message.text, blocked ? '出错停下了。' : '这件事做完了。'), from: message.from,
+          at: message.at, source: { type: 'message', id: message.id } })
+      }
+      const turn = this.live.get(key)?.turn
+      const anchor = turn && speaking(messages)
+      if (turn && anchor) items.push({ id: `turn:${key}:${turn.startedAt}`, project: key, projectName: name, kind: 'running',
+        text: boardText(turn.text, '正在处理这件事。'), from: 'claude', at: turn.startedAt, source: { type: 'message', id: anchor.id } })
+
+      const successes = new Map<string, number>()
+      for (const run of runs) {
+        if (run.state === 'done' && run.title && !unresolved(run)) successes.set(run.title, Math.max(successes.get(run.title) ?? 0, endTime(run)))
+      }
+      for (const run of runs) {
+        const base = { id: 'run:' + run.id, project: key, projectName: name, from: run.agent,
+          source: { type: 'run' as const, id: run.id }, ...(run.session !== session && { outside: true as const }) }
+        const title = boardText(run.title, '')
+        if (run.state === 'running') {
+          items.push({ ...base, kind: 'running', at: run.startedAt, text: title || '正在处理这件事。' })
+        } else if (run.state === 'done') {
+          // 审查给出了结论不算卡住；两轮没过的，群里派的已经是一条拍板，只有群外派的才在这里提醒。
+          if (run.exitCode === 3 && isReviewDone(run) && run.session !== session && (successes.get(run.title) ?? 0) <= endTime(run)) items.push({ ...base, kind: 'blocked', at: endTime(run), text: formatReviewMessage(run, '') })
+          if (run.role === 'review' || new Date(endTime(run)).toDateString() !== today) continue
+          const text = boardText(await this.conclusion(run, messages), formatRunMessage({ ...run, title }).text)
+          items.push({ ...base, kind: 'done', at: endTime(run), text })
+        } else if ((successes.get(run.title) ?? 0) <= endTime(run)) {
+          items.push({ ...base, kind: 'blocked', at: endTime(run), text: firstSentence(formatRunMessage({ ...run, title }).text) })
+        }
+      }
+    }
+    return { at, items: items.sort((a, b) => boardOrder[a.kind] - boardOrder[b.kind] || b.at - a.at) }
   }
 
   async addFolder(): Promise<string | null> {
@@ -885,7 +1033,8 @@ export class Groups {
     if (ask !== undefined && (!asked || !openAsks(await this.sorted(key)).has(ask))) return 'failed'
     const attached = await this.attachmentsFor(key, fileIds)
     if (!attached) return 'failed'
-    const baseText = asked ? `你问的这一条：\n${bare(asked.text)}\n\n我选：${text}` : text
+    // 原题一字不改地带回去：去掉记号会把 foo**bar、_test_ 这类名字改成别的东西。
+    const baseText = asked ? `你问的这一条：\n${asked.text}\n\n我选：${text}` : text
     const words = [baseText, attached.text].filter(Boolean).join('\n\n')
     const content: ClaudeInput[] = [{ type: 'text', text: words }, ...attached.images]
     const entry = (await this.index())[key]

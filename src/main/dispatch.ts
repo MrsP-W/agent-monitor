@@ -36,7 +36,7 @@ const SCRIPT_SET = new Set<string>(KNOWN_SCRIPTS)
 const RUN_DIR_PATTERN = /^\d{8}-\d{6}-\d+$/u
 const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_RUNS = 200
-const SNAPSHOT_STEPS = 6
+export const SNAPSHOT_STEPS = 6
 const DETAIL_STEPS = 200
 const MAX_TEXT_BYTES = 200 * 1024
 const MAX_LOG_BYTES = 8 * 1024 * 1024
@@ -1335,6 +1335,7 @@ export class Dispatch {
     if (!runsReal) return null
     const now = this.now()
     const cutoff = now - DAY_MS
+    const today = new Date(now).setHours(0, 0, 0, 0)
     // 派活脚本最长跑 90 分钟，再早的记录只看目录名就能跳过；多留一天给时区差异。
     const oldest = new Date(Math.min(cutoff, ...since.values()) - DAY_MS)
     const oldestDay = [oldest.getFullYear(), oldest.getMonth() + 1, oldest.getDate()].map(part => String(part).padStart(2, '0')).join('')
@@ -1371,7 +1372,7 @@ export class Dispatch {
       if (meta.startedAt < cutoff - DAY_MS && interrupted === undefined) return null
       const exit = await this.readExit(runDir)
       const recovering = interrupted !== undefined && (exit?.endedAt ?? meta.startedAt) >= interrupted
-      if (exit && meta.startedAt < cutoff && !recovering) return null
+      if (exit && meta.startedAt < cutoff && exit.endedAt < today && !recovering) return null
       return { id, runDir, meta, exit, recovering }
     })
 
@@ -1379,10 +1380,8 @@ export class Dispatch {
     const activePids = candidates.filter(c => !c.exit).map(c => c.meta.pid)
     const processMap = activePids.length ? await this.inspectProcesses(activePids) : new Map<number, DispatchProcessInfo>()
 
-    const visible = candidates.filter(c => {
-      if (c.recovering || c.meta.startedAt >= cutoff) return true
-      return !c.exit && this.isProcessAliveForRun(processMap.get(c.meta.pid), c.meta)
-    })
+    const running = (item: Candidate) => !item.exit && this.isProcessAliveForRun(processMap.get(item.meta.pid), item.meta)
+    const visible = candidates.filter(c => c.exit || c.recovering || c.meta.startedAt >= cutoff || running(c))
 
     const transfers = new Map<string, string>()
     for (const item of visible) {
@@ -1391,11 +1390,11 @@ export class Dispatch {
     }
 
     const newest = (a: Candidate, b: Candidate) => b.meta.startedAt - a.meta.startedAt || b.id.localeCompare(a.id)
-    // 还没结束的排在前面截断，免得在跑的被挤掉、停不了。
+    // 还在跑和今天交回的要全部显示，不能让较早开工、跨午夜交回的活被挤掉。
     const kept = visible
       .filter(item => !transfers.has(item.id))
       .sort((a, b) => Number(!!a.exit) - Number(!!b.exit) || newest(a, b))
-      .filter((item, i) => i < MAX_RUNS || item.recovering)
+      .filter((item, i) => i < MAX_RUNS || item.recovering || (item.exit?.endedAt ?? item.meta.startedAt) >= today || running(item))
       .sort(newest)
 
     const askRuns = kept.filter(item => item.meta.script.startsWith('agy-ask-'))

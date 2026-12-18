@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { contextLimits, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type DispatchRun, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
+import { contextLimits, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, type BoardItem, type BoardSnapshot, type DispatchBridge, type DispatchRun, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
 import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { ROLE_SAVED_MS } from '../../src/renderer/workbench/DispatchRoles.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
+import { dismiss } from '../../src/renderer/workbench/monitor/dismissed.ts'
+import { nativePoints } from '../../src/renderer/workbench/monitor/stuck.ts'
 import type { MonitorSession, MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
 import { DISPATCH_NAV_MS, WorkbenchShell, type WorkbenchShellProps, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 
@@ -20,11 +22,14 @@ const group = (key: string, more: Partial<GroupInfo> = {}): GroupInfo => ({ key,
 
 /** 假的后台：说的话记进群里，下一次取聊天就能读回来。 */
 function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, Partial<GroupChat>> = {}) {
-  const store = new Map(groups.map(item => [item.key, { key: item.key, messages: [], runs: [], ...chats[item.key] } as GroupChat]))
+  const store = new Map(groups.map(item => [item.key, { key: item.key, messages: [], runs: [], outside: [], ...chats[item.key] } as GroupChat]))
   const api = {
     store, list: groups,
     groups: vi.fn<DispatchBridge['groups']>(async () => ({ at: Date.now(), groups: [...api.list] })),
-    chat: vi.fn<DispatchBridge['chat']>(async key => { const chat = store.get(key); return chat ? { ...chat, messages: [...chat.messages], runs: [...chat.runs] } : null }),
+    /** 总看板上的事。 */
+    boardItems: [] as BoardItem[],
+    board: vi.fn<DispatchBridge['board']>(async (): Promise<BoardSnapshot | null> => ({ at: Date.now(), items: [...api.boardItems] })),
+    chat: vi.fn<DispatchBridge['chat']>(async key => { const chat = store.get(key); return chat ? { ...chat, messages: [...chat.messages], runs: [...chat.runs], outside: [...chat.outside] } : null }),
     say: vi.fn<DispatchBridge['say']>(async (key, text, answer, files) => {
       store.get(key)!.messages.push(msg('me', 'say', text, 0, { ...answer !== undefined && { answer }, ...files && { files: files.map(id => api.saved.get(id)!) } })); return 'ok' }),
     /** 存下的附件；图片的缩略图就是它的 id。 */
@@ -98,12 +103,19 @@ const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync
 const input = () => screen.getByRole('textbox', { name: t('dispatch.say.label') }) as HTMLTextAreaElement
 const type = (text: string) => fireEvent.change(input(), { target: { value: text } })
 const feedText = () => screen.getAllByRole('article').map(item => item.textContent)
-async function open(api: ReturnType<typeof bridge>) {
+const nav = () => within(screen.getByRole('navigation', { name: t('dispatch.groups') }))
+/** 群清单里某个群那一行（第一行是「全部项目」）。 */
+const groupButton = (name: string) => nav().getAllByRole('listitem').slice(1).map(item => within(item).getByRole('button')).find(button => button.querySelector('strong')?.textContent === name)!
+/** 打开调度页。进来默认停在「全部项目」；这一个测试里第一次打开时，按 into 点进一个群（默认是等回话的群，没有就是第一个），换页再回来不点。 */
+async function open(api: ReturnType<typeof bridge>, into: string | null = (api.list.find(item => item.waiting) ?? api.list[0])?.key ?? null) {
   const page = render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} />)
   await settle()
+  if (!entered && into !== null) { fireEvent.click(groupButton(api.list.find(item => item.key === into)!.name)); await settle() }
+  entered = true
   return page
 }
-beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); resetDispatchMemory(); seq = 0 })
+let entered = false
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); resetDispatchMemory(); seq = 0; entered = false })
 afterEach(() => { cleanup(); delete document.documentElement.dataset.foreground; vi.useRealTimers() })
 
 it('群清单 5 秒、当前群 2 秒取一次；窗口不在前面或离开页面就停，取失败留着上次的内容', async () => {
@@ -137,7 +149,7 @@ it('群清单照接口的顺序列：最后一句、时间和状态；先看等�
     group('新的'),
   ])
   const page = await open(api)
-  const rows = within(page.getByRole('navigation', { name: t('dispatch.groups') })).getAllByRole('listitem')
+  const rows = within(page.getByRole('navigation', { name: t('dispatch.groups') })).getAllByRole('listitem').slice(1)
   expect(rows.map(item => item.textContent)).toEqual(['书书店13:20Claude Code全做完了。', 'Sshop14:55Codex正在核对在干活', '总总指挥14:59Claude Code要不要只显示 30 天？等你拍板', '旧旧项目昨天总指挥收拾一下', '新新的说一句就开工'])
   expect(within(rows[2]!).getByRole('button').getAttribute('aria-current')).toBe('true')
   expect(page.getByRole('region', { name: '总指挥' })).toBeTruthy()
@@ -212,18 +224,20 @@ it('拍板的选项是按钮，第一个是推荐的；点了等于在群里说�
   expect(input().value).toBe('写了一半')
 })
 
-it('两个问题同时等着时，点哪个回哪个，另一个还留着；自己打字回的算都回过', async () => {
+it('两个问题同时等着时，点哪个回哪个，另一个还留着；自己打字只关最近一道', async () => {
   const api = bridge(undefined, { 网店: { messages: [msg('claude', 'ask', '清空测试库吗？', 5, { options: ['同意'] }), msg('claude', 'ask', '清空生产库吗？', 4, { options: ['同意'] })] } })
   await open(api)
   const [first, second] = api.store.get('网店')!.messages.map(message => message.id)
-  await act(async () => { fireEvent.click(within(screen.getAllByRole('article')[0]!).getByRole('button', { name: '同意' })) })
-  await settle()
-  expect(api.say).toHaveBeenCalledWith('网店', '同意', first)
   expect(second).not.toBe(first)
-  expect(screen.getAllByRole('article').map(item => item.getAttribute('data-kind'))).toEqual(['asked', 'ask', null])
-  type('都先别动')
+  // 自己打字只关最近一道，早先那一道还留着按钮。
+  type('进度怎么样了？')
   fireEvent.keyDown(input(), { key: 'Enter' })
   await settle()
+  expect(screen.getAllByRole('article').map(item => item.getAttribute('data-kind'))).toEqual(['ask', 'asked', null])
+  // 再点第一道题的选项，把剩下那一道也关掉。
+  await act(async () => { fireEvent.click(within(screen.getAllByRole('article')[0]!).getByRole('button', { name: '同意' })) })
+  await settle()
+  expect(api.say).toHaveBeenLastCalledWith('网店', '同意', first)
   expect(screen.queryByRole('button', { name: '同意' })).toBeNull()
 })
 
@@ -319,6 +333,7 @@ it('另有对话也在改这个项目时，群头下面提示一条，标题点�
   const api = bridge([group('网店', { session: 's-网店' }), group('知识库')])
   const page = render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} sessions={sessions} titleOf={session => session.title} onOpenSession={opened} />)
   await settle()
+  fireEvent.click(groupButton('网店'))
   expect(note()!.textContent).toBe('Claude Code 里另有一个对话也在改这个项目：「把结算页改成两栏」，3 分钟前有动静。两边同时改容易撞车，最好等它做完再在这里开工。')
   // 提示在群头下面、消息上方；群清单里不加东西。
   expect(note()!.previousElementSibling?.tagName).toBe('HEADER')
@@ -551,8 +566,7 @@ it('派活脚本会读分工配置才有「分工」入口；点开后右边换�
   expect(optionTexts(effortBox('分工和收尾')!)).toEqual(['跟 Claude 的设置走', '浅', '中', '深', '很深', '极深'])
   expect([shown(modelBox('做界面')), effortBox('做界面'), effortBox('改文案')]).toEqual(['跟 Claude 的设置走', null, null])
   // 群清单还在，这时哪个群都不算选中。
-  const nav = () => within(screen.getByRole('navigation', { name: t('dispatch.groups') }))
-  expect(nav().getAllByRole('listitem').map(item => within(item).getByRole('button').getAttribute('aria-current'))).toEqual([null, null])
+  expect(nav().getAllByRole('listitem').map(item => within(item).getByRole('button').getAttribute('aria-current'))).toEqual([null, null, null])
 
   // 只在打开和窗口回到前面时取，不定时取。
   await tick(DISPATCH_REFRESH_MS * 4)
@@ -697,6 +711,7 @@ it('从调度页的提示点开另一个对话，看完能返回调度页', asyn
   await act(async () => {})
   fireEvent.click(screen.getByRole('button', { name: t('dispatch.title') }))
   await act(async () => {})
+  fireEvent.click(await screen.findByRole('button', { name: /网店/u }))
   fireEvent.click(within(await screen.findByRole('note')).getByRole('button', { name: '把结算页改成两栏' }))
   expect(screen.queryByRole('region', { name: t('dispatch.title') })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: t('monitor.returnToOrigin') }))
@@ -1402,4 +1417,138 @@ it('离开页面期间过期的压缩提示，回来时一下也不显示；没�
   view()
   expect(compactButton()).toBeTruthy()
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+const item = (kind: BoardItem['kind'], id: string, text: string, ago: number, more: Partial<BoardItem> = {}): BoardItem =>
+  ({ id: `${kind}:${id}`, project: '网店', projectName: '网店', kind, text, from: 'claude', at: now - ago * min, source: { type: 'message', id }, ...more })
+const section = (kind: BoardItem['kind']) => screen.queryByRole('region', { name: t(`dispatch.board.${kind}`) })
+const boardRow = () => nav().getAllByRole('listitem')[0]!
+
+it('打开调度先看「全部项目」：四段按顺序列，空的不显示，群名旁写几个问题；什么都没有时说一声', async () => {
+  const api = bridge([group('网店', { waiting: true }), group('知识库')])
+  api.boardItems = [item('ask', 'a', '要上线吗？', 5, { options: ['上线', '等等'] }), item('ask', 'b', '留哪一版？', 9), item('blocked', 'c', '额度用完了。', 30, { project: '知识库', projectName: '知识库' }),
+    item('running', 'd', '整理文案', 0, { from: 'codex', outside: true, source: { type: 'run', id: 'codex-worker/d' } })]
+  await open(api, null)
+  expect(within(screen.getByRole('region', { name: '全部项目' })).getAllByRole('heading', { level: 3 }).map(head => head.textContent)).toEqual(['等你拍板2', '遇到阻碍1', '正在推进1'])
+  expect(section('done')).toBeNull()
+  expect(section('running')!.textContent).toContain('网店Codex群外派的刚刚整理文案')
+  expect(boardRow().textContent).toContain('2 件等你 · 1 件卡住 · 1 件在推进')
+  expect(within(groupButton('网店')).getByRole('img', { name: '2 个问题等你拍板' }).textContent).toBe('2')
+  expect(within(groupButton('知识库')).queryByRole('img')).toBeNull()
+  api.boardItems = [item('blocked', 'c', '额度用完了。', 30)]
+  await tick(DISPATCH_REFRESH_MS)
+  expect(boardRow().textContent).toContain('1 件卡住')
+  expect(boardRow().textContent).not.toContain(t('dispatch.board.idle'))
+  api.boardItems = []
+  await tick(DISPATCH_REFRESH_MS)
+  expect(screen.getByText(t('dispatch.board.empty'))).toBeTruthy()
+  expect(boardRow().textContent).toContain(t('dispatch.board.idle'))
+})
+
+it('总看板还没读到时写「正在读取」，不先说没有要处理的事', async () => {
+  const api = bridge()
+  api.board.mockReturnValue(new Promise(() => {}))
+  await open(api, null)
+  expect(boardRow().textContent).toContain(t('dispatch.board.loading'))
+  expect(boardRow().textContent).not.toContain(t('dispatch.board.idle'))
+})
+
+it('在总看板点选项只回那一题并立刻收走；没送到就留着并说原因', async () => {
+  const api = bridge()
+  api.boardItems = [item('ask', 'a', '要上线吗？', 5, { options: ['上线', '等等'] }), item('ask', 'b', '留哪一版？', 9, { options: ['新版'] })]
+  await open(api, null)
+  api.say.mockResolvedValueOnce('signed-out')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '回答「网店」：上线' })) })
+  expect(screen.getByRole('alert').textContent).toBe(t('dispatch.say.signed-out'))
+  expect(section('ask')!.textContent).toContain('要上线吗？')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '回答「网店」：上线' })) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '上线', 'a')
+  expect(section('ask')!.textContent).not.toContain('要上线吗？')
+  expect(section('ask')!.textContent).toContain('留哪一版？')
+})
+
+it('点一件事：派活开细节；群消息跳到那个群，缩起的旧事先展开并停在那条上', async () => {
+  const old = msg('claude', 'summary', '旧事做完了。', 200, { id: 'old' })
+  const api = bridge([group('网店')], { 网店: { messages: [msg('me', 'say', '第一件', 210), old, msg('me', 'say', '第二件', 100), msg('claude', 'summary', '好了。', 90), msg('me', 'say', '第三件', 50), msg('claude', 'summary', '也好了。', 40)] } })
+  api.boardItems = [item('running', 'd', '整理文案', 3, { from: 'codex', source: { type: 'run', id: 'codex-worker/d' } }), item('done', 'old', '旧事做完了。', 200)]
+  await open(api, null)
+  fireEvent.click(screen.getByRole('button', { name: '看这件活的细节：整理文案' }))
+  await settle()
+  expect(screen.getByRole('complementary', { name: t('dispatch.drawer') })).toBeTruthy()
+  expect(api.detail).toHaveBeenCalledWith('codex-worker/d')
+  fireEvent.click(screen.getByRole('button', { name: '到「网店」群里看这条：旧事做完了。' }))
+  await settle()
+  expect(screen.queryByRole('complementary')).toBeNull()
+  expect(screen.getByRole('region', { name: '网店' })).toBeTruthy()
+  expect((document.activeElement as HTMLElement).dataset.msg).toBe('old')
+  // 换页回来还在这个群，不跳回总看板。
+  expect(groupButton('网店').getAttribute('aria-current')).toBe('true')
+})
+
+it('三家对话里原生的「等你决定」也算拍板，归到最里面那个项目，点了打开那段对话；子任务不算', async () => {
+  const ask = { id: 'q', kind: 'approval' as const, at: now - 2 * min, label: '等你选择', native: { kind: 'question' as const, questions: [{ question: '选一种配色', header: '', multiSelect: false, options: [] }] } }
+  const sessions = [talk('a', '改首页', '/Users/me/网店/前台/src', 2, { attentions: [ask] }), talk('b', '子任务', '/Users/me/网店', 2, { parentId: 'a', attentions: [ask] }), talk('c', '别处', '/tmp/x', 2, { attentions: [{ ...ask, at: now - 4 * min }] })]
+  const opened = vi.fn<(session: MonitorSession) => void>()
+  const api = bridge([group('网店'), group('前台', { dir: '/Users/me/网店/前台' })])
+  render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} sessions={sessions} titleOf={session => session.title} onOpenSession={opened} />)
+  await settle()
+  expect(within(section('ask')!).getAllByRole('article').map(node => node.textContent)).toEqual(['CC前台Claude Code2 分钟前改首页：选一种配色', 'CC其他Claude Code4 分钟前别处：选一种配色'])
+  fireEvent.click(screen.getByRole('button', { name: '打开这段对话：改首页：选一种配色' }))
+  expect(opened).toHaveBeenCalledWith(sessions[0])
+  // 在总览点过「不用处理」的，这里也跟着收走。
+  act(() => dismiss(nativePoints([sessions[0]!], {}, now)[0]!))
+  expect(within(section('ask')!).getAllByRole('article')).toHaveLength(1)
+})
+
+it('在总看板直接回答的问题写全原文，标识符一个字都不少', async () => {
+  const api = bridge()
+  api.boardItems = [item('ask', 'a', '删除表 user_test 吗？\n另一张 usertest 不动。', 5, { options: ['删除'] })]
+  await open(api, null)
+  expect(section('ask')!.textContent).toContain('删除表 user_test 吗？')
+  expect(section('ask')!.textContent).toContain('另一张 usertest 不动。')
+  // 读屏听到的也是原题：打开的按钮念全文，回答的按钮指着原题。
+  expect(within(section('ask')!).getAllByRole('button')[0]!.getAttribute('aria-label')).toContain('删除表 user_test 吗？')
+  const answer = screen.getByRole('button', { name: '回答「网店」：删除' })
+  expect(document.getElementById(answer.getAttribute('aria-describedby')!)!.textContent).toContain('删除表 user_test 吗？')
+})
+
+it('群外的活：有在跑的就展开，只剩今天结束的先收起；点一件看细节', async () => {
+  const api = bridge([group('网店')], { 网店: { outside: [run('codex-worker/x'), run('agy-worker/y', 'failed', { agent: 'antigravity', title: '查日志', reason: 'quota', endedAt: now - 20 * min })] } })
+  await open(api)
+  const box = () => screen.getByRole('region', { name: '群外的活（2）' })
+  expect(within(box()).getAllByRole('listitem').map(node => node.textContent)).toEqual(['CXCodex优惠金额计算在干活干了 41 分钟', 'AGAntigravity查日志出错额度用完了14:40 结束'])
+  fireEvent.click(within(box()).getByRole('button', { name: '看细节：查日志' }))
+  await settle()
+  expect(api.detail).toHaveBeenCalledWith('agy-worker/y')
+  api.store.get('网店')!.outside = api.store.get('网店')!.outside.map(one => ({ ...one, state: 'done' as const }))
+  await tick(CHAT_REFRESH_MS)
+  expect(within(box()).queryAllByRole('listitem')).toEqual([])
+  fireEvent.click(within(box()).getByRole('button', { name: '群外的活（2）' }))
+  expect(within(box()).getAllByRole('listitem')).toHaveLength(2)
+})
+
+it('从总看板跳到群里那条时只滚消息列表，不推动外面的框', async () => {
+  const into = vi.fn(), prior = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: into })
+  const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return (this as HTMLElement).dataset.msg ? new DOMRect(0, 900, 500, 100) : new DOMRect(0, 100, 500, 400)
+  })
+  try {
+    const api = bridge([group('网店')], { 网店: { messages: [msg('claude', 'failed', '额度用完了。', 20, { id: 'z' })] } })
+    api.boardItems = [item('blocked', 'z', '额度用完了。', 20)]
+    await open(api, null)
+    fireEvent.click(screen.getByRole('button', { name: '到「网店」群里看这条：额度用完了。' }))
+    await settle()
+    const row = document.activeElement as HTMLElement
+    expect(row.dataset.msg).toBe('z')
+    let box = row.parentElement
+    while (box && box.scrollTop === 0) box = box.parentElement
+    // 那条在列表顶往下 800，列表高 400、它高 100：滚 650 正好居中。
+    expect(box?.scrollTop).toBe(650)
+    expect(box?.parentElement?.closest('section')?.scrollTop).toBe(0)
+    expect(into).not.toHaveBeenCalled()
+  } finally {
+    rect.mockRestore()
+    if (prior) Object.defineProperty(Element.prototype, 'scrollIntoView', prior); else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+  }
 })

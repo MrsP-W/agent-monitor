@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import { appendFileSync } from 'node:fs'
 import { EventEmitter } from 'node:events'
+import { createHash } from 'node:crypto'
 import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -89,6 +90,54 @@ it('菜单和标题显示待办总数，菜单逐卡定位，清零后隐藏', (
   tray.setPending([])
   expect(native.title).toBe('')
   expect(menu().some(item => item.label?.includes('等你决定'))).toBe(false)
+})
+
+it('同群逐题计入等你决定，与中台、原生卡和关注项共存；静音保留，关闭 Claude 隐藏', async () => {
+  const show = vi.fn(), focus = vi.fn()
+  const tray = new MonitorTray('/synthetic.png', show, vi.fn(), vi.fn(), vi.fn(), undefined, undefined, focus)
+  const native = mock.instances[0]!
+  const asks = ['允许发布吗？', '再试一次吗？'].map(text => ({ project: 'cg-1', projectName: '网店', text }))
+  const q = { project: '', sessionId: 'codex:/one', issueId: 'approval:q', source: 'codex', kind: 'approval', nativeKind: 'question', question: '选择颜色', at: Date.now() } as const
+  const error = { project: '', sessionId: 'codex:/two', stepId: 'fail', source: 'codex', kind: 'error', at: Date.now() } as const
+  tray.setPending([{ id: 1, title: '中台' }])
+  tray.setGroupAsks(asks)
+  await tray.update([q, error], healthy, [q.sessionId, error.sessionId])
+  expect(native.title).toBe('等你决定 · 4 · 关注 1')
+  native.handlers.click!()
+  expect(native.menu!.map(item => item.label)).toEqual(expect.arrayContaining(['网店：允许发布吗？', '网店：再试一次吗？', '中台']))
+  native.menu!.find(item => item.label === '网店：再试一次吗？')!.click!()
+  expect(focus).toHaveBeenCalledExactlyOnceWith('cg-1')
+  expect(show).toHaveBeenCalledOnce()
+  tray.applySettings(['approval'])
+  expect(native.title).toBe('等你决定 · 4 · 关注 1')
+  tray.applySettings(['claude'])
+  expect(native.title).toBe('等你决定 · 2 · 关注 1')
+  tray.applySettings([])
+  tray.setGroupAsks([])
+  expect(native.title).toBe('等你决定 · 2 · 关注 1')
+})
+
+it('启动时窗口未打开调度也有未答题，菜单显示项目和首句，单击显示窗口并切到对应的群', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tray-groups-')))
+  const key = 'dir:' + home, store = join(home, 'groups')
+  await mkdir(store)
+  await mkdir(join(home, 'bin'))
+  await mkdir(join(home, 'agent-tools/runs'), { recursive: true })
+  await writeFile(join(home, 'bin/codex-worker'), '')
+  await writeFile(join(store, 'groups.json'), JSON.stringify({ [key]: { dir: home, added: '商城' } }))
+  const hash = createHash('sha256').update(key).digest('hex').slice(0, 24)
+  await writeFile(join(store, hash + '.jsonl'), JSON.stringify({ id: 'q', kind: 'ask', from: 'claude', at: Date.now(), text: '确定上线吗？建议先等等。\n后文' }) + '\n')
+  const host = await standaloneFixture(home)
+  try {
+    host.window.hide()
+    await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1'))
+    expect((host.menu.mock.lastCall![0] as MenuItem[]).map(item => item.label)).toContain('商城：确定上线吗？')
+    expect(host.notify).not.toHaveBeenCalled()
+    host.tray.emit('click')
+    expect(host.window.isVisible()).toBe(true)
+    expect(host.window.focus).toHaveBeenCalled()
+    expect((await host.bridge.dispatch!.groups())!.focus?.key).toBe(key)
+  } finally { host.dispose(); await rm(home, { recursive: true, force: true }) }
 })
 
 it('同批新卡各有一条通知，点击时带回对应卡号', () => {

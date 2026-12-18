@@ -95,9 +95,16 @@
 .gLast b { margin-right: 6px; color: var(--c); font-weight: 500; }
 .group .tag, .gRun { grid-column: 2 / 4; justify-self: start; margin-top: 4px; }
 .gRun { display: inline-flex; align-items: center; gap: 6px; color: var(--s-ink); font: 11px/16px var(--mono); }
+/* 群名和它旁边的数字：有几个问题等你拍板。 */
+.gName { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.count { display: inline-grid; flex: none; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; background: var(--s-run); color: var(--s-bg); font: 600 10.5px/1 var(--mono); }
+/* 「全部项目」和下面的群隔开一道线。 */
+.groups li:first-child { padding-bottom: 4px; border-bottom: 1px dashed var(--s-rule); }
+.group[data-all] .gAva { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--s-ink) 10%, transparent) 0 2px, transparent 2px 6px); }
+.group[data-all][aria-current] .gAva { background: var(--s-ink); }
 
 /* 右边：一个群 */
-.chat { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: 12px; background: var(--raised); box-shadow: var(--raised-shadow); overflow: hidden; container-type: inline-size; }
+.chat { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: 12px; background: var(--raised); box-shadow: var(--raised-shadow); overflow: clip; container-type: inline-size; }
 .chat[data-blank] { align-items: center; justify-content: center; gap: 14px; padding: 24px; color: var(--muted); font-size: 14px; text-align: center; }
 .cHead { display: flex; flex: none; align-items: center; gap: 10px; min-height: 48px; margin: 0 20px; padding-bottom: 4px; border-bottom: 1px solid var(--s-ink); background: var(--ticks) left bottom / 100% 5px no-repeat; }
 .cHead h2 { min-width: 0; overflow: hidden; font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
@@ -145,8 +152,53 @@
 .rival b, .dispatch .rival button { display: inline-block; max-width: min(22em, 100%); overflow: hidden; vertical-align: bottom; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .dispatch .rival button { padding: 0; border: 0; background: none; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--amber) 80%, var(--ink)); text-underline-offset: 3px; }
 :global([data-dsh-workbench][data-theme='night']) .dispatch .rival { background: color-mix(in srgb, var(--amber) 14%, var(--raised)); border-color: color-mix(in srgb, var(--amber) 45%, transparent); border-left-color: var(--amber); }
+/* 群外派到这个项目的活：虚线框，标题行可以收起。 */
+.outside { flex: none; margin: 8px 20px 0; border: 1px dashed var(--s-rule); }
+:global([data-dsh-workbench][data-theme='night']) .dispatch .outside { border-color: color-mix(in srgb, var(--s-ink) 45%, transparent); }
+.dispatch .outside > button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 0 10px; border: 0; background: transparent; color: var(--s-ink); font: 600 12px/18px var(--mono); text-align: start; }
+.outside > button > svg { width: 10px; height: 10px; color: var(--s-dim); }
+.outside[data-open] > button > svg { transform: rotate(90deg); }
+.outside ul { max-height: 168px; padding: 2px 0 4px; border-top: 1px dashed var(--s-rule); overflow-y: auto; }
+.dispatch .oRun { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 3px 10px; border: 0; background: transparent; font-size: 13px; line-height: 20px; text-align: start; }
+.dispatch .oRun[aria-pressed='true'] { background: color-mix(in srgb, var(--s-ink) 7%, transparent); }
+.oRun > b { flex: none; color: var(--c); font: 600 12px/18px var(--mono); }
+.oTitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oReason { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--s-err); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.oRun time { flex: none; color: var(--s-dim); font-size: 11px; }
+@container (max-width: 520px) { .oRun > b, .oRun time { display: none; } }
+/* 从总看板点过来的那条消息，气泡外面描一圈，几秒后消失。 */
+.msg:focus { outline: none; }
+.msg[data-reveal] .bubble { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+/* 总看板：和群聊同一张卡片，四段从上往下排。 */
+.board { position: relative; flex: 1; display: flex; flex-direction: column; gap: 22px; min-height: 0; padding: 14px 20px 24px; overflow-y: auto; overscroll-behavior: contain; }
+.board > .hint { margin: auto; }
+.board > .hint > div { display: flex; justify-content: center; margin-top: 6px; }
+.bSec h3 { display: flex; align-items: center; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--s-ink); font: 600 12px/18px var(--mono); letter-spacing: .08em; }
+.bSec h3::before { content: ''; flex: none; width: 8px; height: 8px; border: 1px solid var(--s-ink); }
+.bSec[data-kind='ask'] h3::before { border-color: var(--s-run); background: var(--s-run); }
+.bSec[data-kind='blocked'] h3::before { border-color: var(--s-err); background: var(--s-err); }
+.bSec[data-kind='running'] h3::before { border-style: dashed; }
+.bSec h3 span { color: var(--s-dim); font-weight: 400; letter-spacing: 0; }
+.bItem { padding: 4px 0; border-bottom: 1px solid var(--edge); }
+.dispatch .bMain { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 2px 10px; align-items: start; width: 100%; padding: 6px 6px; border: 0; background: transparent; text-align: start; }
+.dispatch .bMain:disabled { opacity: 1; }
+.dispatch .bMain[aria-pressed='true'] { background: color-mix(in srgb, var(--s-ink) 7%, transparent); }
+.bMain .ava { grid-row: 1 / 3; margin-top: 1px; }
+.bTop { display: flex; align-items: center; gap: 8px; min-width: 0; font: 12px/18px var(--mono); }
+.bProj { min-width: 0; overflow: hidden; color: var(--ink); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.bWho { flex: none; color: var(--c); }
+.bOut { flex: none; padding: 0 5px; border: 1px dashed var(--s-rule); color: var(--s-dim); font-size: 10.5px; line-height: 16px; }
+.bTop time { flex: none; margin-left: auto; color: var(--s-dim); font-size: 11px; }
+.bText { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 13.5px; line-height: 21px; overflow-wrap: anywhere; }
+.bItem[data-kind='blocked'] .bText { color: var(--ink); }
+.bItem[data-kind='done'] .bText { color: var(--muted); }
+.bAsk { margin: -4px 6px 6px 34px; font-size: 13.5px; line-height: 21px; overflow-wrap: anywhere; }
+.bItem .choices { margin: 2px 0 8px 34px; }
+@container (max-width: 520px) { .bWho { display: none; } .bItem .choices { margin-left: 6px; } }
 .feedWrap { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.feed { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 12px 20px 14px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+/* 给读屏用的隐藏文字是绝对定位，以列表为准才跟着一起滚，不把外面的框撑高。 */
+.feed { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 12px 20px 14px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 /* 消息少时贴着输入框，多了往上滚。 */
 .flow { display: flex; flex-direction: column; gap: 10px; }
 .hint { display: grid; gap: 8px; max-width: 440px; margin: auto; text-align: center; text-wrap: balance; }
@@ -344,7 +396,8 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
   .page { grid-template-columns: minmax(0, 1fr); padding-inline: 2px; }
   .dispatch[data-view='chat'] .groups, .dispatch[data-view='list'] .chat { display: none; }
   .dispatch .back { display: grid; }
-  .cHead, .chat > .confirm, .rival, .ctxNote { margin-inline: 12px; }
+  .cHead, .chat > .confirm, .rival, .outside, .ctxNote { margin-inline: 12px; }
+  .board { padding-inline: 12px; }
   .roles { padding-inline: 12px; }
   .feed { padding-inline: 12px; }
   .composer { margin: 0 12px 12px; }
@@ -353,7 +406,7 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
   .old .tag, .old > button > time:last-child { display: none; }
 }
 @media (hover: hover) {
-  .dispatch .group:not([aria-current]):hover, .dispatch .old > button:hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
+  .dispatch .group:not([aria-current]):hover, .dispatch .old > button:hover, .dispatch .outside > button:hover, .dispatch .oRun:not([aria-pressed='true']):hover, .dispatch .bMain:not(:disabled, [aria-pressed='true']):hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
   .dispatch :is(.gHead, .ctx) .btn:not([aria-pressed='true'], [aria-disabled='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .dispatch .rival button:hover { text-decoration-thickness: 2px; }
   .dispatch .more:hover { color: var(--s-ink); text-decoration: underline; text-underline-offset: 3px; }

@@ -22,6 +22,7 @@ import { ChatSessions } from './chat-sessions.ts'
 import { AutoloopMonitor } from './autoloop.ts'
 import { createListingEncoder } from './listing-delta.ts'
 import { maxGroupFiles } from '../shared/dispatch.ts'
+import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import { Dispatch } from './dispatch.ts'
 import { Groups, renderPreviewImage, type GroupAttachInput } from './groups.ts'
 import { GroupSpeech } from './group-speech.ts'
@@ -97,6 +98,7 @@ const groups = new Groups({
   store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled, roles: () => roles.claude(), configurable: () => roles.supported(),
   previewImage: filePath => renderPreviewImage(nativeImage, filePath),
   openPath: filePath => shell.openPath(filePath),
+  onAsks: asks => tray?.setGroupAsks(asks.map(ask => ({ ...ask, text: firstSentence(ask.text) }))),
   notify(key, name, message) {
     // 跟总览的提醒用同一组开关：等拍板、出错、做完了。
     const off = message.kind === 'ask' ? settings.disabled.includes('approval') : message.kind === 'failed' ? settings.disabled.includes('error') : !settings.options.done
@@ -130,7 +132,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   const [action, id, text, ask, files] = args
   const refused = action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'open-file' ? false : null
   if (!allowed(event)) return refused
-  if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
+  if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
   if (action === 'set-role') return args.length === 5 ? roles.set(id, text, ask, args[4]) : refused
   if (typeof id !== 'string') return refused
   if (action === 'say') {
@@ -536,7 +538,7 @@ else {
     let launchHidden = false
     try {
       tray = new MonitorTray(join(__dirname, 'tray-icon.png'), showWindow, item => focusWindow({ channel: 'monitor:focus', item }), () => app.quit(),
-        item => focusWindow({ channel: 'monitor:autoloop-focus', item }), openSession, monitorForeground)
+        item => focusWindow({ channel: 'monitor:autoloop-focus', item }), openSession, monitorForeground, key => groups.focus(key))
       try { launchHidden = !!app.getLoginItemSettings().wasOpenedAtLogin } catch { launchHidden = false }
     } catch { /* no tray: window close remains a normal quit */ }
     tray?.applySettings(settings.disabled, settings.options)

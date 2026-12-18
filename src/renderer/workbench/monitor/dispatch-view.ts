@@ -1,6 +1,7 @@
-import { openAsks, type ContextUse, type DispatchRun, type DispatchStep, type GroupInfo, type GroupMessage } from '../../../shared/dispatch.ts'
+import { openAsks, type BoardItem, type ContextUse, type DispatchRun, type DispatchStep, type GroupInfo, type GroupMessage } from '../../../shared/dispatch.ts'
 import type { WorkbenchKey } from '../locales/workbench.ts'
 import type { MonitorSession } from './model.ts'
+import type { StuckPoint } from './stuck.ts'
 
 /** 调度页：把群里的消息和派活记录整理成页面要画的样子。这里不碰界面，也不取数。 */
 
@@ -108,11 +109,48 @@ export function rivalSessions(sessions: readonly MonitorSession[], group: Pick<G
     .sort((a, b) => lastMoveAt(b) - lastMoveAt(a))
 }
 
-/** 进页面先看哪个群：有等回话的看它，没有就看最近说过话的，再没有看第一个。 */
-export function pickGroup(groups: readonly GroupInfo[]): string | undefined {
-  const recent = groups.reduce<GroupInfo | undefined>((best, group) => group.last && group.last.at > (best?.last?.at ?? -Infinity) ? group : best, undefined)
-  return (groups.find(group => group.waiting) ?? recent ?? groups[0])?.key
+/** 总看板四段的先后：等你拍板、遇到阻碍、正在推进、今天交付。 */
+export const boardKinds = ['ask', 'blocked', 'running', 'done'] as const satisfies readonly BoardItem['kind'][]
+
+/** 三家对话里原生的「等你决定」（选择题、计划确认）。project 是归到的群，归不到时为空。 */
+export interface NativeAsk { readonly id: string; readonly project?: string | undefined; readonly at: number; readonly session: MonitorSession; readonly text: string }
+/** 会话目录是群目录或在它底下就归到那个群；有几层嵌套的项目时归到最里面那个。 */
+export function groupOfDir(groups: readonly Pick<GroupInfo, 'key' | 'dir'>[], cwd: string): string | undefined {
+  const path = trimDir(cwd)
+  if (!path) return undefined
+  let best: { key: string; length: number } | undefined
+  for (const group of groups) {
+    const dir = trimDir(group.dir)
+    if (dir && (path === dir || path.startsWith(dir + '/')) && dir.length > (best?.length ?? -1)) best = { key: group.key, length: dir.length }
+  }
+  return best?.key
 }
+/** 总览里数出来的原生待决定（点过「不用处理」的、归属没核实的已经去掉），归到各个群，新的在前。 */
+export function nativeAsks(points: readonly StuckPoint[], groups: readonly Pick<GroupInfo, 'key' | 'dir'>[]): NativeAsk[] {
+  return points.flatMap(point => point.session ? [{ id: `native:${point.key}`, project: groupOfDir(groups, point.session.verifiedCwd || point.session.cwd), at: point.at ?? point.session.activityAt ?? 0, session: point.session, text: point.text }] : [])
+    .sort((a, b) => b.at - a.at)
+}
+
+export type BoardRow = { readonly type: 'item'; readonly id: string; readonly at: number; readonly item: BoardItem } | { readonly type: 'native'; readonly id: string; readonly at: number; readonly ask: NativeAsk }
+export interface BoardSection { readonly kind: BoardItem['kind']; readonly rows: readonly BoardRow[] }
+/** 总看板按四段排好，空的段不要；原生待决定并进「等你拍板」，和群里的问题一起按时间倒序。其余段照接口给的顺序。 */
+export function boardSections(items: readonly BoardItem[], natives: readonly NativeAsk[] = []): BoardSection[] {
+  return boardKinds.map(kind => {
+    const rows: BoardRow[] = items.filter(item => item.kind === kind).map(item => ({ type: 'item', id: item.id, at: item.at, item }))
+    if (kind === 'ask') { rows.push(...natives.map(ask => ({ type: 'native' as const, id: ask.id, at: ask.at, ask }))); rows.sort((a, b) => b.at - a.at) }
+    return { kind, rows }
+  }).filter(section => section.rows.length > 0)
+}
+/** 每个群有几个等你拍板的问题。 */
+export function askCounts(items: readonly BoardItem[]): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>()
+  for (const item of items) if (item.kind === 'ask') counts.set(item.project, (counts.get(item.project) ?? 0) + 1)
+  return counts
+}
+/** 群外的活：有在跑的默认展开，只剩今天结束的默认收起。 */
+export const outsideOpen = (runs: readonly Pick<DispatchRun, 'state'>[]) => runs.some(run => run.state === 'running')
+/** 「刚刚」「41 分钟前」。 */
+export const agoText = (at: number, now: number, t: Text) => now - at < 60_000 ? t('dispatch.just') : t('dispatch.ago', { span: spanText(now - at, t) })
 
 /** 一件事：总指挥的一句话，和下一句之前三家说的。最前面没有总指挥开头的那段也算一件。 */
 export interface GroupTurn {

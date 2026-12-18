@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { DispatchStep, GroupInfo, GroupMessage } from '../../src/shared/dispatch.ts'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { contextLevel, countText, dayText, firstSentence, folderName, groupTurns, modelName, nowText, pickGroup, plainSteps, rivalSessions, RIVAL_MS, RIVAL_RUNNING_MS, spanText, stalledMinutes, type DispatchText } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
+import { contextLevel, countText, dayText, firstSentence, folderName, groupTurns, modelName, nowText, plainSteps, rivalSessions, RIVAL_MS, RIVAL_RUNNING_MS, spanText, stalledMinutes, type DispatchText } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
 import type { MonitorSession } from '../../src/renderer/workbench/monitor/model.ts'
 
 const t: DispatchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
@@ -53,14 +53,6 @@ it('群清单里的时间：今天写几点几分，昨天写「昨天」，更�
   expect([now - 5 * min, new Date(2026, 11, 17, 0, 1).getTime(), new Date(2026, 11, 16, 23, 59).getTime(), new Date(2026, 11, 15, 23, 59).getTime(), new Date(2026, 11, 8, 12).getTime()].map(at => dayText(at, now, t)))
     .toEqual(['14:55', '00:01', '昨天', '12/15', '12/8'])
   expect([folderName('/Users/me/网店/'), folderName('C:\\活\\shop'), folderName('/')]).toEqual(['网店', 'shop', '/'])
-})
-
-it('进页面先看等回话的群，没有就看最近说过话的，再没有看第一个', () => {
-  const quiet = group('甲'), old = group('乙', { last: say('旧', 'claude', 'say', 90) }), fresh = group('丙', { last: say('新', 'codex', 'report', 5) })
-  expect(pickGroup([quiet, old, fresh, group('丁', { waiting: true, last: say('问', 'claude', 'ask', 300) })])).toBe('丁')
-  expect(pickGroup([quiet, old, fresh])).toBe('丙')
-  expect(pickGroup([quiet, group('戊')])).toBe('甲')
-  expect(pickGroup([])).toBeUndefined()
 })
 
 it('以总指挥的每句话为起点算一件事：有总结又不是最新的才缩成一行', () => {
