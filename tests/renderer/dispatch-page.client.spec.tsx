@@ -1081,3 +1081,18 @@ it('点了恢复默认马上改别的角色，恢复的那一行立刻是默认�
   expect(api.setRole).toHaveBeenLastCalledWith('codex-write', { model: 'gpt-6.3-astra', effort: 'medium' })
   expect([shown(modelBox('写关键代码')), shown(effortBox('写关键代码')), shown(modelBox('读文件查问题'))]).toEqual(['GPT-6.3 Astra', '中', 'Gemini 4 Neon'])
 })
+
+it('换页回来时打开页面带的群清单还没有刚选的群，先不换群，等新清单确认后话照常发到原来那个群', async () => {
+  const api = bridge([group('dir:/Users/me/旧群/shop', { name: 'shop' }), group('dir:/Users/me/新群/shop', { name: 'shop' })])
+  const first = render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} />)
+  await settle()
+  fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getAllByRole('button', { name: /shop/u })[1]!)
+  await settle()
+  first.unmount()
+  // 回来时带进来的还是只有旧群的清单。
+  render(<DispatchPage bridge={api} initial={{ at: now, groups: [api.list[0]!] }} t={t} />)
+  await settle()
+  type('继续改结算页')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined)
+})

@@ -1705,7 +1705,7 @@ function MonitorBoard({
       </div>}
     </MonitorSettings>
   }
-  if (page === 'dispatch' && dispatch) return <DispatchPage bridge={dispatch.bridge} initial={dispatch.initial} t={t} sessions={allSessions} titleOf={session => redactText(displayName(session, catalog)).text} onOpenSession={onOpenSession} />
+  if (page === 'dispatch' && dispatch) return <DispatchPage bridge={dispatch.bridge} initial={dispatch.initial} t={t} sessions={catalog} titleOf={session => redactText(displayName(session, catalog)).text} onOpenSession={onOpenSession} />
   if (page === 'usage' && projectUsage) return <ProjectUsagePage read={projectUsage} catalog={catalog} agents={agents} t={t} nameOf={session => redactText(displayName(session, catalog)).text} onOpen={onOpenSession} />
   if (page === 'sources') {
     return (

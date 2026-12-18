@@ -164,17 +164,19 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   const wanted = useRef<string>()
 
   // 没选过或选的群不在了，按默认规矩挑一个并记住，免得清单一变就自己换群。
-  const key = groups.some(group => group.key === picked) ? picked : pickGroup(groups)
+  // 清单还是打开页面时带进来的旧数据、里面没有选过的群时，先不换，等新清单确认它真不在了再换，免得话发到别的群。
+  const fresh = snapshot !== initial
+  const key = groups.some(group => group.key === picked) ? picked : picked !== undefined && !fresh ? undefined : pickGroup(groups)
   const info = groups.find(group => group.key === key)
-  useEffect(() => { memory.key = key; memory.view = view; memory.panel = panel; memory.opened = opened }, [key, view, panel, opened])
+  useEffect(() => { if (key !== undefined) memory.key = key; memory.view = view; memory.panel = panel; memory.opened = opened }, [key, view, panel, opened])
   const choose = useCallback((next: string) => { setPicked(next); setView('chat'); setPanel('chat'); setOpened(undefined); setConfirm(false); setHaltAsk(false) }, [])
   useEffect(() => {
     const target = wanted.current
     // 点了系统通知进来的，切到发通知的那个群。
     if (focus && focus.at !== memory.focused && groups.some(group => group.key === focus.key)) { memory.focused = focus.at; choose(focus.key) }
     else if (target !== undefined && groups.some(group => group.key === target)) { wanted.current = undefined; choose(target) }
-    else if (key !== picked) setPicked(key)
-  }, [groups, key, picked, choose, focus])
+    else if (key !== picked && (picked === undefined || fresh)) setPicked(key)
+  }, [groups, key, picked, choose, focus, fresh])
 
   const readChat = useMemo(() => key === undefined ? undefined : () => bridge.chat(key), [bridge, key])
   const [fetched, refreshChat] = usePolled(readChat, CHAT_REFRESH_MS)
