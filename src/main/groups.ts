@@ -21,8 +21,9 @@ const KEEP = 400
 const FOCUS_MS = 40_000
 /** 进程刚没、退出记录还没写好的那一会儿，不急着说它出错。 */
 const LOST_MS = 10_000
-/** Claude 不再读标准输入时，退出只等这么久，剩下的话随中断记录保存。 */
-const SHUTDOWN_WAIT_MS = 2_000
+/** 退出时等刚说出去的话送到 Claude 手里：登录检查最长 5 秒，再留出开进程和写入的时间。
+ * Claude 不再读标准输入时也只等这么久，剩下的话随中断记录保存。 */
+export const SHUTDOWN_WAIT_MS = 8_000
 /** 直接给 Claude 看图的单张图片上限。 */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 /** 缩略图长边上限（像素）。 */
@@ -342,6 +343,8 @@ export interface GroupsOptions {
   now?: () => number
   idleMs?: number
   lostMs?: number
+  /** 退出时最多等多久；测试里调短。 */
+  shutdownMs?: number
 }
 
 /** 项目群：一个项目一段一直接着说的 Claude 对话，由它给三家分工；群聊记录自己存一份。 */
@@ -985,7 +988,7 @@ export class Groups {
     this.closed = true
     const at = this.now()
     let timeout: NodeJS.Timeout | undefined
-    const deadline = new Promise<undefined>(resolve => { timeout = setTimeout(() => resolve(undefined), SHUTDOWN_WAIT_MS) })
+    const deadline = new Promise<undefined>(resolve => { timeout = setTimeout(() => resolve(undefined), this.options.shutdownMs ?? SHUTDOWN_WAIT_MS) })
     const previous = new Map<Entry, Entry['interrupted']>()
     const interrupted = new Set<Live>()
     try {

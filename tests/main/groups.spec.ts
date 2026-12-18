@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { Dispatch } from '../../src/main/dispatch.ts'
-import { formatRunMessage, Groups, parseSpeech, plainReport, renderPreviewImage, reviewBlockerCount, rulesWith } from '../../src/main/groups.ts'
+import { formatRunMessage, Groups, parseSpeech, plainReport, renderPreviewImage, reviewBlockerCount, rulesWith, SHUTDOWN_WAIT_MS } from '../../src/main/groups.ts'
 import { maxGroupFileBytes, maxGroupFiles, type DispatchProjectSource, type DispatchRun, type GroupMessage } from '../../src/shared/dispatch.ts'
 
 /** 整套测试一起跑时起进程会慢，多等一会儿。 */
@@ -95,8 +95,8 @@ async function setup(projects?: DispatchProjectSource[]) {
   const available = vi.fn(async () => ({ state: { agent: 'claude' as const, available: true } as { agent: 'claude'; available: boolean; problem?: 'signed-out' }, binary: { path: bin, revision: '', directories: [] }, env: { PATH: process.env.PATH, FAKE_LOG: log, FAKE_INPUT: inputLog, FAKE_PROJECT: project } as NodeJS.ProcessEnv }))
   const source = projects ?? [{ key: 'cg-1', name: '网店', chats: [{ dir, hidden: false }] }]
   const pick = { dir }
-  const open = (now = Date.now, dispatch?: Dispatch) => {
-    const groups = new Groups({ now, store, home, idleMs: 60, lostMs: 200, notify, previewImage, openPath, disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
+  const open = (now = Date.now, dispatch?: Dispatch, shutdownMs = 2_000) => {
+    const groups = new Groups({ now, store, home, idleMs: 60, lostMs: 200, shutdownMs, notify, previewImage, openPath, disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
       dispatch: dispatch ?? { state, stop, pickFolder: async () => pick.dir, detail: async id => ({ run: runs.find(run => run.id === id)!, task: '', report: reports.get(id) ?? '给总指挥：改快了一半。\n\n细节' }) } })
     cleanups.push(() => groups.shutdown())
     return groups
@@ -736,6 +736,24 @@ it('话刚说出去、进程还没开起来时也算在干活', async () => {
   expect(await saying).toBe('ok')
   await until(() => expect(groups.count).toBe(0))
 })
+
+it('刚说完就退出、Claude 还在检查登录时，这句话照样送到并记下，重开能接回', async () => {
+  // 用正式的退出等待时长。
+  const at = await setup(), groups = at.open(Date.now, undefined, SHUTDOWN_WAIT_MS), ready = await at.available(), gate = Promise.withResolvers<typeof ready>()
+  at.available.mockReturnValueOnce(gate.promise)
+  const saying = groups.say('cg-1', '一直干')
+  // 登录检查最长要 5 秒，这里拖 2.5 秒才通过。
+  const slow = setTimeout(() => gate.resolve(ready), 2_500)
+  onTestFinished(() => clearTimeout(slow))
+  await until(() => expect(at.available).toHaveBeenCalledTimes(2))
+  await groups.shutdown()
+  // 登录检查最长 5 秒，退出等待必须比它长。
+  expect(SHUTDOWN_WAIT_MS).toBeGreaterThan(5_000)
+  expect(await saying).toBe('ok')
+  expect(await at.entry()).toHaveProperty('interrupted')
+  const again = at.open()
+  expect((await at.said(again)).some(([from, , text]) => from === 'me' && text === '一直干')).toBe(true)
+}, 15_000)
 
 it('点了通知后，左栏隔 15 秒来取也还带着要切到的群，过一阵就不再带', async () => {
   const at = await setup()
