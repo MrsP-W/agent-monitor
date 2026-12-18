@@ -3,13 +3,13 @@ import { homedir } from 'node:os'
 import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import type { AgyUsageReader } from './agy-usage.ts'
-import type { LogUsageRequest } from './log-usage.ts'
+import type { GroupUsage, GroupUsageRequest, LogUsageRequest } from './log-usage.ts'
 import type { ProjectUsage, SessionUsage } from '../shared/project-usage.ts'
 import type { LocalDailyUsage, LocalQuota, LocalUsage, LocalUsageSnapshot } from './ipc.ts'
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const object = (v: unknown): Record<string, unknown> | undefined => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined
 const date = (v: unknown): number => typeof v === 'string' ? Date.parse(v) : NaN
-const dayKeyOf = (d: Date): string => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+export const dayKeyOf = (d: Date): string => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
 /** Days kept in a provider's daily series, ending on the local day of the read. */
 export const DAILY_USAGE_DAYS = 30
@@ -279,6 +279,11 @@ export class MonitorUsageReader {
       { home: this.home, now, antigravity: source.antigravity, logs: { logs: source.logs, archive: source.archive, now } }, 120_000)
     if (!result?.sessions || !await source.verify()) return null
     return { at: now, sessions: result.sessions, partial: source.incomplete || !!result.partial }
+  }
+
+  async group(group: GroupUsageRequest) {
+    const result = await this.request<GroupUsage>('logs', { group }, 120_000)
+    return result?.tasks instanceof Map ? result : undefined
   }
 
   /** 后台仍刷新额度，本地用量沿用上次扫描结果。 */

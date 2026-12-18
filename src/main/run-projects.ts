@@ -3,7 +3,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { DispatchRun, GroupInfo } from '../shared/dispatch.ts'
 
-export type ProjectGroup = Pick<GroupInfo, 'key' | 'name' | 'dir' | 'session'> & { registered: string[] }
+export type ProjectGroup = Pick<GroupInfo, 'key' | 'name' | 'dir' | 'sessions'> & { registered: string[] }
 
 const below = (dir: string, root: string) => dir.startsWith(root.endsWith(sep) ? root : root + sep)
 const version = (info: Stats) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
@@ -55,7 +55,7 @@ export class RunProjects {
     const sessions = new Map<string, string>()
     const roots = new Map<string, string | null>(), extra = new Map<string, string | null>()
     for (const group of groups) {
-      if (group.session) sessions.set(group.session, group.key)
+      for (const session of group.sessions ?? []) sessions.set(session, group.key)
       register(roots, resolve(group.dir), group.key)
       for (const dir of group.registered) register(extra, resolve(dir), group.key)
     }

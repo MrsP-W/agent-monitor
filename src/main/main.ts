@@ -96,14 +96,17 @@ const roles = new Roles(homedir(), () => settings.disabled, controller => runAgy
 const notices = new Set<Notification>()
 const groups = new Groups({
   store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled, roles: () => roles.claude(), configurable: () => roles.supported(),
+  usage: request => usage.group(request),
   previewImage: filePath => renderPreviewImage(nativeImage, filePath),
+  openExternal: target => shell.openExternal(target),
+  showItemInFolder: target => shell.showItemInFolder(target),
   openPath: filePath => shell.openPath(filePath),
   onAsks: asks => tray?.setGroupAsks(asks.map(ask => ({ ...ask, text: firstSentence(ask.text) }))),
   notify(key, name, message) {
-    // 跟总览的提醒用同一组开关：等拍板、出错、做完了。
-    const off = message.kind === 'ask' ? settings.disabled.includes('approval') : message.kind === 'failed' ? settings.disabled.includes('error') : !settings.options.done
+    // 跟总览的提醒用同一组开关：等拍板、出错、用量、做完了。
+    const off = message.over ? !settings.options.quota : message.kind === 'ask' ? settings.disabled.includes('approval') : message.kind === 'failed' ? settings.disabled.includes('error') : !settings.options.done
     if (off || monitorForeground() || !Notification.isSupported()) return
-    const notice = new Notification({ title: message.kind === 'ask' ? `${name}：等你拍板` : message.kind === 'failed' ? `${name}：出错停下了` : `${name}：做完了`, body: message.text.slice(0, 160) })
+    const notice = new Notification({ title: message.over ? `${name}：用量超线` : message.kind === 'ask' ? `${name}：等你拍板` : message.kind === 'failed' ? `${name}：出错停下了` : `${name}：做完了`, body: message.text.slice(0, 160) })
     // 没人拿着的通知会被回收，点了就没反应。
     notices.add(notice)
     notice.on('click', () => { notices.delete(notice); groups.focus(key); showWindow() })
@@ -130,7 +133,7 @@ async function parseAttachInput(input: unknown): Promise<GroupAttachInput | null
 
 ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   const [action, id, text, ask, files] = args
-  const refused = action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'open-file' ? false : null
+  const refused = action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'open-file' || action === 'open-result' ? false : null
   if (!allowed(event)) return refused
   if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
   if (action === 'set-role') return args.length === 5 ? roles.set(id, text, ask, args[4]) : refused
@@ -144,6 +147,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
     const source = await parseAttachInput(text)
     return source ? groups.attach(id, source) : refused
   }
+  if (action === 'open-result') return args.length === 4 && typeof text === 'string' && typeof ask === 'number' && Number.isInteger(ask) && ask >= 0 && ask < 5 ? groups.openResult(id, text, ask) : false
   if (action === 'discard') return args.length === 3 && typeof text === 'string' ? groups.discard(id, text) : false
   if (args.length !== 2) return refused
   if (action === 'chat') return groups.chat(id)

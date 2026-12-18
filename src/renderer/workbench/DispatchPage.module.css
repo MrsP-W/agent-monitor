@@ -33,6 +33,8 @@
 .dispatch [data-agent='claude'] { --c: var(--a-claude); }
 .dispatch [data-agent='antigravity'] { --c: var(--a-ag); }
 .dispatch [data-agent='me'] { --c: var(--a-me); }
+/* 监控台自己说的话：不用哪一家的颜色。 */
+.dispatch [data-agent='monitor'] { --c: var(--s-ink); }
 .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .page { position: relative; display: grid; flex: 1; grid-template-columns: var(--groups, clamp(220px, 27%, 300px)) minmax(0, 1fr); gap: 18px; min-height: 0; padding: 4px 6px 6px; }
 
@@ -42,8 +44,8 @@
 .dispatch .btn[data-solid] { background: var(--s-ink); color: var(--s-bg); font-weight: 600; }
 .dispatch .btn[data-quiet] { border-color: var(--s-rule); color: var(--s-dim); }
 .dispatch .btn[data-danger] { border-color: var(--s-err); background: var(--s-err); color: var(--s-bg); font-weight: 600; }
-:global([data-dsh-workbench][data-theme='night']) .dispatch .btn[data-quiet] { border-color: color-mix(in srgb, var(--s-ink) 55%, transparent); color: var(--s-ink); }
-.dispatch .btn[aria-pressed='true'] { background: var(--s-ink); color: var(--s-bg); font-weight: 600; }
+:global([data-dsh-workbench][data-theme='night']) .dispatch .btn[data-quiet]:not([aria-pressed='true'], [aria-expanded='true']) { border-color: color-mix(in srgb, var(--s-ink) 55%, transparent); color: var(--s-ink); }
+.dispatch .btn:is([aria-pressed='true'], [aria-expanded='true']) { background: var(--s-ink); color: var(--s-bg); font-weight: 600; }
 .btn kbd { font: inherit; opacity: .7; }
 
 /* 状态牌：靠文字、填充和边框区分，不只靠颜色。 */
@@ -134,18 +136,28 @@
 .ctxTip { position: absolute; z-index: 3; top: calc(100% + 9px); right: 0; display: none; width: max-content; max-width: min(320px, 64cqw); padding: 8px 12px 9px; border: 1px solid var(--s-ink); background: var(--raised); color: var(--ink);
   font: 12.5px/20px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif; font-weight: 400; white-space: normal; text-align: start; box-shadow: 0 8px 22px rgb(0 0 0 / 18%); }
 .ctxTip span { display: block; margin-top: 4px; color: var(--s-dim); font: 11.5px/18px var(--mono); }
-.ctxUse:is(:hover, :focus-visible) .ctxTip { display: block; }
+.ctxUse:is(:hover, :focus-visible) .ctxTip, .spent:is(:hover, :focus-visible) .ctxTip { display: block; }
+/* 花掉的用量（群头上「今天」、任务卡上「用了」）：和上下文同一种小字，自己带着是哪种数的那两个字，不带量条，免得两个数混。超过提醒线换警示色。 */
+.spent { position: relative; display: inline-flex; flex: none; align-items: center; padding: 3px 0; color: var(--s-dim); font: 11.5px/18px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
+.spent[data-over], .tOldUse[data-over] { color: var(--s-run); font-weight: 600; }
+.spent:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
+.cHead > .spent { padding-left: 10px; border-left: 1px solid var(--s-rule); }
 /* 没压成的那句话：贴在群头下面靠右，和按钮在一边。 */
 .ctxNote { flex: none; margin: 6px 20px 0; color: var(--s-err); font-size: 12.5px; line-height: 18px; text-align: end; }
 .ctxNote[data-quiet] { color: var(--s-dim); }
 /* 窄了先收起次要的：成员和分隔线（有用量时提早收，免得挤掉群名）、量条和文件夹名、「上下文」两个字、上限。 */
 @container (max-width: 900px) { .cHead:has(> .ctx) .members { display: none; } .cHead > .ctx { margin-left: auto; padding-left: 0; border-left: 0; } .cHead > .ctx ~ .btn { margin-left: 0; } }
+/* 有「今天」时它排在最前，靠右的空当让给它；后面的上下文留着那道分隔线。 */
+@container (max-width: 900px) { .cHead:has(> .spent) .members { display: none; } .cHead > .spent { margin-left: auto; padding-left: 0; border-left: 0; } .cHead > .spent ~ .btn { margin-left: 0; }
+  .cHead > .spent + .ctx { margin-left: 0; padding-left: 10px; border-left: 1px solid var(--s-rule); } }
 @container (max-width: 600px) { .ctxBar, .cHead:has(.ctx) .cDir { display: none; } }
 /* 刚压完的那句：窄了只写「压缩好了」，从多少到多少看停在上面的说明。 */
 .ctxDoneShort { display: none; }
 @container (max-width: 600px) { .ctxDone { display: none; } .ctxDoneShort { display: inline; } }
 @container (max-width: 480px) { .ctxWord { display: none; } }
 @container (max-width: 400px) { .ctxMax { display: none; } .cHead { gap: 8px; } .ctx { gap: 6px; } }
+/* 再窄就放不下两个数：没超线的「今天」先收起，上下文留着。 */
+@container (max-width: 520px) { .cHead:has(> .ctx) > .spent:not([data-over]) { display: none; } .cHead > .spent + .ctx { padding-left: 0; border-left: 0; } .cHead:has(> .spent:not([data-over])) > .ctx { margin-left: auto; } }
 /* 群头下面：另有对话也在改这个项目。琥珀色的浅底和左边一道竖线，标题可以点。 */
 .rival { flex: none; margin: 8px 20px 0; padding: 7px 12px 8px; border: 1px solid color-mix(in srgb, var(--amber) 55%, transparent); border-left: 3px solid var(--amber);
   background: color-mix(in srgb, var(--amber) 12%, var(--raised)); color: var(--ink); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
@@ -166,9 +178,60 @@
 .oReason { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--s-err); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .oRun time { flex: none; color: var(--s-dim); font-size: 11px; }
 @container (max-width: 520px) { .oRun > b, .oRun time { display: none; } }
+/* 任务卡：群头下面固定一张，不跟消息滚。标题行是目标和状态，展开是最新要求、做到哪、卡在哪、成果。高度有上限（窗口越矮越低，窗口高 600 时约 170），内容多了在卡片里滚，消息列表始终占大半。 */
+.task { display: flex; flex: none; flex-direction: column; max-height: clamp(150px, 56vh - 166px, 320px); margin: 8px 20px 0; border: 1px solid var(--s-ink); background: var(--raised); }
+.task[data-state='waiting'] { border-left: 3px solid var(--s-run); }
+.task[data-state='blocked'] { border-left: 3px solid var(--s-err); }
+.tHead { display: flex; flex: none; align-items: center; gap: 10px; min-height: 36px; padding-right: 8px; }
+.dispatch .tGoal { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 36px; padding: 0 0 0 10px; border: 0; background: transparent; text-align: start; }
+.dispatch .tGoal:focus-visible { outline-offset: -2px; }
+.tGoal svg { width: 10px; height: 10px; color: var(--s-dim); }
+.task[data-open] .tGoal svg { transform: rotate(90deg); }
+.tGoal strong { min-width: 0; overflow: hidden; font-size: 14px; line-height: 20px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+/* 展开时目标最多写两行。 */
+.task[data-open] .tGoal { align-items: flex-start; padding-block: 8px; }
+.task[data-open] .tGoal svg { margin-top: 5px; }
+.task[data-open] .tGoal strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; white-space: normal; }
+.dispatch .tHead .btn { height: 24px; padding: 0 9px; }
+.tBody { flex: 1; min-height: 0; border-top: 1px dashed var(--s-rule); overflow-y: auto; overscroll-behavior: contain; }
+.tFacts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; padding: 7px 12px 10px 28px; font-size: 13px; line-height: 20px; }
+.tFacts dt { color: var(--s-dim); font: 11.5px/20px var(--mono); }
+.tFacts dd { min-width: 0; overflow-wrap: anywhere; }
+.tLatest { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.tSteps { display: grid; gap: 3px; }
+.tSteps li { display: grid; grid-template-columns: 18px minmax(0, 1fr) max-content; gap: 8px; align-items: start; }
+.tSteps .ava { margin-top: 1px; }
+.tSteps li > span:not(.ava) { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.tSteps li[data-state='done'] > span:not(.ava) { color: var(--muted); }
+.tSteps b { display: inline-flex; align-items: center; gap: 5px; color: var(--s-dim); font: 400 11.5px/20px var(--mono); white-space: nowrap; }
+.tSteps li[data-state='running'] b { color: var(--s-ink); font-weight: 600; }
+.tSteps li[data-state='failed'] b { color: var(--s-err); font-weight: 600; }
+/* 卡在哪：点了去看那条消息。等拍板的和群里的问题同一种底色，出错的描红边。 */
+.dispatch .tBlock { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 3px 8px 3px 10px; border: 1px solid var(--s-err); background: color-mix(in srgb, var(--s-err) 7%, var(--raised)); text-align: start; }
+.task[data-state='waiting'] .tBlock { border-color: var(--s-ink); background: color-mix(in srgb, var(--amber) 15%, var(--raised)); }
+.tBlock span { display: -webkit-box; flex: 1; min-width: 0; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.tBlock svg { width: 10px; height: 10px; margin-top: 5px; color: var(--s-dim); }
+/* 成果：任务卡里和带成果的消息下面都是这一排小块。 */
+.results { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-width: 100%; }
+.results li { min-width: 0; max-width: 100%; }
+.dispatch .result { display: inline-flex; align-items: center; gap: 6px; max-width: min(260px, 100%); min-height: 26px; padding: 2px 10px 2px 8px; border: 1px solid var(--edge); background: var(--raised); color: var(--s-dim); font-size: 12.5px; line-height: 18px; text-align: start; }
+:global([data-dsh-workbench][data-theme='night']) .dispatch .result { border-color: color-mix(in srgb, var(--s-ink) 35%, transparent); }
+.result svg { width: 14px; height: 14px; }
+.result span { min-width: 0; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; }
+.mBody > .results { margin-top: 2px; }
+/* 之前的事：一件两行，目标和状态、几点，下面是总结的一句和用了多少。 */
+.tPast { padding: 4px 0; }
+.dispatch .tOld { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 0 12px; align-items: center; width: 100%; padding: 5px 12px 5px 28px; border: 0; background: transparent; font-size: 13px; line-height: 20px; text-align: start; }
+.tOldTop { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tOldTop strong { min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.tOld time { justify-self: end; color: var(--s-dim); font-size: 11px; }
+.tOldSum { grid-column: 1; min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.tOldUse { grid-column: 2; justify-self: end; color: var(--s-dim); font: 11.5px/20px var(--mono); font-variant-numeric: tabular-nums; }
+@container (max-width: 520px) { .tFacts { padding-left: 12px; } .dispatch .tOld { padding-left: 12px; } .tHead { gap: 8px; } }
+
 /* 从总看板点过来的那条消息，气泡外面描一圈，几秒后消失。 */
 .msg:focus { outline: none; }
-.msg[data-reveal] .bubble { outline: 2px solid var(--amber); outline-offset: 2px; }
+.msg[data-reveal] .bubble, .note[data-reveal] { outline: 2px solid var(--amber); outline-offset: 2px; }
 
 /* 总看板：和群聊同一张卡片，四段从上往下排。 */
 .board { position: relative; flex: 1; display: flex; flex-direction: column; gap: 22px; min-height: 0; padding: 14px 20px 24px; overflow-y: auto; overscroll-behavior: contain; }
@@ -228,6 +291,14 @@
 .plan dt { color: var(--c); font: 600 12px/21px var(--mono); }
 .msg[data-kind='ask'] .bubble { border-color: var(--s-ink); background: color-mix(in srgb, var(--amber) 15%, var(--raised)); }
 .msg[data-kind='failed'] .bubble { border-color: var(--s-err); }
+/* 用量超线的提醒：和「另有对话在改这个项目」同一种琥珀色浅底和左边竖线。 */
+.msg[data-over] .bubble { border-color: color-mix(in srgb, var(--amber) 55%, transparent); border-left: 3px solid var(--amber); background: color-mix(in srgb, var(--amber) 12%, var(--raised)); }
+/* 分工气泡顶上的目标。 */
+.goal { display: flex; gap: 10px; margin-bottom: 4px; padding-bottom: 4px; border-bottom: 1px dashed var(--s-rule); font-weight: 600; }
+.goal b { flex: none; color: var(--s-dim); font: 600 11.5px/21px var(--mono); }
+/* 记下的长期要求：居中的一行小字。 */
+.note { align-self: center; max-width: min(560px, 100%); padding: 0 12px; color: var(--s-dim); font: 11.5px/18px var(--mono); text-align: center; overflow-wrap: anywhere; white-space: pre-wrap; }
+.note:focus { outline: none; }
 .choices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 9px 0 3px; }
 .dispatch .choices .btn { height: auto; min-height: 28px; padding: 3px 14px; text-align: start; white-space: normal; }
 .choices span { margin-left: 6px; color: var(--s-dim); font-size: 12px; }
@@ -396,7 +467,7 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
   .page { grid-template-columns: minmax(0, 1fr); padding-inline: 2px; }
   .dispatch[data-view='chat'] .groups, .dispatch[data-view='list'] .chat { display: none; }
   .dispatch .back { display: grid; }
-  .cHead, .chat > .confirm, .rival, .outside, .ctxNote { margin-inline: 12px; }
+  .cHead, .chat > .confirm, .rival, .outside, .task, .ctxNote { margin-inline: 12px; }
   .board { padding-inline: 12px; }
   .roles { padding-inline: 12px; }
   .feed { padding-inline: 12px; }
@@ -406,14 +477,15 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
   .old .tag, .old > button > time:last-child { display: none; }
 }
 @media (hover: hover) {
-  .dispatch .group:not([aria-current]):hover, .dispatch .old > button:hover, .dispatch .outside > button:hover, .dispatch .oRun:not([aria-pressed='true']):hover, .dispatch .bMain:not(:disabled, [aria-pressed='true']):hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
+  .dispatch .group:not([aria-current]):hover, .dispatch .old > button:hover, .dispatch .outside > button:hover, .dispatch :is(.tGoal, .tOld:not(:disabled)):hover, .dispatch .oRun:not([aria-pressed='true']):hover, .dispatch .bMain:not(:disabled, [aria-pressed='true']):hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
   .dispatch :is(.gHead, .ctx) .btn:not([aria-pressed='true'], [aria-disabled='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .dispatch .rival button:hover { text-decoration-thickness: 2px; }
   .dispatch .more:hover { color: var(--s-ink); text-decoration: underline; text-underline-offset: 3px; }
   .dispatch .members > button:hover { color: var(--s-ink); background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .at li:not([aria-selected='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .dispatch .tool:not(:disabled, [data-on]):hover { border-color: var(--s-rule); color: var(--s-ink); }
-  .dispatch :is(.shot, .card):hover { border-color: var(--s-ink); }
+  .dispatch :is(.shot, .card, .result):hover { border-color: var(--s-ink); }
+  .dispatch .tBlock:not(:disabled):hover { background: color-mix(in srgb, var(--s-ink) 6%, var(--raised)); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .drawer { animation: slideIn 160ms ease-out; }

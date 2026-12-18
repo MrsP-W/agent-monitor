@@ -1,4 +1,5 @@
-import { openAsks, type BoardItem, type ContextUse, type DispatchRun, type DispatchStep, type GroupInfo, type GroupMessage } from '../../../shared/dispatch.ts'
+import { openAsks, type BoardItem, type ContextUse, type DispatchRun, type DispatchStep, type GroupInfo, type GroupMessage, type GroupTask, type GroupTokens } from '../../../shared/dispatch.ts'
+import { taskClosed, taskParts } from '../../../shared/group-tasks.ts'
 import type { WorkbenchKey } from '../locales/workbench.ts'
 import type { MonitorSession } from './model.ts'
 import type { StuckPoint } from './stuck.ts'
@@ -94,18 +95,19 @@ export const lastMoveAt = (session: Pick<MonitorSession, 'activityAt' | 'lastRec
 /**
  * 另外在改这个项目的对话：目录是群的文件夹或在它底下（工作树也算），正在跑或 10 分钟内有动静，按最近动静排在前。
  * 「正在跑」只信 1 小时内的：被强行关掉的对话记录会一直停在跑的状态。
- * 不算群自己那段 Claude 会话（监控台里它的编号是「claude:日志路径」，日志文件名就是群记的会话编号），
+ * 不算群自己用过的每一段 Claude 会话（监控台里它的编号是「claude:日志路径」，日志文件名就是群记的会话编号；一件事做完会换一段新的，旧的那几段也是群自己），
  * 也不算一次性的后台运行和子任务：群派出去的 Codex、Antigravity 活都是这种。
  */
-export function rivalSessions(sessions: readonly MonitorSession[], group: Pick<GroupInfo, 'dir' | 'session'>, now: number): MonitorSession[] {
+export function rivalSessions(sessions: readonly MonitorSession[], group: Pick<GroupInfo, 'dir' | 'sessions'>, now: number): MonitorSession[] {
   const dir = trimDir(group.dir)
   if (!dir) return []
-  const own = group.session && `/${group.session.toLowerCase()}.jsonl`
+  const own = (group.sessions ?? []).filter(Boolean).map(id => `/${id.toLowerCase()}.jsonl`)
+  const mine = (session: MonitorSession) => { const id = session.id.replace(/\\/gu, '/').toLowerCase(); return session.agent === 'claude' && own.some(end => id.endsWith(end)) }
   const inside = (cwd: string) => { const path = trimDir(cwd); return path === dir || path.startsWith(dir + '/') }
   return sessions.filter(session => inside(session.verifiedCwd || session.cwd)
     && now - lastMoveAt(session) <= (session.status === 'running' ? RIVAL_RUNNING_MS : RIVAL_MS)
     && !session.nonInteractive && session.surface !== 'exec' && session.surface !== 'subagent'
-    && !(own && session.agent === 'claude' && session.id.replace(/\\/gu, '/').toLowerCase().endsWith(own)))
+    && !mine(session))
     .sort((a, b) => lastMoveAt(b) - lastMoveAt(a))
 }
 
@@ -152,24 +154,59 @@ export const outsideOpen = (runs: readonly Pick<DispatchRun, 'state'>[]) => runs
 /** 「刚刚」「41 分钟前」。 */
 export const agoText = (at: number, now: number, t: Text) => now - at < 60_000 ? t('dispatch.just') : t('dispatch.ago', { span: spanText(now - at, t) })
 
-/** 一件事：总指挥的一句话，和下一句之前三家说的。最前面没有总指挥开头的那段也算一件。 */
+/**
+ * 消息流里的一段：一件事（和任务卡说的「一件事」一样，按 taskParts 归）在时间上占的那一段，messages 照时间排。
+ * 记下的要求、监控台的话、问进度的话不属于哪件事，留在它出现的位置；最前面没有总指挥开头的那段单独算一段。
+ */
 export interface GroupTurn {
   readonly key: string
   readonly messages: readonly GroupMessage[]
   /** 已经有总结、后面又说了新事的，缩成一行：总指挥的话和总结。 */
   readonly fold?: { readonly say: GroupMessage; readonly summary: GroupMessage } | undefined
 }
+/**
+ * 所有段的消息接起来就是原来那一串，一条不多、一条不少、顺序不变。
+ * 交回得晚的汇报归在旧的那件事里，显示仍在它交回的时间；落在一件事的总结之后时，从它起单独成段，不跟着缩起来。
+ */
 export function groupTurns(messages: readonly GroupMessage[]): GroupTurn[] {
-  const parts: GroupMessage[][] = []
+  const parts = taskParts(messages), open = openAsks(messages)
+  const starts = new Map(parts.map(part => [part.id, part])), owner = new Map(parts.flatMap(part => part.messages.map(message => [message.id, part] as const)))
+  const spans: { part: (typeof parts)[number] | undefined; messages: GroupMessage[] }[] = []
   for (const message of messages) {
-    // 回答拍板问题的那句还是同一件事。
-    if (!parts.length || (message.from === 'me' && !openAsks(parts.at(-1)!).size)) parts.push([message])
-    else parts.at(-1)!.push(message)
+    const begun = starts.get(message.id)
+    if (begun || !spans.length) spans.push({ part: begun, messages: [message] })
+    else spans.at(-1)!.messages.push(message)
   }
-  return parts.map((part, index) => {
-    const say = part[0]!, summary = part.findLast(message => message.kind === 'summary')
-    return { key: say.id, messages: part, ...(say.from === 'me' && summary && index < parts.length - 1 && { fold: { say, summary } }) }
+  return spans.flatMap(({ part, messages: span }): GroupTurn[] => {
+    const say = span[0]!, summary = span.findLast(message => message.kind === 'summary' && owner.get(message.id) === part)
+    // 总结之后又接着做、还没做完的也不缩，出错和没答的问题要看得见。
+    if (!part || !summary || part === parts.at(-1) || !taskClosed(part, open)) return [{ key: say.id, messages: span }]
+    const late = span.findIndex((message, index) => index > span.indexOf(summary) && owner.has(message.id) && owner.get(message.id) !== part)
+    const inside = late < 0 ? span : span.slice(0, late)
+    return [{ key: say.id, messages: inside, fold: { say, summary } }, ...(late < 0 ? [] : [{ key: span[late]!.id, messages: span.slice(late) }])]
   })
+}
+
+/** 任务卡上的状态牌用哪种样式。 */
+export const taskTag = { running: 'run', waiting: 'ask', blocked: 'error', done: 'done', idle: 'stopped' } as const satisfies Record<GroupTask['state'], string>
+/** 用户动过的展开或收起：只对同一件事、同一种完成状态有效。 */
+export interface CardChoice { readonly id: string; readonly done: boolean; readonly open: boolean }
+/** 任务卡展开没有：做完的默认收成一行，没做完的默认展开；换了一件事或这件事有了新动静（做完了、又做起来了）就回到默认。 */
+export function cardOpen(task: Pick<GroupTask, 'id' | 'state'>, choice?: CardChoice): boolean {
+  const done = task.state === 'done'
+  return choice && choice.id === task.id && choice.done === done ? choice.open : !done
+}
+/** 三家合计花了多少；还没统计出来或是零时为空，不显示。 */
+export function tokenSum(tokens: GroupTokens | undefined): number | undefined {
+  if (!tokens) return undefined
+  const sum = dispatchAgents.reduce((total, agent) => total + (tokens[agent] ?? 0), 0)
+  return sum > 0 ? sum : undefined
+}
+/** 花掉的用量：「1,240 万」「1.2 亿」，不到一万写「不到 1 万」。和上下文大小（countText，「36.3万」）是两种数，写法也分开。 */
+export function tokensText(count: number): string {
+  if (count < 10_000) return '不到 1 万'
+  const wan = Math.round(count / 10_000)
+  return wan >= 10_000 ? `${Math.round(wan / 100) / 100} 亿` : `${wan.toLocaleString('en-US')} 万`
 }
 /** 「gpt-6.3-astra」写成「GPT-6.3 Astra」，「claude-opus-5-5-high」写成「Claude Opus 5.5」。 */
 export function modelName(id: string): string {

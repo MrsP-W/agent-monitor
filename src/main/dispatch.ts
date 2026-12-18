@@ -14,6 +14,7 @@ import {
   type DispatchStep,
   type DispatchStop,
 } from '../shared/dispatch.ts'
+import type { GroupLog } from './log-usage.ts'
 import { uuid } from './chat-cli.ts'
 import { accountError } from './chat-output.ts'
 
@@ -1094,7 +1095,7 @@ export class Dispatch {
     await visit(root, 0)
   }
 
-  private async codexUsage(thread: string, startedAt: number, endedAt?: number) {
+  private async rollout(thread: string, endedAt?: number) {
     // 已结束的旧会话可能被清理了，只有正在跑的续接需要再找。
     if (endedAt !== undefined && this.rollouts.get(thread) === null) return
     const home = await realpath(this.home).catch(() => null)
@@ -1106,7 +1107,50 @@ export class Dispatch {
       await this.indexing
     }
     const path = this.rollouts.get(thread)
-    const log = path ? await this.readSteps(path, root, 'rollout') : undefined
+    if (path) return { path, root }
+    if (endedAt !== undefined) this.rollouts.set(thread, null)
+  }
+
+  /** 群记录里的旧派活可能已不在快照中。按原编号核对目录和时间，不读取任务正文或报告。 */
+  async usageLogs(ids: string[]): Promise<GroupLog[]> {
+    const root = await this.resolvedRunsRoot()
+    if (!root) return []
+    const logs = await mapLimited(ids, IO_CONCURRENCY, async (id): Promise<GroupLog | undefined> => {
+      const run = await this.resolveRunDir(root, id)
+      if (!run || run.script.startsWith('agy-ask-')) return
+      const agent = agentFor(run.script)
+      if (this.disabled().includes(agent)) return
+      const meta = await this.readDispatch(run.dir, run.script)
+      if (!meta) return
+      const exit = await this.readExit(run.dir)
+      let path = join(run.dir, 'events.jsonl')
+      if (agent === 'codex') {
+        const head = await this.readSafeFile(path, run.dir, 4096)
+        if (!head) return
+        let thread: string | undefined
+        for (const line of head.text.split('\n')) {
+          let row
+          try { row = JSON.parse(line) } catch { continue }
+          if (row?.type === 'thread.started' && uuid(row.thread_id)) { thread = row.thread_id.toLowerCase(); break }
+        }
+        if (!thread) return
+        const log = await this.rollout(thread, exit?.endedAt)
+        if (!log || await realpath(log.path).catch(() => null) !== log.path) return
+        path = log.path
+      }
+      const info = await lstat(path, { bigint: true }).catch(() => null)
+      if (!info?.isFile()) return
+      return { agent, path, dev: String(info.dev), ino: String(info.ino), session: meta.session,
+        startedAt: meta.startedAt, ...(exit && { endedAt: exit.endedAt }) }
+    })
+    return logs.filter(log => log !== undefined)
+  }
+
+  private async codexUsage(thread: string, startedAt: number, endedAt?: number) {
+    const source = await this.rollout(thread, endedAt)
+    if (!source) return
+    const { path, root } = source
+    const log = await this.readSteps(path, root, 'rollout')
     if (!log) {
       if (endedAt !== undefined) this.rollouts.set(thread, null)
       else if (path) this.rollouts.delete(thread)

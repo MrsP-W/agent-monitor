@@ -858,7 +858,7 @@ describe('Dispatch 派活记录与原生步骤', () => {
       host.chooseRoot.mockResolvedValueOnce({ canceled: false, filePaths: [picked] })
       const key = (await bridge.addFolder())!
       expect((await bridge.groups())!.groups).toEqual([{ key, name: 'picked-repo', dir: await realpath(picked), waiting: false, busy: false }])
-      expect(await bridge.chat(key)).toEqual({ key, messages: [], runs: [], outside: [] })
+      expect(await bridge.chat(key)).toEqual({ key, messages: [], runs: [], outside: [], tasks: [] })
       expect((await bridge.board())!.items).toEqual([])
       expect(await bridge.chat('dir:/没有的')).toBeNull()
       expect(await bridge.say('dir:/没有的', '你好')).toBe('failed')
@@ -877,13 +877,14 @@ describe('Dispatch 派活记录与原生步骤', () => {
       expect(host.invoke.mock.calls.length).toBe(invokeCount)
       if (typeof fromDisk === 'string') throw new Error('expected GroupFile')
       expect(await bridge.preview(fromDisk.id)).toMatch(/^data:/u)
+      expect(await bridge.openResult(key, '没有这条', 0)).toBe(false)
       expect(await bridge.openFile(fromDisk.id)).toBe(true)
       expect(host.openPath).toHaveBeenCalledTimes(1)
 
       const handler = host.handlers.get('monitor:dispatch')!
       const forged = { ...host.event, sender: {} }
       for (const [args, refused] of [[['groups'], null], [['chat', key], null], [['say', key, '你好'], 'failed'], [['halt', key], false], [['add-folder'], null],
-        [['attach', key, { path: localImg }], 'failed'], [['preview', fromDisk.id], null], [['open-file', fromDisk.id], false],
+        [['attach', key, { path: localImg }], 'failed'], [['preview', fromDisk.id], null], [['open-file', fromDisk.id], false], [['open-result', key, '消息', 0], false],
         [['detail', 'codex-worker/20251009-000001-1'], null], [['stop', 'codex-worker/20251009-000001-1'], 'failed']] as const) expect(await handler(forged, ...args)).toBe(refused)
       for (const [args, refused] of [
         [['bad-action'], null], [['detail', 42], null], [['stop', 42], 'failed'],
@@ -891,6 +892,8 @@ describe('Dispatch 派活记录与原生步骤', () => {
         [['attach', key], 'failed'], [['attach', key, { path: 'relative.png' }], 'failed'], [['attach', key, { path: picked }], 'failed'],
         [['attach', key, { name: 'a.png', bytes: [1, 2, 3] }], 'failed'], [['attach', key, { path: localImg }, 'extra'], 'failed'],
         [['preview'], null], [['preview', 42], null], [['preview', fromDisk.id, 'extra'], null],
+        [['open-result', key, '消息', -1], false], [['open-result', key, '消息', 0.5], false],
+        [['open-result', key, '消息', 1, localImg], false], [['open-result', key, 42, 0], false],
         [['open-file'], false], [['open-file', 42], false], [['open-file', fromDisk.id, 'extra'], false],
         [['chat'], null],
       ] as const) expect(await handler(host.event, ...args)).toBe(refused)

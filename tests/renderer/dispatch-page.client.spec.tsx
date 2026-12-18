@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { contextLimits, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, type BoardItem, type BoardSnapshot, type DispatchBridge, type DispatchRun, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
+import { contextLimits, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, type BoardItem, type BoardSnapshot, type DispatchBridge, type DispatchRun, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupTask, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
+import { groupTasks } from '../../src/shared/group-tasks.ts'
 import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { ROLE_SAVED_MS } from '../../src/renderer/workbench/DispatchRoles.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
@@ -22,14 +23,14 @@ const group = (key: string, more: Partial<GroupInfo> = {}): GroupInfo => ({ key,
 
 /** 假的后台：说的话记进群里，下一次取聊天就能读回来。 */
 function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, Partial<GroupChat>> = {}) {
-  const store = new Map(groups.map(item => [item.key, { key: item.key, messages: [], runs: [], outside: [], ...chats[item.key] } as GroupChat]))
+  const store = new Map(groups.map(item => [item.key, { key: item.key, messages: [], runs: [], outside: [], tasks: [], ...chats[item.key] } satisfies GroupChat]))
   const api = {
     store, list: groups,
     groups: vi.fn<DispatchBridge['groups']>(async () => ({ at: Date.now(), groups: [...api.list] })),
     /** 总看板上的事。 */
     boardItems: [] as BoardItem[],
     board: vi.fn<DispatchBridge['board']>(async (): Promise<BoardSnapshot | null> => ({ at: Date.now(), items: [...api.boardItems] })),
-    chat: vi.fn<DispatchBridge['chat']>(async key => { const chat = store.get(key); return chat ? { ...chat, messages: [...chat.messages], runs: [...chat.runs], outside: [...chat.outside] } : null }),
+    chat: vi.fn<DispatchBridge['chat']>(async key => { const chat = store.get(key); return chat ? { ...chat, messages: [...chat.messages], runs: [...chat.runs], outside: [...chat.outside], tasks: [...chat.tasks] } : null }),
     say: vi.fn<DispatchBridge['say']>(async (key, text, answer, files) => {
       store.get(key)!.messages.push(msg('me', 'say', text, 0, { ...answer !== undefined && { answer }, ...files && { files: files.map(id => api.saved.get(id)!) } })); return 'ok' }),
     /** 存下的附件；图片的缩略图就是它的 id。 */
@@ -39,6 +40,7 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
       api.saved.set(saved.id, saved); return saved }),
     preview: vi.fn<DispatchBridge['preview']>(async id => api.saved.get(id)?.kind === 'image' ? `data:image/png;base64,${id}` : null),
     openFile: vi.fn<DispatchBridge['openFile']>(async () => true),
+    openResult: vi.fn<DispatchBridge['openResult']>(async () => true),
     discard: vi.fn<DispatchBridge['discard']>(async () => true),
     hearing: undefined as ((text: string, done?: boolean) => void) | undefined,
     listen: vi.fn<DispatchBridge['listen']>(async () => 'ok'),
@@ -272,8 +274,9 @@ it('点了系统通知进来，切到发通知的那个群；同一次通知只�
 
 it('群清单和聊天之间能拖动调宽：记住拖到的宽度，两头有限度，双击回到默认', async () => {
   localStorage.clear()
-  let resized = () => {}
-  vi.stubGlobal('ResizeObserver', class { constructor(run: () => void) { resized = run } observe() {} disconnect() {} })
+  // 页面和消息列表各有一个尺寸监听，尺寸变了都要叫到。
+  const watching: (() => void)[] = [], resized = () => { for (const run of watching) run() }
+  vi.stubGlobal('ResizeObserver', class { constructor(run: () => void) { watching.push(run) } observe() {} disconnect() {} })
   vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }))
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000)
   const page = await open(bridge())
@@ -328,9 +331,10 @@ const note = () => screen.queryByRole('note')
 it('另有对话也在改这个项目时，群头下面提示一条，标题点了打开那段对话；群自己和派出去的活不算，没有时什么都不显示', async () => {
   const self = 'claude:/Users/me/.claude/projects/-Users-me-shop/s-网店.jsonl'
   const other = talk('claude:/Users/me/.claude/projects/-Users-me-shop/s-别的.jsonl', '把结算页改成两栏', '/Users/me/网店/.claude/worktrees/a', 3)
-  const sessions = [other, talk(self, '群自己', '/Users/me/网店', 0, { status: 'running' }), talk('codex:1', '派出去的', '/Users/me/网店', 0, { agent: 'codex', surface: 'exec' }), talk('claude:书店', '书店那边', '/Users/me/书店', 1)]
+  // 群换过一段对话：旧的那段和现在这段都是群自己。
+  const sessions = [other, talk(self, '群自己', '/Users/me/网店', 0, { status: 'running' }), talk('claude:/Users/me/.claude/projects/-Users-me-shop/s-旧的.jsonl', '群自己上一段', '/Users/me/网店', 1), talk('codex:1', '派出去的', '/Users/me/网店', 0, { agent: 'codex', surface: 'exec' }), talk('claude:书店', '书店那边', '/Users/me/书店', 1)]
   const opened = vi.fn<(session: MonitorSession) => void>()
-  const api = bridge([group('网店', { session: 's-网店' }), group('知识库')])
+  const api = bridge([group('网店', { sessions: ['s-旧的', 's-网店'] }), group('知识库')])
   const page = render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} sessions={sessions} titleOf={session => session.title} onOpenSession={opened} />)
   await settle()
   fireEvent.click(groupButton('网店'))
@@ -1551,4 +1555,247 @@ it('从总看板跳到群里那条时只滚消息列表，不推动外面的框'
     rect.mockRestore()
     if (prior) Object.defineProperty(Element.prototype, 'scrollIntoView', prior); else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
   }
+})
+
+/** 一个群的聊天，任务照正式的算法从消息里算出来。 */
+const told = (messages: GroupMessage[], change: (tasks: GroupTask[]) => void = () => {}): Partial<GroupChat> => { const tasks = groupTasks(messages, [], false); change(tasks); return { messages, tasks } }
+const card = () => screen.queryByRole('region', { name: t('dispatch.task') })
+const spent = (word: string) => screen.queryAllByRole('group').find(item => item.getAttribute('aria-label')?.startsWith(word)) ?? null
+const feedBox = () => screen.getAllByRole('article')[0]!.parentElement!.parentElement!
+/** 一件做到一半卡住的事：分了工、一家交了成果、一家出错、总指挥又补了一句要求。 */
+const stuck = () => [
+  msg('me', 'say', '把结算页改成一步', 60, { id: 'start' }),
+  msg('claude', 'plan', '分三块做。', 59, { goal: '结算页改成一步完成', tasks: [{ from: 'codex', text: '改金额计算' }, { from: 'antigravity', text: '查支付文档' }, { from: 'claude', text: '改界面' }] }),
+  msg('antigravity', 'report', '文档查完了。', 50, { id: 'doc', results: [{ name: '支付文档要点.md', kind: 'file', target: '/Users/me/网店/支付文档要点.md' }, { name: '支付平台说明', kind: 'link', target: 'https://example.com/pay' }] }),
+  msg('codex', 'failed', '跑测试时沙箱拦了写入。先停下了。', 40, { id: 'fail' }),
+  msg('me', 'say', '金额保留两位小数', 30),
+]
+
+it('任务卡固定在消息上方：目标、最新要求、每家做到哪、卡在哪、成果和状态；没有的那几样不占地方，没说过事的群没有卡片', async () => {
+  const api = bridge([group('网店'), group('知识库'), group('空群')], { 网店: told(stuck()), 知识库: told([msg('me', 'say', '查一下去年的报价', 5)]) })
+  await open(api, '网店')
+  const box = card()!
+  // 卡片在消息列表外面、紧挨在它上方，消息滚动时不跟着走。
+  expect(box.contains(screen.getAllByRole('article')[0]!)).toBe(false)
+  expect(box.nextElementSibling!.contains(feedBox())).toBe(true)
+  expect(within(box).getByRole('button', { name: '结算页改成一步完成', expanded: true })).toBeTruthy()
+  expect(box.dataset.state).toBe('blocked')
+  expect(box.querySelector('header')!.textContent).toBe('结算页改成一步完成卡住了')
+  const facts = [...box.querySelectorAll('dt')].map(term => [term.textContent, term.nextElementSibling!.textContent])
+  expect(facts).toEqual([
+    ['卡在哪', '跑测试时沙箱拦了写入。'],
+    ['最新要求', '金额保留两位小数'],
+    ['做到哪', 'CXCodex：改金额计算没做成AGAntigravity：查支付文档做完CCClaude Code：改界面等着'],
+    ['成果', '支付文档要点.md支付平台说明'],
+  ])
+  expect([...box.querySelectorAll('li[data-state]')].map(item => (item as HTMLElement).dataset.state)).toEqual(['failed', 'done', 'waiting'])
+
+  // 只说过一句、还没分工：没有「最新要求」「卡在哪」「成果」，做到哪按状态写一句。
+  fireEvent.click(groupButton('知识库'))
+  await settle()
+  expect(card()!.querySelector('header')!.textContent).toBe('查一下去年的报价停着')
+  expect([...card()!.querySelectorAll('dt')].map(term => [term.textContent, term.nextElementSibling!.textContent])).toEqual([['做到哪', t('dispatch.task.bare.idle')]])
+
+  fireEvent.click(groupButton('空群'))
+  await settle()
+  expect(card()).toBeNull()
+})
+
+it('任务卡的五种状态各有一块牌子：正在做、等你拍板、卡住了、做完了、停着', async () => {
+  const api = bridge([group('网店')], { 网店: told(stuck()) })
+  await open(api)
+  const seen: string[] = []
+  for (const state of ['running', 'waiting', 'blocked', 'done', 'idle'] as const) {
+    api.store.get('网店')!.tasks = [{ ...api.store.get('网店')!.tasks[0]!, state }]
+    await tick(CHAT_REFRESH_MS)
+    seen.push(card()!.querySelector('header span')!.textContent!)
+  }
+  expect(seen).toEqual(['正在做', '等你拍板', '卡住了', '做完了', '停着'])
+})
+
+it('任务卡能收成一行，每个群各自记住；做完的默认收着，换了一件事或这件事又有新动静就回到默认', async () => {
+  const api = bridge([group('网店'), group('知识库')], { 网店: told(stuck()), 知识库: told([msg('me', 'say', '查报价', 9), msg('claude', 'summary', '查到了，去年是 3 万。', 8)]) })
+  const page = await open(api, '网店')
+  const toggle = () => within(card()!).getByRole('button', { name: /结算页|查报价|导出/u })
+  fireEvent.click(toggle())
+  expect(toggle().getAttribute('aria-expanded')).toBe('false')
+  // 收起只剩一行：目标和状态。
+  expect(card()!.textContent).toBe('结算页改成一步完成卡住了')
+
+  // 另一个群的事做完了，默认就是一行；点开后各记各的。
+  fireEvent.click(groupButton('知识库'))
+  await settle()
+  expect([toggle().getAttribute('aria-expanded'), card()!.textContent]).toEqual(['false', '查报价做完了'])
+  fireEvent.click(toggle())
+  expect(card()!.querySelector('dd')!.textContent).toBe(t('dispatch.task.bare.done'))
+  fireEvent.click(groupButton('网店'))
+  await settle()
+  expect(toggle().getAttribute('aria-expanded')).toBe('false')
+  // 换页再回来也记得。
+  page.unmount()
+  await open(api)
+  expect(toggle().getAttribute('aria-expanded')).toBe('false')
+
+  // 这件事做完了：回到默认（收着）；之后开了新的一件：默认展开。
+  api.store.get('网店')!.tasks = [{ ...api.store.get('网店')!.tasks[0]!, state: 'done' }]
+  await tick(CHAT_REFRESH_MS)
+  expect(toggle().getAttribute('aria-expanded')).toBe('false')
+  fireEvent.click(toggle())
+  expect(toggle().getAttribute('aria-expanded')).toBe('true')
+  const next = msg('me', 'say', '再做个导出', 0)
+  api.store.get('网店')!.messages.push(next)
+  api.store.get('网店')!.tasks = [{ id: next.id, goal: '再做个导出', state: 'running', steps: [], results: [], startedAt: next.at, lastAt: next.at }, ...api.store.get('网店')!.tasks]
+  await tick(CHAT_REFRESH_MS)
+  expect([toggle().getAttribute('aria-expanded'), card()!.querySelector('dd')!.textContent]).toEqual(['true', t('dispatch.task.bare.running')])
+
+  // 干着时手动收起，做完再接着做：旧的收起不再算数。
+  fireEvent.click(toggle())
+  const now = api.store.get('网店')!
+  for (const state of ['done', 'running'] as const) {
+    now.tasks = [{ ...now.tasks[0]!, state }, ...now.tasks.slice(1)]
+    await tick(CHAT_REFRESH_MS)
+  }
+  expect(toggle().getAttribute('aria-expanded')).toBe('true')
+  // 看着「之前的事」时换了一件，清单收起，露出新的这件。
+  const past = () => within(card()!).getByRole('button', { name: t('dispatch.task.past') })
+  fireEvent.click(past())
+  expect(past().getAttribute('aria-expanded')).toBe('true')
+  now.tasks = [{ ...now.tasks[0]!, id: '又一件' }, ...now.tasks]
+  await tick(CHAT_REFRESH_MS)
+  expect(past().getAttribute('aria-expanded')).toBe('false')
+})
+
+it('点「卡在哪」和「之前的事」里的一条，只滚消息列表到那条消息；缩起的旧事先展开；开头已经翻不到的那件点不了', async () => {
+  const into = vi.fn(), prior = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: into })
+  const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return (this as HTMLElement).dataset.msg ? new DOMRect(0, 900, 500, 100) : new DOMRect(0, 100, 500, 400)
+  })
+  try {
+    const before = [msg('me', 'say', '首页太慢', 300, { id: 'old' }), msg('claude', 'summary', '首页快了一半。图片改成按需加载。', 290)]
+    const api = bridge([group('网店')], { 网店: told([...before, ...stuck()], tasks => {
+      tasks[1]!.tokens = { claude: 2_000_000, codex: 1_100_000 }
+      // 更早的一件：开头那句已经不在最近 400 条里。
+      tasks.push({ id: 'gone', goal: '换支付渠道', state: 'done', steps: [], results: [], summary: '换好了。', startedAt: now - 900 * min, lastAt: now - 800 * min })
+    }) })
+    await open(api)
+    // 旧的那件缩成了一行，里面的消息还没画出来。
+    expect(screen.getByRole('button', { expanded: false, name: /首页太慢/u })).toBeTruthy()
+    const feed = feedBox()
+    fireEvent.click(within(card()!).getByRole('button', { name: '到群里看这条：跑测试时沙箱拦了写入。' }))
+    expect((document.activeElement as HTMLElement).dataset.msg).toBe('fail')
+    // 那条在列表顶往下 800，列表高 400、它高 100：滚 650 正好居中。
+    expect(feed.scrollTop).toBe(650)
+
+    const pastButton = within(card()!).getByRole('button', { name: t('dispatch.task.past') })
+    expect(pastButton.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(pastButton)
+    const rows = within(within(card()!).getByRole('list', { name: t('dispatch.task.past') })).getAllByRole('button')
+    expect(rows.map(row => [row.textContent, (row as HTMLButtonElement).disabled])).toEqual([
+      ['首页太慢做完了10:10首页快了一半。用了 310 万', false], ['换支付渠道做完了01:40换好了。', true]])
+    expect(rows[1]!.title).toBe(t('dispatch.task.pastGone'))
+    fireEvent.click(rows[0]!)
+    expect((document.activeElement as HTMLElement).dataset.msg).toBe('old')
+    expect(screen.getByRole('button', { expanded: true, name: /收起这件事/u })).toBeTruthy()
+    expect(feed.scrollTop).toBe(1300)
+    expect(feed.closest('section')!.scrollTop).toBe(0)
+    expect(card()!.scrollTop).toBe(0)
+    expect(into).not.toHaveBeenCalled()
+    // 只有一件事时没有「之前的事」。
+    api.store.get('网店')!.tasks = api.store.get('网店')!.tasks.slice(0, 1)
+    await tick(CHAT_REFRESH_MS)
+    expect(within(card()!).queryByRole('button', { name: t('dispatch.task.past') })).toBeNull()
+  } finally {
+    rect.mockRestore()
+    if (prior) Object.defineProperty(Element.prototype, 'scrollIntoView', prior); else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+  }
+})
+
+it('成果点一下就打开：任务卡上的和消息下面的都行；文件不在了说一声', async () => {
+  const api = bridge([group('网店')], { 网店: told(stuck()) })
+  await open(api)
+  fireEvent.click(within(card()!).getByRole('button', { name: '打开成果：支付平台说明' }))
+  await settle()
+  expect(api.openResult).toHaveBeenLastCalledWith('网店', 'doc', 1)
+  expect(screen.queryByRole('alert')).toBeNull()
+  // 带成果的那条汇报下面也列着。
+  const report = screen.getAllByRole('article').find(item => item.textContent!.includes('文档查完了。'))!
+  expect(within(within(report).getByRole('list', { name: t('dispatch.results') })).getAllByRole('button').map(button => button.textContent)).toEqual(['支付文档要点.md', '支付平台说明'])
+  api.openResult.mockResolvedValueOnce(false)
+  fireEvent.click(within(report).getByRole('button', { name: '打开成果：支付文档要点.md' }))
+  await settle()
+  expect(api.openResult).toHaveBeenLastCalledWith('网店', 'doc', 0)
+  expect(screen.getByRole('alert').textContent).toBe(t('dispatch.result.openFailed'))
+  // 取不到结果（接口出错）也按没打开说。
+  api.openResult.mockRejectedValueOnce(new Error('x'))
+  fireEvent.click(within(card()!).getByRole('button', { name: '打开成果：支付文档要点.md' }))
+  await settle()
+  expect(screen.getByRole('alert').textContent).toBe(t('dispatch.result.openFailed'))
+})
+
+it('用量：任务卡写这件事三家合计用了多少，群头写今天多少，超过提醒线换警示样式并写进读屏的名字；和上下文是分开的两块；没有数据不显示', async () => {
+  const api = bridge([group('网店')], { 网店: { ...told(stuck()), context: ctx(21_000) } })
+  await open(api)
+  expect([spent('用了'), spent('今天')]).toEqual([null, null])
+  const chat = api.store.get('网店')!
+  chat.tasks = [{ ...chat.tasks[0]!, tokens: { claude: 8_200_000, codex: 3_000_000, antigravity: 1_200_000 } }]
+  chat.today = { claude: 20_000_000, codex: 11_200_000 }
+  await tick(CHAT_REFRESH_MS)
+  let used = spent('用了')!, day = spent('今天')!
+  expect([used.getAttribute('aria-label'), used.dataset.over, card()!.contains(used)]).toEqual(['用了 1,240 万', undefined, true])
+  expect(tipOf(used).textContent).toBe(t('dispatch.tokens.taskTip') + 'Claude Code 820 万 · Codex 300 万 · Antigravity 120 万')
+  expect([day.getAttribute('aria-label'), day.dataset.over, day.closest('header')!.contains(useBox())]).toEqual(['今天 3,120 万', undefined, true])
+  expect(tipOf(day).textContent).toBe(t('dispatch.tokens.dayTip') + 'Claude Code 2,000 万 · Codex 1,120 万')
+  // 上下文还是自己那一块，带着「上下文」三个字。
+  expect(useBox()!.getAttribute('aria-label')).toBe('上下文 2.1万 / 15万')
+  expect(day.contains(useBox())).toBe(false)
+
+  chat.tasks = [{ ...chat.tasks[0]!, tokens: { claude: 20_000_001 } }]
+  chat.today = { claude: 30_000_000, antigravity: 22_000_000 }
+  await tick(CHAT_REFRESH_MS)
+  used = spent('用了')!; day = spent('今天')!
+  expect([used.getAttribute('aria-label'), used.dataset.over]).toEqual(['用了 2,000 万，已经超过 2,000 万的提醒线', ''])
+  expect([day.getAttribute('aria-label'), day.dataset.over]).toEqual(['今天 5,200 万，已经超过 5,000 万的提醒线', ''])
+  expect(tipOf(day).textContent).toContain('已经超过 5,000 万的提醒线。')
+  // 正好在线上不算超。
+  chat.tasks = [{ ...chat.tasks[0]!, tokens: { claude: 20_000_000 } }]
+  chat.today = { codex: 0 }
+  await tick(CHAT_REFRESH_MS)
+  expect([spent('用了')!.dataset.over, spent('今天')]).toEqual([undefined, null])
+})
+
+it('记下的要求画成居中的一行「记下了」；监控台自己说的话写「监控台」，用量超线的带警示样式；分工气泡顶上写目标；群清单的最后一句也不写成 Claude Code 说的', async () => {
+  const messages = [...stuck().slice(0, 2), msg('claude', 'note', '以后都不用弹窗', 58, { id: 'n' }), msg('me', 'say', '到哪了', 20, { query: true }),
+    msg('claude', 'status', '正在做：Codex 在改金额计算。', 20, { id: 's' }), msg('claude', 'status', '这件事已经用了 2,100 万，超过提醒线了。', 10, { id: 'o', over: 'task:start' })]
+  const api = bridge([group('网店', { last: messages.at(-1)! }), group('知识库', { last: messages[2]! })], { 网店: told(messages) })
+  await open(api, '网店')
+  const feed = feedBox()
+  const noteRow = within(feed).getByRole('note')
+  expect([noteRow.textContent, noteRow.dataset.msg, within(feed).queryAllByRole('article').some(item => item.contains(noteRow))]).toEqual(['记下了：以后都不用弹窗', 'n', false])
+  // 一条不丢、照时间排。
+  expect([...feed.querySelectorAll<HTMLElement>('[data-msg]')].map(item => item.dataset.msg)).toEqual(messages.map(message => message.id))
+  const rows = Object.fromEntries(screen.getAllByRole('article').map(item => [item.dataset.msg, item]))
+  expect(rows.s!.textContent).toBe('监监控台14:40正在做：Codex 在改金额计算。')
+  expect([rows.s!.dataset.agent, rows.s!.dataset.over, rows.o!.dataset.agent, rows.o!.dataset.over]).toEqual(['monitor', undefined, 'monitor', ''])
+  expect(rows.o!.textContent).not.toContain('Claude Code')
+  expect(screen.getAllByRole('article')[1]!.textContent).toBe('CCClaude Code分工14:01目标结算页改成一步完成分三块做。Codex改金额计算Antigravity查支付文档我自己改界面')
+  // 问进度的那句不算新的一件事，任务卡还是原来那件。
+  expect(within(card()!).getByRole('button', { name: '结算页改成一步完成' })).toBeTruthy()
+  expect(groupButton('网店').textContent).toContain('监控台这件事已经用了 2,100 万，超过提醒线了。')
+  expect(groupButton('网店').textContent).not.toContain('Claude Code')
+  expect(groupButton('知识库').textContent).toBe('知知识库14:02记下了：以后都不用弹窗')
+})
+
+it('交回得晚的汇报归旧的那件事，但在消息里照时间显示，不藏进缩起的旧事里', async () => {
+  const messages = [msg('me', 'say', '首页太慢', 300), msg('claude', 'plan', '让 Codex 查。', 299, { goal: '首页提速', tasks: [{ from: 'codex', text: '查慢在哪' }] }), msg('claude', 'summary', '先这样，快了一半。', 280),
+    msg('me', 'say', '改个错别字', 100), msg('claude', 'summary', '改好了。', 95),
+    msg('codex', 'failed', '查慢在哪：额度用完，没查完。', 60, { began: now - 299 * min, id: 'late' }),
+    msg('me', 'say', '再做个导出', 5)]
+  const api = bridge([group('网店')], { 网店: told(messages) })
+  await open(api)
+  expect(screen.getAllByRole('button', { expanded: false }).filter(button => /总指挥：/u.test(button.textContent!)).map(button => /总指挥：(.+?)总结/u.exec(button.textContent!)![1])).toEqual(['首页太慢', '改个错别字'])
+  expect(feedText()).toEqual(['CXCodex出错14:00查慢在哪：额度用完，没查完。', '总总指挥14:55再做个导出'])
+  // 它算在旧的那件事里：那件事有没补救的失败，但已经总结过，卡片上仍是做完了。
+  fireEvent.click(within(card()!).getByRole('button', { name: t('dispatch.task.past') }))
+  expect(within(within(card()!).getByRole('list', { name: t('dispatch.task.past') })).getAllByRole('button').map(row => row.textContent!.slice(0, 7))).toEqual(['改个错别字做完', '首页提速做完了'])
 })
