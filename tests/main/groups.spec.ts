@@ -97,7 +97,7 @@ async function setup(projects?: DispatchProjectSource[]) {
   const pick = { dir }
   const open = (now = Date.now, dispatch?: Dispatch, shutdownMs = 2_000) => {
     const groups = new Groups({ now, store, home, idleMs: 60, lostMs: 200, shutdownMs, notify, previewImage, openPath, disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
-      dispatch: dispatch ?? { state, stop, pickFolder: async () => pick.dir, detail: async id => ({ run: runs.find(run => run.id === id)!, task: '', report: reports.get(id) ?? '给总指挥：改快了一半。\n\n细节' }) } })
+      dispatch: dispatch ?? { available: async () => true, state, stop, pickFolder: async () => pick.dir, detail: async id => ({ run: runs.find(run => run.id === id)!, task: '', report: reports.get(id) ?? '给总指挥：改快了一半。\n\n细节' }) } })
     cleanups.push(() => groups.shutdown())
     return groups
   }
@@ -530,14 +530,17 @@ it('重启后分清还在跑和关着时交回的活，等原来的活结束只�
 
 it('刚派出就退出，同一秒交回的新活和超出一天列表的活都补上，已报过的不重报', async () => {
   const second = 1_800_000_000_000
-  const at = await setup(), groups = at.open(() => second + 700)
+  let now = second - 2000
+  const at = await setup(), groups = at.open(() => now)
   await groups.say('cg-1', '一直干')
   await until(async () => expect(await at.texts()).toHaveLength(1))
   const session = await at.session()
   const old = run('codex-worker/1', session, { state: 'done', endedAt: second, title: '已报过' })
   const long = run('codex-worker/2', session, { title: '隔天才看' })
   at.runs.push(old, long)
-  await groups.chat('cg-1')
+  // 子进程启动慢时定时检查可能已读到空清单。让这次检查越过复用期，确认旧活确实已报。
+  now = second + 700
+  expect((await groups.chat('cg-1'))!.messages.some(message => message.run === old.id)).toBe(true)
   await groups.shutdown()
   Object.assign(long, { state: 'done', endedAt: second + 5000 })
   const fast = run('codex-worker/3', session, { state: 'done', endedAt: second, title: '刚派的' })
@@ -628,6 +631,30 @@ it('都停下：先停派出去的活，再停 Claude，只说一次；没登录
   expect((await at.said(groups)).filter(item => item[2] === '在吗')).toEqual([])
   at.disabled.push('claude')
   expect(await groups.groups()).toBeNull()
+})
+
+it('侧栏、群清单和聊天共用一轮派活扫描，入口移除后立即隐藏', async () => {
+  const at = await setup()
+  const worker = join(at.home, 'bin/codex-worker')
+  await mkdir(join(at.home, 'bin'))
+  await mkdir(join(at.home, 'agent-tools/runs'), { recursive: true })
+  await writeFile(worker, '')
+  let now = 1_000_000
+  const dispatch = new Dispatch({ home: at.home })
+  const state = vi.spyOn(dispatch, 'state')
+  const groups = at.open(() => now, dispatch)
+  const [sidebar, list, chat] = await Promise.all([groups.groups(), groups.groups(), groups.chat('cg-1')])
+  expect(sidebar?.groups).toHaveLength(1)
+  expect(list).toEqual(sidebar)
+  expect(chat?.key).toBe('cg-1')
+  expect(state).toHaveBeenCalledTimes(1)
+  await rm(worker)
+  expect(await groups.groups()).toBeNull()
+  expect(state).toHaveBeenCalledTimes(1)
+  await writeFile(worker, '')
+  now += 2000
+  expect((await groups.groups())?.groups).toHaveLength(1)
+  expect(state).toHaveBeenCalledTimes(2)
 })
 
 it('群照左栏列，有几个文件夹时用对话最多的；加的文件夹排在后面，已经有的不重复加', async () => {

@@ -326,7 +326,7 @@ export interface GroupsOptions {
   /** 群聊记录放哪里。 */
   store: string
   home: string
-  dispatch: Pick<Dispatch, 'state' | 'detail' | 'stop' | 'pickFolder'>
+  dispatch: Pick<Dispatch, 'available' | 'state' | 'detail' | 'stop' | 'pickFolder'>
   projects: Pick<ClaudeProjects, 'read'>
   cli: Pick<ChatCli, 'available' | 'root'>
   disabled: () => readonly string[]
@@ -712,7 +712,7 @@ export class Groups {
   }
 
   async groups(): Promise<GroupsSnapshot | null> {
-    if (this.options.disabled().includes('claude') || !await this.options.dispatch.state()) return null
+    if (this.options.disabled().includes('claude') || !await this.options.dispatch.available()) return null
     const { runs } = await this.sweep(), index = await this.index()
     const groups = await Promise.all((await this.list()).map(async ({ key, name, dir }): Promise<GroupInfo> => {
       const messages = await this.sorted(key), session = index[key]?.session, live = this.live.get(key)

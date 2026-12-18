@@ -178,10 +178,13 @@ interface NativeLogState {
   dev: bigint
   ino: bigint
   size: number
-  mtimeMs: number
+  mtimeNs: bigint
+  ctimeNs: bigint
   offset: number
   steps: RawStep[]
   pendingTools: RawStep[]
+  /** 只在运行中的 Codex 记录上读末行。null 表示已读过，没有正在跑的命令。 */
+  current?: RawStep | null | undefined
 }
 
 interface BrainHeader {
@@ -589,7 +592,7 @@ export class Dispatch {
   private readonly eventIdCache = new Map<string, FileCache<string | null>>()
   private readonly nativePathCache = new Map<string, string>()
   private readonly nativeLogCache = new Map<string, NativeLogState>()
-  private readonly reading = new Map<string, Promise<RawStep[]>>()
+  private readonly reading = new Map<string, Promise<NativeLogState | undefined>>()
   private readonly brainHeaderCache = new Map<string, BrainHeader>()
 
   constructor(options: DispatchOptions = {}) {
@@ -621,6 +624,11 @@ export class Dispatch {
     } catch {
       return null
     }
+  }
+
+  /** 群清单只需确认入口还在，派活状态由各群共用的一轮检查读取。 */
+  async available(): Promise<boolean> {
+    return await this.resolvedRunsRoot() !== null
   }
 
   /** 校验 id 并确认记录目录在 runsReal 内、且脚本目录与记录目录均非符号链接。 */
@@ -840,7 +848,7 @@ export class Dispatch {
   }
 
   /** 正在跑的命令在 events.jsonl 末行，用文件修改时间。 */
-  private async runningCommand(runDir: string): Promise<RawStep | undefined> {
+  private async runningCommand(runDir: string): Promise<RawStep | null | undefined> {
     let handle
     try {
       handle = await open(join(runDir, 'events.jsonl'), constants.O_RDONLY | constants.O_NOFOLLOW)
@@ -850,7 +858,7 @@ export class Dispatch {
       const line = buffer.toString('utf8', 0, bytesRead).trimEnd().split('\n').at(-1) ?? ''
       const row = asObject(JSON.parse(line))
       const item = asObject(row?.item)
-      if (row?.type !== 'item.started' || item?.type !== 'command_execution') return undefined
+      if (row?.type !== 'item.started' || item?.type !== 'command_execution') return null
       const command = codexCommand(item.command)
       const kind = classifyCommand(command)
       return { at: info.mtimeMs, kind, text: stepText(kind, command) }
@@ -955,13 +963,14 @@ export class Dispatch {
     }
   }
 
-  private async loadBrainCandidates(minStartedAt: number): Promise<{ root: string; entries: { path: string; header: BrainHeader }[] } | null> {
+  private async loadBrainCandidates(runs: readonly { id: string; meta: ParsedDispatch }[]) {
     const brainReal = await this.brainRoot()
     if (!brainReal) return null
     const names = (await readdir(brainReal).catch(() => [])).filter(name => uuid(name))
     const filterByMtime = names.length > 50
-    const paths: string[] = []
-    await mapLimited(names, IO_CONCURRENCY, async name => {
+    const minStartedAt = Math.min(...runs.map(run => run.meta.startedAt))
+    const entries: { path: string; header: BrainHeader }[] = []
+    const inspect = async (name: string) => {
       const dir = join(brainReal, name)
       const transcriptPath = join(dir, '.system_generated', 'logs', 'transcript.jsonl')
       try {
@@ -971,16 +980,20 @@ export class Dispatch {
         if (info.isSymbolicLink() || !info.isFile()) return
         // 目录很多时先按修改时间过滤早于任务启动前的历史目录；目录少（含测试）时全部检查 created_at。
         if (filterByMtime && info.mtimeMs < minStartedAt - 300_000) return
-        paths.push(transcriptPath)
+        const header = await this.readBrainHeader(transcriptPath, brainReal)
+        if (header && header.createdAt !== null && header.content) entries.push({ path: transcriptPath, header })
       } catch { /* 跳过无日志或损坏目录 */ }
-    })
-    const entries: { path: string; header: BrainHeader }[] = []
-    await mapLimited(paths, IO_CONCURRENCY, async transcriptPath => {
-      const header = await this.readBrainHeader(transcriptPath, brainReal)
-      if (header && header.createdAt !== null && header.content) {
-        entries.push({ path: transcriptPath, header })
-      }
-    })
+    }
+    // 已配对的会话优先沿用。逐一核实原路径，有新任务或原日志失效时才查其余目录。
+    const known = new Set<string>()
+    for (const run of runs) {
+      const path = this.nativePathCache.get(run.id)
+      if (!path || !isInsideRoot(path, brainReal)) continue
+      const name = relative(brainReal, path).split(sep)[0]!
+      if (names.includes(name)) known.add(name)
+    }
+    await mapLimited([...known], IO_CONCURRENCY, inspect)
+    if (entries.length < runs.length) await mapLimited(names.filter(name => !known.has(name)), IO_CONCURRENCY, inspect)
     return { root: brainReal, entries }
   }
 
@@ -1028,7 +1041,7 @@ export class Dispatch {
   }
 
   /** 首页和详情会同时读同一份日志，共用一次读取，免得步骤重复。 */
-  private readSteps(logPath: string, allowedRoot: string, format: 'codex' | 'antigravity'): Promise<RawStep[]> {
+  private readSteps(logPath: string, allowedRoot: string, format: 'codex' | 'antigravity') {
     const running = this.reading.get(logPath)
     if (running) return running
     const started = this.readNewSteps(logPath, allowedRoot, format).finally(() => this.reading.delete(logPath))
@@ -1041,23 +1054,23 @@ export class Dispatch {
     logPath: string,
     allowedRoot: string,
     format: 'codex' | 'antigravity',
-  ): Promise<RawStep[]> {
+  ): Promise<NativeLogState | undefined> {
     let handle
     try {
-      const lInfo = await lstat(logPath)
-      if (lInfo.isSymbolicLink() || !lInfo.isFile()) return []
+      const lInfo = await lstat(logPath, { bigint: true })
+      if (lInfo.isSymbolicLink() || !lInfo.isFile()) return
       const real = await realpath(logPath)
-      if (!isInsideRoot(real, allowedRoot)) return []
+      if (!isInsideRoot(real, allowedRoot)) return
+      const previous = this.nativeLogCache.get(real)
+      if (previous && previous.dev === lInfo.dev && previous.ino === lInfo.ino && previous.size === Number(lInfo.size)
+        && previous.mtimeNs === lInfo.mtimeNs && previous.ctimeNs === lInfo.ctimeNs) return previous
+
       handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW)
       const info = await handle.stat({ bigint: true })
-      if (!info.isFile()) return []
+      if (!info.isFile()) return
       const size = Number(info.size)
       const mtimeMs = Number(info.mtimeNs) / 1e6
-      const previous = this.nativeLogCache.get(real)
-
-      if (previous && previous.dev === info.dev && previous.ino === info.ino && previous.size === size && previous.mtimeMs === mtimeMs) {
-        return previous.steps
-      }
+      const version = { dev: info.dev, ino: info.ino, size, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs }
 
       let state: NativeLogState
       let skipLeadingPartial = false
@@ -1069,11 +1082,11 @@ export class Dispatch {
         && previous.offset <= size
         && size - previous.offset <= MAX_LOG_BYTES
       ) {
-        state = { ...previous, size, mtimeMs }
+        state = { ...previous, ...version, current: undefined }
       } else {
         const startOffset = size > MAX_LOG_BYTES ? size - MAX_LOG_BYTES : 0
         skipLeadingPartial = startOffset > 0
-        state = { dev: info.dev, ino: info.ino, size, mtimeMs, offset: startOffset, steps: [], pendingTools: [] }
+        state = { ...version, offset: startOffset, steps: [], pendingTools: [] }
       }
 
       const clock = format === 'codex' ? await this.readClock(allowedRoot) : []
@@ -1132,11 +1145,11 @@ export class Dispatch {
 
       this.nativeLogCache.set(real, state)
       evictOld(this.nativeLogCache)
-      return state.steps
+      return state
     } catch {
       // 读到一半出错时已经追加过步骤，丢掉缓存，下次从头读。
       this.nativeLogCache.clear()
-      return []
+      return
     } finally {
       await handle?.close()
     }
@@ -1195,8 +1208,11 @@ export class Dispatch {
       nativeLog = this.matchAgyAskTranscript(id, meta.startedAt, body, brainCandidates)
     }
 
-    const logged = nativeLog ? await this.readSteps(nativeLog.path, nativeLog.root, format) : []
-    const current = state === 'running' && format === 'codex' ? await this.runningCommand(runDir) : undefined
+    const log = nativeLog ? await this.readSteps(nativeLog.path, nativeLog.root, format) : undefined
+    const logged = log?.steps ?? []
+    const running = state === 'running' && format === 'codex'
+    if (running && log && log.current === undefined) log.current = await this.runningCommand(runDir)
+    const current = running && log?.current
     const rawSteps = current ? [...logged, current] : logged
     // 同一个 Antigravity 会话可以续接几次，只取这一次派出到结束之间的步骤。
     const until = endedAt === undefined || format === 'codex' ? Infinity : endedAt + PID_START_GRACE_MS
@@ -1293,7 +1309,7 @@ export class Dispatch {
 
     const askRuns = kept.filter(item => item.meta.script.startsWith('agy-ask-'))
     const brainCandidates = askRuns.length
-      ? await this.loadBrainCandidates(Math.min(...askRuns.map(r => r.meta.startedAt)))
+      ? await this.loadBrainCandidates(askRuns)
       : null
 
     const runs = await mapLimited(kept, IO_CONCURRENCY, async item => {
@@ -1319,7 +1335,7 @@ export class Dispatch {
     const [task, report, brainCandidates] = await Promise.all([
       this.readTaskText(resolved.dir, resolved.script, MAX_TEXT_BYTES),
       this.readReportText(resolved.dir, resolved.script, MAX_TEXT_BYTES),
-      resolved.script.startsWith('agy-ask-') ? this.loadBrainCandidates(meta.startedAt) : Promise.resolve(null),
+      resolved.script.startsWith('agy-ask-') ? this.loadBrainCandidates([{ id, meta }]) : Promise.resolve(null),
     ])
     const run = await this.buildRun(id, resolved.dir, meta, exit, processMap, task, brainCandidates, DETAIL_STEPS)
     // 派活脚本自己加的规矩不给人看，只留 Claude 写的那一段。
