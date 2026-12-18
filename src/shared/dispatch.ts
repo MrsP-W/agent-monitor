@@ -125,6 +125,8 @@ export interface GroupInfo {
   name: string
   /** 三家干活用的文件夹，完整路径。 */
   dir: string
+  /** 群里 Claude Code 那段固定会话的编号（日志文件名去掉 .jsonl）。界面用它把群自己从「另有对话在改这个项目」里排除；还没开过口的群没有。 */
+  session?: string
   last?: GroupMessage
   /** 有人在干活。 */
   busy: boolean

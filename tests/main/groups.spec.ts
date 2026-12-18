@@ -125,7 +125,8 @@ it('说一句就开工：分工发到群里，Codex 做完用自己的名字汇�
     const chat = (await groups.chat('cg-1'))!
     expect([chat.runs.map(item => item.id), chat.claude]).toEqual([['codex-worker/1'], undefined])
   })
-  expect((await groups.groups())!.groups[0]).toMatchObject({ busy: true, waiting: false })
+  // 群自己那段 Claude 会话的编号带给界面，用来认出「另有对话」里哪个是群自己。
+  expect((await groups.groups())!.groups[0]).toMatchObject({ busy: true, waiting: false, session })
   Object.assign(at.runs[0]!, { state: 'done', endedAt: Date.now() })
   // 后台那件活结束的通知里带着交回，Claude 接着收尾；汇报排在收尾前面。
   expect(await groups.say('cg-1', '交回')).toBe('ok')
