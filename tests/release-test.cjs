@@ -656,3 +656,35 @@ test('中英文 README 互相链接、写清放行步骤，相对链接都指向
     }
   }
 })
+
+test('公开仓库的提交只能署 GitHub 隐私邮箱，报错不露出邮箱', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const git = (env, ...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...env } })
+  const who = (name, email, committer = email) => ({ GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: committer })
+  const ok = '1+someone@users.noreply.github.com', leak = 'real.person@example.com'
+  git({}, 'init', '-q')
+  git(who('a', ok), 'commit', '-q', '--allow-empty', '-m', '隐私')
+  git(who('a', ok, 'noreply@github.com'), 'commit', '-q', '--allow-empty', '-m', '网页合并的提交者')
+  const check = () => spawnSync('bash', [path.join(__dirname, '../scripts/check-identity.sh'), 'HEAD'], { cwd: dir, encoding: 'utf8' })
+  assert.equal(check().status, 0, check().stderr)
+  git(who('Real Person', leak, ok), 'commit', '-q', '--allow-empty', '-m', '作者露邮箱')
+  let result = check()
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /作者邮箱不是 GitHub 隐私邮箱/)
+  assert.match(result.stderr, /怎么改/)
+  assert.doesNotMatch(result.stderr, /real\.person|Real Person/)
+  git({}, 'reset', '-q', '--hard', 'HEAD~1')
+  git(who('a', ok, leak), 'commit', '-q', '--allow-empty', '-m', '提交者露邮箱')
+  result = check()
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /提交者邮箱不是 GitHub 隐私邮箱/)
+})
+
+test('推到公开仓库前和主分支更新后都检查署名', () => {
+  const workflows = path.join(__dirname, '../.github/workflows')
+  assert.match(fs.readFileSync(path.join(workflows, 'check.yml'), 'utf8'), /check-identity\.sh "origin\/\$BASE_REF\.\.\$HEAD_SHA"/)
+  const identity = fs.readFileSync(path.join(workflows, 'identity.yml'), 'utf8')
+  assert.match(identity, /branches: \[main\]/)
+  assert.match(identity, /check-identity\.sh --all/)
+})

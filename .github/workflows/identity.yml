@@ -1,0 +1,20 @@
+# 主分支和版本标签每次更新后检查全部提交的署名。在 GitHub 网页上合并时，
+# 账户没开邮箱保密就会用主邮箱署名；这里会标红并发邮件提醒，要尽快改写那条提交。
+name: Commit identity
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+permissions:
+  contents: read
+
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: git fetch --quiet --tags origin
+      - run: bash scripts/check-identity.sh --all

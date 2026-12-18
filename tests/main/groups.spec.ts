@@ -48,6 +48,10 @@ process.stdin.on('data', chunk => { buffer += chunk; let i; while ((i = buffer.i
   else if (text === '两个问题') { say('【等你拍板】清空测试库吗？\\n- 同意'); say('【等你拍板】清空生产库吗？\\n- 同意'); done() }
   else if (text === '问我') { say('【等你拍板】用哪个？\\n- 甲\\n- 乙'); done() }
   else if (text === '额度') out({ type: 'result', subtype: 'success', is_error: true, result: 'You have hit your limit' })
+  else if (text === '五小时') out({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your 5-hour limit · resets 12:10pm" })
+  else if (text === '一周') out({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your weekly limit · resets Dec 21, 1pm" })
+  else if (text === '别处时区') out({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your 5-hour limit · resets 12:10pm (Mars/Base)" })
+  else if (text === '上下文') out({ type: 'result', subtype: 'success', is_error: true, result: 'You have hit your context limit' })
   else if (text === '崩了') process.exit(3)
   else if (text === '一直干') {}
   else { out({ type: 'assistant', parent_tool_use_id: 'sub', message: { role: 'assistant', model: 'x', content: [{ type: 'text', text: '【汇报】子代理的话' }] } }); say('答：' + text); done() } } })
@@ -129,6 +133,14 @@ it('额度用完、中途断掉都说清楚；连着说的两句只开一个进�
   await Promise.all([groups.say('cg-1', '一'), groups.say('cg-1', '额度')])
   await until(async () => expect((await at.said(groups)).at(-1)![2]).toContain('额度用完了'))
   expect(await at.calls()).toHaveLength(1)
+  await groups.say('cg-1', '五小时')
+  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了，12:10 重置，到时再说一句就接着干。']))
+  await groups.say('cg-1', '一周')
+  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了，12月21日 13:00 重置，到时再说一句就接着干。']))
+  await groups.say('cg-1', '别处时区')
+  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了。等额度重置后再说一句就接着干。']))
+  await groups.say('cg-1', '上下文')
+  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 出错停下了，已经改的文件留着。再说一句就接着干。']))
   await groups.say('cg-1', '崩了')
   await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 出错停下了，已经改的文件留着。再说一句就接着干。']))
 })
