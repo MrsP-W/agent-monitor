@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { groupRules, Groups, parseSpeech, plainReport, renderPreviewImage } from '../../src/main/groups.ts'
+import { Groups, parseSpeech, plainReport, renderPreviewImage, rulesWith } from '../../src/main/groups.ts'
 import { maxGroupFileBytes, maxGroupFiles, type DispatchProjectSource, type DispatchRun, type GroupMessage } from '../../src/shared/dispatch.ts'
 
 /** 整套测试一起跑时起进程会慢，多等一会儿。 */
@@ -27,6 +27,10 @@ it('汇报取写给总指挥的那几句，没写的取第一段正文', () => {
   expect(plainReport('')).toBe('')
   expect(plainReport('长'.repeat(500))).toHaveLength(401)
 })
+
+const follow = { model: 'default', effort: 'default' }
+const chosen = { lead: follow, ui: { model: 'fable', effort: 'default' } }
+afterEach(() => { chosen.lead = follow })
 
 /** 假的 Claude 命令行：按收到的话回一段事先写好的事件。 */
 const cli = `#!/usr/bin/env node
@@ -64,7 +68,7 @@ async function setup(projects?: DispatchProjectSource[]) {
   const source = projects ?? [{ key: 'cg-1', name: '网店', chats: [{ dir, hidden: false }] }]
   const pick = { dir }
   const open = (now = Date.now) => {
-    const groups = new Groups({ now, store, home, idleMs: 60, lostMs: 200, notify, previewImage, openPath, disabled: () => disabled, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
+    const groups = new Groups({ now, store, home, idleMs: 60, lostMs: 200, notify, previewImage, openPath, disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
       dispatch: { state: async () => ({ at: 0, runs }), stop, pickFolder: async () => pick.dir, detail: async id => ({ run: runs.find(run => run.id === id)!, task: '', report: '给总指挥：改快了一半。\n\n细节' }) } })
     cleanups.push(() => groups.shutdown())
     return groups
@@ -85,7 +89,7 @@ it('说一句就开工：分工发到群里，Codex 做完用自己的名字汇�
   expect(call!.cwd).toBe(at.dir)
   // 权限跟总指挥自己的 Claude 设置走，监控台不替他放开。
   expect(call!.args.join(' ')).not.toMatch(/--permission-mode|dangerously/u)
-  expect(call!.args).toEqual(expect.arrayContaining(['--permission-prompts', 'none', '--session-id', session, '--append-system-prompt', groupRules]))
+  expect(call!.args).toEqual(expect.arrayContaining(['--permission-prompts', 'none', '--session-id', session, '--append-system-prompt', rulesWith(chosen.ui)]))
   at.runs.push(run('codex-worker/1', session), run('codex-worker/别人的', 'other'))
   await until(async () => {
     const chat = (await groups.chat('cg-1'))!
@@ -407,4 +411,19 @@ it('say 带图片和文件时把清单和 base64 图片块写进 stdin，只有�
 
   // 没文字也没附件仍被拒绝
   expect(await groups.say('cg-1', '   ', undefined, [])).toBe('failed')
+})
+
+it('分工页给「分工和收尾」「做界面」选的模型，下一次开工就用上；跟着设置走时什么都不加', async () => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', '问我')
+  await until(() => expect(groups.count).toBe(0))
+  expect((await at.calls())[0]!.args).not.toContain('--model')
+  chosen.lead = { model: 'opus', effort: 'high' }
+  expect(await groups.say('cg-1', '问我')).toBe('ok')
+  await until(async () => expect((await at.calls()).length).toBe(2))
+  expect((await at.calls())[1]!.args.join(' ')).toContain('--model opus --effort high')
+  expect((await groups.groups())!.roles).toBe(true)
+  expect(rulesWith({ model: 'sonnet', effort: 'max' })).toContain('model 填 sonnet，effort 填 max')
+  expect(rulesWith({ model: 'default', effort: 'low' })).toContain('（Agent 工具的 effort 填 low）')
+  expect(rulesWith(follow)).not.toContain('Agent 工具的')
 })

@@ -115,6 +115,8 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       halt: key => ipcRenderer.invoke(dispatch, 'halt', key),
       addFolder: () => ipcRenderer.invoke(dispatch, 'add-folder'),
       detail: id => ipcRenderer.invoke(dispatch, 'detail', id),
+      roles: () => ipcRenderer.invoke(dispatch, 'roles'),
+      setRole: (id, choice) => ipcRenderer.invoke(dispatch, 'set-role', id, choice?.model, choice?.effort),
       stop: id => ipcRenderer.invoke(dispatch, 'stop', id),
     } }),
     ...(settings && { settings: {

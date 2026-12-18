@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type DispatchRun, type GroupChat, type GroupFile, type GroupInfo, type GroupMessage } from '../../src/shared/dispatch.ts'
+import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type DispatchRun, type GroupChat, type GroupFile, type GroupInfo, type GroupMessage, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
 import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
+import { ROLE_SAVED_MS } from '../../src/renderer/workbench/DispatchRoles.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
 import { DISPATCH_NAV_MS, WorkbenchShell, type WorkbenchShellProps, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
@@ -42,8 +43,45 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
     detail: vi.fn<DispatchBridge['detail']>(async id => ({ run: [...store.values()].flatMap(chat => chat.runs).find(item => item.id === id) ?? run(id, 'done', { endedAt: now - 5 * min }),
       task: '按优惠券减钱，见 [说明](https://example.com/a) ![图](https://example.com/b.png)', report: '都改好了。' })),
     stop: vi.fn<DispatchBridge['stop']>(async () => 'stopped'),
+    /** 分工配置；null 表示派活脚本还不会读，入口不出现。 */
+    roleSnap: null as RolesSnapshot | null,
+    roles: vi.fn<DispatchBridge['roles']>(async () => api.roleSnap),
+    // 假的保存：改掉那一行，恢复默认就回到最初那份。
+    setRole: vi.fn<DispatchBridge['setRole']>(async (id, choice) => {
+      const first = roleDefaults().roles.find(role => role.id === id)!
+      api.roleSnap = { ...api.roleSnap!, roles: api.roleSnap!.roles.map(role => role.id !== id ? role : choice ? { id, agent: role.agent, ...choice, changed: true } : first) }
+      return api.roleSnap
+    }),
   }
   return api
+}
+const role = (id: RoleId, model: string, effort: string, more: Partial<RoleSetting> = {}): RoleSetting => ({ id, agent: id.startsWith('claude') ? 'claude' : id.startsWith('codex') ? 'codex' : 'antigravity', model, effort, changed: false, ...more })
+/** 接口给的顺序故意打乱，页面要自己按三家和角色排好。 */
+const roleDefaults = (): RolesSnapshot => ({
+  roles: [
+    role('agy-research', 'gemini-4-neon', 'high'), role('agy-copy', 'gemini-4-carbon', ''), role('agy-plan', 'gemini-4-neon', 'high'), role('agy-read', 'gemini-4-argon', 'medium'), role('agy-write', 'gemini-4-neon', 'low'),
+    role('codex-review', 'gpt-6.3-astra', 'xhigh'), role('codex-read', 'gpt-6.3-astra', 'high'), role('codex-write', 'gpt-6.3-astra', 'high'),
+    role('claude-ui', 'default', ''), role('claude-lead', 'claude-opus-5-5', 'default'),
+  ],
+  models: {
+    claude: [{ id: 'default', name: '跟 Claude 的设置走', efforts: [] }, { id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: ['default', 'low', 'medium', 'high', 'xhigh', 'max'] }, { id: 'claude-fable-5-2', name: 'Fable 5.2', efforts: ['default', 'low', 'high'] }],
+    codex: [{ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', efforts: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gpt-6.3-mini', name: 'GPT-6.3 Mini', efforts: ['low', 'medium'] }],
+    antigravity: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'high'] }, { id: 'gemini-4-argon', name: 'Gemini 4 Argon', efforts: ['low', 'medium', 'high'] }, { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: [] }],
+  },
+})
+const rolesButton = () => within(screen.getByRole('navigation', { name: t('dispatch.groups') })).queryByRole('button', { name: t('dispatch.roles') })
+const modelBox = (name: string) => screen.getByRole('combobox', { name: t('dispatch.roleModelLabel', { role: name }) }) as HTMLSelectElement
+const effortBox = (name: string) => screen.queryByRole('combobox', { name: t('dispatch.roleEffortLabel', { role: name }) }) as HTMLSelectElement | null
+const optionTexts = (box: HTMLSelectElement) => [...box.options].map(option => option.textContent)
+const shown = (box: HTMLSelectElement | null) => box && box.selectedOptions[0]?.textContent
+const rowOf = (name: string) => modelBox(name).closest('li')!
+/** 带分工配置打开调度页，并点开分工。 */
+async function openRoles(change: (snap: RolesSnapshot) => RolesSnapshot = snap => snap) {
+  const api = bridge([group('网店'), group('知识库')])
+  api.roleSnap = change(roleDefaults())
+  const page = await open(api)
+  fireEvent.click(rolesButton()!)
+  return { api, page }
 }
 const foreground = (on: boolean) => act(() => { document.documentElement.dataset.foreground = String(on); window.dispatchEvent(new Event('monitor-foreground')) })
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
@@ -447,6 +485,160 @@ it('点名：点头部的三家把「@名字」写进光标处；打 @ 弹出清
   vi.unstubAllGlobals()
 })
 
+it('派活脚本会读分工配置才有「分工」入口；点开后右边换成分工页，三家各一段、角色按固定顺序；点任一个群回到聊天，换页回来还在分工页', async () => {
+  const none = bridge()
+  const first = await open(none)
+  expect(none.roles).toHaveBeenCalledTimes(1)
+  expect(rolesButton()).toBeNull()
+  first.unmount()
+  resetDispatchMemory()
+
+  const { api, page } = await openRoles()
+  expect(rolesButton()!.getAttribute('aria-pressed')).toBe('true')
+  const panel = screen.getByRole('region', { name: t('dispatch.roles') })
+  expect(screen.queryByRole('region', { name: '网店' })).toBeNull()
+  expect(within(panel).getByText(t('dispatch.rolesIntro'))).toBeTruthy()
+  expect(within(panel).getAllByRole('heading', { level: 3 }).map(item => item.textContent)).toEqual(['CCClaude Code', 'CXCodex', 'AGAntigravity'])
+  const names = (agent: string) => within(within(panel).getByRole('region', { name: agent })).getAllByRole('heading', { level: 4 }).map(item => item.textContent)
+  expect([names('Claude Code'), names('Codex'), names('Antigravity')]).toEqual([['分工和收尾', '做界面'], ['写关键代码', '跑代码查问题', '审查代码'], ['写常规代码', '读文件查问题', '出方案', '改文案', '联网调研']])
+  expect(rowOf('审查代码').textContent).toContain('强度自动至少「很深」')
+  // 每个框的名字带角色名；强度写成中文，模型不分强度时没有强度框。
+  expect([shown(modelBox('审查代码')), shown(effortBox('审查代码'))]).toEqual(['GPT-6.3 Astra', '很深'])
+  expect(optionTexts(effortBox('分工和收尾')!)).toEqual(['跟 Claude 的设置走', '浅', '中', '深', '很深', '极深'])
+  expect([shown(modelBox('做界面')), effortBox('做界面'), effortBox('改文案')]).toEqual(['跟 Claude 的设置走', null, null])
+  // 群清单还在，这时哪个群都不算选中。
+  const nav = () => within(screen.getByRole('navigation', { name: t('dispatch.groups') }))
+  expect(nav().getAllByRole('listitem').map(item => within(item).getByRole('button').getAttribute('aria-current'))).toEqual([null, null])
+
+  // 只在打开和窗口回到前面时取，不定时取。
+  await tick(DISPATCH_REFRESH_MS * 4)
+  expect(api.roles).toHaveBeenCalledTimes(1)
+  foreground(false)
+  foreground(true)
+  await settle()
+  expect(api.roles).toHaveBeenCalledTimes(2)
+
+  page.unmount()
+  await open(api)
+  expect(screen.getByRole('region', { name: t('dispatch.roles') })).toBeTruthy()
+  expect(shown(modelBox('审查代码'))).toBe('GPT-6.3 Astra')
+  fireEvent.click(nav().getByRole('button', { name: /网店/u }))
+  expect(screen.getByRole('region', { name: '网店' })).toBeTruthy()
+  expect(screen.queryByRole('region', { name: t('dispatch.roles') })).toBeNull()
+  expect(rolesButton()!.getAttribute('aria-pressed')).toBe('false')
+  // 窄窗口里分工页和聊天一样整屏显示，返回回到群清单。
+  fireEvent.click(rolesButton()!)
+  const root = () => document.querySelector('[data-monitor-region="dispatch"]')!.getAttribute('data-view')
+  expect(root()).toBe('chat')
+  fireEvent.click(within(screen.getByRole('region', { name: t('dispatch.roles') })).getByRole('button', { name: t('dispatch.back') }))
+  expect(root()).toBe('list')
+})
+
+it('还没取到分工时先写正在读取，取到了换上；之后再取的过程中留着上次的', async () => {
+  const api = bridge()
+  api.roleSnap = roleDefaults()
+  const first = await open(api)
+  fireEvent.click(rolesButton()!)
+  first.unmount()
+  // 换页回来这一次清单要等几秒：先显示上次的。
+  let arrive!: (value: RolesSnapshot | null) => void
+  api.roles.mockImplementationOnce(() => new Promise(resolve => { arrive = resolve }))
+  await open(api)
+  expect(shown(modelBox('出方案'))).toBe('Gemini 4 Neon')
+  await act(async () => { arrive({ ...roleDefaults(), roles: roleDefaults().roles.map(item => item.id === 'agy-plan' ? role('agy-plan', 'gemini-4-carbon', '', { changed: true }) : item) }) })
+  expect(shown(modelBox('出方案'))).toBe('Gemini 4 Carbon')
+  // 取失败也留着上次的。
+  api.roles.mockRejectedValueOnce(new Error('读不到'))
+  foreground(false)
+  foreground(true)
+  await settle()
+  expect(shown(modelBox('出方案'))).toBe('Gemini 4 Carbon')
+})
+
+it('选了模型就保存：存的时候这一行不能再点，存上了短暂写「已保存」；强度留着原来的，新模型没有就换成最接近的', async () => {
+  const { api } = await openRoles()
+  let saved!: () => void
+  api.setRole.mockImplementationOnce(async (id, choice) => { await new Promise<void>(resolve => { saved = resolve }); return api.setRole.getMockImplementation()!(id, choice) })
+  fireEvent.change(modelBox('审查代码'), { target: { value: 'gpt-6.3-mini' } })
+  // 新模型最深只到「中」。
+  expect(api.setRole).toHaveBeenCalledWith('codex-review', { model: 'gpt-6.3-mini', effort: 'medium' })
+  expect([shown(modelBox('审查代码')), shown(effortBox('审查代码')), modelBox('审查代码').disabled, effortBox('审查代码')!.disabled]).toEqual(['GPT-6.3 Mini', '中', true, true])
+  expect(modelBox('写关键代码').disabled).toBe(false)
+  expect(within(rowOf('审查代码')).getByRole('status').textContent).toBe('')
+  await act(async () => { saved() })
+  expect(api.setRole).toHaveBeenCalledTimes(1)
+  expect([shown(modelBox('审查代码')), shown(effortBox('审查代码')), modelBox('审查代码').disabled]).toEqual(['GPT-6.3 Mini', '中', false])
+  expect(within(rowOf('审查代码')).getByRole('status').textContent).toBe(t('dispatch.roleSaved'))
+  await tick(ROLE_SAVED_MS)
+  expect(within(rowOf('审查代码')).getByRole('status').textContent).toBe('')
+
+  // 只改强度，模型不动。
+  await act(async () => { fireEvent.change(effortBox('写关键代码')!, { target: { value: 'xhigh' } }) })
+  expect(api.setRole).toHaveBeenLastCalledWith('codex-write', { model: 'gpt-6.3-astra', effort: 'xhigh' })
+  expect(shown(effortBox('写关键代码'))).toBe('很深')
+  // 原来的强度新模型也有，就留着。
+  await act(async () => { fireEvent.change(modelBox('分工和收尾'), { target: { value: 'claude-fable-5-2' } }) })
+  expect(api.setRole).toHaveBeenLastCalledWith('claude-lead', { model: 'claude-fable-5-2', effort: 'default' })
+  // 一样近时取深的。
+  await act(async () => { fireEvent.change(modelBox('读文件查问题'), { target: { value: 'gemini-4-neon' } }) })
+  expect(api.setRole).toHaveBeenLastCalledWith('agy-read', { model: 'gemini-4-neon', effort: 'high' })
+  // 换到不分强度的模型，强度框就没了；从不分强度的换回来，能跟 Claude 就跟。
+  await act(async () => { fireEvent.change(modelBox('出方案'), { target: { value: 'gemini-4-carbon' } }) })
+  expect(api.setRole).toHaveBeenLastCalledWith('agy-plan', { model: 'gemini-4-carbon', effort: '' })
+  expect(effortBox('出方案')).toBeNull()
+  await act(async () => { fireEvent.change(modelBox('做界面'), { target: { value: 'claude-opus-5-5' } }) })
+  expect(api.setRole).toHaveBeenLastCalledWith('claude-ui', { model: 'claude-opus-5-5', effort: 'default' })
+  expect(shown(effortBox('做界面'))).toBe('跟 Claude 的设置走')
+})
+
+it('没存上：选择退回原值，在这一行下面说「没存上，再试一次」；再选一次存上了提示就没了', async () => {
+  const { api } = await openRoles()
+  api.setRole.mockResolvedValueOnce(null)
+  await act(async () => { fireEvent.change(modelBox('写常规代码'), { target: { value: 'gemini-4-argon' } }) })
+  expect([shown(modelBox('写常规代码')), shown(effortBox('写常规代码'))]).toEqual(['Gemini 4 Neon', '浅'])
+  expect(within(rowOf('写常规代码')).getByRole('alert').textContent).toBe(t('dispatch.roleFailed'))
+  expect(modelBox('写常规代码').getAttribute('aria-describedby')).toBe(within(rowOf('写常规代码')).getByRole('alert').id)
+  expect(within(rowOf('写常规代码')).queryByRole('button')).toBeNull()
+  // 后台直接报错也一样。
+  api.setRole.mockRejectedValueOnce(new Error('写不进去'))
+  await act(async () => { fireEvent.change(effortBox('写常规代码')!, { target: { value: 'high' } }) })
+  expect(shown(effortBox('写常规代码'))).toBe('浅')
+  expect(within(rowOf('写常规代码')).getByRole('alert').textContent).toBe(t('dispatch.roleFailed'))
+  await act(async () => { fireEvent.change(modelBox('写常规代码'), { target: { value: 'gemini-4-argon' } }) })
+  expect(shown(modelBox('写常规代码'))).toBe('Gemini 4 Argon')
+  expect(within(rowOf('写常规代码')).queryByRole('alert')).toBeNull()
+})
+
+it('改过的行有「恢复默认」；模型选不到了的那一行说明要换一个，现有的值还显示在框里；没读到清单的那一家只能看', async () => {
+  const { api } = await openRoles(snap => ({
+    roles: snap.roles.map(item => item.id === 'codex-read' ? role('codex-read', 'gpt-6.3-mini', 'low', { changed: true }) : item.id === 'codex-write' ? role('codex-write', 'gpt-6.1-old', 'high', { changed: true, missing: true }) : item),
+    models: { ...snap.models, antigravity: [] },
+  }))
+  // 恢复默认：只有改过的行有。
+  expect(screen.getAllByRole('button', { name: /恢复默认$/u }).map(button => button.getAttribute('aria-label'))).toEqual(['写关键代码恢复默认', '跑代码查问题恢复默认'])
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '跑代码查问题恢复默认' })) })
+  expect(api.setRole).toHaveBeenLastCalledWith('codex-read', undefined)
+  expect([shown(modelBox('跑代码查问题')), shown(effortBox('跑代码查问题'))]).toEqual(['GPT-6.3 Astra', '深'])
+  expect(screen.queryByRole('button', { name: '跑代码查问题恢复默认' })).toBeNull()
+
+  // 选不到的模型：值还在框里（不能再选它），下面说明；换一个就好了。
+  const lost = modelBox('写关键代码')
+  expect([shown(lost), lost.selectedOptions[0]!.disabled, lost.disabled, lost.getAttribute('aria-invalid'), shown(effortBox('写关键代码'))]).toEqual(['GPT-6.1 Old', true, false, 'true', '深'])
+  expect(within(rowOf('写关键代码')).getByRole('alert').textContent).toBe(t('dispatch.roleMissing'))
+  await act(async () => { fireEvent.change(lost, { target: { value: 'gpt-6.3-astra' } }) })
+  expect(api.setRole).toHaveBeenLastCalledWith('codex-write', { model: 'gpt-6.3-astra', effort: 'high' })
+  expect(within(rowOf('写关键代码')).queryByRole('alert')).toBeNull()
+  expect(optionTexts(modelBox('写关键代码'))).toEqual(['GPT-6.3 Astra', 'GPT-6.3 Mini'])
+
+  // 没读到清单的一家：说明一句，框里是现在的值，不能改，也没有恢复默认。
+  const ag = within(screen.getByRole('region', { name: 'Antigravity' }))
+  expect(ag.getByText(t('dispatch.roleNoModels'))).toBeTruthy()
+  expect(ag.getAllByRole('combobox').every(box => (box as HTMLSelectElement).disabled)).toBe(true)
+  expect([shown(modelBox('出方案')), shown(effortBox('出方案')), shown(modelBox('改文案')), effortBox('改文案')]).toEqual(['Gemini 4 Neon', '深', 'Gemini 4 Carbon', null])
+  expect(ag.queryByRole('button')).toBeNull()
+  expect(within(screen.getByRole('region', { name: 'Codex' })).queryByText(t('dispatch.roleNoModels'))).toBeNull()
+})
+
 function shell(dispatch: WorkbenchShellProps['dispatch']) {
   const snapshot: MonitorSnapshot = { sessions: [], running: 0, ready: true }
   return render(<WorkbenchShell t={t} useActivity={select => select({ steps: [], trace: [], files: [], file: null, sending: false, failed: false })} useMonitor={select => select(snapshot)}
@@ -709,4 +901,74 @@ it('话筒：点了停止、最终文字回来前不能改也不能发；助手�
   await act(async () => { api.hearing!('', true) })
   expect(screen.getByRole('button', { name: t('dispatch.mic.start') })).toBeTruthy()
   expect(input().value).toBe('首页加搜索框。')
+})
+
+it('模型清单还没取到时，分工按钮已经在，点进去先写正在读取', async () => {
+  const api = bridge()
+  let arrive!: (value: RolesSnapshot | null) => void
+  api.groups.mockImplementation(async () => ({ at: Date.now(), groups: [...api.list], roles: true }))
+  api.roles.mockImplementationOnce(() => new Promise(resolve => { arrive = resolve }))
+  await open(api)
+  fireEvent.click(rolesButton()!)
+  expect(within(screen.getByRole('region', { name: t('dispatch.roles') })).getByText(t('dispatch.detailLoading'))).toBeTruthy()
+  await act(async () => { arrive(roleDefaults()) })
+  expect(screen.getByRole('heading', { name: t('dispatch.role.codex-review.name') })).toBeTruthy()
+})
+
+it('按 Esc 或点返回都能从分工页回到聊天；有一家清单没读到时，再点开会重读；存完光标留在刚才的框里', async () => {
+  const { api } = await openRoles(snap => ({ ...snap, models: { ...snap.models, antigravity: [] } }))
+  const panel = () => screen.queryByRole('region', { name: t('dispatch.roles') })
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(panel()).toBeNull()
+  api.roleSnap = roleDefaults()
+  const before = api.roles.mock.calls.length
+  fireEvent.click(rolesButton()!)
+  await settle()
+  expect(api.roles).toHaveBeenCalledTimes(before + 1)
+  expect(screen.queryByText(t('dispatch.roleNoModels'))).toBeNull()
+  effortBox('写关键代码')!.focus()
+  fireEvent.change(effortBox('写关键代码')!, { target: { value: 'low' } })
+  await settle()
+  expect(document.activeElement).toBe(effortBox('写关键代码'))
+})
+
+it('模型还在、只是强度没有了，红框画在强度上', async () => {
+  await openRoles(snap => ({ ...snap, roles: snap.roles.map(item => item.id === 'codex-write' ? role('codex-write', 'gpt-6.3-astra', 'ultra', { changed: true, missing: true }) : item) }))
+  expect([modelBox('写关键代码').getAttribute('aria-invalid'), effortBox('写关键代码')!.getAttribute('aria-invalid')]).toEqual([null, 'true'])
+  expect(shown(effortBox('写关键代码'))).toBe('最深')
+})
+
+it('连着改两个角色、中途换页再回来，都按最后选的显示，不会被先回来的旧结果盖掉', async () => {
+  const { api, page } = await openRoles(), real = api.setRole.getMockImplementation()!
+  let first!: () => void
+  api.setRole.mockImplementationOnce((id, choice) => new Promise(resolve => { first = () => { void real(id, choice).then(resolve) } }))
+  fireEvent.change(modelBox('写关键代码'), { target: { value: 'gpt-6.3-mini' } })
+  fireEvent.change(modelBox('读文件查问题'), { target: { value: 'gemini-4-neon' } })
+  await settle()
+  expect(api.setRole).toHaveBeenCalledTimes(1)
+  page.unmount()
+  await open(api)
+  expect([shown(modelBox('写关键代码')), shown(modelBox('读文件查问题'))]).toEqual(['GPT-6.3 Mini', 'Gemini 4 Neon'])
+  first()
+  await settle(); await settle()
+  expect([shown(modelBox('写关键代码')), shown(modelBox('读文件查问题'))]).toEqual(['GPT-6.3 Mini', 'Gemini 4 Neon'])
+  expect(api.roleSnap!.roles.filter(item => item.changed).map(item => item.model).sort()).toEqual(['gemini-4-neon', 'gpt-6.3-mini'])
+})
+
+it('点了恢复默认马上改别的角色，恢复的那一行立刻是默认值，接着改强度也不会把旧模型写回去', async () => {
+  const { api } = await openRoles(snap => ({ ...snap, roles: snap.roles.map(item => item.id === 'codex-write' ? role('codex-write', 'gpt-6.3-mini', 'low', { changed: true }) : item) })), real = api.setRole.getMockImplementation()!
+  const gates: (() => void)[] = []
+  api.setRole.mockImplementation((id, choice) => new Promise(resolve => { gates.push(() => { void real(id, choice).then(resolve) }) }))
+  fireEvent.click(within(rowOf('写关键代码')).getByRole('button'))
+  fireEvent.change(modelBox('读文件查问题'), { target: { value: 'gemini-4-neon' } })
+  gates[0]!()
+  await settle()
+  expect([shown(modelBox('写关键代码')), shown(effortBox('写关键代码')), shown(modelBox('读文件查问题'))]).toEqual(['GPT-6.3 Astra', '深', 'Gemini 4 Neon'])
+  fireEvent.change(effortBox('写关键代码')!, { target: { value: 'medium' } })
+  gates[1]!()
+  await settle()
+  gates[2]!()
+  await settle()
+  expect(api.setRole).toHaveBeenLastCalledWith('codex-write', { model: 'gpt-6.3-astra', effort: 'medium' })
+  expect([shown(modelBox('写关键代码')), shown(effortBox('写关键代码')), shown(modelBox('读文件查问题'))]).toEqual(['GPT-6.3 Astra', '中', 'Gemini 4 Neon'])
 })

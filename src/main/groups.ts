@@ -11,6 +11,7 @@ import type { ChatCli } from './chat-cli.ts'
 import { classify } from './chat-output.ts'
 import { stopGroup } from './chat.ts'
 import type { Dispatch } from './dispatch.ts'
+import type { RoleChoice } from './roles.ts'
 
 /** 全部说完、没有活在后台时，多等一会儿再收掉进程：总指挥接着说就不用重开。 */
 const IDLE_MS = 20_000
@@ -127,7 +128,7 @@ interface StoredFile {
 }
 
 /** 群里的规矩。只补群聊怎么说话，怎么分工仍按总指挥自己的规则文件。 */
-export const groupRules = `你在「Agent 监控台」的项目群里。群成员：总指挥（就是你的用户本人）、你（Claude Code，负责分工）、Codex、Antigravity。总指挥在群里说一句话，你按他的分工规则安排三家干活，谁做完谁自己汇报。
+const groupRules = `你在「Agent 监控台」的项目群里。群成员：总指挥（就是你的用户本人）、你（Claude Code，负责分工）、Codex、Antigravity。总指挥在群里说一句话，你按他的分工规则安排三家干活，谁做完谁自己汇报。
 
 只有以下面四种标签开头的话会发到群里，别的话总指挥看不到。标签单独起头，一次只发一条，用不懂技术也看得懂的大白话，不写文件名和命令：
 【分工】动手前发一次。第一行一句话说你的判断，然后每家一行，没活的不写：
@@ -144,6 +145,12 @@ export const groupRules = `你在「Agent 监控台」的项目群里。群成�
 Codex 和 Antigravity 的汇报会自动以它们自己的名字发到群里，你不转述。
 他写 @Codex、@Antigravity 或 @Claude Code 点名时，那件活就交给点到的那家，不改派；没点名的按分工规则来。
 一句话就能答的问题，或你自己几步就能做完的小事，不发【分工】，做完直接发【汇报】。`
+
+/** 群里的规矩加上分工页选的界面模型。 */
+export function rulesWith(ui: RoleChoice): string {
+  const picks = [...ui.model === 'default' ? [] : [`model 填 ${ui.model}`], ...ui.effort === 'default' || !ui.effort ? [] : [`effort 填 ${ui.effort}`]]
+  return picks.length ? `${groupRules}\n\n总指挥没点名让谁做时，做界面和视觉的活交给子 Agent（Agent 工具的 ${picks.join('，')}），你负责说清要求和验收。几行以内的样式小改自己做。` : groupRules
+}
 
 type Speech = Pick<GroupMessage, 'kind' | 'text' | 'tasks' | 'options'>
 const KINDS = { 分工: 'plan', 汇报: 'report', 等你拍板: 'ask', 总结: 'summary' } as const
@@ -188,8 +195,13 @@ export function plainReport(report: string): string {
 }
 
 interface Entry { dir: string; session?: string; /** 在这里手动加的文件夹。 */ added?: string }
+const modelArgs = ({ lead, ui }: { lead: RoleChoice; ui: RoleChoice }) => ['--append-system-prompt', rulesWith(ui),
+  ...lead.model === 'default' ? [] : ['--model', lead.model], ...lead.effort === 'default' || !lead.effort ? [] : ['--effort', lead.effort]]
+
 interface Live {
   child: ChildProcessWithoutNullStreams
+  /** 开起来时用的模型参数；分工页改了就不再一样。 */
+  models: string[]
   /** 正在说话或动手的这一回合。 */
   turn?: { startedAt: number; lastAt: number; text: string }
   /** 这一回合是总指挥说话引起的，而且还没往群里发过东西。 */
@@ -212,6 +224,10 @@ export interface GroupsOptions {
   projects: Pick<ClaudeProjects, 'read'>
   cli: Pick<ChatCli, 'available' | 'root'>
   disabled: () => readonly string[]
+  /** 分工页里给分工和做界面选的模型。 */
+  roles: () => Promise<{ lead: RoleChoice; ui: RoleChoice }>
+  /** 这台电脑的派活脚本会不会读分工配置。 */
+  configurable: () => Promise<boolean>
   /** 等拍板、全做完、出错时告诉总指挥。 */
   notify: (key: string, name: string, message: GroupMessage) => void
   /** 为图片附件生成缩略图（data: 地址）。 */
@@ -469,7 +485,7 @@ export class Groups {
       return { key, name, dir, ...(messages.length && { last: messages.at(-1)! }), waiting: openAsks(messages).size > 0,
         busy: !!live?.turn || !!live?.tasks || (!!session && runs.some(run => run.session === session && run.state === 'running')) }
     }))
-    return { at: this.now(), groups, ...(this.focused && this.now() - this.focused.at < FOCUS_MS && { focus: this.focused }) }
+    return { at: this.now(), groups, ...(this.focused && this.now() - this.focused.at < FOCUS_MS && { focus: this.focused }), ...(await this.options.configurable() && { roles: true as const }) }
   }
 
   async chat(key: string): Promise<GroupChat | null> {
@@ -536,6 +552,8 @@ export class Groups {
         : []),
     ]
     let live = this.live.get(key)
+    // 歇着的进程还用着旧模型时先收掉，按新选的重开；正在干的不打断。
+    if (live && !live.turn && !live.tasks && !live.closing && modelArgs(await this.options.roles()).join('\n') !== live.models.join('\n')) { live.closing = true; live.child.stdin.end() }
     if (live?.closing || live?.halted) { await live.exited; live = undefined }
     if (!live) {
       if (!(await stat(group.dir).catch(() => null))?.isDirectory()) return 'folder-missing'
@@ -572,12 +590,13 @@ export class Groups {
     // Claude 会清掉放久了的对话记录，接不上时在同一个群里另起一段。
     const resume = entry.session !== undefined && await this.recorded(entry.session)
     if (!resume) { entry.session = randomUUID(); entry.dir = dir; await this.save() }
+    const models = modelArgs(await this.options.roles())
     // 不指定权限模式，沿用总指挥自己的 Claude 设置；没有人能点「允许」，所以要问的一律拒绝，不挂着等。
     const child = spawn(binary.path, ['-p', '--permission-prompts', 'none', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      '--append-system-prompt', groupRules, '--disallowedTools', 'AskUserQuestion', resume ? '--resume' : '--session-id', entry.session!], { cwd: dir, env, stdio: 'pipe', detached: true })
+      ...models, '--disallowedTools', 'AskUserQuestion', resume ? '--resume' : '--session-id', entry.session!], { cwd: dir, env, stdio: 'pipe', detached: true })
     const spawned = await new Promise<boolean>(resolve => { child.once('spawn', () => resolve(true)); child.once('error', () => resolve(false)) })
     if (!spawned) return 'failed'
-    const live: Live = { child, owed: false, last: '', tasks: 0, sending: Promise.resolve(), halted: false, closing: false, exited: new Promise(resolve => child.once('close', () => resolve())) }
+    const live: Live = { child, models, owed: false, last: '', tasks: 0, sending: Promise.resolve(), halted: false, closing: false, exited: new Promise(resolve => child.once('close', () => resolve())) }
     this.live.set(key, live)
     this.timer ??= setInterval(() => { void this.sweep().catch(() => {}) }, SWEEP_MS)
     child.stdin.on('error', () => {})

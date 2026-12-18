@@ -7,7 +7,7 @@ import { types } from 'node:util'
 import { GenerationMonitor, generationProcesses } from './generation-monitor.ts'
 import { validUsageAlerts } from './usage-alerts.ts'
 import { MonitorUsageReader } from './monitor-usage.ts'
-import { AgyUsageReader } from './agy-usage.ts'
+import { AgyUsageReader, runAgy } from './agy-usage.ts'
 import { CodexBarRecovery } from './codexbar-recovery.ts'
 import { attentionSources, type SessionFocus } from '../shared/native-decision.ts'
 import { MonitorTray, registerMonitorSettings, validateCompletions, validateDismissed, validateFailedSessionIds, validateTrayIssues, type TrayHealth } from './monitor-tray.ts'
@@ -25,6 +25,7 @@ import { maxGroupFiles } from '../shared/dispatch.ts'
 import { Dispatch } from './dispatch.ts'
 import { Groups, renderPreviewImage, type GroupAttachInput } from './groups.ts'
 import { GroupSpeech } from './group-speech.ts'
+import { Roles } from './roles.ts'
 import { ClaudeProjects } from './claude-projects.ts'
 
 app.setName('Agent 监控台')
@@ -51,7 +52,7 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
   usage.resetProjects()
   tray?.changeHomes(revoked, settings.disabled, added)
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
-}, () => { void agy.cancel() })
+}, () => { void agy.cancel(); void roles.cancel() })
 const modelSettings = createModelSettings(join(__dirname, 'model-schemas.json'))
 const explainKeys = createExplainKeys(app.getPath('userData'), modelSettings.installed, settings)
 ipcMain.handle('monitor:explain-key', (event, ...args: unknown[]) =>
@@ -90,9 +91,10 @@ const dispatch = new Dispatch({
     return result.canceled ? null : result.filePaths[0] ?? null
   },
 })
+const roles = new Roles(homedir(), () => settings.disabled, controller => runAgy(chatCli, ['models'], controller))
 const notices = new Set<Notification>()
 const groups = new Groups({
-  store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled,
+  store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled, roles: () => roles.claude(), configurable: () => roles.supported(),
   previewImage: filePath => renderPreviewImage(nativeImage, filePath),
   openPath: filePath => shell.openPath(filePath),
   notify(key, name, message) {
@@ -128,7 +130,8 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   const [action, id, text, ask, files] = args
   const refused = action === 'stop' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'open-file' ? false : null
   if (!allowed(event)) return refused
-  if ((action === 'groups' || action === 'add-folder') && args.length === 1) return action === 'groups' ? groups.groups() : groups.addFolder()
+  if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
+  if (action === 'set-role') return args.length === 4 ? roles.set(id, text, ask) : refused
   if (typeof id !== 'string') return refused
   if (action === 'say') {
     const validFiles = files === undefined || (Array.isArray(files) && files.length <= maxGroupFiles && files.every(item => typeof item === 'string'))
