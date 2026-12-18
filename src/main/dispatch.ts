@@ -150,6 +150,7 @@ interface ParsedDispatch {
   dir: string
   model: string
   parent: string
+  limit?: number
 }
 
 interface ParsedExit {
@@ -174,7 +175,14 @@ interface FileCache<T> {
   value: T
 }
 
+type LogFormat = 'codex' | 'antigravity' | 'rollout' | 'agy-events'
 interface NativeLogState {
+  thread?: string
+  used?: number
+  checkpoints?: number
+  /** 续接共用同一个会话日志，按派活时间截取。 */
+  samples?: { at: number | null; used: number }[]
+  compactions?: number[]
   dev: bigint
   ino: bigint
   size: number
@@ -410,9 +418,11 @@ function codexCommand(raw: unknown): string {
 }
 
 /** events.jsonl 的一行。记录本身没有时间，由调用方按写入进度给出。 */
-function parseCodexLine(line: string, at: number, out: RawStep[]): void {
+function parseCodexLine(line: string, at: number, state: NativeLogState): void {
+  const out = state.steps
   let row: Record<string, unknown> | undefined
   try { row = asObject(JSON.parse(line)) } catch { return }
+  if (row?.type === 'thread.started' && uuid(row.thread_id)) state.thread = row.thread_id.toLowerCase()
   const item = asObject(row?.item)
   if (row?.type !== 'item.completed' || !item) return
   const ok = typeof item.exit_code === 'number' ? item.exit_code === 0
@@ -431,6 +441,31 @@ function parseCodexLine(line: string, at: number, out: RawStep[]): void {
       if (typeof path === 'string' && path) push('edit', fileDisplayName(path), { file: path, ...(ok !== undefined && { ok }) })
     }
   } else if (item.type === 'web_search' && typeof item.query === 'string') push('read', item.query, { ok: true })
+}
+
+function parseUsage(line: Buffer, format: 'rollout' | 'agy-events', state: NativeLogState) {
+  if (format === 'rollout' && !line.includes('token_count') && !line.includes('compacted')) return
+  let row
+  try { row = JSON.parse(line.toString()) } catch { return }
+  if (format === 'agy-events') {
+    if (!state.thread && uuid(row?.conversation_id)) state.thread = row.conversation_id.toLowerCase()
+    const step = row?.step_update ?? (row?.type === 'step_update' ? row : undefined)
+    if (step?.step_type === 'checkpoint') {
+      if (step.state === 'DONE') state.checkpoints = (state.checkpoints ?? 0) + 1
+      return
+    }
+    const usage = step?.usage
+    if (!usage) return
+    // 输入和总量都不含缓存读取。
+    const used = usage.input_tokens + (usage.cache_read_tokens ?? 0)
+    if (Number.isSafeInteger(used) && used >= 0) state.used = used
+    return
+  }
+  const at = parseTimestamp(row?.timestamp)
+  if (row?.type === 'compacted' && at !== null) (state.compactions ??= []).push(at)
+  if (row?.type !== 'event_msg' || row.payload?.type !== 'token_count') return
+  const used = row.payload.info?.last_token_usage?.input_tokens
+  if (Number.isSafeInteger(used) && used >= 0) (state.samples ??= []).push({ at, used })
 }
 
 function extractArgString(args: Record<string, unknown> | undefined, keys: readonly string[]): string {
@@ -591,6 +626,8 @@ export class Dispatch {
   private readonly stderrTailCache = new Map<string, FileCache<string>>()
   private readonly eventIdCache = new Map<string, FileCache<string | null>>()
   private readonly nativePathCache = new Map<string, string>()
+  private readonly rollouts = new Map<string, string | null>()
+  private indexing: Promise<void> | undefined
   private readonly nativeLogCache = new Map<string, NativeLogState>()
   private readonly reading = new Map<string, Promise<NativeLogState | undefined>>()
   private readonly brainHeaderCache = new Map<string, BrainHeader>()
@@ -736,6 +773,7 @@ export class Dispatch {
         session: typeof row.session === 'string' ? row.session : '',
         dir: typeof row.dir === 'string' ? row.dir : '',
         model: typeof row.model === 'string' ? row.model : '',
+        ...(typeof row.context === 'number' && Number.isSafeInteger(row.context) && row.context >= 0 && { limit: row.context }),
         parent: typeof row.parent === 'string' ? row.parent : '',
       }
     })
@@ -833,14 +871,14 @@ export class Dispatch {
     }
   }
 
-  private async readConversationId(runDir: string): Promise<string | null> {
+  private async readThreadId(runDir: string): Promise<string | null> {
     const filePath = join(runDir, 'events.jsonl')
     return this.readCached(this.eventIdCache, filePath, runDir, SMALL_FILE_BYTES, text => {
       for (const line of text.split('\n')) {
         if (!line.trim()) continue
         let row: Record<string, unknown> | undefined
         try { row = asObject(JSON.parse(line)) } catch { continue }
-        const val = row?.conversation_id
+        const val = row?.type === 'thread.started' && row.thread_id
         if (uuid(val)) return val.toLowerCase()
       }
       return null
@@ -1040,8 +1078,50 @@ export class Dispatch {
     })
   }
 
+  /** 续接可能跨天，只索引日期目录里的文件名，不读取其他会话的内容。 */
+  private async indexRollouts(root: string) {
+    const visit = async (dir: string, depth: number): Promise<void> => {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+      for (const entry of entries) {
+        if (depth < 3) {
+          if (entry.isDirectory() && (depth ? /^\d{2}$/u : /^\d{4}$/u).test(entry.name)) await visit(join(dir, entry.name), depth + 1)
+        } else if (entry.isFile()) {
+          const thread = /^rollout-.*-([0-9a-f-]{36})\.jsonl$/iu.exec(entry.name)?.[1]
+          if (uuid(thread)) this.rollouts.set(thread.toLowerCase(), join(dir, entry.name))
+        }
+      }
+    }
+    await visit(root, 0)
+  }
+
+  private async codexUsage(thread: string, startedAt: number, endedAt?: number) {
+    // 已结束的旧会话可能被清理了，只有正在跑的续接需要再找。
+    if (endedAt !== undefined && this.rollouts.get(thread) === null) return
+    const home = await realpath(this.home).catch(() => null)
+    if (!home) return
+    const root = join(home, 'agent-tools/codex-home/sessions')
+    if (await realpath(root).catch(() => null) !== root) return
+    if (!this.rollouts.get(thread)) {
+      this.indexing ??= this.indexRollouts(root).finally(() => { this.indexing = undefined })
+      await this.indexing
+    }
+    const path = this.rollouts.get(thread)
+    const log = path ? await this.readSteps(path, root, 'rollout') : undefined
+    if (!log) {
+      if (endedAt !== undefined) this.rollouts.set(thread, null)
+      else if (path) this.rollouts.delete(thread)
+      return
+    }
+    // 派活脚本只记整秒，结束那一秒内的记录也属于这次派活。
+    const until = endedAt === undefined ? Infinity : endedAt + 1000
+    const during = (at: number) => at >= startedAt && at < until
+    const used = log.samples?.findLast(sample => sample.at === null || during(sample.at))?.used
+    const compactions = log.compactions?.filter(during).length
+    if (used !== undefined) return { used, ...(compactions && { compactions }) }
+  }
+
   /** 首页和详情会同时读同一份日志，共用一次读取，免得步骤重复。 */
-  private readSteps(logPath: string, allowedRoot: string, format: 'codex' | 'antigravity') {
+  private readSteps(logPath: string, allowedRoot: string, format: LogFormat) {
     const running = this.reading.get(logPath)
     if (running) return running
     const started = this.readNewSteps(logPath, allowedRoot, format).finally(() => this.reading.delete(logPath))
@@ -1049,18 +1129,18 @@ export class Dispatch {
     return started
   }
 
-  /** 增量异步读取日志，单次最多只看末尾 8 MB，半行留到下次重读。 */
+  /** 增量读取，半行留到下次。步骤只看末尾 8 MB，统计压缩次数要从首次记录开始。 */
   private async readNewSteps(
     logPath: string,
     allowedRoot: string,
-    format: 'codex' | 'antigravity',
+    format: LogFormat,
   ): Promise<NativeLogState | undefined> {
     let handle
     try {
       const lInfo = await lstat(logPath, { bigint: true })
       if (lInfo.isSymbolicLink() || !lInfo.isFile()) return
       const real = await realpath(logPath)
-      if (!isInsideRoot(real, allowedRoot)) return
+      if (!isInsideRoot(real, allowedRoot) || (format === 'rollout' && real !== logPath)) return
       const previous = this.nativeLogCache.get(real)
       if (previous && previous.dev === lInfo.dev && previous.ino === lInfo.ino && previous.size === Number(lInfo.size)
         && previous.mtimeNs === lInfo.mtimeNs && previous.ctimeNs === lInfo.ctimeNs) return previous
@@ -1072,6 +1152,7 @@ export class Dispatch {
       const mtimeMs = Number(info.mtimeNs) / 1e6
       const version = { dev: info.dev, ino: info.ino, size, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs }
 
+      const countCompactions = format === 'rollout' || format === 'agy-events'
       let state: NativeLogState
       let skipLeadingPartial = false
       if (
@@ -1080,20 +1161,26 @@ export class Dispatch {
         && previous.ino === info.ino
         && size > previous.size
         && previous.offset <= size
-        && size - previous.offset <= MAX_LOG_BYTES
+        && (countCompactions || size - previous.offset <= MAX_LOG_BYTES)
       ) {
         state = { ...previous, ...version, current: undefined }
       } else {
-        const startOffset = size > MAX_LOG_BYTES ? size - MAX_LOG_BYTES : 0
+        const startOffset = !countCompactions && size > MAX_LOG_BYTES ? size - MAX_LOG_BYTES : 0
         skipLeadingPartial = startOffset > 0
         state = { ...version, offset: startOffset, steps: [], pendingTools: [] }
       }
 
+      // 事件过大截尾时，另读开头的会话编号。
+      if (format === 'codex' && skipLeadingPartial) {
+        const thread = await this.readThreadId(allowedRoot)
+        if (thread) state.thread = thread
+      }
       const clock = format === 'codex' ? await this.readClock(allowedRoot) : []
       const consumeLine = (lineBuf: Buffer, end: number) => {
         if (!lineBuf.length) return
+        if (countCompactions) return parseUsage(lineBuf, format, state)
         const line = lineBuf.toString('utf8')
-        if (format === 'codex') parseCodexLine(line, clock.find(mark => mark.size >= end)?.at ?? mtimeMs, state.steps)
+        if (format === 'codex') parseCodexLine(line, clock.find(mark => mark.size >= end)?.at ?? mtimeMs, state)
         else parseAgyLine(line, state.steps, state.pendingTools)
       }
 
@@ -1197,18 +1284,21 @@ export class Dispatch {
     const reason = classifyDispatchReason({ state, exitCode: exit?.code, stderr: stderrTail })
 
     let nativeLog: { path: string; root: string } | null = null
+    let usage: DispatchRun['context']
     const format: 'codex' | 'antigravity' = meta.script.startsWith('codex-') ? 'codex' : 'antigravity'
     if (format === 'codex') {
       nativeLog = { path: join(runDir, 'events.jsonl'), root: runDir }
     } else if (meta.script === 'agy-worker') {
-      const convId = await this.readConversationId(runDir)
-      if (convId) nativeLog = await this.findAgyWorkerTranscript(convId)
+      const events = await this.readSteps(join(runDir, 'events.jsonl'), runDir, 'agy-events')
+      if (events?.used !== undefined) usage = { used: events.used, ...(events.checkpoints && { compactions: events.checkpoints }) }
+      if (events?.thread) nativeLog = await this.findAgyWorkerTranscript(events.thread)
     } else {
       const body = extractTaskBody(meta.script, taskRaw)
       nativeLog = this.matchAgyAskTranscript(id, meta.startedAt, body, brainCandidates)
     }
 
     const log = nativeLog ? await this.readSteps(nativeLog.path, nativeLog.root, format) : undefined
+    if (format === 'codex' && log?.thread) usage = await this.codexUsage(log.thread, meta.startedAt, endedAt)
     const logged = log?.steps ?? []
     const running = state === 'running' && format === 'codex'
     if (running && log && log.current === undefined) log.current = await this.runningCommand(runDir)
@@ -1224,6 +1314,7 @@ export class Dispatch {
       agent: agentFor(meta.script),
       role: roleFor(meta.script, taskRaw),
       model: meta.model,
+      ...(usage && { context: { ...usage, ...(meta.limit !== undefined && { limit: meta.limit }) } }),
       title: extractTitle(meta.script, meta.dir, taskRaw),
       dir: meta.dir,
       session: meta.session,

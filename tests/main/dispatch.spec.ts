@@ -1,4 +1,4 @@
-import { appendFile, lstat, mkdir, mkdtemp, open, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, mkdtemp, open, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +8,7 @@ import { standaloneFixture } from './monitor-standalone-fixture.ts'
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>()
-  return { ...fs, open: vi.fn(fs.open), lstat: vi.fn(fs.lstat) }
+  return { ...fs, open: vi.fn(fs.open), readdir: vi.fn(fs.readdir), lstat: vi.fn(fs.lstat) }
 })
 
 const BASE_SEC = 1_760_000_000
@@ -30,7 +30,7 @@ async function createRun(
   home: string,
   script: string,
   runName: string,
-  meta: Partial<{ script: string; pid: number; startedAt: number; session: string; dir: string; model: string; parent: string }> | null,
+  meta: Partial<{ script: string; pid: number; startedAt: number; session: string; dir: string; model: string; parent: string; context: number }> | null,
   files: Record<string, string> = {},
 ): Promise<string> {
   const dir = join(home, 'agent-tools', 'runs', script, runName)
@@ -81,6 +81,7 @@ function iso(ms: number): string {
 afterEach(async () => {
   vi.mocked(open).mockClear()
   vi.mocked(lstat).mockClear()
+  vi.mocked(readdir).mockClear()
   while (tempRoots.length) {
     await rm(tempRoots.pop()!, { recursive: true, force: true })
   }
@@ -347,7 +348,75 @@ describe('Dispatch 派活记录与原生步骤', () => {
       [['第二次', 'new.ts'], 0, BASE_MS + 90_000], [['第一次', 'old.ts'], 1, BASE_MS + 30_000]])
   })
 
-  it('不读 Codex 的会话目录；关掉的助手不读记录；查不了进程时报错，不把活当成没了', async () => {
+  it('Codex 按派活时间取最近输入和压缩次数，跨天续接共用增量缓存', async () => {
+    const home = await makeTempHome(), thread = '66666666-6666-4666-8666-666666666667'
+    const day = join(home, 'agent-tools/codex-home/sessions/2025/10/07')
+    await mkdir(day, { recursive: true })
+    const path = join(day, `rollout-2025-10-07T00-00-00-${thread}.jsonl`)
+    const event = (seconds: number, used?: number | null) => JSON.stringify({ timestamp: iso(BASE_MS + seconds * 1000),
+      ...used === undefined ? { type: 'compacted' } : { type: 'event_msg', payload: { type: 'token_count',
+        info: used === null ? null : { last_token_usage: { input_tokens: used }, model_context_window: 475000 } } } }) + '\n'
+    await writeFile(path, event(-5) + event(1, 10000) + event(2) + event(3, 128436) + event(4, null) + event(11, 150000))
+    const files = { 'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: thread }) + '\n' }
+    await createRun(home, 'codex-worker', '20251009-000000-305', { context: 0 }, { ...files, exit: `0 ${BASE_SEC + 5}` })
+    await createRun(home, 'codex-worker', '20251009-000010-306', { startedAt: BASE_SEC + 10 }, files)
+    const dispatch = new Dispatch({ home, now: () => BASE_MS + 20000,
+      inspectProcesses: async () => new Map([[306, { startedAt: BASE_MS + 10000, command: `/bin/bash ${home}/bin/codex-worker /w task` }]]) })
+    const active = async () => (await dispatch.detail('codex-worker/20251009-000010-306'))!.run.context
+    expect((await dispatch.state())!.runs.map(run => [run.state, run.context])).toEqual([
+      ['running', { used: 150000 }], ['done', { used: 128436, limit: 0, compactions: 1 }]])
+    vi.mocked(open).mockClear()
+    expect(await active()).toEqual({ used: 150000 })
+    expect(open).not.toHaveBeenCalled()
+    await appendFile(path, event(12) + event(13) + event(14, 30000))
+    expect(await active()).toEqual({ used: 30000, compactions: 2 })
+    await rm(path)
+    await symlink(join(home, 'bin/codex-worker'), path)
+    expect(await active()).toBeUndefined()
+  })
+
+  it('Codex 旧会话找不到只扫一次日期目录，正在跑的续接仍重试', async () => {
+    const home = await realpath(await makeTempHome()), thread = '66666666-6666-4666-8666-666666666667'
+    const day = join(home, 'agent-tools/codex-home/sessions/2025/10/09')
+    await mkdir(day, { recursive: true })
+    const files = { 'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: thread }) + '\n' }
+    await createRun(home, 'codex-worker', '20251009-000000-305', {}, { ...files, exit: '0 ' + (BASE_SEC + 5) })
+    const dispatch = new Dispatch({ home, now: () => BASE_MS + 20000,
+      inspectProcesses: async () => new Map([[306, { startedAt: BASE_MS + 10000, command: '/bin/bash ' + home + '/bin/codex-worker /w task' }]]) })
+    const scans = () => vi.mocked(readdir).mock.calls.filter(([dir]) => dir === day).length
+    await dispatch.state()
+    await dispatch.state()
+    await dispatch.detail('codex-worker/20251009-000000-305')
+    expect(scans()).toBe(1)
+    await createRun(home, 'codex-worker', '20251009-000010-306', { startedAt: BASE_SEC + 10 }, files)
+    const active = async () => (await dispatch.detail('codex-worker/20251009-000010-306'))!.run
+    expect((await active()).state).toBe('running')
+    expect(scans()).toBe(2)
+    await writeFile(join(day, 'rollout-2025-10-09T00-00-10-' + thread + '.jsonl'), JSON.stringify({
+      timestamp: iso(BASE_MS + 11000), type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 128436 } } },
+    }) + '\n')
+    expect((await active()).context).toEqual({ used: 128436 })
+  })
+
+  it('Antigravity 输入加缓存，检查点只在完成时计一次压缩且不覆盖用量，没事件时留空', async () => {
+    const home = await makeTempHome()
+    const step = (usage: object, step_type = 'agent_response', state = 'DONE') =>
+      JSON.stringify({ event: 'step_update', step_update: { step_type, state, usage } }) + '\n'
+    const dir = await createRun(home, 'agy-worker', '20251009-000000-307', { context: 200000 }, {
+      'events.jsonl': step({ input_tokens: 20000, cache_read_tokens: 8000, output_tokens: 100, total_tokens: 20100 }), exit: '0 ' + (BASE_SEC + 3) })
+    await createRun(home, 'agy-ask-plan', '20251009-000000-308', { context: 0 }, { exit: '0 ' + (BASE_SEC + 3) })
+    const dispatch = new Dispatch({ home, now: () => BASE_MS + 10000 })
+    const context = async () => (await dispatch.detail('agy-worker/20251009-000000-307'))!.run.context
+    expect((await dispatch.state())!.runs.map(run => run.context)).toEqual([{ used: 28000, limit: 200000 }, undefined])
+    const usage = { input_tokens: 24720, output_tokens: 521, cache_read_tokens: 39954, total_tokens: 25241 }
+    await appendFile(join(dir, 'events.jsonl'), step(usage, 'checkpoint', 'RUNNING') + step(usage, 'checkpoint'))
+    expect(await context()).toEqual({ used: 28000, limit: 200000, compactions: 1 })
+    await appendFile(join(dir, 'events.jsonl'), step({ input_tokens: 32908, cache_read_tokens: 0 }))
+    expect(await context()).toEqual({ used: 32908, limit: 200000, compactions: 1 })
+    expect(await context()).toEqual({ used: 32908, limit: 200000, compactions: 1 })
+  })
+
+  it('Codex 会话正文不进步骤；关掉的助手不读记录；查不了进程时报错，不把活当成没了', async () => {
     const home = await makeTempHome()
     const thread = '66666666-6666-4666-8666-666666666667'
     const day = join(home, 'agent-tools', 'codex-home', 'sessions', '2025', '10', '09')

@@ -23,7 +23,7 @@
 :global([data-dsh-workbench][data-monitor]) > section:has(> .dispatch) { position: relative; }
 .dispatch *, .dispatch *::before, .dispatch *::after { box-sizing: border-box; }
 .dispatch button { font: inherit; color: inherit; cursor: pointer; }
-.dispatch button:disabled { cursor: default; opacity: .45; }
+.dispatch button:is(:disabled, [aria-disabled='true']) { cursor: default; opacity: .45; }
 .dispatch :is(button, textarea, select):focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
 .dispatch svg { display: block; flex: none; }
 :where(.dispatch) :is(h2, h3, h4, p, ul, dl, dd) { margin: 0; padding: 0; }
@@ -110,6 +110,35 @@
 /* 分工页在宽屏也要有地方退回聊天。 */
 .dispatch .back[data-always] { display: grid; }
 @container (max-width: 760px) { .members { display: none; } .cHead > .btn { margin-left: auto; } }
+/* 群头上 Claude Code 那段对话的上下文用量：一行等宽小字、一条细量条和「压缩」。平时是次要信息，快到上限换琥珀，超了换红。 */
+.ctx { position: relative; display: inline-flex; flex: none; align-items: center; gap: 8px; padding-left: 10px; border-left: 1px solid var(--s-rule); }
+.ctxUse { display: inline-flex; align-items: center; gap: 5px; padding: 3px 0; color: var(--s-dim); font: 11.5px/18px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
+.ctxUse b { color: var(--s-ink); font-weight: 600; }
+.ctxUse:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
+.ctxBar { display: block; flex: none; width: 44px; height: 3px; margin-left: 3px; background: var(--s-rule); }
+.ctxBar i { display: block; height: 100%; min-width: 1px; background: var(--s-ink); }
+.ctxUse[data-level='near'], .ctxUse[data-level='near'] b, .use[data-level='near'] { color: var(--s-run); }
+.ctxUse[data-level='over'], .ctxUse[data-level='over'] b, .use[data-level='over'] { color: var(--s-err); }
+.use[data-level='over'] { font-weight: 600; }
+.ctxUse[data-level='near'] .ctxBar i { background: var(--s-run); }
+.ctxUse[data-level='over'] .ctxBar i { background: var(--s-err); }
+.dispatch .ctx .btn { height: 24px; padding: 0 9px; }
+/* 停在用量上的说明：鼠标和键盘都能看到。 */
+.ctxTip { position: absolute; z-index: 3; top: calc(100% + 9px); right: 0; display: none; width: max-content; max-width: min(320px, 64cqw); padding: 8px 12px 9px; border: 1px solid var(--s-ink); background: var(--raised); color: var(--ink);
+  font: 12.5px/20px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif; font-weight: 400; white-space: normal; text-align: start; box-shadow: 0 8px 22px rgb(0 0 0 / 18%); }
+.ctxTip span { display: block; margin-top: 4px; color: var(--s-dim); font: 11.5px/18px var(--mono); }
+.ctxUse:is(:hover, :focus-visible) .ctxTip { display: block; }
+/* 没压成的那句话：贴在群头下面靠右，和按钮在一边。 */
+.ctxNote { flex: none; margin: 6px 20px 0; color: var(--s-err); font-size: 12.5px; line-height: 18px; text-align: end; }
+.ctxNote[data-quiet] { color: var(--s-dim); }
+/* 窄了先收起次要的：成员和分隔线（有用量时提早收，免得挤掉群名）、量条和文件夹名、「上下文」两个字、上限。 */
+@container (max-width: 900px) { .cHead:has(> .ctx) .members { display: none; } .cHead > .ctx { margin-left: auto; padding-left: 0; border-left: 0; } .cHead > .ctx ~ .btn { margin-left: 0; } }
+@container (max-width: 600px) { .ctxBar, .cHead:has(.ctx) .cDir { display: none; } }
+/* 刚压完的那句：窄了只写「压缩好了」，从多少到多少看停在上面的说明。 */
+.ctxDoneShort { display: none; }
+@container (max-width: 600px) { .ctxDone { display: none; } .ctxDoneShort { display: inline; } }
+@container (max-width: 480px) { .ctxWord { display: none; } }
+@container (max-width: 400px) { .ctxMax { display: none; } .cHead { gap: 8px; } .ctx { gap: 6px; } }
 /* 群头下面：另有对话也在改这个项目。琥珀色的浅底和左边一道竖线，标题可以点。 */
 .rival { flex: none; margin: 8px 20px 0; padding: 7px 12px 8px; border: 1px solid color-mix(in srgb, var(--amber) 55%, transparent); border-left: 3px solid var(--amber);
   background: color-mix(in srgb, var(--amber) 12%, var(--raised)); color: var(--ink); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
@@ -179,9 +208,11 @@
 .rText h4 > span { display: inline-flex; }
 .rText p { margin-top: 1px; color: var(--muted); font-size: 12.5px; line-height: 19px; text-wrap: pretty; }
 /* 三格定宽，各行的框上下对齐；没有强度或不用恢复默认的格子空着。 */
-.rPick { display: grid; grid-template-columns: 190px 214px 52px; gap: 8px; align-items: center; }
-.rPick > label { grid-column: 2; }
-.rPick > button { grid-column: 3; justify-self: start; }
+.rPick { display: grid; grid-template-columns: 190px 214px 124px 52px; gap: 8px; align-items: center; }
+.rPick > [data-slot='effort'] { grid-column: 2; }
+.rPick > [data-slot='context'] { grid-column: 3; }
+.rPick > button { grid-column: 4; justify-self: start; }
+.rShare { color: var(--s-dim); font: 11.5px/18px var(--mono); }
 .rNote { grid-column: 2; color: var(--s-err); font-size: 12.5px; line-height: 18px; }
 .pick { display: flex; align-items: center; min-width: 0; height: 30px; border: 1px solid var(--s-ink); border-radius: 0; background-color: var(--raised); color: var(--s-ink); font: 12.5px/18px var(--mono); }
 .pick > span { flex: none; padding-left: 10px; color: var(--s-dim); }
@@ -198,14 +229,15 @@ select.pick:disabled:not([data-readonly]), .pick[data-off] { opacity: .5; }
 .pick[data-readonly] { border-style: dashed; border-color: var(--s-rule); background-color: transparent; color: var(--ink); }
 select.pick[data-readonly], .pick[data-readonly] > select { background-image: none; padding-right: 10px; }
 :global([data-dsh-workbench][data-theme='night']) .dispatch .pick[data-readonly] { border-color: color-mix(in srgb, var(--s-ink) 45%, transparent); }
-@container (max-width: 780px) {
+@container (max-width: 964px) {
   .role { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .rNote { grid-column: 1; }
 }
-@container (max-width: 500px) {
+@container (max-width: 640px) {
   .rPick { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .rPick > label { grid-column: 2; }
-  .rPick > button { grid-column: 1 / -1; }
+  .rPick > [data-slot='effort'] { grid-column: 2; }
+  .rPick > [data-slot='context'] { grid-column: 1; }
+  .rPick > button { grid-column: 2; }
 }
 
 /* 输入框 */
@@ -312,7 +344,7 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
   .page { grid-template-columns: minmax(0, 1fr); padding-inline: 2px; }
   .dispatch[data-view='chat'] .groups, .dispatch[data-view='list'] .chat { display: none; }
   .dispatch .back { display: grid; }
-  .cHead, .chat > .confirm, .rival { margin-inline: 12px; }
+  .cHead, .chat > .confirm, .rival, .ctxNote { margin-inline: 12px; }
   .roles { padding-inline: 12px; }
   .feed { padding-inline: 12px; }
   .composer { margin: 0 12px 12px; }
@@ -322,7 +354,7 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
 }
 @media (hover: hover) {
   .dispatch .group:not([aria-current]):hover, .dispatch .old > button:hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
-  .dispatch .gHead .btn:not([aria-pressed='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
+  .dispatch :is(.gHead, .ctx) .btn:not([aria-pressed='true'], [aria-disabled='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .dispatch .rival button:hover { text-decoration-thickness: 2px; }
   .dispatch .more:hover { color: var(--s-ink); text-decoration: underline; text-underline-offset: 3px; }
   .dispatch .members > button:hover { color: var(--s-ink); background: color-mix(in srgb, var(--s-ink) 6%, transparent); }

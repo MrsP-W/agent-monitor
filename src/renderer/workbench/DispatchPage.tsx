@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, type DispatchBridge, type DispatchDetail, type DispatchRun, type GroupChat, type GroupFile, type GroupInfo, type GroupMessage, type GroupSpeaker, type GroupsSnapshot, type RoleId, type RoleSetting, type RolesSnapshot } from '../../shared/dispatch.ts'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, type ContextUse, type DispatchBridge, type DispatchDetail, type DispatchRun, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupSpeaker, type GroupsSnapshot, type RoleId, type RoleSetting, type RolesSnapshot } from '../../shared/dispatch.ts'
 import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconMicrophoneOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
 import { MarkdownDelegateProvider } from '../primitives/markdown/MarkdownDelegate.tsx'
 import { MarkdownText, type MarkdownLabels } from '../primitives/markdown/MarkdownText.tsx'
@@ -8,7 +8,7 @@ import { DispatchRoles } from './DispatchRoles.tsx'
 import { PaneSplit } from './PaneSplit.tsx'
 import { fitGroups, GROUPS_INSET, readGroupsWidth, writeGroupsWidth } from './monitor/layout.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
-import { agentInitials, agentKeys, clockText, dayText, dispatchAgents, firstSentence, folderName, groupTurns, lastMoveAt, modelName, nowText, pickGroup, plainSteps, rivalSessions, spanText, stalledMinutes, type GroupTurn } from './monitor/dispatch-view.ts'
+import { agentInitials, agentKeys, clockText, contextLevel, countText, dayText, dispatchAgents, firstSentence, folderName, groupTurns, lastMoveAt, modelName, nowText, pickGroup, plainSteps, rivalSessions, spanText, stalledMinutes, type GroupTurn } from './monitor/dispatch-view.ts'
 import type { MonitorSession } from './monitor/model.ts'
 import css from './DispatchPage.module.css'
 
@@ -28,9 +28,13 @@ type Opened = { id: string; agent: Agent; title: string }
 type Pending = { id: string; key: string; text: string; at: number; sent: boolean; answer?: string | undefined; files?: readonly GroupFile[] | undefined }
 /** 输入框上方待发的一个附件；还在存的没有 file。 */
 type Attached = { local: string; name: string; size: number; image: boolean; file?: GroupFile }
+/** 过了显示时间的压缩结果不再画：离开页面期间到点的，回来时不闪一下。 */
+const freshNote = (note: Compacted | undefined, now: number) => note && now - note.at < TOAST_MS ? note : undefined
+/** 手动压缩刚出的结果，过几秒收起；prior 是点之前那次压缩的时间，用来认出新的那次读回来了没有。 */
+type Compacted = { kind: GroupCompact; at: number; prior?: number | undefined }
 
-/** 换页再回来还停在原处：选中的群、是不是开着分工页、点开的活、每个群没发出去的草稿和附件、上次看到的聊天和分工。 */
-const memory: { key?: string | undefined; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; chats: Map<string, GroupChat>; roles?: RolesSnapshot | null | undefined } = { view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), chats: new Map() }
+/** 换页再回来还停在原处：选中的群、是不是开着分工页、点开的活、每个群没发出去的草稿和附件、哪些群正在压缩和刚压缩的结果、上次看到的聊天和分工、哪些角色还在存。 */
+const memory: { key?: string | undefined; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; compacting: ReadonlySet<string>; compacted: ReadonlyMap<string, Compacted>; chats: Map<string, GroupChat>; roles?: RolesSnapshot | null | undefined; savingRoles: ReadonlySet<RoleId> } = { savingRoles: new Set(), view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), compacting: new Set(), compacted: new Map(), chats: new Map() }
 /** 取到的缩略图，换页、重画都不再取。 */
 const thumbs = new Map<string, Promise<string | null>>()
 /** 缩略图最多记这么多张，多了先丢最久没看的。 */
@@ -39,7 +43,7 @@ const THUMB_LIMIT = 200
 const watchers = new Set<() => void>()
 const changed = () => { for (const sync of watchers) sync() }
 /** 测试之间清掉记住的看法。 */
-export function resetDispatchMemory() { memory.key = undefined; memory.focused = undefined; memory.view = 'chat'; memory.panel = 'chat'; memory.roles = undefined; roleQueue = undefined; memory.opened = undefined; memory.drafts = new Map(); memory.speaking = new Set(); memory.files = new Map(); memory.chats = new Map(); thumbs.clear() }
+export function resetDispatchMemory() { memory.key = undefined; memory.focused = undefined; memory.view = 'chat'; memory.panel = 'chat'; memory.roles = undefined; memory.savingRoles = new Set(); roleQueue = undefined; memory.opened = undefined; memory.drafts = new Map(); memory.speaking = new Set(); memory.files = new Map(); memory.compacting = new Set(); memory.compacted = new Map(); memory.chats = new Map(); thumbs.clear() }
 let serial = 0
 /** 保存分工排着队来，换页也不断。 */
 let roleQueue: Promise<RolesSnapshot | null> | undefined
@@ -146,9 +150,12 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   const [drafts, setDrafts] = useState(memory.drafts)
   const [speaking, setSpeakingNow] = useState(memory.speaking)
   const [attached, setAttached] = useState(memory.files)
+  const [compacting, setCompacting] = useState(memory.compacting)
+  const [compacted, setCompacted] = useState(memory.compacted)
+  const [savingRoles, setSavingRoles] = useState(memory.savingRoles)
   // 页面离开后才回来的结果（存好的附件、发送失败放回的草稿和附件）也要显示出来，发送只取看得见的那份。
   useEffect(() => {
-    const sync = () => { setDrafts(memory.drafts); setSpeakingNow(memory.speaking); setAttached(memory.files) }
+    const sync = () => { setDrafts(memory.drafts); setSpeakingNow(memory.speaking); setAttached(memory.files); setCompacting(memory.compacting); setCompacted(memory.compacted); setSavingRoles(memory.savingRoles) }
     watchers.add(sync); sync()
     return () => { watchers.delete(sync) }
   }, [])
@@ -208,16 +215,25 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     void fresh().then(next => { if (live && turn === rolesTurn.current) keepRoles(next) }, () => {})
     return () => { live = false }
   }, [bridge, foreground, keepRoles, reread])
-  const saveRole = useCallback(async (id: RoleId, choice?: { model: string; effort: string }) => {
+  const saveRole = useCallback(async (id: RoleId, choice?: { model: string; effort: string; context?: number }) => {
     rolesTurn.current++
     const row = (change: (role: RoleSetting) => RoleSetting) => { if (memory.roles) keepRoles({ ...memory.roles, roles: memory.roles.roles.map(role => role.id === id ? change(role) : role) }) }
     const before = memory.roles?.roles.find(role => role.id === id)
     // 先按新选的显示，换到别的页再回来也不会看到旧的；没存上再退回。
     if (choice) row(({ missing: _, ...role }) => ({ ...role, ...choice, changed: true }))
+    // 恢复默认：默认的模型要等存完才知道，上限的默认是定好的，先放回去。
+    else row(role => role.context === undefined ? role : { ...role, context: defaultContextLimit })
     // 一个一个存，后一次带回来的一定比前一次新。
     const put = () => bridge.setRole(id, choice).catch(() => null), saving = roleQueue ? roleQueue.then(put) : put()
     roleQueue = saving
+    // 存完之前这一行一直不能点，离开分工页再进来也一样；不然这时改别的会把旧的模型和强度写回去。
+    memory.savingRoles = new Set(memory.savingRoles).add(id)
+    changed()
     const next = await saving
+    const still = new Set(memory.savingRoles)
+    still.delete(id)
+    memory.savingRoles = still
+    changed()
     rolesTurn.current++
     const last = roleQueue === saving
     if (last) roleQueue = undefined
@@ -313,6 +329,31 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     }
     setSayError({ key: group, text: t(`dispatch.say.${result}`) })
   }, [bridge, refreshChat, refreshGroups, setDraft, setFiles, t])
+  /** 手动压缩：压的时候和压完的那句话都按群记，切群、换页再回来不串。 */
+  const compact = useCallback(async (group: string) => {
+    if (memory.compacting.has(group)) return
+    const prior = memory.chats.get(group)?.context?.last?.at
+    const notes = new Map(memory.compacted)
+    notes.delete(group)
+    memory.compacting = new Set(memory.compacting).add(group); memory.compacted = notes
+    changed()
+    const kind = await bridge.compact(group).catch(() => 'failed' as const)
+    const left = new Set(memory.compacting)
+    left.delete(group)
+    memory.compacting = left; memory.compacted = new Map(memory.compacted).set(group, { kind, at: Date.now(), prior })
+    changed()
+    if (kind === 'ok') { refreshChat(); refreshGroups() }
+  }, [bridge, refreshChat, refreshGroups])
+  // 压缩结果的那句话显示几秒就收起；在别的群、别的页时到点的，回来也不再显示。
+  useEffect(() => {
+    if (compacted.size === 0) return
+    const prune = () => {
+      const kept = new Map([...memory.compacted].filter(([, note]) => Date.now() - note.at < TOAST_MS))
+      if (kept.size !== memory.compacted.size) { memory.compacted = kept; changed() }
+    }
+    const timer = setTimeout(prune, Math.max(0, Math.min(...[...compacted.values()].map(note => note.at)) + TOAST_MS - Date.now()))
+    return () => clearTimeout(timer)
+  }, [compacted])
   /** 去掉待发的附件，已经存下的那份一起删。 */
   const unattach = useCallback((group: string, local: string) => {
     const saved = memory.files.get(group)?.find(item => item.local === local)?.file
@@ -402,13 +443,14 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
           : snapshot !== undefined && <p className={css.gNone}>{t('dispatch.noGroups')}</p>}
       </nav>
       {pageWidth > 0 && <PaneSplit pane="groups" axis="x" label={t('resize.groups')} fit={fit} style={{ left: GROUPS_INSET + fit.value }} onResize={resize} onReset={() => resize(undefined)} />}
-      {showRoles ? <DispatchRoles snapshot={roles} t={t} onSave={saveRole} onBack={leaveRoles} />
+      {showRoles ? <DispatchRoles snapshot={roles} saving={savingRoles} t={t} onSave={saveRole} onBack={leaveRoles} />
         : info ? <Chat key={info.key} info={info} chat={chat} pending={pending.filter(item => item.key === info.key)} draft={drafts.get(info.key) ?? ''} files={attached.get(info.key) ?? []} error={sayError?.key === info.key ? sayError.text : undefined}
         openId={opened?.id} haltAsk={haltAsk} halting={halting} now={now} t={t} bridge={bridge}
         rivals={sessions ? rivalSessions(sessions, info, now) : []} titleOf={titleOf ?? (session => session.title)} onOpenSession={onOpenSession}
         onDraft={text => { setDraft(info.key, () => text); setSayError(undefined) }}
         speaking={speaking.has(info.key)} onSpeaking={on => setSpeaking(info.key, on)} onSpeech={(tail, next) => setSpeech(info.key, tail, next)} onSend={(text, answer) => void send(info.key, text, answer)} onOpen={open} onOpenFile={openFile}
         onAttach={list => attach(info.key, list)} onUnattach={local => unattach(info.key, local)} onAlert={text => alert(info.key, text)}
+        compacting={compacting.has(info.key)} compacted={freshNote(compacted.get(info.key), now)} onCompact={() => void compact(info.key)}
         onHaltAsk={setHaltAsk} onHalt={() => void halt()} onBack={() => setView('list')} />
         : <div className={css.chat} data-blank=""><p>{t('dispatch.noGroups')}</p>{addButton}</div>}
     </div>
@@ -454,6 +496,49 @@ function Rivals({ rivals, titleOf, onOpen, now, t }: { rivals: readonly MonitorS
   </p>
 }
 
+/** 「36.3万 / 15万」；没设上限或读不到上限时只写已用多少。 */
+const useText = (use: Pick<ContextUse, 'used' | 'limit'>) => use.limit ? `${countText(use.used)} / ${countText(use.limit)}` : countText(use.used)
+
+/** 一件活的上下文用量：快到或超过上限时换提醒色；压缩过就写次数。Codex、Antigravity 的活不能手动压缩。 */
+function RunUse({ use, bare, t }: { use: ContextUse; bare?: boolean; t: WorkbenchText }) {
+  const level = contextLevel(use), text = bare ? useText(use) : t(use.limit ? 'dispatch.context.use' : 'dispatch.context.useOnly', { used: countText(use.used), limit: countText(use.limit ?? 0) })
+  return <>
+    <span className={css.use} data-level={level}>{text}{level && <span className={css.hidden}>{t(`dispatch.context.${level}`, { text: '' })}</span>}</span>
+    {use.compactions !== undefined && use.compactions > 0 && <span>{t('dispatch.context.compactions', { n: use.compactions })}</span>}
+  </>
+}
+
+/** 群头上 Claude Code 那段对话的用量和「压缩」。停在用量上（鼠标或键盘）说清这个数是什么、最近一次压缩。 */
+function GroupUse({ context, compacting, compacted, working, now, t, onCompact }: {
+  context: GroupContext; compacting: boolean; compacted: Compacted | undefined
+  /** Claude Code 正在说话或动手，这时不能压。 */
+  working: boolean; now: number; t: WorkbenchText; onCompact: () => void
+}) {
+  const tip = useId()
+  const level = contextLevel(context), last = context.last
+  const used = countText(context.used), limit = context.limit > 0 ? countText(context.limit) : undefined
+  const plain = t(limit ? 'dispatch.context.use' : 'dispatch.context.useOnly', { used, limit })
+  const squeezing = compacting || context.compacting === true
+  // 刚压完：新的那次读回来之前先只说压缩好了。
+  const short = compacted?.kind === 'ok' ? t('dispatch.compact.ok') : undefined
+  const done = short === undefined ? undefined : last && last.at !== compacted?.prior ? t('dispatch.compact.done', { before: countText(last.before), after: countText(last.after) }) : short
+  const off = squeezing || working
+  return <span className={css.ctx}>
+    <span className={css.ctxUse} data-level={level} tabIndex={0} role="group" aria-label={level ? t(`dispatch.context.${level}`, { text: plain }) : plain} aria-describedby={tip}>
+      {done ? done === short ? <span>{done}</span> : <><span className={css.ctxDone}>{done}</span><span className={css.ctxDoneShort} aria-hidden="true">{short}</span></> : <><span className={css.ctxWord}>{t('dispatch.context.word')}</span><b>{used}</b>{limit && <span className={css.ctxMax}>/ {limit}</span>}</>}
+      {limit && <i className={css.ctxBar} aria-hidden="true"><i style={{ width: `${Math.min(100, Math.round(context.used / context.limit * 100))}%` }} /></i>}
+      <span id={tip} className={css.ctxTip} role="tooltip">
+        {limit ? t('dispatch.context.tip', { used, limit }) : t('dispatch.context.tipFree', { used })}
+        <span>{last ? t(last.auto ? 'dispatch.context.lastAuto' : 'dispatch.context.last', { time: stampText(last.at, now, t), before: countText(last.before), after: countText(last.after) }) : t('dispatch.context.never')}</span>
+      </span>
+    </span>
+    <span className={css.hidden} role="status">{done}</span>
+    {/* 不能点时仍让键盘停得上去，好读到为什么。 */}
+    <button type="button" className={css.btn} data-quiet="" aria-disabled={off || undefined} title={squeezing ? undefined : t(working ? 'dispatch.compact.wait' : 'dispatch.compact.tip')}
+      onClick={() => { if (!off) onCompact() }}>{t(squeezing ? 'dispatch.compacting' : 'dispatch.compact')}</button>
+  </span>
+}
+
 /** 任务是随手写的纯文本，单个换行也要保留；代码块里的原样。 */
 const hardBreaks = (text: string) => text.split(/(^```[\s\S]*?^```)/mu).map((part, index) => index % 2 ? part : part.replace(/([^\n])\n(?=[^\n])/gu, '$1  \n')).join('')
 /** 群里的话、任务和回报是 Markdown 纯文本。外层不给打开链接的能力，链接和图片都只当文字显示。 */
@@ -463,7 +548,7 @@ function Markdown({ text }: { text: string }) {
 
 type ChatParts = { t: WorkbenchText; now: number; openId: string | undefined; bridge: DispatchBridge; onOpen: (opened: Opened, event: { currentTarget: HTMLElement }) => void; onSend: (text: string, answer?: string) => void; onOpenFile: (id: string) => void }
 
-function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halting, now, t, bridge, rivals, titleOf, onOpenSession, speaking, onDraft, onSpeaking, onSpeech, onSend, onOpen, onOpenFile, onAttach, onUnattach, onAlert, onHaltAsk, onHalt, onBack }: {
+function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halting, now, t, bridge, rivals, titleOf, onOpenSession, speaking, compacting, compacted, onDraft, onSpeaking, onSpeech, onSend, onOpen, onOpenFile, onAttach, onUnattach, onAlert, onCompact, onHaltAsk, onHalt, onBack }: {
   info: GroupInfo; chat: GroupChat | undefined; pending: readonly Pending[]; draft: string; files: readonly Attached[]; error: string | undefined
   /** 另外在改这个项目的对话，最近有动静的在前。 */
   rivals: readonly MonitorSession[]; titleOf: (session: MonitorSession) => string; onOpenSession: ((session: MonitorSession) => void) | undefined
@@ -472,6 +557,8 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
   /** 把录音写在草稿末尾的 tail 换成 next。 */
   onSpeech: (tail: string, next: string) => void; onSend: ChatParts['onSend']; onOpen: ChatParts['onOpen']; onOpenFile: ChatParts['onOpenFile']
   onAttach: (files: readonly File[]) => void; onUnattach: (local: string) => void; onAlert: (text: string) => void
+  /** 这里点了压缩还没返回；压完的结果显示几秒。 */
+  compacting: boolean; compacted: Compacted | undefined; onCompact: () => void
   onHaltAsk: (on: boolean) => void; onHalt: () => void; onBack: () => void
 }) {
   const messages = useMemo<readonly GroupMessage[]>(() => [...chat?.messages ?? [], ...pending.map(item => ({ id: item.id, at: item.at, from: 'me' as const, kind: 'say' as const, text: item.text, ...(item.answer !== undefined && { answer: item.answer }), ...(item.files && { files: [...item.files] }) }))], [chat, pending])
@@ -664,6 +751,7 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
           onClick={() => { const box = input.current; name(agent, box?.selectionStart ?? draft.length, box?.selectionEnd ?? draft.length, true) }}>
           <Ava who={agent} small t={t} />{t(agentKeys[agent])}</button>)}
         <span><Ava who="me" small t={t} />{t('dispatch.me')}</span></span>
+      {chat?.context && <GroupUse context={chat.context} compacting={compacting} compacted={compacted} working={!!claude} now={now} t={t} onCompact={onCompact} />}
       {busy && <button type="button" className={css.btn} data-quiet="" onClick={() => onHaltAsk(true)}>{t('dispatch.halt')}</button>}
     </header>
     {haltAsk && busy && <div ref={haltBox} className={css.confirm} role="alertdialog" aria-label={t('dispatch.halt')}>
@@ -671,6 +759,7 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
       <div><button type="button" className={css.btn} data-danger="" disabled={halting} onClick={onHalt}>{t(halting ? 'dispatch.stopping' : 'dispatch.halt')}</button>
         <button type="button" className={css.btn} disabled={halting} onClick={() => onHaltAsk(false)}>{t('dispatch.stopNo')}</button></div>
     </div>}
+    {chat?.context && compacted && compacted.kind !== 'ok' && <p className={css.ctxNote} data-quiet={compacted.kind === 'small' ? '' : undefined} role={compacted.kind === 'small' ? 'status' : 'alert'}>{t(`dispatch.compact.${compacted.kind}`)}</p>}
     {rivals.length > 0 && <Rivals rivals={rivals} titleOf={titleOf} onOpen={onOpenSession} now={now} t={t} />}
     <div className={css.feedWrap}>
       <div ref={feed} className={css.feed} onScroll={scrolled}>
@@ -768,7 +857,7 @@ function Waiting({ item, bridge, t, onRemove }: { item: Attached; bridge: Dispat
 }
 
 /** 正在干的一条：虚线框，内容原地换。Claude Code 自己那条没有细节可看。 */
-function Live({ run, text, parts }: { run: Pick<DispatchRun, 'id' | 'title' | 'state' | 'steps' | 'startedAt' | 'lastAt'> & { agent: Agent }; text?: string; parts: ChatParts }) {
+function Live({ run, text, parts }: { run: Pick<DispatchRun, 'id' | 'title' | 'state' | 'steps' | 'startedAt' | 'lastAt' | 'context'> & { agent: Agent }; text?: string; parts: ChatParts }) {
   const { t, now } = parts
   const stalled = stalledMinutes(run, now)
   const openIt = run.id ? (event: { currentTarget: HTMLElement }) => parts.onOpen({ id: run.id, agent: run.agent, title: run.title }, event) : undefined
@@ -779,6 +868,7 @@ function Live({ run, text, parts }: { run: Pick<DispatchRun, 'id' | 'title' | 's
       <div className={css.bubble} data-live="">
         <p>{text || nowText(run.steps, t) || t('dispatch.now.none')}</p>
         <p className={css.liveFoot}><Busy /><span>{t('dispatch.worked', { span: spanText(now - run.startedAt, t) })}</span>
+          {run.context && <RunUse use={run.context} t={t} />}
           {stalled !== undefined && (openIt ? <button type="button" className={css.stall} onClick={openIt}>{t('dispatch.stall', { n: stalled })}</button> : <span className={css.stall}>{t('dispatch.stall', { n: stalled })}</span>)}
           {openIt && <button type="button" className={css.more} aria-pressed={parts.openId === run.id} onClick={openIt}>{t('dispatch.detail')}<IconChevronRightOutlineMedium size={10} /></button>}</p>
       </div>
@@ -830,12 +920,13 @@ function Drawer({ opened, live, bridge, t, now, confirm, stopping, onConfirm, on
       {!run ? <p className={css.none}>{t(fetched === null ? 'dispatch.detailMissing' : 'dispatch.detailLoading')}</p> : running ? <>
         <section className={css.sec}><h3>{t('dispatch.sec.now')}<span>{ago}</span></h3>
           <p className={css.nowBig}>{nowText(run.steps, t) || t('dispatch.now.none')}</p>
-          <p className={css.lFacts}><span>{t('dispatch.spent', { span: time })}</span>{run.files > 0 && <span>{t('dispatch.files', { count: run.files })}</span>}</p></section>
+          <p className={css.lFacts}><span>{t('dispatch.spent', { span: time })}</span>{run.files > 0 && <span>{t('dispatch.files', { count: run.files })}</span>}{run.context && <RunUse use={run.context} t={t} />}</p></section>
         {trail && <section className={css.sec}><h3>{t('dispatch.sec.steps')}<span>{t('dispatch.sent', { time: clockText(run.startedAt) })}</span></h3>{trail}</section>}
       </> : <dl className={css.facts}>
         <dt>{t('dispatch.fact.agent')}</dt><dd><Src agent={agent} t={t} />{model && <span className={css.model}>{model}</span>}</dd>
         <dt>{t('dispatch.fact.time')}</dt><dd><span className={css.span}><span>{t('dispatch.sent', { time: clockText(run.startedAt) })}</span><i />
           <span>{t('dispatch.returned', { time: clockText(ended!) })} · {t('dispatch.used', { span: time })}</span></span></dd>
+        {run.context && <><dt>{t('dispatch.fact.context')}</dt><dd className={css.lFacts}><RunUse use={run.context} bare t={t} /></dd></>}
       </dl>}
       {report && <section className={css.sec}><h3>{t('dispatch.sec.report')}{ended !== undefined && <span>{clockText(ended)}</span>}</h3>{report}</section>}
       {run && (!detail || detail.task.trim()) && <section className={css.sec}><h3>{t('dispatch.sec.task')}<span>{t('dispatch.sec.taskBy')}</span></h3>

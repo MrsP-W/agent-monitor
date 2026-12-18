@@ -1,12 +1,12 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { Dispatch } from '../../src/main/dispatch.ts'
 import { formatRunMessage, Groups, parseSpeech, plainReport, renderPreviewImage, reviewBlockerCount, rulesWith, SHUTDOWN_WAIT_MS } from '../../src/main/groups.ts'
-import { maxGroupFileBytes, maxGroupFiles, type DispatchProjectSource, type DispatchRun, type GroupMessage } from '../../src/shared/dispatch.ts'
+import { defaultContextLimit, maxGroupFileBytes, maxGroupFiles, type DispatchProjectSource, type DispatchRun, type GroupMessage } from '../../src/shared/dispatch.ts'
 
 /** 整套测试一起跑时起进程会慢，多等一会儿。 */
 const until = (check: () => unknown) => vi.waitFor(check, 8000)
@@ -30,29 +30,73 @@ it('汇报取写给总指挥的那几句，没写的取第一段正文', () => {
   expect(plainReport('长'.repeat(500))).toHaveLength(401)
 })
 
-const follow = { model: 'default', effort: 'default' }
+const follow = { model: 'default', effort: 'default', context: defaultContextLimit as number }
 const chosen = { lead: follow, ui: { model: 'fable', effort: 'default' } }
 afterEach(() => { chosen.lead = follow })
 
 /** 假的 Claude 命令行：按收到的话回一段事先写好的事件。 */
 const cli = `#!/usr/bin/env node
 const fs = require('node:fs'), args = process.argv.slice(2)
-fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid }) + '\\n')
+fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, limit: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW }) + '\\n')
 const out = row => process.stdout.write(JSON.stringify(row) + '\\n')
-const say = text => out({ type: 'assistant', message: { role: 'assistant', model: 'x', content: [{ type: 'text', text }] } })
-const done = () => out({ type: 'result', subtype: 'success', is_error: false })
+const logRow = row => fs.appendFileSync(project + '/' + session + '.jsonl', JSON.stringify(row) + '\\n')
+const say = text => {
+  const usage = { input_tokens: 1000, cache_read_input_tokens: 70000, cache_creation_input_tokens: 2000 }
+  const row = { type: 'assistant', message: { role: 'assistant', model: 'x', usage, content: [{ type: 'text', text }] } }
+  logRow(row); out(row)
+}
+let compacting = false
+const pending = []
+const compact = trigger => {
+  if (fs.existsSync('直接拒绝')) return done()
+  if (fs.existsSync('压缩前交回')) {
+    out({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
+    out({ type: 'system', subtype: 'init' })
+    if (fs.existsSync('交回时自动压缩')) {
+      out({ type: 'system', subtype: 'status', status: 'compacting' })
+      out({ type: 'system', subtype: 'status', status: null, compact_result: 'success' })
+      out({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 150000, post_tokens: 20000 } })
+    }
+    say('【总结】先交回。')
+    done()
+  }
+  compacting = true
+  out({ type: 'system', subtype: 'status', status: 'compacting' })
+  const finish = () => {
+    if (fs.existsSync('等压缩')) return setTimeout(finish, 20)
+    if (fs.existsSync('压缩时退出')) process.exit(3)
+    const error = fs.existsSync('压缩错误') && fs.readFileSync('压缩错误', 'utf8')
+    out({ type: 'system', subtype: 'status', status: null, compact_result: error ? 'failed' : 'success', compact_error: error })
+    out({ type: 'system', subtype: 'init' })
+    if (!error) {
+      const boundary = { type: 'system', subtype: 'compact_boundary', timestamp: new Date().toISOString() }
+      out({ ...boundary, compact_metadata: { trigger, pre_tokens: 73000, post_tokens: 13952 } })
+      logRow({ ...boundary, compactMetadata: { trigger, preTokens: 73000, postTokens: 13952 } })
+      const summary = { type: 'user', isCompactSummary: true, message: { content: '摘要' } }
+      out(summary); logRow(summary)
+    }
+    if (trigger === 'auto') say('接着说')
+    done()
+    compacting = false
+    while (pending.length && !compacting) receive(pending.shift())
+  }
+  finish()
+}
+const done = () => out({ type: 'result', subtype: 'success', is_error: false, result: '' })
 const session = args.at(-1)
 const project = process.env.FAKE_PROJECT
 let buffer = ''
-process.stdin.on('data', chunk => { buffer += chunk; let i; while ((i = buffer.indexOf('\\n')) >= 0) { const msg = JSON.parse(buffer.slice(0, i)); const text = msg.message.content[0].text; buffer = buffer.slice(i + 1)
+const receive = msg => {
+  const text = msg.message.content[0].text
   const paused = fs.existsSync('暂停记录')
-  if (!paused) {
+  if (!paused && text !== '/compact') {
     fs.mkdirSync(project, { recursive: true })
     fs.appendFileSync(project + '/' + session + '.jsonl', JSON.stringify({ ...msg, sessionId: session }) + '\\n')
   }
-  fs.appendFileSync(process.env.FAKE_INPUT, JSON.stringify(msg) + '\\n')
-  if (paused) continue
+  if (paused) return
+  if (text === '/compact') return compact('manual')
   out({ type: 'system', subtype: 'init' })
+  if (text === '自动压缩') return compact('auto')
   if (text === '开工') { out({ type: 'assistant', message: { role: 'assistant', model: 'x', content: [{ type: 'tool_use', name: 'Bash', input: { description: '派给 Codex' } }] } })
     out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{}] }); say('【分工】先改。\\n- Codex：改快点'); say('已派出，等它交回。'); done() }
   else if (text === '交回') { out({ type: 'system', subtype: 'background_tasks_changed', tasks: [] }); say('【总结】全做完了。'); done() }
@@ -76,7 +120,19 @@ process.stdin.on('data', chunk => { buffer += chunk; let i; while ((i = buffer.i
   }
   else if (text.startsWith('监控台刚重启')) done()
   else if (text.includes('，报告：')) { say('【总结】收到交回了。'); done() }
-  else { out({ type: 'assistant', parent_tool_use_id: 'sub', message: { role: 'assistant', model: 'x', content: [{ type: 'text', text: '【汇报】子代理的话' }] } }); say('答：' + text); done() } } })
+  else { out({ type: 'assistant', parent_tool_use_id: 'sub', message: { role: 'assistant', model: 'x', content: [{ type: 'text', text: '【汇报】子代理的话' }] } }); say('答：' + text); done() }
+}
+process.stdin.on('data', chunk => {
+  buffer += chunk
+  let i
+  while ((i = buffer.indexOf('\\n')) >= 0) {
+    const msg = JSON.parse(buffer.slice(0, i))
+    buffer = buffer.slice(i + 1)
+    fs.appendFileSync(process.env.FAKE_INPUT, JSON.stringify(msg) + '\\n')
+    if (compacting) pending.push(msg)
+    else receive(msg)
+  }
+})
 process.stdin.on('end', () => process.exit(0))
 `
 
@@ -92,17 +148,17 @@ async function setup(projects?: DispatchProjectSource[]) {
   const previewImage = vi.fn((filePath: string) => `data:image/png;base64,${Buffer.from(filePath).toString('base64')}`)
   const openPath = vi.fn(async (_filePath: string) => '')
   const project = join(home, '.claude/projects/p')
-  const available = vi.fn(async () => ({ state: { agent: 'claude' as const, available: true } as { agent: 'claude'; available: boolean; problem?: 'signed-out' }, binary: { path: bin, revision: '', directories: [] }, env: { PATH: process.env.PATH, FAKE_LOG: log, FAKE_INPUT: inputLog, FAKE_PROJECT: project } as NodeJS.ProcessEnv }))
+  const available = vi.fn(async () => ({ state: { agent: 'claude' as const, available: true } as { agent: 'claude'; available: boolean; problem?: 'signed-out' }, binary: { path: bin, revision: '', directories: [] }, env: { PATH: process.env.PATH, CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000', FAKE_LOG: log, FAKE_INPUT: inputLog, FAKE_PROJECT: project } as NodeJS.ProcessEnv }))
   const source = projects ?? [{ key: 'cg-1', name: '网店', chats: [{ dir, hidden: false }] }]
   const pick = { dir }
-  const open = (now = Date.now, dispatch?: Dispatch, shutdownMs = 2_000) => {
-    const groups = new Groups({ now, store, home, idleMs: 60, lostMs: 200, shutdownMs, notify, previewImage, openPath, disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
+  const open = (now = Date.now, dispatch?: Dispatch, shutdownMs = 2_000, idleMs = 60) => {
+    const groups = new Groups({ now, store, home, idleMs, lostMs: 200, shutdownMs, notify, previewImage, openPath, disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
       dispatch: dispatch ?? { available: async () => true, state, stop, pickFolder: async () => pick.dir, detail: async id => ({ run: runs.find(run => run.id === id)!, task: '', report: reports.get(id) ?? '给总指挥：改快了一半。\n\n细节' }) } })
     cleanups.push(() => groups.shutdown())
     return groups
   }
   const said = async (groups: Groups, key = 'cg-1') => (await groups.chat(key))!.messages.map(message => [message.from, message.kind, message.text])
-  const calls = async () => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { args: string[]; cwd: string; pid: number })
+  const calls = async () => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { args: string[]; cwd: string; pid: number; limit?: string })
   const inputs = async () => (await readFile(inputLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { type: string; message: { role: string; content: ({ type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } })[] } })
   const texts = async () => (await inputs()).map(row => (row.message.content[0] as { text: string }).text)
   const entry = async () => JSON.parse(await readFile(join(store, 'groups.json'), 'utf8'))['cg-1']
@@ -244,6 +300,8 @@ it('连续输入只补发日志缺的那句，旧的同文消息不能代替新�
   const marker = join(at.dir, '暂停记录')
   await writeFile(marker, '')
   await groups.say('cg-1', '一直干')
+  // 压缩摘要碰巧和待补发指令同文，也不能当回执。
+  await appendFile(file, JSON.stringify({ type: 'user', isCompactSummary: true, message: { content: '一直干' } }) + '\n')
   await groups.shutdown()
   await rm(marker)
   const before = (await at.texts()).length
@@ -345,6 +403,8 @@ async function dispatchFixture() {
 it.each(['关机期间', '恢复后', '恢复后休眠三天'])('%s转派只由实际执行的子任务汇报并通知一次，不再等父任务', async when => {
   const { at, groups, open, create, advance } = await dispatchFixture()
   const parent = await create(1, '选方案', 'agy-ask-plan')
+  // 假进程启动慢时，定时检查可能先读到空列表。让模拟时间越过这次缓存。
+  advance(2000)
   expect((await groups.chat('cg-1'))!.runs[0]?.id).toBe(parent.id)
   await groups.shutdown()
   const again = open()
@@ -946,12 +1006,250 @@ it('say 带图片和文件时把清单和 base64 图片块写进 stdin，只有�
   expect(await groups.say('cg-1', '   ', undefined, [])).toBe('failed')
 })
 
+it('上限带进环境，歇着时改成不限会重开并删掉继承值，后台有活时不打断', async () => {
+  const at = await setup(), groups = at.open(Date.now, undefined, 2000, 10000)
+  await groups.say('cg-1', '问我')
+  await until(() => expect(groups.count).toBe(0))
+  expect((await at.calls())[0]?.limit).toBe(String(defaultContextLimit))
+  expect((await groups.chat('cg-1'))?.context).toEqual({ used: 73000, limit: defaultContextLimit })
+  chosen.lead = { ...follow, context: 0 }
+  await groups.say('cg-1', '开工')
+  await until(async () => expect((await at.said(groups)).at(-1)?.[1]).toBe('plan'))
+  await until(async () => expect((await groups.chat('cg-1'))?.claude).toBeUndefined())
+  expect((await at.calls()).map(call => call.limit)).toEqual([String(defaultContextLimit), undefined])
+  chosen.lead = { ...follow, context: 200000 }
+  expect(await groups.compact('cg-1')).toBe('ok')
+  expect((await at.calls()).length).toBe(2)
+  expect((await groups.chat('cg-1'))?.context).toMatchObject({ limit: 0, used: 13952, last: { before: 73000, after: 13952, auto: false } })
+  expect(await groups.compact('cg-1')).toBe('small')
+})
+
+it('重开从日志尾部恢复，越过大行、子代理和合成行，文件追加后更新用量和上限', async () => {
+  const at = await setup(), first = at.open()
+  expect(await first.compact('cg-1')).toBe('small')
+  await first.say('cg-1', '问我')
+  await until(() => expect(first.count).toBe(0))
+  await first.shutdown()
+  const path = join(at.project, await at.session() + '.jsonl'), groups = at.open()
+  const assistant = (input_tokens: number, model = 'x') => ({ type: 'assistant', message: { model, usage: { input_tokens } } })
+  const boundary = { type: 'system', subtype: 'compact_boundary', timestamp: '2026-01-02T00:00:00Z', compactMetadata: { preTokens: 90000, postTokens: 13000, trigger: 'auto' } }
+  await appendFile(path, [boundary, { text: '长'.repeat(120000) }, { ...assistant(1), isSidechain: true },
+    { ...assistant(2), parent_tool_use_id: 'sub' }, assistant(3, '<synthetic>')].map(row => JSON.stringify(row)).join('\n') + '\n')
+  const last = { at: Date.parse(boundary.timestamp), before: 90000, after: 13000, auto: true }
+  expect((await groups.chat('cg-1'))?.context).toEqual({ used: 13000, last, limit: defaultContextLimit })
+  chosen.lead = { ...follow, context: 100000 }
+  await appendFile(path, JSON.stringify(assistant(60000)) + '\n')
+  expect((await groups.chat('cg-1'))?.context).toEqual({ used: 60000, last, limit: 100000 })
+  expect(await groups.compact('cg-1')).toBe('ok')
+  expect((await at.calls())[1]?.args.slice(-2)).toEqual(['--resume', await at.session()])
+  expect((await groups.chat('cg-1'))?.context?.used).toBe(13952)
+  expect(await at.said(groups)).toHaveLength(2)
+})
+
+it('手动压缩独占结果，排在后面的话照送，摘要和压缩命令不进群', async () => {
+  const at = await setup(), groups = at.open(), wait = join(at.dir, '等压缩')
+  await groups.say('cg-1', '你好')
+  await until(() => expect(groups.count).toBe(0))
+  await writeFile(wait, '')
+  const compact = groups.compact('cg-1'), next = groups.say('cg-1', '再来')
+  await until(async () => expect((await groups.chat('cg-1'))?.context?.compacting).toBe(true))
+  expect((await groups.groups())?.groups[0]?.busy).toBe(true)
+  await until(async () => expect(await at.texts()).toEqual(['你好', '/compact', '再来']))
+  expect(await next).toBe('ok')
+  expect((await at.said(groups)).at(-1)).toEqual(['me', 'say', '再来'])
+  await rm(wait)
+  expect(await compact).toBe('ok')
+  await until(() => expect(groups.count).toBe(0))
+  expect((await at.said(groups)).map(item => item[2])).toEqual(['你好', '答：你好', '再来', '答：再来'])
+  expect((await groups.chat('cg-1'))?.context).toEqual({ used: 73000, limit: defaultContextLimit,
+    last: { at: expect.any(Number), before: 73000, after: 13952, auto: false } })
+})
+
+it.each(['压缩中', '压缩刚结束'])('压缩中发话，%s退出，重开只补发一次尚未记入会话的原话', async when => {
+  const at = await setup(), groups = at.open(), wait = join(at.dir, '等压缩')
+  await groups.say('cg-1', '你好')
+  await until(() => expect(groups.count).toBe(0))
+  await writeFile(wait, '')
+  const compact = groups.compact('cg-1')
+  await until(async () => expect((await at.texts()).at(-1)).toBe('/compact'))
+  const next = groups.say('cg-1', '补回')
+  await until(async () => expect((await at.texts()).at(-1)).toBe('补回'))
+  expect(await next).toBe('ok')
+  const pause = join(at.dir, '暂停记录')
+  if (when === '压缩刚结束') {
+    await writeFile(pause, '')
+    await rm(wait)
+    expect(await compact).toBe('ok')
+    expect((await groups.chat('cg-1'))?.claude).toBeDefined()
+  }
+  await groups.shutdown()
+  if (when === '压缩中') expect(await compact).toBe('failed')
+  expect((await at.entry()).interrupted.delivery.inputs).toMatchObject([{ words: '补回' }])
+  await rm(when === '压缩中' ? wait : pause)
+  const again = at.open()
+  await again.resume()
+  await until(async () => expect((await at.said(again)).at(-1)?.[2]).toBe('答：补回'))
+  await until(async () => expect(await at.entry()).not.toHaveProperty('interrupted'))
+  await again.resume()
+  expect(await at.texts()).toEqual(['你好', '/compact', '补回', '补回'])
+  expect((await at.said(again)).filter(item => item[2]?.includes('补回'))).toEqual([
+    ['me', 'say', '补回'], ['claude', 'say', '答：补回']])
+})
+
+it('压缩中刚排进队列的话，立即退出也记入中断记录', async () => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', '你好')
+  await until(() => expect(groups.count).toBe(0))
+  await writeFile(join(at.dir, '等压缩'), '')
+  const compact = groups.compact('cg-1')
+  await until(async () => expect((await at.texts()).at(-1)).toBe('/compact'))
+  const next = groups.say('cg-1', '刚发出')
+  await groups.shutdown()
+  expect(await next).toBe('ok')
+  expect(await compact).toBe('failed')
+  expect((await at.entry()).interrupted.delivery.inputs).toMatchObject([{ words: '刚发出' }])
+})
+
+it('只剩后台活时，压缩结果不抵消欠总指挥的无标签回复', async () => {
+  const at = await setup(), groups = at.open(), wait = join(at.dir, '等压缩')
+  await groups.say('cg-1', '开工')
+  await until(async () => expect((await groups.chat('cg-1'))?.context?.used).toBe(73000))
+  await until(async () => expect((await groups.chat('cg-1'))?.claude).toBeUndefined())
+  await writeFile(wait, '')
+  const compact = groups.compact('cg-1')
+  expect(await groups.say('cg-1', '进度如何')).toBe('ok')
+  await rm(wait)
+  expect(await compact).toBe('ok')
+  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'say', '答：进度如何']))
+})
+
+it('压缩中收到重启前派活的结果，补通知和压缩结果互不阻塞', async () => {
+  const at = await setup(), groups = at.open(), wait = join(at.dir, '等压缩')
+  await groups.say('cg-1', '开工')
+  await until(async () => expect((await at.said(groups)).at(-1)?.[1]).toBe('plan'))
+  const codex = run('codex-worker/1', await at.session())
+  at.runs.push(codex)
+  await groups.shutdown()
+  const again = at.open()
+  await again.resume()
+  await until(async () => expect((await again.chat('cg-1'))?.claude).toBeUndefined())
+  await writeFile(wait, '')
+  const compact = again.compact('cg-1')
+  await until(async () => expect((await at.texts()).at(-1)).toBe('/compact'))
+  Object.assign(codex, { state: 'done', endedAt: Date.now() })
+  claude(again).stdout.emit('data', '{"type":"system","subtype":"background_tasks_changed","tasks":[]}\n')
+  await until(async () => expect((await at.texts()).at(-1)).toContain('Codex「改查询」做完了，报告：'))
+  await rm(wait)
+  expect(await compact).toBe('ok')
+  await until(async () => expect((await at.said(again)).slice(-2)).toEqual([
+    ['codex', 'report', '改快了一半。'], ['claude', 'summary', '收到交回了。']]))
+})
+
+it.each([false, true])('手动压缩前交回的一轮照常发到群里，普通结果不结算压缩（这一轮自动压缩过：%s）', async auto => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', '开工')
+  await until(async () => expect((await groups.chat('cg-1'))?.context?.used).toBe(73000))
+  await until(async () => expect((await groups.chat('cg-1'))?.claude).toBeUndefined())
+  await writeFile(join(at.dir, '压缩前交回'), '')
+  if (auto) await writeFile(join(at.dir, '交回时自动压缩'), '')
+  expect(await groups.compact('cg-1')).toBe('ok')
+  expect((await at.said(groups)).map(item => item[2])).toEqual(['开工', '先改。', '先交回。'])
+  expect((await groups.chat('cg-1'))?.context?.used).toBe(13952)
+  expect(groups.count).toBe(0)
+})
+
+it('压缩未开始就收到空结果也结束请求', async () => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', '你好')
+  await until(() => expect(groups.count).toBe(0))
+  await writeFile(join(at.dir, '直接拒绝'), '')
+  expect(await groups.compact('cg-1')).toBe('failed')
+  expect(groups.count).toBe(0)
+  expect(await at.said(groups)).toHaveLength(2)
+})
+
+it('手动压缩失败和可压内容太少分别返回，不误报到群里；干活和待接回时都拒绝', async () => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', '你好')
+  await until(() => expect(groups.count).toBe(0))
+  for (const [error, result] of [['too_few_groups', 'small'], ['other', 'failed']] as const) {
+    await writeFile(join(at.dir, '压缩错误'), error)
+    expect(await groups.compact('cg-1')).toBe(result)
+    expect((await groups.chat('cg-1'))?.context?.compacting).toBeUndefined()
+    expect(await at.said(groups)).toHaveLength(2)
+  }
+  await groups.say('cg-1', '一直干')
+  expect(await groups.compact('cg-1')).toBe('busy')
+  await groups.shutdown()
+  expect(await at.open().compact('cg-1')).toBe('busy')
+})
+
+it('接回压缩时检查登录，未登录照常返回，点都停下后不再发压缩命令', async () => {
+  const at = await setup(), first = at.open()
+  await first.say('cg-1', '你好')
+  await until(() => expect(first.count).toBe(0))
+  await first.shutdown()
+  const groups = at.open(), ready = await at.available(), gate = Promise.withResolvers<typeof ready>()
+  at.available.mockResolvedValueOnce({ ...ready, state: { agent: 'claude', available: false, problem: 'signed-out' } })
+  expect(await groups.compact('cg-1')).toBe('signed-out')
+  at.available.mockClear().mockReturnValueOnce(gate.promise)
+  const result = groups.compact('cg-1')
+  await until(() => expect(at.available).toHaveBeenCalledOnce())
+  await groups.halt('cg-1')
+  gate.resolve(ready)
+  expect(await result).toBe('failed')
+  expect(await at.texts()).toEqual(['你好'])
+})
+
+it('单独等派活交回时压缩，退出只接回派活', async () => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', '开工')
+  await until(async () => expect((await groups.chat('cg-1'))?.context?.used).toBe(73000))
+  await until(async () => expect((await groups.chat('cg-1'))?.claude).toBeUndefined())
+  at.runs.push(run('codex-worker/1', await at.session()))
+  await writeFile(join(at.dir, '等压缩'), '')
+  const result = groups.compact('cg-1')
+  await until(async () => expect((await at.texts()).at(-1)).toBe('/compact'))
+  await groups.shutdown()
+  expect(await result).toBe('failed')
+  expect((await at.entry()).interrupted).toEqual({ at: expect.any(Number), runs: ['codex-worker/1'] })
+})
+
+it.each(['都停下', '退出监控台', '压缩时退出'])('手动压缩遇到%s返回失败，单独压缩不留中断记录', async action => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', '你好')
+  await until(() => expect(groups.count).toBe(0))
+  await writeFile(join(at.dir, action === '压缩时退出' ? action : '等压缩'), '')
+  const result = groups.compact('cg-1')
+  await until(async () => expect((await at.texts()).at(-1)).toBe('/compact'))
+  if (action === '都停下') await groups.halt('cg-1')
+  if (action === '退出监控台') await groups.shutdown()
+  expect(await result).toBe('failed')
+  expect(await at.entry()).not.toHaveProperty('interrupted')
+  expect(at.notify).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('自动压缩成功与否都继续原回合，群里只有原回复，成功为 %s', async success => {
+  const at = await setup(), groups = at.open(), wait = join(at.dir, '等压缩')
+  await groups.say('cg-1', '你好')
+  await until(() => expect(groups.count).toBe(0))
+  if (!success) await writeFile(join(at.dir, '压缩错误'), 'other')
+  await writeFile(wait, '')
+  await groups.say('cg-1', '自动压缩')
+  await until(async () => expect((await groups.chat('cg-1'))?.context?.compacting).toBe(true))
+  await rm(wait)
+  await until(() => expect(groups.count).toBe(0))
+  expect((await groups.chat('cg-1'))?.context).toEqual({ used: 73000, limit: defaultContextLimit,
+    ...(success && { last: { at: expect.any(Number), before: 73000, after: 13952, auto: true } }) })
+  expect((await at.said(groups)).slice(2)).toEqual([['me', 'say', '自动压缩'], ['claude', 'say', '接着说']])
+})
+
 it('分工页给「分工和收尾」「做界面」选的模型，下一次开工就用上；跟着设置走时什么都不加', async () => {
   const at = await setup(), groups = at.open()
   await groups.say('cg-1', '问我')
   await until(() => expect(groups.count).toBe(0))
   expect((await at.calls())[0]!.args).not.toContain('--model')
-  chosen.lead = { model: 'opus', effort: 'high' }
+  chosen.lead = { ...follow, model: 'opus', effort: 'high' }
   expect(await groups.say('cg-1', '问我')).toBe('ok')
   await until(async () => expect((await at.calls()).length).toBe(2))
   expect((await at.calls())[1]!.args.join(' ')).toContain('--model opus --effort high')

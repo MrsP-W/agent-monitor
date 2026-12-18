@@ -5,7 +5,7 @@ import { appendFile, lstat, mkdir, open, readdir, readFile, rm, stat } from 'nod
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { types } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, type DispatchRun, type GroupAttach, type GroupChat, type GroupFile, type GroupInfo, type GroupMessage, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
+import { maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
 import type { ClaudeProjects } from './claude-projects.ts'
 import type { ChatCli } from './chat-cli.ts'
 import { classify } from './chat-output.ts'
@@ -285,6 +285,62 @@ type ClaudeInput = { type: 'text'; text: string } | { type: 'image'; source: { t
 const modelArgs = ({ lead, ui }: { lead: RoleChoice; ui: RoleChoice }) => ['--append-system-prompt', rulesWith(ui),
   ...lead.model === 'default' ? [] : ['--model', lead.model], ...lead.effort === 'default' || !lead.effort ? [] : ['--effort', lead.effort]]
 
+type Usage = Pick<GroupContext, 'used' | 'last'>
+interface SessionLog { path: string; size: number; mtimeMs: number }
+
+/** 实时事件和会话日志共用一套口径。压缩后暂不含每次调用都要带上的固定部分。 */
+function contextUpdate(row: {
+  type?: string; subtype?: string; isSidechain?: boolean; parent_tool_use_id?: string; timestamp?: string
+  message?: { model?: string; usage?: { input_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } }
+  compact_metadata?: { trigger: string; pre_tokens: number; post_tokens: number }
+  compactMetadata?: { trigger: string; preTokens: number; postTokens: number }
+}, at: number): Usage | undefined {
+  if (!row || row.isSidechain || row.parent_tool_use_id) return
+  if (row.type === 'assistant' && row.message?.model !== '<synthetic>') {
+    const usage = row.message?.usage
+    if (!usage) return
+    const used = usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
+    if (Number.isSafeInteger(used) && used >= 0) return { used }
+  }
+  if (row.type !== 'system' || row.subtype !== 'compact_boundary') return
+  const before = row.compactMetadata?.preTokens ?? row.compact_metadata?.pre_tokens
+  const after = row.compactMetadata?.postTokens ?? row.compact_metadata?.post_tokens
+  if (before === undefined || after === undefined || !Number.isSafeInteger(before) || !Number.isSafeInteger(after)) return
+  return { used: after, last: { at: Date.parse(row.timestamp ?? '') || at, before, after, auto: (row.compactMetadata ?? row.compact_metadata)?.trigger === 'auto' } }
+}
+
+/** 从末尾往前找，找到压缩边界就同时有了用量。跨块的行拼好再解码。 */
+async function readContext(log: SessionLog): Promise<Usage | undefined> {
+  const file = await open(log.path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    let end = log.size, used: number | undefined
+    const tail: Buffer[] = []
+    while (end > 0) {
+      const start = Math.max(0, end - 256 * 1024)
+      const block = Buffer.allocUnsafe(end - start)
+      const { bytesRead } = await file.read(block, 0, block.length, start)
+      if (bytesRead !== block.length) return
+      let right = block.length
+      while (right > 0) {
+        const left = block.lastIndexOf(10, right - 1) + 1
+        const part = block.subarray(left, right)
+        if (!left && start) { tail.push(part); break }
+        const line = tail.length ? Buffer.concat([part, ...tail.reverse()]) : part
+        tail.length = 0
+        right = left - 1
+        if (!line.includes('compact_boundary') && (used !== undefined || !line.includes('input_tokens'))) continue
+        let row
+        try { row = JSON.parse(line.toString()) } catch { continue }
+        const update = contextUpdate(row, log.mtimeMs)
+        if (update?.last) return { used: used ?? update.used, last: update.last }
+        used ??= update?.used
+      }
+      end = start
+    }
+    return used === undefined ? undefined : { used }
+  } finally { await file.close() }
+}
+
 interface Live {
   child: ChildProcessWithoutNullStreams
   delivery: Delivery
@@ -292,6 +348,10 @@ interface Live {
   replaying?: boolean
   /** 开起来时用的模型参数；分工页改了就不再一样。 */
   models: string[]
+  limit: number
+  usage: Usage | undefined
+  compacting?: true
+  manual?: { resolve: (result: GroupCompact) => void; result: GroupCompact; phase: 'pending' | 'reply' | 'compacting' }
   /** 正在说话或动手的这一回合。 */
   turn?: { startedAt: number; lastAt: number; text: string }
   /** 这一回合是总指挥说话引起的，而且还没往群里发过东西。 */
@@ -309,7 +369,8 @@ interface Live {
   exited: Promise<void>
 }
 
-const busy = (live: Live) => !!live.turn || live.tasks > 0 || live.waiting.size > 0
+const working = (live: Live) => !!live.turn || live.tasks > 0 || live.waiting.size > 0
+const busy = (live: Live) => working(live) || !!live.manual || !!live.compacting
 const workerName = (run: DispatchRun) => run.agent === 'codex' ? 'Codex' : 'Antigravity'
 function activity({ pending, ended }: Recovery) {
   return [
@@ -332,7 +393,7 @@ export interface GroupsOptions {
   cli: Pick<ChatCli, 'available' | 'root'>
   disabled: () => readonly string[]
   /** 分工页里给分工和做界面选的模型。 */
-  roles: () => Promise<{ lead: RoleChoice; ui: RoleChoice }>
+  roles: () => Promise<{ lead: RoleChoice & { context: number }; ui: RoleChoice }>
   /** 这台电脑的派活脚本会不会读分工配置。 */
   configurable: () => Promise<boolean>
   /** 等拍板、全做完、出错时告诉总指挥。 */
@@ -353,6 +414,9 @@ export class Groups {
   private entries: Promise<Record<string, Entry>> | undefined
   private readonly messages = new Map<string, Promise<GroupMessage[]>>()
   private readonly live = new Map<string, Live>()
+  private readonly contexts = new Map<string, SessionLog & { usage: Promise<Usage | undefined> }>()
+  /** 等登录和起进程时还没有 live，点「都停下」也要能撤销这次压缩。 */
+  private readonly compactRequests = new Map<string, { cancelled: boolean }>()
   private readonly turns = new Map<string, Promise<unknown>>()
   private readonly attachments = new Map<string, StoredFile>()
   private sweeping: Promise<Sweep> | undefined
@@ -725,8 +789,12 @@ export class Groups {
 
   async chat(key: string): Promise<GroupChat | null> {
     if (this.options.disabled().includes('claude') || !(await this.list()).some(group => group.key === key)) return null
-    const { runs } = await this.sweep(), session = (await this.index())[key]?.session, turn = this.live.get(key)?.turn
-    return { key, messages: (await this.sorted(key)).slice(-KEEP),
+    const { runs } = await this.sweep(), session = (await this.index())[key]?.session
+    const live = this.live.get(key), turn = live?.turn
+    const usage = live ? live.usage : session ? await this.savedContext(await this.sessionLog(session)) : undefined
+    const context: GroupContext | undefined = usage && { ...usage, limit: live?.limit ?? (await this.options.roles()).lead.context,
+      ...((live?.manual || live?.compacting) && { compacting: true }) }
+    return { key, ...(context && { context }), messages: (await this.sorted(key)).slice(-KEEP),
       runs: session ? runs.filter(run => run.session === session && run.state === 'running') : [], ...(turn && { claude: { ...turn } }) }
   }
 
@@ -753,9 +821,39 @@ export class Groups {
     return this.enqueue(key, () => this.deliver(key, words, ask, fileIds))
   }
 
-  /** 总指挥的话和重启后补给 Claude 的通知排在同一队，免得开出两个进程。 */
-  private enqueue(key: string, action: () => Promise<GroupSay>) {
-    const turn = (this.turns.get(key) ?? Promise.resolve()).then(action).catch((): GroupSay => 'failed')
+  compact(key: string): Promise<GroupCompact> {
+    if (this.compactRequests.has(key)) return Promise.resolve('busy')
+    const request = { cancelled: false }
+    const { promise, resolve } = Promise.withResolvers<GroupCompact>()
+    this.compactRequests.set(key, request)
+    const written = this.enqueue(key, async (): Promise<GroupCompact> => {
+      if (this.closed || this.options.disabled().includes('claude')) return 'failed'
+      const group = (await this.list()).find(item => item.key === key)
+      if (!group) return 'failed'
+      const entry = (await this.index())[key], current = this.live.get(key)
+      if (entry?.interrupted || current?.turn || current?.compacting) return 'busy'
+      if (!entry?.session) return 'small'
+      const usage = current ? current.usage : await this.savedContext(await this.sessionLog(entry.session))
+      if (this.closed || request.cancelled) return 'failed'
+      if (!usage || usage.used < 60_000) return 'small'
+      const live = await this.ready(key, group.dir)
+      if (typeof live === 'string') return live
+      if (live.turn || live.compacting) return 'busy'
+      if (this.closed || request.cancelled || live.halted) { this.rest(live); return 'failed' }
+      clearTimeout(live.idle)
+      live.manual = { resolve, result: 'failed', phase: 'pending' }
+      if (await this.writeInput(live, [{ type: 'text', text: '/compact' }])) return 'ok'
+      delete live.manual
+      this.rest(live)
+      return 'failed'
+    })
+    // 写完命令就放行，后面的话照常登记和发送，只有压缩请求等自己的结果。
+    return written.then(result => result === 'ok' ? promise : result).finally(() => this.compactRequests.delete(key))
+  }
+
+  /** 发话、压缩和重启后补给 Claude 的通知排在同一队，免得开出两个进程。 */
+  private enqueue<T extends GroupCompact>(key: string, action: () => Promise<T>) {
+    const turn = (this.turns.get(key) ?? Promise.resolve()).then(action).catch((): 'failed' => 'failed')
     this.turns.set(key, turn)
     this.starting.add(key)
     void turn.then(() => { if (this.turns.get(key) === turn) this.starting.delete(key) })
@@ -779,7 +877,7 @@ export class Groups {
   }
 
   private async deliver(key: string, text: string, ask?: string, fileIds: readonly string[] = []): Promise<GroupSay> {
-    if (this.closed || this.options.disabled().includes('claude')) return 'failed'
+    if (this.options.disabled().includes('claude')) return 'failed'
     const group = (await this.list()).find(item => item.key === key)
     if (!group) return 'failed'
     // 点的是哪一题就说清是哪一题，几个问题同时在等时不会答串。
@@ -792,20 +890,34 @@ export class Groups {
     const content: ClaudeInput[] = [{ type: 'text', text: words }, ...attached.images]
     const entry = (await this.index())[key]
     const recovery = entry?.interrupted && !this.live.get(key)?.replaying ? (await this.sweep()).recovery.get(key) : undefined
-    let live = this.live.get(key)
-    // 歇着的进程还用着旧模型时先收掉，按新选的重开；正在干的不打断。
-    if (live && !busy(live) && !live.closing && modelArgs(await this.options.roles()).join('\n') !== live.models.join('\n')) { live.closing = true; live.child.stdin.end() }
-    if (live?.closing || live?.halted) { await live.exited; live = undefined }
-    if (!live) {
-      if (!(await stat(group.dir).catch(() => null))?.isDirectory()) return 'folder-missing'
-      const started = await this.start(key, group.dir)
-      if (typeof started === 'string') return started
-      live = started
-    }
+    const live = await this.ready(key, group.dir)
+    if (typeof live === 'string') return live
     const message: GroupMessage = { id: randomUUID(), at: this.now(), from: 'me', kind: 'say', text,
       ...(ask !== undefined && { answer: ask }), ...(attached.files.length && { files: attached.files }) }
     if (entry?.interrupted && recovery) return this.recover(key, entry, live, recovery, { content, message })
     return this.send(key, live, content, message)
+  }
+
+  /** 歇着时按新模型和上限重开，正在干的不打断。 */
+  private async ready(key: string, dir: string) {
+    const live = this.live.get(key)
+    if (live && !busy(live) && !live.closing && !live.halted) {
+      const roles = await this.options.roles()
+      if (!busy(live) && (roles.lead.context !== live.limit || modelArgs(roles).join('\n') !== live.models.join('\n'))) {
+        live.closing = true
+        live.child.stdin.end()
+      }
+    }
+    if (live && !live.closing && !live.halted) return live
+    if (live) await live.exited
+    if (!(await stat(dir).catch(() => null))?.isDirectory()) return 'folder-missing' as const
+    return this.start(key, dir)
+  }
+
+  private writeInput(live: Live, content: ClaudeInput[], uuid?: string) {
+    return Promise.race([live.exited.then(() => false), new Promise<boolean>(resolve => {
+      live.child.stdin.write(JSON.stringify({ type: 'user', uuid, message: { role: 'user', content } }) + '\n', error => resolve(!error))
+    })])
   }
 
   private async send(key: string, live: Live, content: ClaudeInput[], message?: GroupMessage): Promise<GroupSay> {
@@ -817,9 +929,7 @@ export class Groups {
     const at = this.now()
     live.turn ??= { startedAt: at, lastAt: at, text: '' }
     const sending = (async () => {
-      const sent = await Promise.race([live.exited.then(() => false), new Promise<boolean>(resolve => {
-        live.child.stdin.write(JSON.stringify({ type: 'user', uuid: message?.id, message: { role: 'user', content } }) + '\n', error => resolve(!error))
-      })])
+      const sent = await this.writeInput(live, content, message?.id)
       if (message) {
         if (!sent) live.delivery.inputs = live.delivery.inputs.filter(input => input.message !== message)
         else if (!(await this.log(key)).some(item => item.id === message.id)) await this.post(key, message)
@@ -832,11 +942,25 @@ export class Groups {
 
   private async sessionLog(session: string) {
     const root = join(await this.options.cli.root('claude'), 'projects')
+    const cached = this.contexts.get(session)
+    if (cached) {
+      const info = await lstat(cached.path).catch(() => null)
+      if (info?.isFile() && info.size) return { path: cached.path, size: info.size, mtimeMs: info.mtimeMs }
+    }
     for (const name of await readdir(root).catch(() => [])) {
       const path = join(root, name, session + '.jsonl')
       const info = await lstat(path).catch(() => null)
-      if (info?.isFile() && info.size) return { path, size: info.size }
+      if (info?.isFile() && info.size) return { path, size: info.size, mtimeMs: info.mtimeMs }
     }
+  }
+
+  private savedContext(log: SessionLog | undefined) {
+    if (!log) return
+    const session = basename(log.path, '.jsonl'), cached = this.contexts.get(session)
+    if (cached && cached.path === log.path && cached.size === log.size && cached.mtimeMs === log.mtimeMs) return cached.usage
+    const usage = readContext(log).catch(() => undefined)
+    this.contexts.set(session, { ...log, usage })
+    return usage
   }
 
   /** 管道写完不代表 Claude 已记下这句话。只认同一会话的用户记录，一条记录只抵一条指令。 */
@@ -849,7 +973,7 @@ export class Groups {
       for await (const line of file.readLines({ start: delivery.offset, end: log.size - 1 })) {
         let row
         try { row = JSON.parse(line) } catch { continue }
-        if (row?.type !== 'user' || row.isSidechain || (row.sessionId && row.sessionId !== session)) continue
+        if (row?.type !== 'user' || row.isSidechain || row.isCompactSummary || row.isMeta || (row.sessionId && row.sessionId !== session)) continue
         const content = row.message?.content
         const text = Array.isArray(content) ? content.find(block => block?.type === 'text')?.text : content
         let i = missing.findIndex(input => input.message.id === row.uuid)
@@ -862,19 +986,22 @@ export class Groups {
   }
 
   private async start(key: string, dir: string): Promise<Live | GroupSay> {
-    const { binary, state, env } = await this.options.cli.available('claude', await this.options.cli.root('claude'), dir)
-    if (!binary || !env || !state.available) return state.problem === 'not-installed' || !binary ? 'not-installed' : 'signed-out'
+    const { binary, state, env: inherited } = await this.options.cli.available('claude', await this.options.cli.root('claude'), dir)
+    if (!binary || !inherited || !state.available) return state.problem === 'not-installed' || !binary ? 'not-installed' : 'signed-out'
     const index = await this.index(), entry = index[key] ??= { dir }
     // 第一条指令还没记下就被打断时，没有可恢复的日志，沿用原编号开工。
-    const log = entry.session && await this.sessionLog(entry.session)
+    const log = entry.session ? await this.sessionLog(entry.session) : undefined
     if (!log && !entry.interrupted) { entry.session = randomUUID(); entry.dir = dir; await this.save() }
-    const models = modelArgs(await this.options.roles())
+    const roles = await this.options.roles(), models = modelArgs(roles), limit = roles.lead.context
+    const env = { ...inherited }, usage = await this.savedContext(log)
+    if (limit) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(limit)
+    else delete env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
     // 不指定权限模式，沿用总指挥自己的 Claude 设置；没有人能点「允许」，所以要问的一律拒绝，不挂着等。
     const child = spawn(binary.path, ['-p', '--permission-prompts', 'none', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       ...models, '--disallowedTools', 'AskUserQuestion', log ? '--resume' : '--session-id', entry.session!], { cwd: dir, env, stdio: 'pipe', detached: true })
     const spawned = await new Promise<boolean>(resolve => { child.once('spawn', () => resolve(true)); child.once('error', () => resolve(false)) })
     if (!spawned) return 'failed'
-    const live: Live = { child, models, delivery: { offset: log ? log.size : 0, inputs: [] },
+    const live: Live = { child, models, limit, usage, delivery: { offset: log ? log.size : 0, inputs: [] },
       owed: false, last: '', tasks: 0, waiting: new Set(), sending: Promise.resolve(), halted: false, closing: false, exited: new Promise(resolve => child.once('close', () => resolve())) }
     this.live.set(key, live)
     this.timer ??= setInterval(() => { void this.sweep().catch(() => {}) }, SWEEP_MS)
@@ -892,10 +1019,11 @@ export class Groups {
       clearTimeout(live.idle)
       queue = queue.then(async () => {
         await live.sending
+        live.manual?.resolve('failed')
         if (this.live.get(key) === live) this.live.delete(key)
         if (!this.live.size) { clearInterval(this.timer); this.timer = undefined }
         if (this.closed) return
-        if (!live.halted && busy(live)) await this.post(key, { from: 'claude', kind: 'failed', text: failure(errors) })
+        if (!live.halted && working(live)) await this.post(key, { from: 'claude', kind: 'failed', text: failure(errors) })
         this.swept = 0
         await this.sweep()
       }).catch(() => {})
@@ -908,6 +1036,28 @@ export class Groups {
     try { row = JSON.parse(line) } catch { return }
     await live.sending
     if (!row || typeof row !== 'object' || live.halted) return
+    const update = contextUpdate(row, this.now())
+    if (update) live.usage = { ...live.usage, ...update }
+    if (row.type === 'system' && row.subtype === 'status') {
+      if (row.status === 'compacting') {
+        live.compacting = true
+        if (live.manual) live.manual.phase = 'compacting'
+      }
+      if (row.compact_result === 'failed') {
+        delete live.compacting
+        if (live.manual) live.manual.result = row.compact_error === 'too_few_groups' ? 'small' : 'failed'
+      }
+      return
+    }
+    if (update?.last) {
+      delete live.compacting
+      if (live.manual) {
+        live.manual.result = 'ok'
+        // 排在前面的一轮自己压缩了，它后面的话照常进群，手动那次还没轮到。
+        if (update.last.auto) live.manual.phase = 'reply'
+      }
+      return
+    }
     if (row.type === 'system' && row.subtype === 'background_tasks_changed' && Array.isArray(row.tasks)) {
       live.tasks = row.tasks.length
       // 先让做完的那家自己汇报，再轮到 Claude 接着说。
@@ -916,9 +1066,18 @@ export class Groups {
       this.rest(live)
       return
     }
-    if (row.type === 'system' && row.subtype === 'init') { clearTimeout(live.idle); live.turn ??= { startedAt: this.now(), lastAt: this.now(), text: '' }; return }
+    const manual = live.manual
+    if (row.type === 'system' && row.subtype === 'init') {
+      if (manual) return
+      clearTimeout(live.idle)
+      live.turn ??= { startedAt: this.now(), lastAt: this.now(), text: '' }
+      return
+    }
     // 子代理说的话不算它自己说的。
     if (row.type === 'assistant' && !row.parent_tool_use_id && Array.isArray(row.message?.content) && row.message.model !== '<synthetic>') {
+      // 命令写入后、开始压缩前，后台交回可能先开一轮。
+      if (manual?.phase === 'compacting') return
+      if (manual) manual.phase = 'reply'
       live.turn ??= { startedAt: this.now(), lastAt: this.now(), text: '' }
       live.turn.lastAt = this.now()
       for (const block of row.message.content) {
@@ -927,21 +1086,34 @@ export class Groups {
         const speeches = parseSpeech(block.text)
         live.last = speeches.length ? '' : block.text.trim()
         if (!speeches.length) live.turn.text = live.last.split('\n')[0]!.slice(0, 120)
-        for (const speech of speeches) { await this.post(key, { from: 'claude', ...speech }); live.owed = false }
+        for (const speech of speeches) {
+          await this.post(key, { from: 'claude', ...speech })
+          if (!manual) live.owed = false
+        }
       }
     }
     if (row.type !== 'result') return
+    // 没开过普通回合就直接返回空结果，也要结束压缩请求。
+    if (manual && manual.phase !== 'reply') {
+      manual.resolve(manual.result)
+      delete live.manual
+      delete live.compacting
+      this.rest(live)
+      return
+    }
+    if (manual) manual.phase = 'pending'
     const failed = row.is_error === true || (typeof row.subtype === 'string' && row.subtype !== 'success')
-    const confirmed = await this.confirmDelivery(key, live)
+    // 先交回的这一轮还没读到压缩后面的话，不用它的结果核销这些话。
+    const confirmed = !manual && await this.confirmDelivery(key, live)
     if (failed) {
       await this.post(key, { from: 'claude', kind: 'failed', text: failure([row.subtype, row.result, ...Array.isArray(row.errors) ? row.errors : []].join('\n')) })
-    } else if (live.last && (live.owed || (!live.tasks && !live.waiting.size))) {
+    } else if (live.last && ((live.owed && !manual) || (!live.tasks && !live.waiting.size))) {
       // 没按标签说话的回答也要让总指挥看到；只是在等活交回时的自言自语不发。
       await this.post(key, { from: 'claude', kind: 'say', text: live.last })
     }
     live.last = ''
     // 上一轮结束时，补充指令可能还在管道里。
-    if (!confirmed && live.delivery.inputs.length > 1) return
+    if (manual ? live.owed : !confirmed && live.delivery.inputs.length > 1) return
     live.owed = false
     delete live.turn
     this.rest(live)
@@ -949,11 +1121,13 @@ export class Groups {
 
   private rest(live: Live) {
     clearTimeout(live.idle)
-    if (busy(live) || live.closing) return
+    if (busy(live) || live.closing || live.halted) return
     live.idle = setTimeout(() => { live.closing = true; live.child.stdin.end() }, this.options.idleMs ?? IDLE_MS)
   }
 
   async halt(key: string): Promise<boolean> {
+    const request = this.compactRequests.get(key)
+    if (request) request.cancelled = true
     const entry = (await this.index())[key], session = entry?.session
     if (entry?.interrupted) {
       // 点停时可能正在启动恢复进程。撤掉恢复请求，等它登记好再一起停。
@@ -962,7 +1136,7 @@ export class Groups {
       await this.turns.get(key)
     }
     const live = this.live.get(key)
-    if (live) live.halted = true
+    if (live) { live.halted = true; live.manual?.resolve('failed') }
     let left: DispatchRun[] = []
     let unknown = false
     try {
@@ -987,6 +1161,7 @@ export class Groups {
   async shutdown() {
     if (this.closed) return
     this.closed = true
+    for (const live of this.live.values()) live.manual?.resolve('failed')
     const at = this.now()
     let timeout: NodeJS.Timeout | undefined
     const deadline = new Promise<undefined>(resolve => { timeout = setTimeout(() => resolve(undefined), this.options.shutdownMs ?? SHUTDOWN_WAIT_MS) })
@@ -1009,7 +1184,7 @@ export class Groups {
           // 两次检查之间已派出又交回的活，结束时间可能早于中断时间。
           if (run.state === 'running' || (!posted.has(run.id) && (run.endedAt ?? run.lastAt) >= since)) runs.add(run.id)
         }
-        if (!busy(live) && !runs.size) continue
+        if (!working(live) && !runs.size) continue
         previous.set(entry, entry.interrupted)
         entry.interrupted = { at, runs: [...runs], ...(live.delivery.inputs.length && { delivery: live.delivery }) }
         interrupted.add(live)
@@ -1029,7 +1204,7 @@ export class Groups {
       clearTimeout(live.idle)
       live.halted = true
       // 整份记录已存好，只结束 Claude 本身，不向后台任务发信号。
-      if (interrupted.has(live)) live.child.kill('SIGKILL')
+      if (interrupted.has(live) || live.manual) live.child.kill('SIGKILL')
       else live.child.stdin.end()
     }
   }

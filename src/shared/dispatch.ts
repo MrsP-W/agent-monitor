@@ -32,6 +32,30 @@ export type DispatchReason =
   | 'stopped'
   | 'lost'
 
+/** 每次开口都要把整段上下文重读一遍。可选的上限（token 数），到了就自动压缩；0 表示不限，用各家自己的默认。 */
+export const contextLimits = [100_000, 150_000, 200_000, 300_000, 0] as const
+/** 没设过时的上限。和派活脚本 _agent-common.sh 里的默认值一致，改一边要改另一边。 */
+export const defaultContextLimit = 150_000
+/** 一段对话现在的上下文。 */
+export interface ContextUse {
+  /** 最近一次调用读进去的 token 数；刚压缩完、还没再开口时是压缩后的大小。 */
+  used: number
+  /** 这段对话开起来时用的上限；0 表示不限，读不到时为空。 */
+  limit?: number
+  /** 压缩过几次，没压过为空。 */
+  compactions?: number
+}
+/** 项目群里 Claude Code 那段一直接着说的对话。 */
+export interface GroupContext extends ContextUse {
+  limit: number
+  /** 正在压缩（手动或自动）。 */
+  compacting?: true
+  /** 最近一次压缩前后的大小。 */
+  last?: { at: number; before: number; after: number; auto: boolean }
+}
+/** 手动压缩：busy 正在说话或动手，等这一轮完再压；small 本来就不大，没什么可压；其余同 GroupSay。 */
+export type GroupCompact = GroupSay | 'busy' | 'small'
+
 export interface DispatchRun {
   /** 「脚本名/记录目录名」。 */
   id: string
@@ -56,6 +80,8 @@ export interface DispatchRun {
   steps: DispatchStep[]
   /** 动过的不同文件数。 */
   files: number
+  /** 还没开口或记录里读不到用量时为空。 */
+  context?: ContextUse
 }
 
 /** Claude 桌面应用左栏里的一段对话。 */
@@ -149,6 +175,8 @@ export interface GroupChat {
   runs: DispatchRun[]
   /** Claude Code 自己正在干什么；只是在等另外两家交回时没有。 */
   claude?: { text: string; startedAt: number; lastAt: number }
+  /** 还没开过口、读不到用量时为空。 */
+  context?: GroupContext
 }
 /** ok 已经送到；folder-missing 群的文件夹不在了；其余是 Claude Code 用不了的原因。 */
 export type GroupSay = 'ok' | 'not-installed' | 'signed-out' | 'folder-missing' | 'failed'
@@ -164,6 +192,8 @@ export interface RoleSetting {
   model: string
   /** 模型不分强度时为空。 */
   effort: string
+  /** 上下文上限，contextLimits 里的一个。claude-ui 是分工那段对话里的帮手，跟 claude-lead 用同一个上限，不能单独设；派活脚本还不会读上限时 Codex、Antigravity 的也为空。 */
+  context?: number
   /** 和默认不一样，可以恢复默认。 */
   changed: boolean
   /** 现在选的模型已经不在清单里，派活会失败或换成后备，要重选。 */
@@ -197,12 +227,14 @@ export interface DispatchBridge {
   onHearing(listener: (text: string, done: boolean) => void): () => void
   /** 让这个群里的三家都停下。 */
   halt(key: string): Promise<boolean>
+  /** 把群里 Claude Code 的对话压缩成摘要接着用，做完才返回。 */
+  compact(key: string): Promise<GroupCompact>
   /** 打开系统的选文件夹窗口，把选中的文件夹加成一个群，返回群的 key；取消时为 null。 */
   addFolder(): Promise<string | null>
   /** 每个角色用哪个模型。派活脚本还不会读分工配置时为 null，入口不出现。 */
   roles(): Promise<RolesSnapshot | null>
-  /** 改一个角色；不带 choice 是恢复默认。下一件派出去的活就按新的来。没存上时为 null。 */
-  setRole(id: RoleId, choice?: { model: string; effort: string }): Promise<RolesSnapshot | null>
+  /** 改一个角色；不带 choice 是恢复默认，上限也一起恢复；choice 不带 context 时上限不动。下一件派出去的活就按新的来。没存上时为 null。 */
+  setRole(id: RoleId, choice?: { model: string; effort: string; context?: number }): Promise<RolesSnapshot | null>
   detail(id: string): Promise<DispatchDetail | null>
   stop(id: string): Promise<DispatchStop>
 }

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { DispatchStep, GroupInfo, GroupMessage } from '../../src/shared/dispatch.ts'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { dayText, firstSentence, folderName, groupTurns, modelName, nowText, pickGroup, plainSteps, rivalSessions, RIVAL_MS, RIVAL_RUNNING_MS, spanText, stalledMinutes, type DispatchText } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
+import { contextLevel, countText, dayText, firstSentence, folderName, groupTurns, modelName, nowText, pickGroup, plainSteps, rivalSessions, RIVAL_MS, RIVAL_RUNNING_MS, spanText, stalledMinutes, type DispatchText } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
 import type { MonitorSession } from '../../src/renderer/workbench/monitor/model.ts'
 
 const t: DispatchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
@@ -99,4 +99,10 @@ it('另有对话在改这个项目：群的文件夹和它底下的工作树都�
   expect(rivalSessions(sessions, { dir }, now).map(item => item.id)[0]).toBe(`claude:/Users/me/.claude/projects/-Users-me--/${own}.jsonl`)
   expect(rivalSessions([talk(`codex:/x/${own}.jsonl`, dir, 0, { agent: 'codex', surface: 'desktop' })], { dir, session: own }, now)).toHaveLength(1)
   expect(rivalSessions(sessions, { dir: '' }, now)).toEqual([])
+})
+
+it('上下文大小：一万以上写几点几万，整数万不带小数；八成算快到上限，超过才算超，没设上限不提醒', () => {
+  expect([0, 8_200, 9_999, 10_000, 21_000, 149_960, 150_000, 363_400, 1_000_000].map(countText)).toEqual(['0', '8200', '9999', '1万', '2.1万', '15万', '15万', '36.3万', '100万'])
+  expect([[119_999, 150_000], [120_000, 150_000], [150_000, 150_000], [150_001, 150_000], [900_000, 0]].map(([used, limit]) => contextLevel({ used: used!, limit: limit! }))).toEqual([undefined, 'near', 'near', 'over', undefined])
+  expect(contextLevel({ used: 900_000 })).toBeUndefined()
 })

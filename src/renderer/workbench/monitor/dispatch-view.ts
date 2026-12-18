@@ -1,4 +1,4 @@
-import { openAsks, type DispatchRun, type DispatchStep, type GroupInfo, type GroupMessage } from '../../../shared/dispatch.ts'
+import { openAsks, type ContextUse, type DispatchRun, type DispatchStep, type GroupInfo, type GroupMessage } from '../../../shared/dispatch.ts'
 import type { WorkbenchKey } from '../locales/workbench.ts'
 import type { MonitorSession } from './model.ts'
 
@@ -181,4 +181,15 @@ export function dayText(at: number, now: number, t: Text): string {
 export function clockText(at: number): string {
   const date = new Date(at)
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
+/** 上下文大小：一万以上写「36.3万」，整数万不带小数；不到一万照写数字。 */
+export function countText(count: number): string {
+  if (count < 10_000) return String(Math.max(0, Math.round(count)))
+  return `${Math.round(count / 1000) / 10}万`
+}
+/** 用到上限的八成算快到了，过了上限算超了；没设上限（0 或读不到）不提醒。 */
+export function contextLevel(use: Pick<ContextUse, 'used' | 'limit'>): 'near' | 'over' | undefined {
+  if (!use.limit) return undefined
+  return use.used > use.limit ? 'over' : use.used >= use.limit * 0.8 ? 'near' : undefined
 }
