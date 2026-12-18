@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { parseAgyModels, parseCodexModels, Roles } from '../../src/main/roles.ts'
-import { roleIds } from '../../src/shared/dispatch.ts'
+import { defaultContextLimit, roleIds } from '../../src/shared/dispatch.ts'
 
 const homes: string[] = []
 afterEach(async () => { await Promise.all(homes.splice(0).map(dir => rm(dir, { recursive: true, force: true }))) })
@@ -22,7 +22,7 @@ async function setup({ scripts = true, saved }: { scripts?: boolean; saved?: str
   if (saved !== undefined) await writeFile(path, saved)
   const disabled: string[] = [], agy = vi.fn(async (): Promise<string | undefined> => agyList)
   const roles = new Roles(home, () => disabled, agy)
-  return { roles, path, disabled, agy, file: async () => JSON.parse(await readFile(path, 'utf8')), row: async (id: string) => (await roles.read())!.roles.find(role => role.id === id)! }
+  return { roles, path, home, disabled, agy, file: async () => JSON.parse(await readFile(path, 'utf8')), row: async (id: string) => (await roles.read())!.roles.find(role => role.id === id)! }
 }
 
 it('模型清单：只列能选的，强度由浅到深，编排用的不算', () => {
@@ -57,7 +57,40 @@ it('不在清单里的模型和强度存不进去；两个角色同时改都留�
   }
   await Promise.all([at.roles.set('claude-lead', 'opus', 'high'), at.roles.set('claude-ui', 'sonnet', 'default')])
   expect((await at.file()).roles).toEqual({ 'claude-lead': { model: 'opus', effort: 'high' }, 'claude-ui': { model: 'sonnet', effort: 'default' } })
-  expect(await at.roles.claude()).toEqual({ lead: { model: 'opus', effort: 'high' }, ui: { model: 'sonnet', effort: 'default' } })
+  expect(await at.roles.claude()).toEqual({ lead: { model: 'opus', effort: 'high', context: defaultContextLimit }, ui: { model: 'sonnet', effort: 'default' } })
+})
+
+it('只改模型保留上下文上限，改回默认上限或恢复整个角色时清掉上限', async () => {
+  const at = await setup({ saved: '{"roles":{"claude-lead":{"context":"100000","note":"保留"}}}' })
+  expect(await at.row('claude-lead')).toMatchObject({ context: defaultContextLimit, changed: false })
+  for (const value of ['100000', 99999, 100000.5, null]) expect(await at.roles.set('claude-lead', 'opus', 'high', value)).toBeNull()
+  await at.roles.set('claude-lead', 'default', 'default', 0)
+  expect(await at.row('claude-lead')).toMatchObject({ context: 0, changed: true })
+  await at.roles.set('claude-lead', 'opus', 'high')
+  expect((await at.roles.claude()).lead).toEqual({ model: 'opus', effort: 'high', context: 0 })
+  await at.roles.set('claude-lead', 'opus', 'high', defaultContextLimit)
+  expect((await at.file()).roles['claude-lead']).toEqual({ model: 'opus', effort: 'high', note: '保留' })
+  await at.roles.set('claude-lead', 'opus', 'high', 300_000)
+  await at.roles.set('claude-lead', undefined, undefined)
+  expect((await at.file()).roles['claude-lead']).toEqual({ note: '保留' })
+})
+
+it('脚本支持时才给派活角色设上限，做界面的子代理始终不能单独设', async () => {
+  const at = await setup()
+  const choices = [['codex-read', 'gpt-6.3-astra', 'xhigh'], ['agy-write', 'gemini-4-neon', 'high']] as const
+  for (const [id, model, effort] of choices) {
+    expect((await at.row(id)).context).toBeUndefined()
+    expect(await at.roles.set(id, model, effort, 100_000)).toBeNull()
+  }
+  await writeFile(join(at.home, 'bin/_agent-common.sh'), 'role_setting() { :; }\nrole_context() { :; }\n')
+  for (const [id, model, effort] of choices) {
+    expect((await at.row(id)).context).toBe(defaultContextLimit)
+    await at.roles.set(id, model, effort, 100_000)
+    expect((await at.file()).roles[id]).toEqual({ context: 100_000 })
+    expect(await at.row(id)).toMatchObject({ context: 100_000, changed: true })
+  }
+  expect((await at.row('claude-ui')).context).toBeUndefined()
+  expect(await at.roles.set('claude-ui', 'fable', 'default', 0)).toBeNull()
 })
 
 it('选的模型下架了要提醒；清单没问到时不误报，下次再问', async () => {
@@ -96,11 +129,11 @@ it('手动选回默认等于恢复默认，以后默认值变了也跟着变', a
 it('读不了配置时群里照常用默认的，保存时不硬写；派活脚本是旧版时群里全跟 Claude 的设置走', async () => {
   const at = await setup({ saved: '{"roles":{"claude-lead":{"model":"opus"}}}' }), follow = { model: 'default', effort: 'default' }
   await chmod(at.path, 0)
-  expect(await at.roles.claude()).toEqual({ lead: follow, ui: { model: 'fable', effort: 'default' } })
+  expect(await at.roles.claude()).toEqual({ lead: { ...follow, context: defaultContextLimit }, ui: { model: 'fable', effort: 'default' } })
   expect(await at.roles.set('claude-ui', 'opus', 'high')).toBeNull()
   await chmod(at.path, 0o600)
   expect((await at.file()).roles).toEqual({ 'claude-lead': { model: 'opus' } })
-  expect(await (await setup({ scripts: false })).roles.claude()).toEqual({ lead: follow, ui: follow })
+  expect(await (await setup({ scripts: false })).roles.claude()).toEqual({ lead: { ...follow, context: defaultContextLimit }, ui: follow })
 })
 
 it('等清单的时候存了新的，读回来的也是新的；关掉来源就停下还没问完的', async () => {

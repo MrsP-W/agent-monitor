@@ -128,10 +128,10 @@ async function parseAttachInput(input: unknown): Promise<GroupAttachInput | null
 
 ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   const [action, id, text, ask, files] = args
-  const refused = action === 'stop' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'open-file' ? false : null
+  const refused = action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'open-file' ? false : null
   if (!allowed(event)) return refused
   if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
-  if (action === 'set-role') return args.length === 4 ? roles.set(id, text, ask) : refused
+  if (action === 'set-role') return args.length === 5 ? roles.set(id, text, ask, args[4]) : refused
   if (typeof id !== 'string') return refused
   if (action === 'say') {
     const validFiles = files === undefined || (Array.isArray(files) && files.length <= maxGroupFiles && files.every(item => typeof item === 'string'))
@@ -145,6 +145,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   if (action === 'discard') return args.length === 3 && typeof text === 'string' ? groups.discard(id, text) : false
   if (args.length !== 2) return refused
   if (action === 'chat') return groups.chat(id)
+  if (action === 'compact') return quitting ? 'failed' : groups.compact(id)
   if (action === 'halt') return groups.halt(id)
   if (action === 'preview') return groups.preview(id)
   if (action === 'open-file') return groups.openFile(id)

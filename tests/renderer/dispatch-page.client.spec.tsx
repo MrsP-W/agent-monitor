@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type DispatchRun, type GroupChat, type GroupFile, type GroupInfo, type GroupMessage, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
+import { contextLimits, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type DispatchRun, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
 import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { ROLE_SAVED_MS } from '../../src/renderer/workbench/DispatchRoles.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
@@ -40,6 +40,12 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
     stopListening: vi.fn<DispatchBridge['stopListening']>(async () => ({ text: '' })),
     onHearing: vi.fn<DispatchBridge['onHearing']>(listener => { const own = (text: string, done = false) => listener(text, done); api.hearing = own; return () => { if (api.hearing === own) api.hearing = undefined } }),
     halt: vi.fn<DispatchBridge['halt']>(async () => true),
+    // 假的压缩：压到 2.1 万，记下这一次。
+    compact: vi.fn<DispatchBridge['compact']>(async key => {
+      const chat = store.get(key)!, before = chat.context
+      if (before) chat.context = { ...before, used: 21_000, compactions: (before.compactions ?? 0) + 1, last: { at: Date.now(), before: before.used, after: 21_000, auto: false } }
+      return 'ok'
+    }),
     addFolder: vi.fn<DispatchBridge['addFolder']>(async () => null),
     detail: vi.fn<DispatchBridge['detail']>(async id => ({ run: [...store.values()].flatMap(chat => chat.runs).find(item => item.id === id) ?? run(id, 'done', { endedAt: now - 5 * min }),
       task: '按优惠券减钱，见 [说明](https://example.com/a) ![图](https://example.com/b.png)', report: '都改好了。' })),
@@ -50,7 +56,9 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
     // 假的保存：改掉那一行，恢复默认就回到最初那份。
     setRole: vi.fn<DispatchBridge['setRole']>(async (id, choice) => {
       const first = roleDefaults().roles.find(role => role.id === id)!
-      api.roleSnap = { ...api.roleSnap!, roles: api.roleSnap!.roles.map(role => role.id !== id ? role : choice ? { id, agent: role.agent, ...choice, changed: true } : first) }
+      api.roleSnap = { ...api.roleSnap!, roles: api.roleSnap!.roles.map(role => role.id !== id ? role : choice
+        ? { id, agent: role.agent, ...role.context !== undefined && { context: role.context }, ...choice, changed: true }
+        : { ...first, ...role.context !== undefined && { context: defaultContextLimit } }) }
       return api.roleSnap
     }),
   }
@@ -1114,4 +1122,284 @@ it('换页回来时侧栏先刷新、调度页自己的清单还没到，也不�
   type('继续改结算页')
   await act(async () => { fireEvent.click(sendButton()) })
   expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined)
+})
+
+const ctx = (used: number, limit = 150_000, more: Partial<GroupContext> = {}): GroupContext => ({ used, limit, ...more })
+const useBox = () => screen.queryAllByRole('group').find(item => item.getAttribute('aria-label')?.startsWith('上下文')) ?? null
+const compactButton = () => screen.queryByRole('button', { name: /^(压缩|正在压缩)$/u }) as HTMLButtonElement | null
+const tipOf = (box: HTMLElement) => document.getElementById(box.getAttribute('aria-describedby')!)!
+/** 换掉后台那个群的上下文，等下一次取聊天。 */
+async function setContext(api: ReturnType<typeof bridge>, key: string, context: GroupContext | undefined, more: Partial<GroupChat> = {}) {
+  const { context: _, claude: __, ...rest } = api.store.get(key)!
+  api.store.set(key, { ...rest, ...context && { context }, ...more })
+  await tick(CHAT_REFRESH_MS)
+}
+
+it('群头写 Claude Code 那段对话的上下文用量：快到上限和超过上限换提醒色并写进读屏的名字，不限时只写已用，没有数据整块不出现', async () => {
+  const api = bridge([group('网店')], { 网店: { context: ctx(21_000) } })
+  await open(api)
+  let box = useBox()!
+  expect([box.getAttribute('aria-label'), box.textContent!.startsWith('上下文2.1万/ 15万'), box.dataset.level, box.tabIndex]).toEqual(['上下文 2.1万 / 15万', true, undefined, 0])
+  expect((box.querySelector('[aria-hidden] > i') as HTMLElement).style.width).toBe('14%')
+  // 停在上面（鼠标或键盘）的说明：这个数是什么、到多少自动压缩、最近一次压缩。
+  expect(tipOf(box).getAttribute('role')).toBe('tooltip')
+  expect(tipOf(box).textContent).toBe(t('dispatch.context.tip', { used: '2.1万', limit: '15万' }) + t('dispatch.context.never'))
+  expect(compactButton()!.textContent).toBe('压缩')
+
+  await setContext(api, '网店', ctx(120_000, 150_000, { compactions: 1, last: { at: now - 40 * min, before: 310_000, after: 18_500, auto: true } }))
+  box = useBox()!
+  expect([box.getAttribute('aria-label'), box.dataset.level]).toEqual(['上下文 12万 / 15万，快到上限了', 'near'])
+  expect(tipOf(box).textContent).toContain('最近一次压缩：14:20 自动压的，31万 → 1.9万。')
+  await setContext(api, '网店', ctx(119_999, 150_000, { last: { at: now - 26 * 60 * min, before: 200_000, after: 9_800, auto: false } }))
+  expect(useBox()!.dataset.level).toBeUndefined()
+  expect(tipOf(useBox()!).textContent).toContain('最近一次压缩：昨天 13:00，20万 → 9800。')
+
+  await setContext(api, '网店', ctx(363_400))
+  box = useBox()!
+  expect([box.getAttribute('aria-label'), box.dataset.level, (box.querySelector('[aria-hidden] > i') as HTMLElement).style.width]).toEqual(['上下文 36.3万 / 15万，已经超过上限', 'over', '100%'])
+  // 正好到上限还不算超。
+  await setContext(api, '网店', ctx(150_000))
+  expect(useBox()!.dataset.level).toBe('near')
+
+  // 不限：只写已用多少，没有量条，也不提醒。
+  await setContext(api, '网店', ctx(363_400, 0))
+  box = useBox()!
+  expect([box.getAttribute('aria-label'), box.dataset.level, box.querySelector('[aria-hidden]')]).toEqual(['上下文 36.3万', undefined, null])
+  expect(tipOf(box).textContent).toContain(t('dispatch.context.tipFree', { used: '36.3万' }))
+  expect(compactButton()).toBeTruthy()
+
+  await setContext(api, '网店', undefined)
+  expect([useBox(), compactButton()]).toEqual([null, null])
+})
+
+it('点「压缩」：压的时候按钮写正在压缩、不能再点，输入框照常能用；压完短暂写从多少到多少，再回到用量', async () => {
+  const api = bridge([group('网店')], { 网店: { context: ctx(363_400, 150_000, { last: { at: now - 90 * min, before: 150_000, after: 30_000, auto: true } }) } })
+  await open(api)
+  const real = api.compact.getMockImplementation()!
+  let finish!: () => void
+  api.compact.mockImplementationOnce(key => new Promise(resolve => { finish = () => { void real(key).then(resolve) } }))
+  fireEvent.click(compactButton()!)
+  expect(api.compact).toHaveBeenCalledWith('网店')
+  expect([compactButton()!.textContent, compactButton()!.getAttribute('aria-disabled')]).toEqual(['正在压缩', 'true'])
+  fireEvent.click(compactButton()!)
+  expect(api.compact).toHaveBeenCalledTimes(1)
+  // 这时说的话照常发得出去。
+  expect(input().readOnly).toBe(false)
+  type('顺便看下首页')
+  await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '顺便看下首页', undefined)
+
+  await act(async () => { finish() })
+  await settle()
+  expect(compactButton()!.textContent).toBe('压缩')
+  expect(compactButton()!.hasAttribute('aria-disabled')).toBe(false)
+  expect(useBox()!.textContent!.startsWith('已压缩 36.3万 → 2.1万')).toBe(true)
+  expect(screen.getAllByRole('status').map(item => item.textContent)).toContain('已压缩 36.3万 → 2.1万')
+  expect(useBox()!.getAttribute('aria-label')).toBe('上下文 2.1万 / 15万')
+  await tick(6_000)
+  expect(useBox()!.textContent!.startsWith('上下文2.1万/ 15万')).toBe(true)
+  expect(screen.queryAllByRole('status').map(item => item.textContent)).not.toContain('已压缩 36.3万 → 2.1万')
+
+  // 后台自己在压（自动压缩）时也一样。
+  await setContext(api, '网店', ctx(200_000, 150_000, { compacting: true }))
+  expect([compactButton()!.textContent, compactButton()!.getAttribute('aria-disabled')]).toEqual(['正在压缩', 'true'])
+  fireEvent.click(compactButton()!)
+  expect(api.compact).toHaveBeenCalledTimes(1)
+})
+
+it('没压成：每种原因一句看得懂的话，过几秒收起；本来就不大只是提一句，不算出错', async () => {
+  const api = bridge([group('网店')], { 网店: { context: ctx(363_400) } })
+  await open(api)
+  for (const kind of ['busy', 'not-installed', 'signed-out', 'folder-missing', 'failed'] as const) {
+    api.compact.mockResolvedValueOnce(kind)
+    await act(async () => { fireEvent.click(compactButton()!) })
+    expect(screen.getByRole('alert').textContent).toBe(t(`dispatch.compact.${kind}`))
+    expect([compactButton()!.textContent, useBox()!.getAttribute('aria-label')]).toEqual(['压缩', '上下文 36.3万 / 15万，已经超过上限'])
+  }
+  await tick(6_000)
+  expect(screen.queryByRole('alert')).toBeNull()
+  api.compact.mockRejectedValueOnce(new Error('断了'))
+  await act(async () => { fireEvent.click(compactButton()!) })
+  expect(screen.getByRole('alert').textContent).toBe('没压缩成，再试一次。')
+  // 再点一次，上一句先收起。
+  api.compact.mockResolvedValueOnce('small')
+  await act(async () => { fireEvent.click(compactButton()!) })
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getAllByRole('status').map(item => item.textContent)).toContain('现在还不大，不用压缩。')
+  expect(api.compact).toHaveBeenCalledTimes(7)
+})
+
+it('Claude Code 正在说话或动手时不能压缩，提示等这一轮做完', async () => {
+  const api = bridge([group('网店', { busy: true })], { 网店: { context: ctx(363_400), claude: { text: '正在改结算页', startedAt: now - 3 * min, lastAt: now - 5_000 } } })
+  await open(api)
+  expect([compactButton()!.textContent, compactButton()!.getAttribute('aria-disabled'), compactButton()!.title]).toEqual(['压缩', 'true', '等这一轮做完再压缩'])
+  fireEvent.click(compactButton()!)
+  expect(api.compact).not.toHaveBeenCalled()
+  // 只有 Codex、Antigravity 在干活时可以压。
+  await setContext(api, '网店', ctx(363_400), { runs: [run('codex-worker/a')] })
+  expect([compactButton()!.hasAttribute('aria-disabled'), compactButton()!.title]).toEqual([false, t('dispatch.compact.tip')])
+  await act(async () => { fireEvent.click(compactButton()!) })
+  expect(api.compact).toHaveBeenCalledTimes(1)
+})
+
+it('压缩的状态和提示按群记：切到别的群看不到，切回来还在；换页再回来也在', async () => {
+  const api = bridge([group('网店'), group('知识库')], { 网店: { context: ctx(363_400) }, 知识库: { context: ctx(80_000, 100_000) } })
+  const page = await open(api)
+  const pick = async (name: string) => { fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getByRole('button', { name: new RegExp(name, 'u') })); await settle() }
+  let finish!: (kind: 'small') => void
+  api.compact.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  fireEvent.click(compactButton()!)
+  await pick('知识库')
+  expect([useBox()!.getAttribute('aria-label'), compactButton()!.textContent, compactButton()!.hasAttribute('aria-disabled')]).toEqual(['上下文 8万 / 10万，快到上限了', '压缩', false])
+  await pick('网店')
+  expect(compactButton()!.textContent).toBe('正在压缩')
+  // 换页再回来还记得在压。
+  page.unmount()
+  await open(api)
+  expect(compactButton()!.textContent).toBe('正在压缩')
+  await pick('知识库')
+  await act(async () => { finish('small') })
+  expect(screen.queryAllByRole('status').map(item => item.textContent)).not.toContain('现在还不大，不用压缩。')
+  await pick('网店')
+  expect(compactButton()!.textContent).toBe('压缩')
+  expect(screen.getAllByRole('status').map(item => item.textContent)).toContain('现在还不大，不用压缩。')
+  // 另一个群压成了，这个群的头上不写。
+  await pick('知识库')
+  await act(async () => { fireEvent.click(compactButton()!) })
+  await settle()
+  expect(useBox()!.textContent!.startsWith('已压缩 8万 → 2.1万')).toBe(true)
+  await pick('网店')
+  expect(useBox()!.textContent!.startsWith('上下文36.3万/ 15万')).toBe(true)
+})
+
+it('正在跑的活和细节里写它的上下文用量和压缩过几次，不放压缩按钮；没有用量就不写', async () => {
+  const api = bridge([group('网店', { busy: true })], { 网店: { runs: [
+    run('codex-worker/a', 'running', { context: { used: 124_000, limit: 200_000, compactions: 2 } }),
+    run('agy-worker/b', 'running', { agent: 'antigravity', title: '后台列表页', context: { used: 8_200 } }),
+    run('codex-worker/c', 'running', { title: '导出' }),
+  ] } })
+  const page = await open(api)
+  const [a, b, c] = screen.getAllByRole('article')
+  expect(a!.textContent).toContain('干了 41 分钟上下文 12.4万 / 20万压缩过 2 次')
+  expect(b!.textContent).toContain('上下文 8200')
+  expect(b!.textContent).not.toContain('压缩过')
+  expect(c!.textContent).not.toContain('上下文')
+  expect(compactButton()).toBeNull()
+  // 快到和超过上限同样换提醒色。
+  api.store.get('网店')!.runs[0] = run('codex-worker/a', 'running', { context: { used: 210_000, limit: 200_000 } })
+  await tick(CHAT_REFRESH_MS)
+  expect(within(screen.getAllByRole('article')[0]!).getByText(/上下文 21万 \/ 20万/u).dataset.level).toBe('over')
+
+  fireEvent.click(within(screen.getAllByRole('article')[0]!).getByRole('button', { name: t('dispatch.detail') }))
+  await settle()
+  let drawer = page.getByRole('complementary', { name: t('dispatch.drawer') })
+  expect(drawer.textContent).toContain('上下文 21万 / 20万')
+  expect(within(drawer).queryByRole('button', { name: /压缩/u })).toBeNull()
+  // 做完的活：写在「负责」「时间」下面。
+  api.detail.mockResolvedValue({ run: run('codex-worker/a', 'done', { endedAt: now - 5 * min, context: { used: 96_000, limit: 200_000, compactions: 3 } }), task: '导出', report: '好了。' })
+  await tick(DISPATCH_REFRESH_MS)
+  drawer = page.getByRole('complementary', { name: t('dispatch.drawer') })
+  expect([...drawer.querySelectorAll('dt')].map(item => item.textContent)).toEqual(['负责', '时间', '上下文'])
+  expect(drawer.querySelector('dd:last-of-type')!.textContent).toBe('9.6万 / 20万压缩过 3 次')
+})
+
+const withLimits = (snap: RolesSnapshot): RolesSnapshot => ({ ...snap, roles: snap.roles.map(item => item.id === 'claude-ui' ? item : { ...item, context: item.id === 'codex-review' ? 300_000 : defaultContextLimit }) })
+const contextBox = (name: string) => screen.queryByRole('combobox', { name: t('dispatch.roleContextLabel', { role: name }) }) as HTMLSelectElement | null
+
+it('分工页每个角色能选上下文上限，选了就存；改模型和强度不带上限；「做界面」写和分工共用；没有上限的角色不出现下拉', async () => {
+  const { api } = await openRoles(withLimits)
+  expect(screen.getByText(t('dispatch.rolesIntro')).textContent).toContain('到了上限就自动压缩')
+  expect(optionTexts(contextBox('分工和收尾')!)).toEqual(['10万', '15万', '20万', '30万', '不限'])
+  expect([...contextBox('分工和收尾')!.options].map(option => Number(option.value))).toEqual([...contextLimits])
+  expect([shown(contextBox('分工和收尾')), shown(contextBox('审查代码')), shown(contextBox('改文案'))]).toEqual(['15万', '30万', '15万'])
+  expect(contextBox('做界面')).toBeNull()
+  expect(within(rowOf('做界面')).getByText('和分工共用上限')).toBeTruthy()
+
+  let saved!: () => void
+  api.setRole.mockImplementationOnce(async (id, choice) => { await new Promise<void>(resolve => { saved = resolve }); return api.setRole.getMockImplementation()!(id, choice) })
+  fireEvent.change(contextBox('分工和收尾')!, { target: { value: '200000' } })
+  expect(api.setRole).toHaveBeenLastCalledWith('claude-lead', { model: 'claude-opus-5-5', effort: 'default', context: 200_000 })
+  expect([shown(contextBox('分工和收尾')), contextBox('分工和收尾')!.disabled, modelBox('分工和收尾').disabled]).toEqual(['20万', true, true])
+  await act(async () => { saved() })
+  expect([shown(contextBox('分工和收尾')), contextBox('分工和收尾')!.disabled]).toEqual(['20万', false])
+  expect(within(rowOf('分工和收尾')).getByRole('status').textContent).toBe(t('dispatch.roleSaved'))
+  await act(async () => { fireEvent.change(contextBox('写关键代码')!, { target: { value: '0' } }) })
+  expect(api.setRole).toHaveBeenLastCalledWith('codex-write', { model: 'gpt-6.3-astra', effort: 'high', context: 0 })
+  expect(shown(contextBox('写关键代码'))).toBe('不限')
+
+  // 改模型、改强度：不带上限，上限留着原来的。
+  await act(async () => { fireEvent.change(effortBox('分工和收尾')!, { target: { value: 'high' } }) })
+  expect(api.setRole).toHaveBeenLastCalledWith('claude-lead', { model: 'claude-opus-5-5', effort: 'high' })
+  await act(async () => { fireEvent.change(modelBox('审查代码'), { target: { value: 'gpt-6.3-mini' } }) })
+  expect(api.setRole).toHaveBeenLastCalledWith('codex-review', { model: 'gpt-6.3-mini', effort: 'medium' })
+  expect([shown(contextBox('分工和收尾')), shown(contextBox('审查代码'))]).toEqual(['20万', '30万'])
+})
+
+it('上限没存上退回原值并说明；恢复默认时上限马上回到 15 万；模型清单没读到的那一家上限也只能看；可选档位之外的现有值照样显示', async () => {
+  const { api } = await openRoles(snap => ({
+    roles: withLimits(snap).roles.map(item => item.id === 'codex-read' ? { ...item, context: 300_000, changed: true } : item.id === 'codex-write' ? { ...item, context: 120_000 } : item),
+    models: { ...snap.models, antigravity: [] },
+  }))
+  api.setRole.mockResolvedValueOnce(null)
+  await act(async () => { fireEvent.change(contextBox('审查代码')!, { target: { value: '100000' } }) })
+  expect(shown(contextBox('审查代码'))).toBe('30万')
+  expect(within(rowOf('审查代码')).getByRole('alert').textContent).toBe(t('dispatch.roleFailed'))
+
+  // 恢复默认：还没存完，上限已经回到默认。
+  const real = api.setRole.getMockImplementation()!
+  let saved!: () => void
+  api.setRole.mockImplementationOnce((id, choice) => new Promise(resolve => { saved = () => { void real(id, choice).then(resolve) } }))
+  fireEvent.click(screen.getByRole('button', { name: '跑代码查问题恢复默认' }))
+  expect(api.setRole).toHaveBeenLastCalledWith('codex-read', undefined)
+  expect([shown(contextBox('跑代码查问题')), contextBox('跑代码查问题')!.disabled]).toEqual(['15万', true])
+  await act(async () => { saved() })
+  expect([shown(contextBox('跑代码查问题')), contextBox('跑代码查问题')!.disabled]).toEqual(['15万', false])
+  expect(screen.queryByRole('button', { name: '跑代码查问题恢复默认' })).toBeNull()
+
+  expect(optionTexts(contextBox('写关键代码')!)).toEqual(['12万', '10万', '15万', '20万', '30万', '不限'])
+  expect([shown(contextBox('出方案')), contextBox('出方案')!.disabled, contextBox('出方案')!.closest('label')!.hasAttribute('data-readonly')]).toEqual(['15万', true, true])
+})
+
+it('派活脚本还不会读上限时，分工页和以前一样：没有上限下拉，也不写共用', async () => {
+  await openRoles()
+  expect(screen.queryAllByRole('combobox').filter(box => box.getAttribute('aria-label')?.includes('上限'))).toEqual([])
+  expect(screen.queryByText('和分工共用上限')).toBeNull()
+})
+
+it('恢复默认还没存完时离开分工页再进来，那一行仍然不能点，存完才放开', async () => {
+  const { api, page } = await openRoles(snap => ({ ...withLimits(snap), roles: withLimits(snap).roles.map(item => item.id === 'codex-read' ? { ...item, model: 'gpt-6.3-mini', effort: 'low', changed: true } : item) }))
+  const real = api.setRole.getMockImplementation()!
+  let saved!: () => void
+  api.setRole.mockImplementationOnce((id, choice) => new Promise(resolve => { saved = () => { void real(id, choice).then(resolve) } }))
+  fireEvent.click(screen.getByRole('button', { name: '跑代码查问题恢复默认' }))
+  page.unmount()
+  await open(api)
+  // 这时框里还是旧的模型和强度：要是能点，只改上限就会把它们写回去。
+  expect([shown(modelBox('跑代码查问题')), modelBox('跑代码查问题').disabled, effortBox('跑代码查问题')!.disabled, contextBox('跑代码查问题')!.disabled]).toEqual(['GPT-6.3 Mini', true, true, true])
+  expect(rowOf('跑代码查问题').getAttribute('aria-busy')).toBe('true')
+  expect(modelBox('写关键代码').disabled).toBe(false)
+  fireEvent.change(contextBox('跑代码查问题')!, { target: { value: '300000' } })
+  expect(api.setRole).toHaveBeenCalledTimes(1)
+  await act(async () => { saved() })
+  await settle()
+  expect([shown(modelBox('跑代码查问题')), shown(contextBox('跑代码查问题')), modelBox('跑代码查问题').disabled, contextBox('跑代码查问题')!.disabled]).toEqual(['GPT-6.3 Astra', '15万', false, false])
+})
+
+it('离开页面期间过期的压缩提示，回来时一下也不显示；没过期的还在', async () => {
+  const api = bridge([group('网店')], { 网店: { context: ctx(363_400) } })
+  const view = () => render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} />)
+  let page = await open(api)
+  api.compact.mockResolvedValueOnce('failed')
+  await act(async () => { fireEvent.click(compactButton()!) })
+  expect(screen.getByRole('alert').textContent).toBe('没压缩成，再试一次。')
+  page.unmount()
+  await tick(3_000)
+  // 不等任何定时器，看第一眼画出来的。
+  page = view()
+  expect(screen.getByRole('alert').textContent).toBe('没压缩成，再试一次。')
+  page.unmount()
+  await tick(3_000)
+  view()
+  expect(compactButton()).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
 })

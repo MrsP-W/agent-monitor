@@ -1,7 +1,7 @@
 import { copyFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { roleIds, type RoleId, type RoleModel, type RoleSetting, type RolesSnapshot } from '../shared/dispatch.ts'
+import { contextLimits, defaultContextLimit, roleIds, type RoleId, type RoleModel, type RoleSetting, type RolesSnapshot } from '../shared/dispatch.ts'
 
 /** effort 为空表示模型不分强度；default 表示跟着 Claude 自己的设置走。 */
 export interface RoleChoice { model: string; effort: string }
@@ -23,6 +23,8 @@ export const roleDefaults: Record<RoleId, RoleChoice> = {
 const agentOf = (id: RoleId) => id.startsWith('agy') ? 'antigravity' as const : id.startsWith('codex') ? 'codex' as const : 'claude' as const
 const word = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][\w.-]{0,79}$/u.test(value)
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+const validContext = (value: unknown): value is number => contextLimits.some(limit => value === limit)
+const hasContext = (id: RoleId, script: string) => id === 'claude-lead' || (id !== 'claude-ui' && script.includes('role_context()'))
 const byEffort = (a: string, b: string) => order.indexOf(a) - order.indexOf(b)
 
 export function parseCodexModels(raw: string): RoleModel[] {
@@ -70,23 +72,23 @@ export class Roles {
     } catch { return { file: {}, broken: true } }
   }
 
-  private async choices(): Promise<Record<RoleId, RoleChoice>> {
+  private async choices() {
     // 读不了时和派活脚本一样用默认值，不连累群聊；保存时会再读一次，读不了就不写。
     const saved = record((await this.saved().catch(() => ({ file: {} as Record<string, unknown> }))).file.roles)
     return Object.fromEntries(roleIds.map(id => {
-      const row = record(saved[id]), fallback = roleDefaults[id]
+      const row = record(saved[id]), fallback = roleDefaults[id], context = validContext(row.context) ? row.context : defaultContextLimit
       // 脚本是一项一项取的，没写或写坏的那一项用默认值，这里也一样。
-      if (agentOf(id) !== 'antigravity') return [id, { model: word(row.model) ? row.model : fallback.model, effort: word(row.effort) ? row.effort : fallback.effort }]
-      if (!word(row.model)) return [id, fallback]
-      return [id, { model: row.model.replace(agySuffix, ''), effort: agySuffix.exec(row.model)?.[1] ?? '' }]
-    })) as Record<RoleId, RoleChoice>
+      if (agentOf(id) !== 'antigravity') return [id, { context, model: word(row.model) ? row.model : fallback.model, effort: word(row.effort) ? row.effort : fallback.effort }]
+      if (!word(row.model)) return [id, { ...fallback, context }]
+      return [id, { context, model: row.model.replace(agySuffix, ''), effort: agySuffix.exec(row.model)?.[1] ?? '' }]
+    })) as Record<RoleId, RoleChoice & { context: number }>
   }
 
   /** 派活脚本还不会读分工配置时页面上改不了，群里也就全跟 Claude 的设置走。 */
   async claude() {
-    if (!await this.supported()) return { lead: roleDefaults['claude-lead'], ui: roleDefaults['claude-lead'] }
-    const all = await this.choices()
-    return { lead: all['claude-lead'], ui: all['claude-ui'] }
+    if (!await this.supported()) return { lead: { ...roleDefaults['claude-lead'], context: defaultContextLimit }, ui: roleDefaults['claude-lead'] }
+    const all = await this.choices(), { model, effort } = all['claude-ui']
+    return { lead: all['claude-lead'], ui: { model, effort } }
   }
 
   private async codexModels(): Promise<RoleModel[]> {
@@ -111,29 +113,36 @@ export class Roles {
   /** 关掉 Antigravity 时，停下还没问完的那一次。 */
   async cancel() { this.agy?.controller.abort(); await this.agy?.models }
 
-  /** 派活脚本还不会读分工配置的电脑上为 null：改了也不起作用，就不给看。 */
-  async supported() {
-    if (this.disabled().includes('claude')) return false
-    return (await readFile(join(this.home, 'bin/_agent-common.sh'), 'utf8').catch(() => '')).includes('role_setting()')
+  private async script() {
+    if (this.disabled().includes('claude')) return ''
+    const text = await readFile(join(this.home, 'bin/_agent-common.sh'), 'utf8').catch(() => '')
+    return text.includes('role_setting()') ? text : ''
   }
 
+  async supported() { return !!await this.script() }
+
   async read(): Promise<RolesSnapshot | null> {
-    if (!await this.supported()) return null
+    const script = await this.script()
+    if (!script) return null
     const [codex, antigravity] = await Promise.all([this.codexModels(), this.antigravityModels()])
     // 清单可能要等几秒，选了什么放到最后读，免得把等的时候刚存的又显示成旧的。
     const models = { claude: claudeModels, codex, antigravity }, choices = await this.choices()
     return { models, roles: roleIds.map((id): RoleSetting => {
       const agent = agentOf(id), { model } = choices[id], known = models[agent].find(item => item.id === model)
       const effort = known && !known.efforts.length ? '' : choices[id].effort
-      return { id, agent, model, effort, changed: model !== roleDefaults[id].model || effort !== roleDefaults[id].effort,
+      const context = hasContext(id, script) ? choices[id].context : undefined
+      return { id, agent, model, effort, ...(context !== undefined && { context }),
+        changed: (context !== undefined && context !== defaultContextLimit) || model !== roleDefaults[id].model || effort !== roleDefaults[id].effort,
         ...(models[agent].length > 0 && (!known || (effort !== '' && !known.efforts.includes(effort))) && { missing: true as const }) }
     }) }
   }
 
-  async set(id: unknown, model: unknown, effort: unknown): Promise<RolesSnapshot | null> {
-    if (!roleIds.includes(id as RoleId) || !await this.supported()) return null
+  async set(id: unknown, model: unknown, effort: unknown, context?: unknown): Promise<RolesSnapshot | null> {
+    const script = await this.script()
+    if (!roleIds.includes(id as RoleId) || !script) return null
     const role = id as RoleId, agent = agentOf(role), first = roleDefaults[role]
-    const clear = model === undefined && effort === undefined, reset = clear || (model === first.model && effort === first.effort)
+    if (context !== undefined && (!hasContext(role, script) || !validContext(context))) return null
+    const clear = model === undefined && effort === undefined && context === undefined, reset = clear || (model === first.model && effort === first.effort)
     if (!clear) {
       const known = (agent === 'claude' ? claudeModels : agent === 'codex' ? await this.codexModels() : await this.antigravityModels()).find(item => item.id === model)
       if (!known || (known.efforts.length ? !known.efforts.includes(effort as string) : effort !== '')) return null
@@ -142,9 +151,11 @@ export class Roles {
       await withFileLock(this.path, async () => {
         const { file, broken } = await this.saved(), roles = { ...record(file.roles) }
         if (broken) await copyFile(this.path, `${this.path}.broken-${Date.now()}`)
-        // 只动模型和强度这两项，手工写在旁边的别的内容留着。
+        // 手工写在旁边的别的内容留着。
         const row = { ...record(roles[role]) }
         delete row.model; delete row.effort
+        if (clear || context === defaultContextLimit) delete row.context
+        else if (context !== undefined) row.context = context
         if (!reset) Object.assign(row, agent === 'antigravity' ? { model: effort ? `${model as string}-${effort as string}` : model } : { model, ...(effort !== '' && { effort }) })
         if (Object.keys(row).length) roles[role] = row
         else delete roles[role]
