@@ -134,7 +134,9 @@ function usePreview(bridge: DispatchBridge, id: string | undefined): string | nu
 }
 
 export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSession }: DispatchPageProps) {
-  const readGroups = useCallback(() => bridge.groups(), [bridge])
+  // 这一页自己取到过一次群清单，才算清单是新的。
+  const [loaded, setLoaded] = useState(false)
+  const readGroups = useCallback(() => bridge.groups().then(value => { setLoaded(true); return value }), [bridge])
   const [snapshot, refreshGroups] = usePolled(readGroups, DISPATCH_REFRESH_MS, initial)
   const groups = useMemo(() => snapshot?.groups ?? [], [snapshot]), focus = snapshot?.focus
   const [picked, setPicked] = useState(memory.key)
@@ -165,7 +167,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
 
   // 没选过或选的群不在了，按默认规矩挑一个并记住，免得清单一变就自己换群。
   // 清单还是打开页面时带进来的旧数据、里面没有选过的群时，先不换，等新清单确认它真不在了再换，免得话发到别的群。
-  const fresh = snapshot !== initial
+  const fresh = loaded
   const key = groups.some(group => group.key === picked) ? picked : picked !== undefined && !fresh ? undefined : pickGroup(groups)
   const info = groups.find(group => group.key === key)
   useEffect(() => { if (key !== undefined) memory.key = key; memory.view = view; memory.panel = panel; memory.opened = opened }, [key, view, panel, opened])

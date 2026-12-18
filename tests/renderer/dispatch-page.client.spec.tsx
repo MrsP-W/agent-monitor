@@ -1096,3 +1096,22 @@ it('换页回来时打开页面带的群清单还没有刚选的群，先不换�
   await act(async () => { fireEvent.click(sendButton()) })
   expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined)
 })
+
+it('换页回来时侧栏先刷新、调度页自己的清单还没到，也不切到同名的另一个群', async () => {
+  const api = bridge([group('dir:/Users/me/旧群/shop', { name: 'shop' }), group('dir:/Users/me/新群/shop', { name: 'shop' })])
+  const first = render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} />)
+  await settle()
+  fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getAllByRole('button', { name: /shop/u })[1]!)
+  await settle()
+  first.unmount()
+  let arrive!: (value: Awaited<ReturnType<DispatchBridge['groups']>>) => void
+  api.groups.mockImplementationOnce(() => new Promise(resolve => { arrive = resolve }))
+  const page = render(<DispatchPage bridge={api} initial={{ at: now, groups: [api.list[0]!] }} t={t} />)
+  // 侧栏先刷新，换了一份同样旧的清单进来。
+  page.rerender(<DispatchPage bridge={api} initial={{ at: now + 1, groups: [api.list[0]!] }} t={t} />)
+  await act(async () => { arrive({ at: now + 2, groups: [...api.list] }) })
+  await settle()
+  type('继续改结算页')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined)
+})
