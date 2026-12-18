@@ -209,6 +209,36 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
 .dispatch .composer textarea { flex: 1; min-width: 0; height: 30px; max-height: 150px; padding: 3px 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); font: 14px/24px -apple-system, 'PingFang SC', sans-serif; resize: none; outline: none; overflow-y: auto; }
 .composer textarea::placeholder { color: var(--s-dim); }
 .dispatch .composer .btn { height: 30px; }
+/* 回形针、话筒：和输入框同高的小方块；录音中整块变红，带计时，不闪。 */
+.composer { flex-wrap: wrap; gap: 6px 8px; padding-left: 7px; }
+.dispatch .composer textarea { padding-left: 2px; }
+.dispatch .tool { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 6px; min-width: 30px; height: 30px; padding: 0 7px; border: 1px solid transparent; background: transparent; color: var(--s-dim); }
+.tool svg { width: 16px; height: 16px; }
+.dispatch .tool[data-on] { padding: 0 10px; border-color: var(--s-err); background: var(--s-err); color: var(--s-bg); font: 600 12px/18px var(--mono); }
+.tool[data-on] svg { width: 10px; height: 10px; }
+/* 拖着文件经过：输入框换成虚线框和浅底，正中写松手做什么。 */
+.composer[data-drop] { outline: 2px dashed var(--s-ink); outline-offset: 2px; }
+.dropHint { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; margin: 0; background: color-mix(in srgb, var(--s-ink) 10%, var(--ws)); color: var(--s-ink); font: 600 12.5px/18px var(--mono); pointer-events: none; }
+/* 待发的附件排在输入框里、文字上方。 */
+.tray { display: flex; flex: 1 0 100%; flex-wrap: wrap; order: -1; gap: 8px; margin: 0; padding: 3px 0 8px 2px; border-bottom: 1px dashed var(--s-rule); }
+.chip { position: relative; display: inline-flex; align-items: center; gap: 7px; max-width: min(240px, 100%); height: 40px; padding: 0 2px 0 9px; border: 1px solid var(--edge); background: var(--raised); color: var(--s-dim); }
+.chip > span { display: grid; min-width: 0; }
+.chip b, .card b { overflow: hidden; color: var(--ink); font-size: 12.5px; line-height: 17px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.chip small, .card small { color: var(--s-dim); font: 10.5px/15px var(--mono); }
+.chip[data-wait] { border-style: dashed; opacity: .7; }
+.chip[data-image] { width: 40px; padding: 0; }
+.chip img { width: 100%; height: 100%; object-fit: cover; }
+.dispatch .chip[data-image] .x { position: absolute; top: -7px; right: -7px; width: 18px; height: 18px; border-radius: 50%; background: var(--s-ink); color: var(--s-bg); }
+.chip[data-image] .x svg { width: 8px; height: 8px; }
+/* 消息里发过的附件：图片缩略图固定高度，取图前后不跳；其他文件是卡片。 */
+.sent { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 4px 0; white-space: normal; }
+.sent:only-child { margin-bottom: 3px; }
+.dispatch .shot { display: block; height: 120px; padding: 0; border: 1px solid var(--edge); background: color-mix(in srgb, var(--s-ink) 6%, var(--raised)); overflow: hidden; }
+.shot img { height: 100%; max-width: min(240px, 100%); object-fit: cover; }
+.shot span { display: block; width: 160px; height: 100%; }
+.dispatch .card { display: inline-flex; align-items: center; gap: 9px; max-width: min(260px, 100%); padding: 6px 12px 6px 10px; border: 1px solid var(--edge); background: var(--raised); color: var(--s-dim); text-align: start; }
+.card > span { display: grid; min-width: 0; }
+@container (max-width: 520px) { .composer .btn kbd { display: none; } .dispatch .composer .btn { padding: 0 10px; } }
 /* 打「@」时弹在输入框上方的三家清单。 */
 .composer { position: relative; }
 .at { position: absolute; left: -1px; bottom: calc(100% + 6px); z-index: 2; min-width: 190px; padding: 4px; border: 1px solid var(--s-ink); background: var(--raised); box-shadow: 0 8px 22px rgb(0 0 0 / 18%); }
@@ -290,6 +320,8 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
   .dispatch .more:hover { color: var(--s-ink); text-decoration: underline; text-underline-offset: 3px; }
   .dispatch .members > button:hover { color: var(--s-ink); background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .at li:not([aria-selected='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
+  .dispatch .tool:not(:disabled, [data-on]):hover { border-color: var(--s-rule); color: var(--s-ink); }
+  .dispatch :is(.shot, .card):hover { border-color: var(--s-ink); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .drawer { animation: slideIn 160ms ease-out; }

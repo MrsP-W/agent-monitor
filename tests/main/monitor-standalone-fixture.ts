@@ -66,7 +66,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
   const quit = vi.fn()
   const contents = Object.assign(new EventEmitter(), {
     mainFrame: { url: '' }, isDestroyed: () => false, setWindowOpenHandler() {},
-    send: (name: string, value: unknown) => renderer.emit(name, {}, value),
+    send: (name: string, ...values: unknown[]) => renderer.emit(name, {}, ...values),
   })
   const event = { sender: contents, senderFrame: contents.mainFrame }
   const handlers = new Map<string, (event: object, ...args: unknown[]) => unknown>()
@@ -97,6 +97,8 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
     async loadFile(path: string) { contents.mainFrame.url = pathToFileURL(path).href; ready.resolve() }
   }
   const openExternal = vi.fn(async (_href: string) => {})
+  const openPath = vi.fn(async (_path: string) => '')
+  const getPathForFile = vi.fn((_file: File) => '')
   const chooseRoot = vi.fn(async () => ({ canceled: true, filePaths: [] as string[] }))
   const explainFetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
   let filter!: (details: object, reply: (decision: { cancel: boolean }) => void) => void
@@ -108,7 +110,8 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
   const electron = {
     net: { fetch: explainFetch },
     dialog: { showOpenDialog: chooseRoot },
-    shell: { openExternal },
+    shell: { openExternal, openPath },
+    webUtils: { getPathForFile },
     ipcMain: { handle: handlers.set.bind(handlers) },
     ipcRenderer: Object.assign(renderer, { invoke }),
     contextBridge: { exposeInMainWorld: (_name: string, value: MonitorProductApi & { generationMonitor: Bridge }) => { bridge = value.generationMonitor; installations = value.installations } },
@@ -119,7 +122,12 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
     BrowserWindow: Window, powerMonitor,
     session: { defaultSession: { webRequest: { onBeforeRequest(handler: typeof filter) { filter = handler } } } },
     Menu: { buildFromTemplate: vi.fn((items: unknown) => items) },
-    nativeImage: { createFromPath: () => ({ resize: () => ({ setTemplateImage() {} }) }) },
+    nativeImage: { createFromPath: () => ({
+      isEmpty: () => false,
+      getSize: () => ({ width: 200, height: 100 }),
+      toDataURL: () => 'data:image/png;base64,AA==',
+      resize: () => ({ setTemplateImage() {}, toDataURL: () => 'data:image/png;base64,AA==' }),
+    }) },
     Tray: class {
       constructor() { if (fixtureOptions?.trayError) throw new Error('tray unavailable') }
       on = tray.on.bind(tray)
@@ -163,7 +171,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
   load('main.cjs')
   await ready.promise
   load('preload.cjs')
-  return { installations, window, app, powerMonitor, chooseRoot, explainFetch, blocked, pageDocument, pageWindow, bridge, invoke, title, menu: electron.Menu.buildFromTemplate, getLoginItemSettings, setLoginItemSettings, openExternal, handlers, event, notify, codexBarRun, notifications, tray, quit, dispose: () => { window.emit('closed'); app.emit('before-quit') } }
+  return { installations, window, app, powerMonitor, chooseRoot, explainFetch, blocked, pageDocument, pageWindow, bridge, invoke, title, menu: electron.Menu.buildFromTemplate, getLoginItemSettings, setLoginItemSettings, openExternal, openPath, getPathForFile, handlers, event, notify, codexBarRun, notifications, tray, quit, dispose: () => { window.emit('closed'); app.emit('before-quit') } }
 }
 
 /** 独立监控实例复用设置窗口实际保存的目录授权。 */

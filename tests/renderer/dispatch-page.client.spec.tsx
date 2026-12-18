@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { maxGroupText, type DispatchBridge, type DispatchRun, type GroupChat, type GroupInfo, type GroupMessage, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
+import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type DispatchRun, type GroupChat, type GroupFile, type GroupInfo, type GroupMessage, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
 import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { ROLE_SAVED_MS } from '../../src/renderer/workbench/DispatchRoles.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
@@ -25,7 +25,19 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
     store, list: groups,
     groups: vi.fn<DispatchBridge['groups']>(async () => ({ at: Date.now(), groups: [...api.list] })),
     chat: vi.fn<DispatchBridge['chat']>(async key => { const chat = store.get(key); return chat ? { ...chat, messages: [...chat.messages], runs: [...chat.runs] } : null }),
-    say: vi.fn<DispatchBridge['say']>(async (key, text, answer) => { store.get(key)!.messages.push(msg('me', 'say', text, 0, answer === undefined ? {} : { answer })); return 'ok' }),
+    say: vi.fn<DispatchBridge['say']>(async (key, text, answer, files) => {
+      store.get(key)!.messages.push(msg('me', 'say', text, 0, { ...answer !== undefined && { answer }, ...files && { files: files.map(id => api.saved.get(id)!) } })); return 'ok' }),
+    /** 存下的附件；图片的缩略图就是它的 id。 */
+    saved: new Map<string, GroupFile>(),
+    attach: vi.fn<DispatchBridge['attach']>(async (_key, file) => {
+      const saved: GroupFile = { id: `f${api.saved.size + 1}`, name: file.name, kind: file.type.startsWith('image/') ? 'image' : 'file', size: file.size }
+      api.saved.set(saved.id, saved); return saved }),
+    preview: vi.fn<DispatchBridge['preview']>(async id => api.saved.get(id)?.kind === 'image' ? `data:image/png;base64,${id}` : null),
+    openFile: vi.fn<DispatchBridge['openFile']>(async () => true),
+    hearing: undefined as ((text: string, done?: boolean) => void) | undefined,
+    listen: vi.fn<DispatchBridge['listen']>(async () => 'ok'),
+    stopListening: vi.fn<DispatchBridge['stopListening']>(async () => ({ text: '' })),
+    onHearing: vi.fn<DispatchBridge['onHearing']>(listener => { const own = (text: string, done = false) => listener(text, done); api.hearing = own; return () => { if (api.hearing === own) api.hearing = undefined } }),
     halt: vi.fn<DispatchBridge['halt']>(async () => true),
     addFolder: vi.fn<DispatchBridge['addFolder']>(async () => null),
     detail: vi.fn<DispatchBridge['detail']>(async id => ({ run: [...store.values()].flatMap(chat => chat.runs).find(item => item.id === id) ?? run(id, 'done', { endedAt: now - 5 * min }),
@@ -672,6 +684,223 @@ it('有群在等回话时左栏「调度」带一个小标记和读屏说明；�
   foreground(true)
   await settle()
   expect(within(nav()).getByRole('button', { name: '调度' }).querySelector('[data-nav-mark]')).toBeNull()
+})
+
+const file = (name: string, type: string, size = 2048) => { const item = new File(['x'], name, { type }); Object.defineProperty(item, 'size', { value: size }); return item }
+const pickFiles = (...files: File[]) => act(async () => {
+  const box = document.querySelector<HTMLInputElement>('input[type="file"]')!
+  Object.defineProperty(box, 'files', { value: files, configurable: true })
+  fireEvent.change(box)
+  await vi.advanceTimersByTimeAsync(0)
+})
+const tray = () => screen.queryByRole('list', { name: t('dispatch.attach.list') })
+const sendButton = () => screen.getByRole('button', { name: /^发送/u }) as HTMLButtonElement
+
+it('附件：选了文件马上排在输入框上方，图片是缩略图、文件写名字和大小；能去掉；只有附件也能发，随这句话带上 id', async () => {
+  const api = bridge()
+  await open(api)
+  expect(screen.getByRole('button', { name: t('dispatch.attach') }).getAttribute('title')).toBe(t('dispatch.attach'))
+  let saved!: (value: GroupFile) => void
+  api.attach.mockImplementationOnce(() => new Promise(resolve => { saved = resolve }))
+  await pickFiles(file('截图.png', 'image/png'), file('需求.pdf', 'application/pdf', 3 * 1024 * 1024), file('多余.txt', 'text/plain'))
+  // 第一个还在存：淡一点，写着正在添加，这时不能发。
+  let items = within(tray()!).getAllByRole('listitem')
+  expect(items).toHaveLength(3)
+  expect(items[0]!.getAttribute('aria-busy')).toBe('true')
+  expect(items[0]!.textContent).toBe('截图.png正在添加…')
+  expect(items[1]!.textContent).toBe('需求.pdf3 MB')
+  expect(sendButton().disabled).toBe(true)
+  api.saved.set('f9', { id: 'f9', name: '截图.png', kind: 'image', size: 2048 })
+  await act(async () => { saved({ id: 'f9', name: '截图.png', kind: 'image', size: 2048 }) })
+  await settle()
+  items = within(tray()!).getAllByRole('listitem')
+  expect(items[0]!.querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,f9')
+  fireEvent.click(screen.getByRole('button', { name: t('dispatch.attach.remove', { name: '多余.txt' }) }))
+  expect(within(tray()!).getAllByRole('listitem')).toHaveLength(2)
+  expect(sendButton().disabled).toBe(false)
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenCalledWith('网店', '', undefined, ['f9', 'f1'])
+  expect(tray()).toBeNull()
+  await settle()
+  // 发出去的那条带着附件：图片显示缩略图，文件是卡片，点了用系统程序打开。
+  const [mine] = screen.getAllByRole('article')
+  expect(within(mine!).getByRole('button', { name: t('dispatch.file.open', { name: '截图.png' }) }).querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,f9')
+  const card = within(mine!).getByRole('button', { name: t('dispatch.file.open', { name: '需求.pdf' }) })
+  expect(card.textContent).toBe('需求.pdf3 MB')
+  fireEvent.click(card)
+  expect(api.openFile).toHaveBeenCalledWith('f1')
+})
+
+it('附件：太大的、没存上的、超过个数的都说清原因；切群不串，发送失败附件不丢', async () => {
+  const api = bridge([group('网店'), group('知识库')])
+  await open(api)
+  await pickFiles(file('录像.mov', 'video/quicktime', maxGroupFileBytes + 1))
+  expect(screen.getByRole('alert').textContent).toBe('「录像.mov」太大了，单个不超过 20 MB。')
+  expect(api.attach).not.toHaveBeenCalled()
+  expect(tray()).toBeNull()
+  api.attach.mockResolvedValueOnce('too-big')
+  await pickFiles(file('大表.xlsx', 'application/vnd.ms-excel'))
+  expect(screen.getByRole('alert').textContent).toBe('「大表.xlsx」太大了，单个不超过 20 MB。')
+  api.attach.mockResolvedValueOnce('failed')
+  await pickFiles(file('坏的.zip', 'application/zip'))
+  expect(screen.getByRole('alert').textContent).toBe('「坏的.zip」没加上，再试一次。')
+  expect(tray()).toBeNull()
+  await pickFiles(...Array.from({ length: maxGroupFiles + 2 }, (_, index) => file(`${index}.txt`, 'text/plain')))
+  expect(within(tray()!).getAllByRole('listitem')).toHaveLength(maxGroupFiles)
+  expect(screen.getByRole('alert').textContent).toBe(`一句话最多带 ${maxGroupFiles} 个附件，多出来的没加上。`)
+  expect((screen.getByRole('button', { name: t('dispatch.attach') }) as HTMLButtonElement).disabled).toBe(true)
+  const pick = (name: string) => fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getByRole('button', { name: new RegExp(name, 'u') }))
+  pick('知识库')
+  await settle()
+  expect(tray()).toBeNull()
+  pick('网店')
+  await settle()
+  expect(within(tray()!).getAllByRole('listitem')).toHaveLength(maxGroupFiles)
+  api.say.mockResolvedValueOnce('failed')
+  type('看看这些')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '看看这些', undefined, expect.any(Array))
+  expect(screen.getByRole('alert').textContent).toBe('没发出去，再发一次。')
+  expect(input().value).toBe('看看这些')
+  expect(within(tray()!).getAllByRole('listitem')).toHaveLength(maxGroupFiles)
+})
+
+it('附件：拖进来有高亮，松手就加；输入框里粘贴截图也算；图片缩略图取不到时显示成文件名', async () => {
+  const api = bridge()
+  const page = await open(api)
+  const chat = page.getByRole('region', { name: '网店' }), form = page.container.querySelector('form')!
+  const shot = file('image.png', 'image/png')
+  fireEvent.dragEnter(chat, { dataTransfer: { types: ['Files'], files: [] } })
+  expect(form.hasAttribute('data-drop')).toBe(true)
+  expect(form.textContent).toContain(t('dispatch.attach.drop'))
+  await act(async () => { fireEvent.drop(chat, { dataTransfer: { types: ['Files'], files: [file('说明.md', 'text/markdown')] } }) })
+  expect(form.hasAttribute('data-drop')).toBe(false)
+  api.preview.mockResolvedValue(null)
+  await act(async () => { fireEvent.paste(input(), { clipboardData: { files: [shot], types: ['Files'] } }) })
+  await settle()
+  expect(api.attach.mock.calls.map(call => call[1].name)).toEqual(['说明.md', 'image.png'])
+  expect(within(tray()!).getAllByRole('listitem').map(item => item.textContent)).toEqual(['说明.md2 KB', 'image.png2 KB'])
+  // 发出去以后，消息里取不到缩略图的图片退回文件卡片。
+  await act(async () => { fireEvent.click(sendButton()) })
+  await settle()
+  expect(within(screen.getAllByRole('article')[0]!).getByRole('button', { name: t('dispatch.file.open', { name: 'image.png' }) }).textContent).toBe('image.png2 KB')
+})
+
+it('消息里的图片附件先占位再显示缩略图；只发了附件的话在群清单里写成「[图片]」', async () => {
+  const image: GroupFile = { id: 'p1', name: '首页.png', kind: 'image', size: 5000 }
+  const api = bridge([group('网店', { last: msg('me', 'say', '', 1, { files: [image] }) })], { 网店: { messages: [msg('me', 'say', '首页这样改', 1, { files: [image] })] } })
+  let shown!: (url: string) => void
+  api.preview.mockImplementationOnce(() => new Promise(resolve => { shown = resolve }))
+  await open(api)
+  expect(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getByRole('button', { name: /网店/u }).textContent).toContain('总指挥[图片]')
+  const shot = screen.getByRole('button', { name: t('dispatch.file.open', { name: '首页.png' }) })
+  expect(shot.querySelector('img')).toBeNull()
+  expect(shot.querySelector('span')).not.toBeNull()
+  await act(async () => { shown('data:image/png;base64,p1') })
+  expect(shot.querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,p1')
+  expect(screen.getAllByRole('article')[0]!.textContent).toContain('首页这样改')
+})
+
+it('话筒：边说边出的字接在原有草稿后面，录音中有计时；Esc 先停录音，最终的字留在输入框不发送', async () => {
+  const api = bridge([group('网店', { busy: true })], { 网店: { runs: [run('codex-worker/a')] } })
+  await open(api)
+  fireEvent.click(within(screen.getAllByRole('article')[0]!).getByRole('button', { name: t('dispatch.detail') }))
+  expect(screen.getByRole('complementary', { name: t('dispatch.drawer') })).toBeTruthy()
+  type('首页')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
+  const stop = screen.getByRole('button', { name: t('dispatch.mic.stop') })
+  expect(stop.textContent).toBe('0:00')
+  expect(input().readOnly).toBe(true)
+  act(() => api.hearing!('加一个'))
+  expect(input().value).toBe('首页加一个')
+  act(() => api.hearing!('加一个搜索框'))
+  expect(input().value).toBe('首页加一个搜索框')
+  await tick(3_000)
+  expect(screen.getByRole('button', { name: t('dispatch.mic.stop') }).textContent).toBe('0:03')
+  api.stopListening.mockResolvedValueOnce({ text: '加一个搜索框。' })
+  await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+  // 第一下 Esc 只停录音，滑出栏还开着。
+  expect(api.stopListening).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('complementary', { name: t('dispatch.drawer') })).toBeTruthy()
+  expect(input().value).toBe('首页加一个搜索框。')
+  expect(input().readOnly).toBe(false)
+  expect(document.activeElement).toBe(input())
+  expect(input().selectionStart).toBe(input().value.length)
+  expect(api.say).not.toHaveBeenCalled()
+  expect(api.hearing).toBeUndefined()
+  // 英文接英文时中间空一格；再点一下话筒停下。
+  type('add')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
+  act(() => api.hearing!('search'))
+  expect(input().value).toBe('add search')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.stop') })) })
+  expect(input().value).toBe('add search')
+})
+
+it('话筒：没权限、本机不支持、正被占用时说清怎么办；切群时停下，听到的字留在原来的群', async () => {
+  const api = bridge([group('网店'), group('知识库')])
+  await open(api)
+  const mic = () => screen.getByRole('button', { name: t('dispatch.mic.start') })
+  for (const [result, reason] of [['denied', t('dispatch.mic.denied')], ['unavailable', t('dispatch.mic.unavailable')], ['busy', t('dispatch.mic.busy')], ['failed', t('dispatch.mic.failed')]] as const) {
+    api.listen.mockResolvedValueOnce(result)
+    await act(async () => { fireEvent.click(mic()) })
+    expect(screen.getByRole('alert').textContent).toBe(reason)
+    expect(api.hearing).toBeUndefined()
+  }
+  expect(t('dispatch.mic.denied')).toContain('系统设置 → 隐私与安全性')
+  expect(t('dispatch.mic.unavailable')).toContain('按两下 Fn')
+  await act(async () => { fireEvent.click(mic()) })
+  act(() => api.hearing!('先记一下'))
+  api.stopListening.mockResolvedValueOnce({ text: '先记一下这个' })
+  const pick = (name: string) => fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getByRole('button', { name: new RegExp(name, 'u') }))
+  pick('知识库')
+  await settle()
+  expect(api.stopListening).toHaveBeenCalledTimes(1)
+  expect(input().value).toBe('')
+  pick('网店')
+  await settle()
+  expect(input().value).toBe('先记一下这个')
+})
+
+it('附件：发送中离开调度页、发送失败后回来，退回的附件和草稿看得见，下一句只带看得见的附件', async () => {
+  const api = bridge()
+  const page = await open(api)
+  await pickFiles(file('截图.png', 'image/png'))
+  await settle()
+  type('看这张图')
+  let answer!: (value: 'failed') => void
+  api.say.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  await act(async () => { fireEvent.click(sendButton()) })
+  page.unmount()
+  await act(async () => { answer('failed') })
+  await open(api)
+  expect(within(tray()!).getAllByRole('listitem')).toHaveLength(1)
+  expect(input().value).toBe('看这张图')
+  fireEvent.click(screen.getByRole('button', { name: t('dispatch.attach.remove', { name: '截图.png' }) }))
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '看这张图', undefined)
+})
+
+it('话筒：点了停止、最终文字回来前不能改也不能发；助手自己停下时界面收尾', async () => {
+  const api = bridge()
+  await open(api)
+  type('首页')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
+  act(() => api.hearing!('加搜索'))
+  let final!: (value: { text: string }) => void
+  api.stopListening.mockImplementationOnce(() => new Promise(resolve => { final = resolve }))
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.stop') })) })
+  expect(input().readOnly).toBe(true)
+  expect(sendButton().disabled).toBe(true)
+  await act(async () => { final({ text: '加搜索框' }) })
+  expect(input().value).toBe('首页加搜索框')
+  expect(input().readOnly).toBe(false)
+  // 到五分钟助手自己停了：退出录音状态，最终文字从停止那一步取回。
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
+  api.stopListening.mockResolvedValueOnce({ text: '。' })
+  await act(async () => { api.hearing!('', true) })
+  expect(screen.getByRole('button', { name: t('dispatch.mic.start') })).toBeTruthy()
+  expect(input().value).toBe('首页加搜索框。')
 })
 
 it('模型清单还没取到时，分工按钮已经在，点进去先写正在读取', async () => {

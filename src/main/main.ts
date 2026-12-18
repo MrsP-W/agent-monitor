@@ -1,7 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, powerMonitor, session, shell } from 'electron'
+import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { types } from 'node:util'
 import { GenerationMonitor, generationProcesses } from './generation-monitor.ts'
 import { validUsageAlerts } from './usage-alerts.ts'
 import { MonitorUsageReader } from './monitor-usage.ts'
@@ -19,8 +21,10 @@ import { sampleProcesses } from './generation-processes.ts'
 import { ChatSessions } from './chat-sessions.ts'
 import { AutoloopMonitor } from './autoloop.ts'
 import { createListingEncoder } from './listing-delta.ts'
+import { maxGroupFiles } from '../shared/dispatch.ts'
 import { Dispatch } from './dispatch.ts'
-import { Groups } from './groups.ts'
+import { Groups, renderPreviewImage, type GroupAttachInput } from './groups.ts'
+import { GroupSpeech } from './group-speech.ts'
 import { Roles } from './roles.ts'
 import { ClaudeProjects } from './claude-projects.ts'
 
@@ -91,6 +95,8 @@ const roles = new Roles(homedir(), () => settings.disabled, controller => runAgy
 const notices = new Set<Notification>()
 const groups = new Groups({
   store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled, roles: () => roles.claude(), configurable: () => roles.supported(),
+  previewImage: filePath => renderPreviewImage(nativeImage, filePath),
+  openPath: filePath => shell.openPath(filePath),
   notify(key, name, message) {
     // 跟总览的提醒用同一组开关：等拍板、出错、做完了。
     const off = message.kind === 'ask' ? settings.disabled.includes('approval') : message.kind === 'failed' ? settings.disabled.includes('error') : !settings.options.done
@@ -103,20 +109,58 @@ const groups = new Groups({
     notice.show()
   },
 })
+async function parseAttachInput(input: unknown): Promise<GroupAttachInput | null> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  const record = input as Record<string, unknown>
+  const keys = Object.keys(record)
+  if (keys.length === 1 && keys[0] === 'path') {
+    if (typeof record.path !== 'string' || !record.path || record.path.includes('\0') || !isAbsolute(record.path)) return null
+    const info = await stat(record.path).catch(() => null)
+    if (!info?.isFile()) return null
+    return { path: record.path }
+  }
+  if (keys.length === 2 && 'name' in record && 'bytes' in record) {
+    if (typeof record.name !== 'string' || record.name.includes('\0') || !types.isUint8Array(record.bytes)) return null
+    return { name: record.name, bytes: record.bytes }
+  }
+  return null
+}
+
 ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
-  const [action, id, text, ask] = args
-  const refused = action === 'stop' || action === 'say' ? 'failed' : action === 'halt' ? false : null
+  const [action, id, text, ask, files] = args
+  const refused = action === 'stop' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'open-file' ? false : null
   if (!allowed(event)) return refused
   if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
   if (action === 'set-role') return args.length === 4 ? roles.set(id, text, ask) : refused
   if (typeof id !== 'string') return refused
-  if (action === 'say') return args.length <= 4 && typeof text === 'string' && (ask === undefined || typeof ask === 'string') && !quitting ? groups.say(id, text, ask) : refused
+  if (action === 'say') {
+    const validFiles = files === undefined || (Array.isArray(files) && files.length <= maxGroupFiles && files.every(item => typeof item === 'string'))
+    return args.length <= 5 && typeof text === 'string' && (ask === undefined || typeof ask === 'string') && validFiles && !quitting ? groups.say(id, text, ask, files) : refused
+  }
+  if (action === 'attach') {
+    if (args.length !== 3 || quitting) return refused
+    const source = await parseAttachInput(text)
+    return source ? groups.attach(id, source) : refused
+  }
   if (args.length !== 2) return refused
   if (action === 'chat') return groups.chat(id)
   if (action === 'halt') return groups.halt(id)
+  if (action === 'preview') return groups.preview(id)
+  if (action === 'open-file') return groups.openFile(id)
   if (action === 'detail') return dispatch.detail(id)
   if (action === 'stop') return dispatch.stop(id)
   return refused
+})
+
+const speech = new GroupSpeech()
+ipcMain.handle('monitor:listen', (event, ...args: unknown[]) => {
+  const win = mainWindow
+  if (!allowed(event) || !win || quitting || args.length !== 1) return 'failed'
+  if (args[0] === 'stop') return speech.stopListening()
+  if (args[0] !== 'start') return 'failed'
+  return speech.listen((text, done) => {
+    if (win === mainWindow && !win.isDestroyed() && !navigating) win.webContents.send('monitor:hearing', text, done)
+  })
 })
 
 const sessions = new ChatSessions(() => monitor)
@@ -331,6 +375,7 @@ function watchRenderer(win: BrowserWindow) {
   }
   win.webContents.on('did-start-navigation', details => {
     if (disposed || !details.isMainFrame || details.isSameDocument) return
+    speech.dispose()
     navigating = true
     invalidateListing()
   })
@@ -378,6 +423,7 @@ function watchRenderer(win: BrowserWindow) {
   }
   win.webContents.on('did-finish-load', () => { loaded = true; waitForStability() })
   win.webContents.on('render-process-gone', (_event, details) => {
+    speech.dispose()
     loaded = false
     clearTimeout(stableTimer)
     cancelHang()
@@ -458,11 +504,12 @@ function openWindow(showOnReady = true): void {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   monitor = createMonitor()
   mainWindow.on('close', event => {
+    speech.dispose()
     if (quitting) return
     if (tray && !settings.disabled.includes('keepInTray')) { event.preventDefault(); mainWindow?.hide() }
     else if (chat.count + groups.count) { event.preventDefault(); app.quit() }
   })
-  mainWindow.on('closed', () => { recovery?.dispose(); recovery = undefined; monitor?.close(); monitor = undefined; mainWindow = undefined })
+  mainWindow.on('closed', () => { speech.dispose(); recovery?.dispose(); recovery = undefined; monitor?.close(); monitor = undefined; mainWindow = undefined })
   recovery = watchRenderer(win)
 }
 
@@ -493,6 +540,7 @@ else {
   app.on('before-quit', event => {
     if (!allowQuit(event)) return
     quitting = true
+    speech.dispose()
     recovery?.dispose()
     monitor?.close()
     codexBar.dispose()

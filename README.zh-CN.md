@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Codex、Claude Code 和 Antigravity 放在一个窗口里：各家在干什么、还剩多少额度、哪些会话在等你，一眼就能看到。当前版本为 5.30.0。
+Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Codex、Claude Code 和 Antigravity 放在一个窗口里：各家在干什么、还剩多少额度、哪些会话在等你，一眼就能看到。当前版本为 5.31.0。
 
 ![总览：左边额度，中间对话，右边动态](docs/images/overview.png)
 
@@ -43,6 +43,8 @@ Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Code
 
 会话记录在本机读取，监控台不会上传。
 
+- 群聊语音只在本机转成文字，录音不会上传。
+- 群里发的图片和文件会拷一份存在监控台的设置目录里长期保留。图片随这句话交给 Claude Code 看，其他文件只告诉它本机路径。
 - 监控台会通过 `agy` 查询 Antigravity 额度，调用助手命令检查登录和会话状态，额度长期没更新时还可能重新打开 CodexBar。这些工具可能自行联网。快捷回复通过 Codex 或 Claude Code 执行。配置过 agent-autoloop 时，只轮询本机上的服务。
 - 「帮我解读」只有在你开启、允许这个项目并点按钮后才发给 OpenAI。解读问题时，发送过滤后的题干和选项文字，其中本身写着的命令、路径可能随去敏后的文字一起发出。解读「在干什么」时，发送最近动作的类型、次数、顺序、静默分钟数、失败和重试标记，不附带文件、命令、路径或会话标题。检测到密钥、个人资料、内网地址或你设置的敏感词时不发送。
 - 可以用自己的 OpenAI 密钥，也可以用 Harness 里的密钥。自己填的密钥不加密，保存在 `~/Library/Application Support/Agent 监控台 v5/openai-key`，只有你的电脑账户能读（权限 `0600`）。
@@ -65,9 +67,9 @@ pnpm build
 pnpm install-app
 ```
 
-成品在 `out/5.30.0/Agent 监控台.app`。`pnpm install-app` 安装并打开应用，在 `/Applications/.agent-monitor-backups/` 保留最近 3 份旧版；无法确认新版启动成功时，会恢复安装前的状态。走代理时运行 `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`，否则可能一直挂着。
+成品在 `out/5.31.0/Agent 监控台.app`。`pnpm install-app` 安装并打开应用，在 `/Applications/.agent-monitor-backups/` 保留最近 3 份旧版；无法确认新版启动成功时，会恢复安装前的状态。走代理时运行 `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`，否则可能一直挂着。
 
-比对同一版本的两个成品可运行 `pnpm check "out/5.30.0/Agent 监控台.app" "<另一个 5.30.0 成品>"`。第一个路径为待检包，第二个为参考包，两者版本必须相同。
+比对同一版本的两个成品可运行 `pnpm check "out/5.31.0/Agent 监控台.app" "<另一个 5.31.0 成品>"`。第一个路径为待检包，第二个为参考包，两者版本必须相同。
 
 ## 接入别的助手
 

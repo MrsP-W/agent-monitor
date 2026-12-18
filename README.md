@@ -45,6 +45,8 @@ To see sessions, start a conversation in at least one of [Codex](https://github.
 
 Session logs are read on your Mac and are not uploaded by Agent Monitor.
 
+- Voice input in project groups is transcribed on your Mac. Recordings are not uploaded.
+- Files and images you attach in a project group are copied into Agent Monitor's settings folder and kept there. Images are sent to Claude Code with your message; other files are passed as local paths.
 - Agent Monitor checks Antigravity quotas with `agy`, runs assistant commands to check sign-in and session status, and may restart CodexBar when quota data is stale. These tools may make their own network requests. Quick replies run through Codex or Claude Code. If you configure agent-autoloop, it is polled on your Mac only.
 - "帮我解读" sends data to OpenAI only after you enable it, allow the project and click the button. For a question, it sends the question and option text after filtering; commands or file paths written in that text may still be sent after redaction. For recent activity, it sends action types, counts and order, idle minutes, and failure and retry flags, without files, commands, paths or session titles. Nothing is sent when the app detects keys, personal data, internal addresses or words you have marked as sensitive.
 - You can use your own OpenAI API key or the one configured in Harness. A key you enter is stored unencrypted at `~/Library/Application Support/Agent 监控台 v5/openai-key`, readable only by your user account (`0600`).

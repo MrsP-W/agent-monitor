@@ -1,7 +1,8 @@
 import { addFailedSession, attentionSources, type DiscoveryHealth, limitFailedSessions, type FailedSessions } from '../shared/native-decision.ts'
 import { hashContent } from '../shared/chat-decision.ts'
 import { revokedCodexSession } from '../shared/codex-records.ts'
-import { ipcRenderer } from 'electron'
+import { maxGroupFileBytes } from '../shared/dispatch.ts'
+import { ipcRenderer, webUtils } from 'electron'
 import type { AddExplainProjectResult, LocalMonitorSettings, MonitorProductApi } from './ipc.ts'
 import { createListingDecoder, type ListingReply } from './listing-delta.ts'
 
@@ -13,6 +14,7 @@ type Channels = Record<'generationAttention' | 'generationFocus' | 'generationFi
   chat?: { state: string; send: string; changed: string }
   autoloop?: { state: string; answer: string; changed: string; focus: string }
   dispatch?: string
+  voice: { listen: string; hearing: string }
 }
 
 /**
@@ -50,7 +52,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
   const openSession = channels.openSession
   const chat = channels.chat
   const autoloop = channels.autoloop
-  const dispatch = channels.dispatch
+  const { dispatch, voice } = channels
   function subscribeFocus<T>(channel: string, request: string, listener: (item: T) => void) {
     const handle = (_event: Electron.IpcRendererEvent, item: T) => listener(item)
     ipcRenderer.on(channel, handle)
@@ -89,7 +91,27 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
     ...(dispatch && { dispatch: {
       groups: () => ipcRenderer.invoke(dispatch, 'groups'),
       chat: key => ipcRenderer.invoke(dispatch, 'chat', key),
-      say: (key, text, ask) => ipcRenderer.invoke(dispatch, 'say', key, text, ask),
+      say: (key, text, ask, files) => ipcRenderer.invoke(dispatch, 'say', key, text, ask, files),
+      async attach(key, file) {
+        if (!file || typeof file !== 'object' || typeof file.name !== 'string' || typeof file.size !== 'number' || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size) || file.size < 0) return 'failed' as const
+        if (file.size > maxGroupFileBytes) return 'too-big' as const
+        let path = ''
+        try { path = webUtils.getPathForFile(file) } catch { path = '' }
+        if (path) return ipcRenderer.invoke(dispatch, 'attach', key, { path })
+        let bytes: Uint8Array
+        try { bytes = new Uint8Array(await file.arrayBuffer()) } catch { return 'failed' as const }
+        if (bytes.byteLength > maxGroupFileBytes) return 'too-big' as const
+        return ipcRenderer.invoke(dispatch, 'attach', key, { name: file.name, bytes })
+      },
+      preview: id => ipcRenderer.invoke(dispatch, 'preview', id),
+      openFile: id => ipcRenderer.invoke(dispatch, 'open-file', id),
+      listen: () => ipcRenderer.invoke(voice.listen, 'start'),
+      stopListening: () => ipcRenderer.invoke(voice.listen, 'stop'),
+      onHearing(listener) {
+        const handle = (_event: Electron.IpcRendererEvent, text: string, done?: boolean) => listener(text, done === true)
+        ipcRenderer.on(voice.hearing, handle)
+        return () => { ipcRenderer.off(voice.hearing, handle) }
+      },
       halt: key => ipcRenderer.invoke(dispatch, 'halt', key),
       addFolder: () => ipcRenderer.invoke(dispatch, 'add-folder'),
       detail: id => ipcRenderer.invoke(dispatch, 'detail', id),

@@ -575,11 +575,37 @@ describe('Dispatch 派活记录与原生步骤', () => {
       expect(await bridge.chat('dir:/没有的')).toBeNull()
       expect(await bridge.say('dir:/没有的', '你好')).toBe('failed')
 
+      const pngBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])
+      const localImg = join(home, 'shot.png')
+      await writeFile(localImg, pngBytes)
+      // preload attach：有磁盘路径时走 { path }，粘贴截图没有路径时走 { name, bytes }，超大直接回 too-big 不走 IPC。
+      host.getPathForFile.mockReturnValueOnce(localImg)
+      const fromDisk = await bridge.attach(key, new File([pngBytes], 'shot.png'))
+      expect(fromDisk).toMatchObject({ name: 'shot.png', kind: 'image', size: pngBytes.length })
+      const pasted = await bridge.attach(key, new File([pngBytes], 'paste.png'))
+      expect(pasted).toMatchObject({ name: 'paste.png', kind: 'image', size: pngBytes.length })
+      const invokeCount = host.invoke.mock.calls.length
+      expect(await bridge.attach(key, { name: 'huge.bin', size: 20 * 1024 * 1024 + 1, arrayBuffer: async () => new ArrayBuffer(0) } as unknown as File)).toBe('too-big')
+      expect(host.invoke.mock.calls.length).toBe(invokeCount)
+      if (typeof fromDisk === 'string') throw new Error('expected GroupFile')
+      expect(await bridge.preview(fromDisk.id)).toMatch(/^data:/u)
+      expect(await bridge.openFile(fromDisk.id)).toBe(true)
+      expect(host.openPath).toHaveBeenCalledTimes(1)
+
       const handler = host.handlers.get('monitor:dispatch')!
       const forged = { ...host.event, sender: {} }
       for (const [args, refused] of [[['groups'], null], [['chat', key], null], [['say', key, '你好'], 'failed'], [['halt', key], false], [['add-folder'], null],
+        [['attach', key, { path: localImg }], 'failed'], [['preview', fromDisk.id], null], [['open-file', fromDisk.id], false],
         [['detail', 'codex-worker/20251009-000001-1'], null], [['stop', 'codex-worker/20251009-000001-1'], 'failed']] as const) expect(await handler(forged, ...args)).toBe(refused)
-      for (const [args, refused] of [[['bad-action'], null], [['detail', 42], null], [['stop', 42], 'failed'], [['say', key], 'failed'], [['say', key, 42], 'failed'], [['chat'], null]] as const) expect(await handler(host.event, ...args)).toBe(refused)
+      for (const [args, refused] of [
+        [['bad-action'], null], [['detail', 42], null], [['stop', 42], 'failed'],
+        [['say', key], 'failed'], [['say', key, 42], 'failed'], [['say', key, 'hi', undefined, 'not-array'], 'failed'], [['say', key, 'hi', undefined, [42]], 'failed'],
+        [['attach', key], 'failed'], [['attach', key, { path: 'relative.png' }], 'failed'], [['attach', key, { path: picked }], 'failed'],
+        [['attach', key, { name: 'a.png', bytes: [1, 2, 3] }], 'failed'], [['attach', key, { path: localImg }, 'extra'], 'failed'],
+        [['preview'], null], [['preview', 42], null], [['preview', fromDisk.id, 'extra'], null],
+        [['open-file'], false], [['open-file', 42], false], [['open-file', fromDisk.id, 'extra'], false],
+        [['chat'], null],
+      ] as const) expect(await handler(host.event, ...args)).toBe(refused)
     } finally {
       host.dispose()
     }

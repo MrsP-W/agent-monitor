@@ -49,6 +49,23 @@ export type DispatchStop = 'stopped' | 'ended' | 'failed'
 export const maxGroupText = 8000
 
 export type GroupSpeaker = 'me' | 'claude' | 'codex' | 'antigravity'
+/** 一个附件最大多少字节，一句话最多带几个附件。 */
+export const maxGroupFileBytes = 20 * 1024 * 1024
+export const maxGroupFiles = 10
+/** 总指挥发到群里的图片或文件；主进程拷一份存在群记录旁边，id 指那份拷贝。 */
+export interface GroupFile {
+  id: string
+  name: string
+  /** image：png、jpeg、gif、webp 且不超过 5 MB，直接给 Claude 看图；其余是 file，只告诉它存在哪。 */
+  kind: 'image' | 'file'
+  size: number
+}
+/** too-big 超过 maxGroupFileBytes；其余读不到或存不下都是 failed。 */
+export type GroupAttach = GroupFile | 'too-big' | 'failed'
+/** 语音开始听：denied 没给麦克风或语音识别权限；unavailable 这台 Mac 不能在本机识别中文；busy 已经在听。 */
+export type GroupListen = 'ok' | 'denied' | 'unavailable' | 'busy' | 'failed'
+/** 停下后识别出的整段文字；没听到话时 text 为空串。 */
+export type GroupHeard = { text: string } | 'failed'
 export interface GroupMessage {
   id: string
   at: number
@@ -60,6 +77,8 @@ export interface GroupMessage {
   tasks?: { from: Exclude<GroupSpeaker, 'me'>; text: string }[]
   /** 只有 ask 有：可以直接点的回答，第一个是推荐的。 */
   options?: string[]
+  /** 只有总指挥的话可能有：随这句话发出的附件。 */
+  files?: GroupFile[]
   /** Codex、Antigravity 的汇报对应哪件活，用来看细节。 */
   run?: string
   /** 总指挥点了某个问题的选项时，是哪一条 ask 的 id。 */
@@ -131,8 +150,20 @@ export interface DispatchBridge {
   /** 没装派活脚本或关掉了 Claude Code 时为 null，这一页不出现。 */
   groups(): Promise<GroupsSnapshot | null>
   chat(key: string): Promise<GroupChat | null>
-  /** 点拍板选项时带上那条 ask 的 id。 */
-  say(key: string, text: string, ask?: string): Promise<GroupSay>
+  /** 点拍板选项时带上那条 ask 的 id。files 是 attach 拿到的附件 id；带附件时 text 可以是空串。 */
+  say(key: string, text: string, ask?: string, files?: string[]): Promise<GroupSay>
+  /** 加一个附件（拖进来、粘贴、点按钮选的都走这里），发之前先存好。 */
+  attach(key: string, file: File): Promise<GroupAttach>
+  /** 图片附件的缩略图（data: 地址，长边不超过 480 像素）；不是图片或找不到时为 null。 */
+  preview(id: string): Promise<string | null>
+  /** 用系统默认程序打开附件。 */
+  openFile(id: string): Promise<boolean>
+  /** 开始听：录音和识别都在本机，不往外传。 */
+  listen(): Promise<GroupListen>
+  /** 停下并拿到整段文字。 */
+  stopListening(): Promise<GroupHeard>
+  /** 边说边出的文字（整段替换，不是追加）；done 为 true 时是助手自己停了（到五分钟或出错），界面该收尾。返回取消订阅。 */
+  onHearing(listener: (text: string, done: boolean) => void): () => void
   /** 让这个群里的三家都停下。 */
   halt(key: string): Promise<boolean>
   /** 打开系统的选文件夹窗口，把选中的文件夹加成一个群，返回群的 key；取消时为 null。 */

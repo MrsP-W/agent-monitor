@@ -43,6 +43,14 @@ plist="$contents/Info.plist"
 /usr/bin/plutil -replace CFBundleDisplayName -string 'Agent 监控台' "$plist"
 /usr/bin/plutil -replace CFBundleShortVersionString -string "$version" "$plist"
 /usr/bin/plutil -replace CFBundleVersion -string "$version" "$plist"
+for key in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
+  /usr/bin/plutil -replace "$key" -string '用于在群里说话转成文字，录音只在本机识别。' "$plist"
+done
+
+# 放在主程序旁，沿用监控台的 Info.plist 和最低系统版本。
+swiftc -O -target arm64-apple-macosx13.0 -module-cache-path "$root/build/swift-cache" \
+  "$root/src/main/native/group-speech.swift" -o "$contents/MacOS/group-speech"
+/usr/bin/codesign --force --sign - "$contents/MacOS/group-speech"
 
 appdir="$contents/Resources/app"
 mkdir "$appdir"
@@ -79,7 +87,7 @@ cp "$runtime/LICENSES.chromium.html" "$appdir/licenses/Electron-LICENSES.chromiu
 # Check the staged IPC inventory before exercising its handlers and signed bundle.
 cp "$root/tests/fixtures/monitor-ipc.json" "$root/tests/security-test.cjs" "$root/tests/model-settings.test.cjs" "$appdir/"
 node -e 'const { requests, events } = require(process.argv[1])
-if (new Set(requests).size !== 20 || new Set(events).size !== 8) throw Error("IPC 清单应包含 20 个请求和 8 个推送")' "$appdir/monitor-ipc.json"
+if (new Set(requests).size !== 21 || new Set(events).size !== 9) throw Error("IPC 清单应包含 21 个请求和 9 个推送")' "$appdir/monitor-ipc.json"
 node --test "$root/tests/network-boundary.test.cjs" "$appdir/security-test.cjs"
 rm "$appdir/monitor-ipc.json" "$appdir/security-test.cjs" "$appdir/model-settings.test.cjs"
 /usr/bin/codesign --force --deep --sign - "$bundle"
