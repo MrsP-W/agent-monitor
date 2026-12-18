@@ -28,6 +28,11 @@ jobs:
           diff
           if diff -z | grep -zEv '^[^/]+\.md$|^docs/' | grep -zq .; then code=true; else code=false; fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
+      # 合并请求里的提交只能署 GitHub 隐私邮箱；只看分支自己的提交，不看 GitHub 临时拼的合并提交。
+      - env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/check-identity.sh "origin/$BASE_REF..$HEAD_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

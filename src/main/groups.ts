@@ -703,7 +703,24 @@ export class Groups {
 
 function failure(detail: string): string {
   const reason = classify(detail)
-  if (reason === 'quota') return 'Claude Code 的额度用完了。等额度重置后再说一句就接着干。'
+  if (reason === 'quota') {
+    const at = resetAt(detail)
+    return at ? `Claude Code 的额度用完了，${at}重置，到时再说一句就接着干。` : 'Claude Code 的额度用完了。等额度重置后再说一句就接着干。'
+  }
   if (reason === 'signed-out') return 'Claude Code 还没登录。先登录好，回来再说一句就接着干。'
   return 'Claude Code 出错停下了，已经改的文件留着。再说一句就接着干。'
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+
+/** 「resets 12:10pm」「resets Dec 21, 1pm」换成「12:10 」「12月21日 13:00 」；写法不对或不是本机时区时不写时间。 */
+function resetAt(detail: string, zone = Intl.DateTimeFormat().resolvedOptions().timeZone): string | undefined {
+  const m = /resets\s+(?:at\s+)?(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b(?:\s*\(([^)]+)\))?/iu.exec(detail)
+  if (!m) return
+  const hour12 = Number(m[3]), minute = Number(m[4] ?? 0)
+  if (hour12 < 1 || hour12 > 12 || minute > 59 || (m[6] && m[6].trim() !== zone)) return
+  const month = m[1] ? MONTHS.indexOf(m[1].toLowerCase()) : -1, day = Number(m[2])
+  if (m[1] && (month < 0 || day < 1 || day > new Date(2024, month + 1, 0).getDate())) return
+  const hour = hour12 % 12 + (m[5]!.toLowerCase() === 'p' ? 12 : 0)
+  return `${month >= 0 ? `${month + 1}月${day}日 ` : ''}${String(hour).padStart(2, '0')}:${m[4] ?? '00'} `
 }

@@ -4,7 +4,7 @@ import { outputLimit } from './chat-cli.ts'
 export function classify(value: unknown): ChatError | undefined {
   if (typeof value !== 'string') return
   if (/already has an active writer/iu.test(value)) return 'open-elsewhere'
-  if (/quota|usage.limit|rate.limit|out of credits|hit your limit|insufficient.credit|limit.reached|too many requests|\b429\b/iu.test(value)) return 'quota'
+  if (/quota|usage.limit|rate.limit|out of credits|hit your (?:\d+[- ]hour |weekly |daily |monthly |session |usage )?limit|insufficient.credit|limit.reached|too many requests|\b429\b/iu.test(value)) return 'quota'
   if (/unauthenticated|unauthorized|not (?:logged|signed) in|authentication|login required|please (?:log in|run \/login)|\b401\b/iu.test(value)) return 'signed-out'
   if (/permission|not permitted|access.denied|approval.required|\b403\b/iu.test(value)) return 'permission'
 }
