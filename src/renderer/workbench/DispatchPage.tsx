@@ -478,7 +478,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
       <nav className={css.groups} aria-label={t('dispatch.groups')}>
         <div className={css.gHead}><h2>{t('dispatch.groups')}</h2><span>
           {hasRoles && <button type="button" className={css.btn} aria-pressed={showRoles} onClick={toggleRoles}>{t('dispatch.roles')}</button>}{addButton}</span></div>
-        <ul><li><BoardRowButton sections={sections} current={all && !showRoles} t={t} onClick={() => choose(undefined)} /></li>
+        <ul><li><BoardRowButton sections={sections} loading={board === undefined} current={all && !showRoles} t={t} onClick={() => choose(undefined)} /></li>
           {groups.map(group => <li key={group.key}><GroupRow group={group} asks={asks.get(group.key) ?? 0} current={group.key === key && !showRoles} now={now} t={t} onClick={() => choose(group.key)} /></li>)}</ul>
       </nav>
       {pageWidth > 0 && <PaneSplit pane="groups" axis="x" label={t('resize.groups')} fit={fit} style={{ left: GROUPS_INSET + fit.value }} onResize={resize} onReset={() => resize(undefined)} />}
@@ -530,10 +530,10 @@ function GroupRow({ group, asks, current, now, t, onClick }: { group: GroupInfo;
 }
 
 /** 群清单最上面的「全部项目」：一句话说清有几件等你、几件卡住、几件在推进。 */
-function BoardRowButton({ sections, current, t, onClick }: { sections: readonly BoardSection[]; current: boolean; t: WorkbenchText; onClick: () => void }) {
+function BoardRowButton({ sections, loading, current, t, onClick }: { sections: readonly BoardSection[]; loading: boolean; current: boolean; t: WorkbenchText; onClick: () => void }) {
   const count = (kind: BoardSection['kind']) => sections.find(section => section.kind === kind)?.rows.length ?? 0
   const ask = count('ask'), blocked = count('blocked'), running = count('running')
-  const line = [ask && t('dispatch.board.summaryAsk', { ask }), blocked && t('dispatch.board.summaryBlocked', { blocked }), running && t('dispatch.board.summaryRun', { running })].filter(Boolean).join(' · ') || t('dispatch.board.idle')
+  const line = [ask && t('dispatch.board.summaryAsk', { ask }), blocked && t('dispatch.board.summaryBlocked', { blocked }), running && t('dispatch.board.summaryRun', { running })].filter(Boolean).join(' · ') || t(loading ? 'dispatch.board.loading' : 'dispatch.board.idle')
   return <button type="button" className={css.group} data-all="" aria-current={current ? 'true' : undefined} onClick={onClick}>
     <span className={css.gAva} aria-hidden="true">全</span>
     <span className={css.gName}><strong>{t('dispatch.board')}</strong><AskCount n={ask} t={t} /></span><time />
@@ -721,7 +721,14 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
     const node = [...feed.current?.querySelectorAll<HTMLElement>('[data-msg]') ?? []].find(item => item.dataset.msg === reveal)
     // 手上这份聊天还没有那条（先显示的是上次看到的），等新的取回来再找。
     if (!node) { if (!messages.some(message => message.id === reveal)) return }
-    else { stick.current = false; node.scrollIntoView?.({ block: 'center' }); node.focus({ preventScroll: true }); setMarked(reveal) }
+    else {
+      // 只滚消息列表，把那条放到中间，比列表还高就从头看起。scrollIntoView 会连外面的框一起推走，底下空出一块。
+      const box = feed.current!, view = box.getBoundingClientRect(), row = node.getBoundingClientRect()
+      box.scrollTop += row.top - view.top - Math.max(0, (view.height - row.height) / 2)
+      stick.current = false
+      node.focus({ preventScroll: true })
+      setMarked(reveal)
+    }
     onRevealed()
   }, [reveal, chat, messages, turns, unfolded, onRevealed])
   useEffect(() => {

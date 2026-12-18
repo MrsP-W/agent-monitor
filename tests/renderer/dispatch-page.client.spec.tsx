@@ -1445,6 +1445,14 @@ it('打开调度先看「全部项目」：四段按顺序列，空的不显示�
   expect(boardRow().textContent).toContain(t('dispatch.board.idle'))
 })
 
+it('总看板还没读到时写「正在读取」，不先说没有要处理的事', async () => {
+  const api = bridge()
+  api.board.mockReturnValue(new Promise(() => {}))
+  await open(api, null)
+  expect(boardRow().textContent).toContain(t('dispatch.board.loading'))
+  expect(boardRow().textContent).not.toContain(t('dispatch.board.idle'))
+})
+
 it('在总看板点选项只回那一题并立刻收走；没送到就留着并说原因', async () => {
   const api = bridge()
   api.boardItems = [item('ask', 'a', '要上线吗？', 5, { options: ['上线', '等等'] }), item('ask', 'b', '留哪一版？', 9, { options: ['新版'] })]
@@ -1517,4 +1525,30 @@ it('群外的活：有在跑的就展开，只剩今天结束的先收起；点�
   expect(within(box()).queryAllByRole('listitem')).toEqual([])
   fireEvent.click(within(box()).getByRole('button', { name: '群外的活（2）' }))
   expect(within(box()).getAllByRole('listitem')).toHaveLength(2)
+})
+
+it('从总看板跳到群里那条时只滚消息列表，不推动外面的框', async () => {
+  const into = vi.fn(), prior = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: into })
+  const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return (this as HTMLElement).dataset.msg ? new DOMRect(0, 900, 500, 100) : new DOMRect(0, 100, 500, 400)
+  })
+  try {
+    const api = bridge([group('网店')], { 网店: { messages: [msg('claude', 'failed', '额度用完了。', 20, { id: 'z' })] } })
+    api.boardItems = [item('blocked', 'z', '额度用完了。', 20)]
+    await open(api, null)
+    fireEvent.click(screen.getByRole('button', { name: '到「网店」群里看这条：额度用完了。' }))
+    await settle()
+    const row = document.activeElement as HTMLElement
+    expect(row.dataset.msg).toBe('z')
+    let box = row.parentElement
+    while (box && box.scrollTop === 0) box = box.parentElement
+    // 那条在列表顶往下 800，列表高 400、它高 100：滚 650 正好居中。
+    expect(box?.scrollTop).toBe(650)
+    expect(box?.parentElement?.closest('section')?.scrollTop).toBe(0)
+    expect(into).not.toHaveBeenCalled()
+  } finally {
+    rect.mockRestore()
+    if (prior) Object.defineProperty(Element.prototype, 'scrollIntoView', prior); else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+  }
 })

@@ -104,7 +104,7 @@
 .group[data-all][aria-current] .gAva { background: var(--s-ink); }
 
 /* 右边：一个群 */
-.chat { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: 12px; background: var(--raised); box-shadow: var(--raised-shadow); overflow: hidden; container-type: inline-size; }
+.chat { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: 12px; background: var(--raised); box-shadow: var(--raised-shadow); overflow: clip; container-type: inline-size; }
 .chat[data-blank] { align-items: center; justify-content: center; gap: 14px; padding: 24px; color: var(--muted); font-size: 14px; text-align: center; }
 .cHead { display: flex; flex: none; align-items: center; gap: 10px; min-height: 48px; margin: 0 20px; padding-bottom: 4px; border-bottom: 1px solid var(--s-ink); background: var(--ticks) left bottom / 100% 5px no-repeat; }
 .cHead h2 { min-width: 0; overflow: hidden; font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
@@ -171,7 +171,7 @@
 .msg[data-reveal] .bubble { outline: 2px solid var(--amber); outline-offset: 2px; }
 
 /* 总看板：和群聊同一张卡片，四段从上往下排。 */
-.board { flex: 1; display: flex; flex-direction: column; gap: 22px; min-height: 0; padding: 14px 20px 24px; overflow-y: auto; overscroll-behavior: contain; }
+.board { position: relative; flex: 1; display: flex; flex-direction: column; gap: 22px; min-height: 0; padding: 14px 20px 24px; overflow-y: auto; overscroll-behavior: contain; }
 .board > .hint { margin: auto; }
 .board > .hint > div { display: flex; justify-content: center; margin-top: 6px; }
 .bSec h3 { display: flex; align-items: center; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--s-ink); font: 600 12px/18px var(--mono); letter-spacing: .08em; }
@@ -197,7 +197,8 @@
 .bItem .choices { margin: 2px 0 8px 34px; }
 @container (max-width: 520px) { .bWho { display: none; } .bItem .choices { margin-left: 6px; } }
 .feedWrap { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.feed { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 12px 20px 14px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+/* 给读屏用的隐藏文字是绝对定位，以列表为准才跟着一起滚，不把外面的框撑高。 */
+.feed { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 12px 20px 14px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 /* 消息少时贴着输入框，多了往上滚。 */
 .flow { display: flex; flex-direction: column; gap: 10px; }
 .hint { display: grid; gap: 8px; max-width: 440px; margin: auto; text-align: center; text-wrap: balance; }
