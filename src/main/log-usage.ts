@@ -22,7 +22,10 @@ export interface GroupUsageRequest {
   logs: GroupLog[]
   parts: { id: string; startedAt: number }[]
 }
+/** 一份日志（派活按每次派出分开）贡献的用量。日志被清掉后，靠存下的这份接着算。 */
+export interface UsageSource { today: GroupTokens; tasks: Record<string, GroupTokens> }
 export interface GroupUsage {
+  sources: Map<string, UsageSource>
   today: GroupTokens
   tasks: Map<string, GroupTokens>
   last: Map<string, number>
@@ -249,19 +252,29 @@ export class GroupLogUsage {
     const previous = this.groups.get(key), files = new Map<string, FileState>()
     this.groups.set(key, files)
     const today = startOfDay(now)
-    const result: GroupUsage = { tasks: new Map(), today: {}, last: new Map(), lastAt: 0 }
-    const add = (agent: GroupLog['agent'], entry: Entry, taskAt?: number) => {
+    const result: GroupUsage = { sources: new Map(), tasks: new Map(), today: {}, last: new Map(), lastAt: 0 }
+    const sourceOf = (id: string) => {
+      let source = result.sources.get(id)
+      if (!source) result.sources.set(id, source = { today: {}, tasks: {} })
+      return source
+    }
+    const add = (source: UsageSource, agent: GroupLog['agent'], entry: Entry, taskAt?: number) => {
       if (!entry.tokens || entry.at > now) return
       result.lastAt = Math.max(result.lastAt, entry.at)
-      if (entry.at >= today) result.today[agent] = (result.today[agent] ?? 0) + entry.tokens
+      if (entry.at >= today) {
+        result.today[agent] = (result.today[agent] ?? 0) + entry.tokens
+        source.today[agent] = (source.today[agent] ?? 0) + entry.tokens
+      }
       const part = taskAt === undefined ? undefined : partOf(parts, taskAt)
       if (!part) return
       const row = result.tasks.get(part.id) ?? {}
       row[agent] = (row[agent] ?? 0) + entry.tokens
       result.tasks.set(part.id, row)
+      const own = source.tasks[part.id] ??= {}
+      own[agent] = (own[agent] ?? 0) + entry.tokens
       result.last.set(part.id, Math.max(result.last.get(part.id) ?? 0, entry.at))
     }
-    const replies = new Map<string, Entry>()
+    const replies = new Map<string, { entry: Entry; source: UsageSource }>()
     const windows = new Map<string, Extract<GroupLog, { startedAt: number }>[]>()
     for (const log of logs) {
       if (log.agent !== 'claude') {
@@ -275,23 +288,27 @@ export class GroupLogUsage {
         const state = read(fd, log, previous?.get(log.path))
         files.set(log.path, state)
         if (log.agent !== 'claude') continue
+        const source = sourceOf(log.path)
         for (const [id, entry] of state.entries) {
           const prior = replies.get(id)
-          if (!prior) replies.set(id, entry)
-          else replies.set(id, { tokens: Math.max(prior.tokens, entry.tokens), at: Math.min(prior.at, entry.at) })
+          if (!prior) replies.set(id, { entry, source })
+          else prior.entry = { tokens: Math.max(prior.entry.tokens, entry.tokens), at: Math.min(prior.entry.at, entry.at) }
         }
       } catch { continue }
     }
-    for (const entry of replies.values()) add('claude', entry, entry.at)
+    for (const { entry, source } of replies.values()) add(source, 'claude', entry, entry.at)
     for (const [path, runs] of windows) {
       // 续接复用同一份累计日志。脚本只记到秒，交界的一秒只归给后派的活。
       runs.sort((a, b) => a.startedAt - b.startedAt)
-      for (const entry of files.get(path)?.entries.values() ?? []) {
+      const state = files.get(path)
+      if (!state) continue
+      for (const run of runs) sourceOf(path + ':' + run.startedAt)
+      for (const entry of state.entries.values()) {
         const run = Number.isFinite(entry.at) ? partOf(runs, entry.at) : runs[0]
         if (!run || (run.endedAt !== undefined && entry.at >= run.endedAt + 1000)) continue
         // Antigravity 的步骤没有时间时，按这件活派出的本地日期入账。
         const at = Number.isFinite(entry.at) ? entry.at : run.startedAt
-        add(run.agent, { at, tokens: entry.tokens }, sessions.includes(run.session) ? run.startedAt : undefined)
+        add(sourceOf(path + ':' + run.startedAt), run.agent, { at, tokens: entry.tokens }, sessions.includes(run.session) ? run.startedAt : undefined)
       }
     }
     return result

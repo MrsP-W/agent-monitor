@@ -8,7 +8,7 @@ import { writeFileAtomic } from '../shared/atomic-write/index.ts'
 import { dayTokenLine, taskTokenLine, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
 import { groupTasks, partOf, taskClosed, taskParts } from '../shared/group-tasks.ts'
 import { dayKeyOf } from './monitor-usage.ts'
-import type { GroupLog, GroupUsage, GroupUsageRequest } from './log-usage.ts'
+import type { GroupLog, GroupUsage, GroupUsageRequest, UsageSource } from './log-usage.ts'
 import { handoff } from './handoff.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import type { ClaudeProjects } from './claude-projects.ts'
@@ -971,10 +971,11 @@ export class Groups {
   }
 
   private async checkUsage(sweep: Sweep) {
-    const groups = await this.list(), assigned = await this.assigned(groups, sweep)
+    const groups = await this.list(), assigned = await this.assigned(groups, sweep), since = await this.alertStart()
     for (const group of groups) {
       const runs = assigned.get(group.key) ?? []
-      const at = this.totals.get(group.key)?.at ?? this.startedAt
+      // 刚启动时从开始提醒的时间查起，关着时做完的活也要算。
+      const at = this.totals.get(group.key)?.at ?? since
       if (this.live.has(group.key) || runs.some(run => run.state === 'running' || endTime(run) >= at)
         || (group.sessions && (await this.log(group.key)).some(m => m.at >= at && m.kind !== 'status' && !m.query))) {
         this.refreshUsage(group, runs)
@@ -1016,20 +1017,24 @@ export class Groups {
     return logs
   }
 
-  /** 派活记录和对话日志会被清理，算出来过的数存在群记录旁边，日志没了也不变少。 */
+  /** 派活记录和对话日志会被清理。每份日志算出来的数都存在群记录旁边，日志没了就用存下的那份接着加。 */
   private async keepUsage(key: string, value: GroupUsage, day: string) {
     const path = join(this.options.store, this.keyHash(key) + '.usage.json')
     const text = await readFile(path, 'utf8').catch(() => '')
-    let saved: { day?: string; today?: GroupTokens; tasks?: Record<string, GroupTokens> } = {}
+    let saved: { day?: string; sources?: Record<string, UsageSource> } = {}
     try { saved = JSON.parse(text) } catch { /* 还没存过，或没写完整，从这次算起 */ }
-    const most = (a: GroupTokens = {}, b: GroupTokens = {}) => {
-      const all: GroupTokens = { ...a }
-      for (const agent of ['claude', 'codex', 'antigravity'] as const) if ((b[agent] ?? 0) > (all[agent] ?? 0)) all[agent] = b[agent]!
-      return all
+    const add = (to: GroupTokens, from: GroupTokens) => {
+      for (const agent of ['claude', 'codex', 'antigravity'] as const) if (from[agent]) to[agent] = (to[agent] ?? 0) + from[agent]
+      return to
     }
-    if (saved.day === day) value.today = most(value.today, saved.today)
-    for (const [id, tokens] of Object.entries(saved.tasks ?? {})) value.tasks.set(id, most(value.tasks.get(id), tokens))
-    const next = JSON.stringify({ day, today: value.today, tasks: Object.fromEntries(value.tasks) })
+    for (const [id, source] of Object.entries(saved.sources ?? {})) {
+      if (value.sources.has(id)) continue
+      const today = saved.day === day ? source.today : {}
+      value.sources.set(id, { ...source, today })
+      add(value.today, today)
+      for (const [task, tokens] of Object.entries(source.tasks)) value.tasks.set(task, add(value.tasks.get(task) ?? {}, tokens))
+    }
+    const next = JSON.stringify({ day, sources: Object.fromEntries(value.sources) })
     if (next !== text) await writeFileAtomic(path, next, { mode: 0o600, dirMode: 0o700 })
   }
 

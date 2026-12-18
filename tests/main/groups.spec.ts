@@ -1939,6 +1939,11 @@ it('工作线程按事汇总三家，跨段和子代理去重，续接算差额�
   await rm(join(at.project, '最早.jsonl'))
   const later = open()
   await until(async () => expect((await later.chat('cg-1'))!.today).toBeDefined())
+  // 剩下的日志又有新用量，要加在存下的数上面。
+  await appendFile(current, json([reply('清理之后', now, 90)]))
+  now += 30_000
+  await until(async () => expect((await later.chat('cg-1'))!.tasks[0]!.tokens?.claude).toBe(before[0]!.claude! + 100))
+  before[0]!.claude! += 100
   expect((await later.chat('cg-1'))!.tasks.map(task => task.tokens)).toEqual(before)
 })
 
@@ -1948,10 +1953,23 @@ it('没有打开聊天页也随派活检查用量，群清单保留最后一条�
   at.runs.push(run('在跑', '当前', { startedAt: now - 200, lastAt: now }))
   const reader = new MonitorUsageReader(new URL('../../src/main/monitor-usage-worker.ts', import.meta.url), at.home)
   cleanups.push(() => reader.close())
-  vi.spyOn(reader, 'group').mockResolvedValue({ tasks: new Map([['0', { codex: 21_000_000 }]]), last: new Map(), lastAt: 0, today: { codex: 21_000_000 } })
+  vi.spyOn(reader, 'group').mockResolvedValue({ sources: new Map(), tasks: new Map([['0', { codex: 21_000_000 }]]), last: new Map(), lastAt: 0, today: { codex: 21_000_000 } })
   const groups = at.open(() => now, undefined, 2000, 60, reader)
   await groups.groups()
   await until(() => expect(at.notify).toHaveBeenCalledOnce())
   expect((await groups.groups())!.groups[0]!.last).toMatchObject({ kind: 'status', over: 'task:0' })
   expect((await groups.board())!.items.map(i => i.kind)).toEqual(['running'])
+})
+
+it('监控台关着时做完的活，重启后不打开聊天页也会检查用量', async () => {
+  const at = await setup(), now = Date.now()
+  await history(at, [opening, plan], now - 60_000)
+  await writeFile(join(at.store, 'usage-since'), String(now - 50_000))
+  at.runs.push(run('关着时做完', '当前', { state: 'done', startedAt: now - 40_000, endedAt: now - 20_000, lastAt: now - 20_000 }))
+  const reader = new MonitorUsageReader(new URL('../../src/main/monitor-usage-worker.ts', import.meta.url), at.home)
+  cleanups.push(() => reader.close())
+  const scan = vi.spyOn(reader, 'group').mockResolvedValue(undefined)
+  const groups = at.open(() => now, undefined, 2000, 60, reader)
+  await groups.groups()
+  await until(() => expect(scan).toHaveBeenCalledOnce())
 })
