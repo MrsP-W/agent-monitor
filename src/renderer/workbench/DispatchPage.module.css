@@ -110,6 +110,12 @@
 /* 分工页在宽屏也要有地方退回聊天。 */
 .dispatch .back[data-always] { display: grid; }
 @container (max-width: 760px) { .members { display: none; } .cHead > .btn { margin-left: auto; } }
+/* 群头下面：另有对话也在改这个项目。琥珀色的浅底和左边一道竖线，标题可以点。 */
+.rival { flex: none; margin: 8px 20px 0; padding: 7px 12px 8px; border: 1px solid color-mix(in srgb, var(--amber) 55%, transparent); border-left: 3px solid var(--amber);
+  background: color-mix(in srgb, var(--amber) 12%, var(--raised)); color: var(--ink); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.rival b, .dispatch .rival button { display: inline-block; max-width: min(22em, 100%); overflow: hidden; vertical-align: bottom; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.dispatch .rival button { padding: 0; border: 0; background: none; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--amber) 80%, var(--ink)); text-underline-offset: 3px; }
+:global([data-dsh-workbench][data-theme='night']) .dispatch .rival { background: color-mix(in srgb, var(--amber) 14%, var(--raised)); border-color: color-mix(in srgb, var(--amber) 45%, transparent); border-left-color: var(--amber); }
 .feedWrap { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .feed { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 12px 20px 14px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 /* 消息少时贴着输入框，多了往上滚。 */
@@ -306,7 +312,7 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
   .page { grid-template-columns: minmax(0, 1fr); padding-inline: 2px; }
   .dispatch[data-view='chat'] .groups, .dispatch[data-view='list'] .chat { display: none; }
   .dispatch .back { display: grid; }
-  .cHead, .chat > .confirm { margin-inline: 12px; }
+  .cHead, .chat > .confirm, .rival { margin-inline: 12px; }
   .roles { padding-inline: 12px; }
   .feed { padding-inline: 12px; }
   .composer { margin: 0 12px 12px; }
@@ -317,6 +323,7 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
 @media (hover: hover) {
   .dispatch .group:not([aria-current]):hover, .dispatch .old > button:hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
   .dispatch .gHead .btn:not([aria-pressed='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
+  .dispatch .rival button:hover { text-decoration-thickness: 2px; }
   .dispatch .more:hover { color: var(--s-ink); text-decoration: underline; text-underline-offset: 3px; }
   .dispatch .members > button:hover { color: var(--s-ink); background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .at li:not([aria-selected='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
