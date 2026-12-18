@@ -142,6 +142,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
     const source = await parseAttachInput(text)
     return source ? groups.attach(id, source) : refused
   }
+  if (action === 'discard') return args.length === 3 && typeof text === 'string' ? groups.discard(id, text) : false
   if (args.length !== 2) return refused
   if (action === 'chat') return groups.chat(id)
   if (action === 'halt') return groups.halt(id)
@@ -178,8 +179,13 @@ ipcMain.handle('monitor:open-session', async (event, ...args: unknown[]) => {
 const chat = new ChatMonitor(sessions, chatCli, task => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:chat-changed', task)
 })
-const allowQuit = chatQuit({ get count() { return chat.count + groups.count }, shutdown: () => Promise.all([chat.shutdown(), groups.shutdown()]) }, count => dialog.showMessageBoxSync({
-  type: 'question', message: `还有 ${count} 处在干活。退出会停下它们，已经改的文件留着。`,
+// 群聊只需等中断记录存好，只有快捷回复会被停下、需要确认。
+const quitTasks = {
+  get count() { return chat.count + groups.count },
+  shutdown: () => Promise.all([chat.shutdown(), groups.shutdown().catch(error => console.error('保存项目群中断记录失败', error))]),
+}
+const allowQuit = chatQuit(quitTasks, () => !chat.count || dialog.showMessageBoxSync({
+  type: 'question', message: `还有 ${chat.count} 条快捷回复指令在运行。退出会停下它们，已经改的文件留着。`,
   buttons: ['停下并退出', '取消'], defaultId: 1, cancelId: 1,
 }) === 0, () => app.quit())
 ipcMain.handle('monitor:chat-state', (event, ...args: unknown[]) => {
@@ -508,7 +514,7 @@ function openWindow(showOnReady = true): void {
     // 窗口藏起来或等确认退出时页面还在：让录音照常收尾，不然再打开时一直显示在录音；真关掉时 closed 里再丢弃。
     speech.end()
     if (tray && !settings.disabled.includes('keepInTray')) { event.preventDefault(); mainWindow?.hide() }
-    else if (chat.count + groups.count) { event.preventDefault(); app.quit() }
+    else if (quitTasks.count) { event.preventDefault(); app.quit() }
   })
   mainWindow.on('closed', () => { speech.dispose(); recovery?.dispose(); recovery = undefined; monitor?.close(); monitor = undefined; mainWindow = undefined })
   recovery = watchRenderer(win)
@@ -534,6 +540,7 @@ else {
     } catch { /* no tray: window close remains a normal quit */ }
     tray?.applySettings(settings.disabled, settings.options)
     autoloop.start()
+    void groups.resume().catch(() => {})
     openWindow(!launchHidden)
     void settings.refreshCodexHomes(() => !quitting)
     app.on('activate', () => { if (!mainWindow) openWindow(); else showWindow() })

@@ -8,12 +8,14 @@ import { promisify } from 'node:util'
 import { completeUtf8Length } from '../shared/log-slice.ts'
 import {
   type DispatchDetail,
+  type DispatchReason,
   type DispatchRun,
   type DispatchSnapshot,
   type DispatchStep,
   type DispatchStop,
 } from '../shared/dispatch.ts'
 import { uuid } from './chat-cli.ts'
+import { accountError } from './chat-output.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -40,6 +42,7 @@ const MAX_TEXT_BYTES = 200 * 1024
 const MAX_LOG_BYTES = 8 * 1024 * 1024
 const READ_CHUNK_BYTES = 256 * 1024
 const SMALL_FILE_BYTES = 64 * 1024
+const STDERR_TAIL_BYTES = 8 * 1024
 const IO_CONCURRENCY = 8
 const PID_START_GRACE_MS = 5_000
 /** 脚本启动后要先做准备才登记，进程最多早这么久。更早的是碰巧同号的别的进程。 */
@@ -74,6 +77,51 @@ const READONLY_GIT_SUBCOMMANDS = new Set([
 
 const TEST_COMMAND_PATTERN =
   /(?:^|[\s;&|()])(?:(?:pnpm|npm|yarn|bun)\s+(?:exec\s+|run\s+)?(?:test|vitest|jest|pytest|typecheck|lint|check|tsc)\b|(?:npx\s+)?(?:vitest|pytest|jest|eslint|tsc)\b|node\s+--test\b|(?:cargo|go)\s+test\b|(?:\S*\/)?check\.sh\b|\b(?:typecheck|lint)\b)/iu
+
+const AUTO_STOP_TIME_LIMIT_PATTERN = /已自动停止[：:]\s*总时长超过|总时长超过\s*\d+\s*分钟/u
+const AUTO_STOP_STALLED_PATTERN = /已自动停止[：:].*没有任何进展/u
+const SANDBOX_ERROR_PATTERN =
+  /sandbox[-_\s]*(?:denied|blocked|violation|reject|restrict|error|exec)|blocked by sandbox|denied by sandbox|operation not permitted|read-only file system|permission denied|not permitted|denied_actions|动作被拒绝|命中禁止名单|沙箱(?:拦截|拒绝|禁止)/iu
+const NETWORK_ERROR_PATTERN =
+  /(?:request|connect(?:ion)?|network|socket|tls|handshake|read|write|http|api|fetch|rpc|grpc|gateway)[^\n]{0,20}time(?:d)?\s*out|(?:error|err|fail(?:ed)?)[:\s]+timeout\b|\b(?:timed\s+out|etimedout|esockettimedout|deadline_exceeded|econnreset|econnrefused|enotfound|eai_again|ehostunreach|enetunreach|und_err_connect_timeout|und_err_headers_timeout|und_err_body_timeout)\b|fetch failed|network error|socket hang up|connection (?:reset|refused|closed|failed)|(?:网络|连接|请求)超时|网络错误/iu
+
+export interface DispatchReasonInput {
+  state: DispatchRun['state']
+  exitCode?: number | undefined
+  stderr?: string | undefined
+}
+
+/** 根据结束状态、退出码和 stderr 末尾判断失败或停下的原因；正常做完、运行中或认不出时返回 undefined。 */
+export function classifyDispatchReason({ state, exitCode, stderr = '' }: DispatchReasonInput): DispatchReason | undefined {
+  if (state === 'running' || state === 'done') return undefined
+  if (state === 'lost') return 'lost'
+  if (state === 'stopped' || exitCode === 129 || exitCode === 130 || exitCode === 143) return 'stopped'
+
+  const tail = stderr.length > STDERR_TAIL_BYTES ? stderr.slice(-STDERR_TAIL_BYTES) : stderr
+  const lines = tail.split(/\r?\n/u).map(line => line.trim()).filter(Boolean).slice(-40)
+
+  if (exitCode === 124) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (AUTO_STOP_TIME_LIMIT_PATTERN.test(lines[i]!)) return 'time-limit'
+      if (AUTO_STOP_STALLED_PATTERN.test(lines[i]!)) return 'stalled'
+    }
+    return 'stalled'
+  }
+  if (exitCode === 75) return 'handoff'
+
+  // 从末行往前扫，优先认出最后导致退出的直接原因，避免被早期偶发日志盖掉。
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!
+    if (AUTO_STOP_STALLED_PATTERN.test(line)) return 'stalled'
+    if (AUTO_STOP_TIME_LIMIT_PATTERN.test(line)) return 'time-limit'
+    const account = accountError(line)
+    if (account === 'quota') return accountError(lines.join('\n'))
+    if (account) return account
+    if (SANDBOX_ERROR_PATTERN.test(line)) return 'sandbox'
+    if (NETWORK_ERROR_PATTERN.test(line)) return 'network'
+  }
+  return undefined
+}
 
 export interface DispatchProcessInfo {
   /** 进程启动时间（毫秒）。 */
@@ -537,6 +585,7 @@ export class Dispatch {
   private readonly dispatchCache = new Map<string, FileCache<ParsedDispatch | null>>()
   private readonly exitCache = new Map<string, FileCache<ParsedExit | null>>()
   private readonly textCache = new Map<string, FileCache<string>>()
+  private readonly stderrTailCache = new Map<string, FileCache<string>>()
   private readonly eventIdCache = new Map<string, FileCache<string | null>>()
   private readonly nativePathCache = new Map<string, string>()
   private readonly nativeLogCache = new Map<string, NativeLogState>()
@@ -715,6 +764,65 @@ export class Dispatch {
       if (read !== null) return read.text
     }
     return ''
+  }
+
+  /** 安全读取 stderr.log 末尾若干字节用于识别失败原因，拒绝符号链接并带缓存。 */
+  private async readStderrTail(runDir: string): Promise<string> {
+    const filePath = join(runDir, 'stderr.log')
+    try {
+      const info = await lstat(filePath, { bigint: true })
+      if (info.isSymbolicLink() || !info.isFile()) return ''
+      const size = Number(info.size)
+      const mtimeMs = Number(info.mtimeNs) / 1e6
+      const cached = this.stderrTailCache.get(filePath)
+      if (cached && cached.ino === info.ino && cached.size === size && cached.mtimeMs === mtimeMs) {
+        return cached.value
+      }
+    } catch {
+      this.stderrTailCache.delete(filePath)
+      return ''
+    }
+
+    let handle
+    try {
+      const info = await lstat(filePath)
+      if (info.isSymbolicLink() || !info.isFile()) return ''
+      const real = await realpath(filePath)
+      if (!isInsideRoot(real, runDir)) return ''
+      handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW)
+      const fInfo = await handle.stat({ bigint: true })
+      if (!fInfo.isFile()) return ''
+      const totalSize = Number(fInfo.size)
+      const toRead = Math.min(totalSize, STDERR_TAIL_BYTES)
+      const start = totalSize - toRead
+      const buf = Buffer.allocUnsafe(toRead)
+      let offset = 0
+      while (offset < toRead) {
+        const { bytesRead } = await handle.read(buf, offset, toRead - offset, start + offset)
+        if (!bytesRead) break
+        offset += bytesRead
+      }
+      // 从中间截尾时跳过开头残缺的 UTF-8 延续字节，避免出现替换字符。
+      let lead = 0
+      if (start > 0) {
+        while (lead < offset && (buf[lead]! & 0xc0) === 0x80) lead++
+      }
+      const text = buf.toString('utf8', lead, offset)
+      this.stderrTailCache.set(filePath, {
+        ino: fInfo.ino,
+        size: totalSize,
+        mtimeMs: Number(fInfo.mtimeNs) / 1e6,
+        limit: STDERR_TAIL_BYTES,
+        value: text,
+      })
+      evictOld(this.stderrTailCache)
+      return text
+    } catch {
+      this.stderrTailCache.delete(filePath)
+      return ''
+    } finally {
+      await handle?.close()
+    }
   }
 
   private async readConversationId(runDir: string): Promise<string | null> {
@@ -1072,6 +1180,9 @@ export class Dispatch {
       state = this.isProcessAliveForRun(processMap.get(meta.pid), meta) ? 'running' : 'lost'
     }
 
+    const stderrTail = state === 'failed' && exit && exit.code !== 75 ? await this.readStderrTail(runDir) : ''
+    const reason = classifyDispatchReason({ state, exitCode: exit?.code, stderr: stderrTail })
+
     let nativeLog: { path: string; root: string } | null = null
     const format: 'codex' | 'antigravity' = meta.script.startsWith('codex-') ? 'codex' : 'antigravity'
     if (format === 'codex') {
@@ -1101,6 +1212,8 @@ export class Dispatch {
       dir: meta.dir,
       session: meta.session,
       state,
+      ...(exit && { exitCode: exit.code }),
+      ...(reason !== undefined && { reason }),
       startedAt: meta.startedAt,
       ...(endedAt !== undefined && { endedAt }),
       lastAt,
@@ -1109,13 +1222,14 @@ export class Dispatch {
     }
   }
 
-  async state(): Promise<DispatchSnapshot | null> {
+  /** 恢复时按会话补查中断以来交回的活。转派只展示子任务，群里仍要能从父编号找到它。 */
+  async state(since: ReadonlyMap<string, number> = new Map()): Promise<(DispatchSnapshot & { transfers?: Map<string, string> }) | null> {
     const runsReal = await this.resolvedRunsRoot()
     if (!runsReal) return null
     const now = this.now()
     const cutoff = now - DAY_MS
     // 派活脚本最长跑 90 分钟，再早的记录只看目录名就能跳过；多留一天给时区差异。
-    const oldest = new Date(cutoff - DAY_MS)
+    const oldest = new Date(Math.min(cutoff, ...since.values()) - DAY_MS)
     const oldestDay = [oldest.getFullYear(), oldest.getMonth() + 1, oldest.getDate()].map(part => String(part).padStart(2, '0')).join('')
 
     const dirs: { id: string; script: ScriptName; runDir: string }[] = []
@@ -1136,6 +1250,7 @@ export class Dispatch {
       runDir: string
       meta: ParsedDispatch
       exit: ParsedExit | null
+      recovering: boolean
     }
 
     const scanned = await mapLimited(dirs, IO_CONCURRENCY, async ({ id, script, runDir }): Promise<Candidate | null> => {
@@ -1145,9 +1260,12 @@ export class Dispatch {
       if (!real || real !== runDir || !isInsideRoot(real, runsReal)) return null
       const meta = await this.readDispatch(runDir, script)
       if (!meta) return null
+      const interrupted = since.get(meta.session)
+      if (meta.startedAt < cutoff - DAY_MS && interrupted === undefined) return null
       const exit = await this.readExit(runDir)
-      if (exit && meta.startedAt < cutoff) return null
-      return { id, runDir, meta, exit }
+      const recovering = interrupted !== undefined && (exit?.endedAt ?? meta.startedAt) >= interrupted
+      if (exit && meta.startedAt < cutoff && !recovering) return null
+      return { id, runDir, meta, exit, recovering }
     })
 
     const candidates = scanned.filter((item): item is Candidate => item !== null)
@@ -1155,22 +1273,22 @@ export class Dispatch {
     const processMap = activePids.length ? await this.inspectProcesses(activePids) : new Map<number, DispatchProcessInfo>()
 
     const visible = candidates.filter(c => {
-      if (c.meta.startedAt >= cutoff) return true
+      if (c.recovering || c.meta.startedAt >= cutoff) return true
       return !c.exit && this.isProcessAliveForRun(processMap.get(c.meta.pid), c.meta)
     })
 
-    const hiddenParents = new Set<string>()
+    const transfers = new Map<string, string>()
     for (const item of visible) {
       const parentId = this.parentRunId(item.meta.parent, runsReal)
-      if (parentId) hiddenParents.add(parentId)
+      if (parentId) transfers.set(parentId, item.id)
     }
 
     const newest = (a: Candidate, b: Candidate) => b.meta.startedAt - a.meta.startedAt || b.id.localeCompare(a.id)
     // 还没结束的排在前面截断，免得在跑的被挤掉、停不了。
     const kept = visible
-      .filter(item => !hiddenParents.has(item.id))
+      .filter(item => !transfers.has(item.id))
       .sort((a, b) => Number(!!a.exit) - Number(!!b.exit) || newest(a, b))
-      .slice(0, MAX_RUNS)
+      .filter((item, i) => i < MAX_RUNS || item.recovering)
       .sort(newest)
 
     const askRuns = kept.filter(item => item.meta.script.startsWith('agy-ask-'))
@@ -1183,7 +1301,7 @@ export class Dispatch {
       return this.buildRun(item.id, item.runDir, item.meta, item.exit, processMap, taskRaw, brainCandidates, SNAPSHOT_STEPS)
     })
 
-    return { at: now, runs }
+    return { at: now, runs, ...(transfers.size && { transfers }) }
   }
 
   async detail(id: string): Promise<DispatchDetail | null> {

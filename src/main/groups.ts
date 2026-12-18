@@ -21,13 +21,14 @@ const KEEP = 400
 const FOCUS_MS = 40_000
 /** 进程刚没、退出记录还没写好的那一会儿，不急着说它出错。 */
 const LOST_MS = 10_000
-/** 退出时最多等这么久，停不下来也要让应用关掉。 */
-const QUIT_MS = 20_000
+/** 退出时等刚说出去的话送到 Claude 手里：登录检查最长 5 秒，再留出开进程和写入的时间。
+ * Claude 不再读标准输入时也只等这么久，剩下的话随中断记录保存。 */
+export const SHUTDOWN_WAIT_MS = 8_000
 /** 直接给 Claude 看图的单张图片上限。 */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 /** 缩略图长边上限（像素）。 */
 const PREVIEW_MAX_EDGE = 480
-const FILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+const FILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 const KEY_HASH = /^[0-9a-f]{24}$/u
 
 export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
@@ -194,12 +195,100 @@ export function plainReport(report: string): string {
   return text.length > 400 ? text.slice(0, 400).trimEnd() + '…' : text
 }
 
-interface Entry { dir: string; session?: string; /** 在这里手动加的文件夹。 */ added?: string }
+/** 从审查报告里取最后一行「挡上线：N」中的数量；取不到时为空。 */
+export function reviewBlockerCount(report: string): number | undefined {
+  const last = report.trimEnd().split('\n').at(-1)!.trim()
+  const count = Number(/^挡上线\s*[：:]\s*(\d+)$/u.exec(last)?.[1])
+  return Number.isSafeInteger(count) ? count : undefined
+}
+
+function isReviewDone(run: DispatchRun): boolean {
+  return run.role === 'review' && (run.state === 'done' || run.exitCode === 2 || run.exitCode === 3)
+}
+
+function formatReviewMessage(run: DispatchRun, rawReport: string): string {
+  const count = reviewBlockerCount(rawReport)
+  if (run.exitCode === 3) {
+    return count !== undefined && count > 0
+      ? `代码审查两轮后还剩 ${count} 处问题，要你拍板。`
+      : '代码审查两轮后还有问题，要你拍板。'
+  }
+  if (run.exitCode === 2 || (run.exitCode === undefined && count !== undefined && count > 0)) {
+    return count !== undefined && count > 0
+      ? `代码审查发现 ${count} 处要改的问题。`
+      : '代码审查发现要改的问题。'
+  }
+  return '代码审查通过了。'
+}
+
+function formatFailureMessage(run: DispatchRun): string {
+  const name = run.title ? `「${run.title}」` : '这件活'
+  const reason = run.reason ?? (run.state === 'lost' ? 'lost' : run.state === 'stopped' ? 'stopped' : undefined)
+  switch (reason) {
+    case 'stalled':
+      return `${name}15 分钟没有进展，被自动停下了，已经改的文件留着。想接着做，在下面说一句就行。`
+    case 'time-limit':
+      return `${name}运行时间太长，被自动停下了，已经改的文件留着。想接着做，在下面说一句就行。`
+    case 'handoff':
+      return `${name}额度用完或需要换人接手，已经改的文件留着。想接着做或换个助手，在下面说一句就行。`
+    case 'quota':
+      return `${name}额度用完了，已经改的文件留着。等额度恢复或换个助手，在下面说一句就行。`
+    case 'signed-out':
+      return `${name}还没登录或登录已过期，已经改的文件留着。登录好后，在下面说一句就接着做。`
+    case 'sandbox':
+      return `${name}要做的操作没有权限，被拦下了，已经改的文件留着。想换个做法，在下面说一句就行。`
+    case 'network':
+      return `${name}网络超时没连上，已经改的文件留着。想重做，在下面说一句就行。`
+    case 'lost':
+      return `${name}中途断了，没留下结束记录，已经改的文件留着。想重做或接着做，在下面说一句就行。`
+    case 'stopped':
+      return `${name}已停下，已经改的文件留着。`
+    default:
+      return `${name}出错停下了。想重做或换个做法，在下面说一句就行。`
+  }
+}
+
+/** 把派活结束后的结果整理成发到项目群里的消息。审查不贴原文，失败/停下写清大白话原因。 */
+export function formatRunMessage(run: DispatchRun, rawReport = ''): Pick<GroupMessage, 'kind' | 'text'> {
+  if (isReviewDone(run)) return { kind: 'report', text: formatReviewMessage(run, rawReport) }
+  if (run.state === 'done') {
+    const report = plainReport(rawReport)
+    return { kind: 'report', text: report || (run.title ? `「${run.title}」做完了。` : '这件活做完了。') }
+  }
+  return {
+    kind: run.state === 'stopped' ? 'stopped' : 'failed',
+    text: formatFailureMessage(run),
+  }
+}
+
+interface Delivery {
+  /** 只核对本进程启动以来的会话记录，避免把之前说过的同一句话当成这次的回执。 */
+  offset: number
+  inputs: { message: GroupMessage; words: string }[]
+}
+interface Entry {
+  dir: string
+  session?: string
+  /** 在这里手动加的文件夹。 */
+  added?: string
+  /** 退出时 Claude 还在干活，记下时间和当时等着交回的派活。 */
+  interrupted?: { at: number; runs: string[]; delivery?: Delivery }
+}
+interface Recovery { pending: DispatchRun[]; ended: string[] }
+interface Sweep {
+  runs: DispatchRun[]
+  /** 和群里补发的汇报用同一次检查，避免两次检查之间刚好交回。 */
+  recovery: Map<string, Recovery>
+}
+type ClaudeInput = { type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: ImageMediaType; data: string } }
 const modelArgs = ({ lead, ui }: { lead: RoleChoice; ui: RoleChoice }) => ['--append-system-prompt', rulesWith(ui),
   ...lead.model === 'default' ? [] : ['--model', lead.model], ...lead.effort === 'default' || !lead.effort ? [] : ['--effort', lead.effort]]
 
 interface Live {
   child: ChildProcessWithoutNullStreams
+  delivery: Delivery
+  /** 已经补发，等日志确认后才能清掉磁盘上的中断记录。 */
+  replaying?: boolean
   /** 开起来时用的模型参数；分工页改了就不再一样。 */
   models: string[]
   /** 正在说话或动手的这一回合。 */
@@ -208,12 +297,29 @@ interface Live {
   owed: boolean
   last: string
   tasks: number
+  /** 上一个 Claude 进程派出去的活，只有这些要由监控台补通知。 */
+  waiting: Set<string>
+  waitingSince?: number
   halted: boolean
   closing: boolean
   idle?: NodeJS.Timeout
-  /** 总指挥的话正在送进去；它的回音要排在这句话后面。 */
+  /** 话正在送进去，它的回音要排在这句话后面。 */
   sending: Promise<unknown>
   exited: Promise<void>
+}
+
+const busy = (live: Live) => !!live.turn || live.tasks > 0 || live.waiting.size > 0
+const workerName = (run: DispatchRun) => run.agent === 'codex' ? 'Codex' : 'Antigravity'
+function activity({ pending, ended }: Recovery) {
+  return [
+    '还在跑的活：' + (pending.map(run => `${workerName(run)}「${run.title}」`).join('、') || '无'),
+    '重启期间已结束的活：' + (ended.join('\n') || '无'),
+  ].join('\n')
+}
+function finished(run: DispatchRun, report: string) {
+  if (isReviewDone(run)) return `${workerName(run)}「${run.title}」${formatReviewMessage(run, report)}`
+  const result = run.state === 'done' ? '做完了' : run.state === 'stopped' ? '已停下' : '出错了'
+  return `${workerName(run)}「${run.title}」${result}，报告：${report.trim().split(/\r?\n/u)[0] || '没有报告'}`
 }
 
 export interface GroupsOptions {
@@ -237,6 +343,8 @@ export interface GroupsOptions {
   now?: () => number
   idleMs?: number
   lostMs?: number
+  /** 退出时最多等多久；测试里调短。 */
+  shutdownMs?: number
 }
 
 /** 项目群：一个项目一段一直接着说的 Claude 对话，由它给三家分工；群聊记录自己存一份。 */
@@ -246,16 +354,16 @@ export class Groups {
   private readonly live = new Map<string, Live>()
   private readonly turns = new Map<string, Promise<unknown>>()
   private readonly attachments = new Map<string, StoredFile>()
-  private sweeping: Promise<DispatchRun[]> | undefined
+  private sweeping: Promise<Sweep> | undefined
   private swept = 0
   private timer: NodeJS.Timeout | undefined
   private names = new Map<string, string>()
   /** 页面上写的是哪个文件夹，就一直在哪个文件夹开工，不随左栏新对话变。 */
   private readonly dirs = new Map<string, string>()
   private readonly lost = new Map<string, number>()
-  /** 派出去的活还在跑的群。 */
-  private running = new Set<string>()
-  /** 话刚说出去、还没送到的群：这时退出也要先问。 */
+  /** 每个群上次检查时还在跑的派活编号。 */
+  private running = new Map<string, string[]>()
+  /** 话刚说出去、还没送到的群。 */
   private readonly starting = new Set<string>()
   private saving: Promise<unknown> = Promise.resolve()
   private focused: { key: string; at: number } | undefined
@@ -263,7 +371,7 @@ export class Groups {
   private readonly now: () => number
   constructor(private readonly options: GroupsOptions) { this.now = options.now ?? Date.now }
 
-  get count() { return new Set([...this.starting, ...this.running, ...[...this.live].filter(([, item]) => item.turn || item.tasks > 0).map(([key]) => key)]).size }
+  get count() { return new Set([...this.starting, ...this.running.keys(), ...[...this.live].filter(([, item]) => busy(item)).map(([key]) => key)]).size }
   /** 点了这个群的通知：页面下一次来取时带上，直接切过去。 */
   focus(key: string) { this.focused = { key, at: this.now() } }
 
@@ -403,6 +511,17 @@ export class Groups {
       return false
     }
   }
+  async discard(key: string, id: string): Promise<boolean> {
+    if (this.closed) return false
+    const found = await this.lookupFile(id, key)
+    if (!found) return false
+    // 群记录里发出去过的附件要留着，消息里还能点开。
+    if ((await this.log(key)).some(message => message.files?.some(file => file.id === id))) return false
+    try { await rm(dirname(found.path), { recursive: true, force: true }) }
+    catch { return false }
+    this.attachments.delete(id)
+    return true
+  }
   private log(key: string) {
     let list = this.messages.get(key)
     if (!list) this.messages.set(key, list = readFile(this.logPath(key), 'utf8').then(text => text.split('\n').flatMap(line => {
@@ -445,53 +564,167 @@ export class Groups {
     return groups
   }
 
+  /** 启动时就接回被打断的群，不用先打开调度页。 */
+  async resume() {
+    if (this.closed || this.options.disabled().includes('claude')) return
+    const interrupted = Object.entries(await this.index()).filter(([key, entry]) => entry.interrupted && entry.session && !this.live.get(key)?.replaying)
+    if (!interrupted.length) return
+    const snapshot = this.sweep()
+    await Promise.all(interrupted.map(([key, entry]) => this.enqueue(key, async () => {
+      const recovery = (await snapshot).recovery.get(key)
+      if (!recovery || this.closed || !entry.interrupted || this.options.disabled().includes('claude')) return 'failed'
+      const live = this.live.get(key) ?? await this.start(key, entry.dir)
+      if (typeof live === 'string') return live
+      if (!entry.interrupted || live.halted) return 'failed'
+      return this.recover(key, entry, live, recovery)
+    })))
+  }
+
+  /** 自动接回和登录后手动接回用同一份清单。手动发话时以新指令为准。 */
+  private async recover(key: string, entry: Entry, live: Live, recovery: Recovery, manual?: { content: ClaudeInput[]; message: GroupMessage }): Promise<GroupSay> {
+    const interrupted = entry.interrupted!
+    live.waiting = new Set(recovery.pending.map(run => run.id))
+    live.waitingSince = interrupted.at
+    const missing = interrupted.delivery ? (await this.unrecorded(entry.session!, interrupted.delivery)).inputs : []
+    const context = recovery.pending.length || recovery.ended.length ? activity(recovery) : ''
+    for (const { message, words } of missing) {
+      const attached = await this.attachmentsFor(key, message.files?.map(file => file.id) ?? [])
+      if (!attached || !entry.interrupted || live.halted) return 'failed'
+      const content: ClaudeInput[] = [{ type: 'text', text: words }, ...attached.images]
+      if (context) content.push({ type: 'text', text: context })
+      if (await this.send(key, live, content, message) !== 'ok') return 'failed'
+    }
+    if (!entry.interrupted || live.halted) return 'failed'
+    if (manual) {
+      if (context && !missing.length) manual.content.push({ type: 'text', text: context })
+      if (await this.send(key, live, manual.content, manual.message) !== 'ok') return 'failed'
+    } else {
+      // 补发的原指令本身就会开工，不再多发一轮「继续」。
+      if (!missing.length) {
+        const text = [
+          '监控台刚重启，你上一轮被打断了。',
+          activity(recovery),
+          '请接着做完原来的事，不要重复派已经在跑的活。它们结束时监控台会通知你。',
+        ].join('\n')
+        if (await this.send(key, live, [{ type: 'text', text }]) !== 'ok') return 'failed'
+      }
+      await this.post(key, { from: 'claude', kind: 'say', text: '监控台重启了，接着干。' })
+    }
+    if (missing.length) {
+      live.replaying = true
+      await this.confirmDelivery(key, live)
+      return 'ok'
+    }
+    delete entry.interrupted
+    await this.save()
+    return 'ok'
+  }
+
+  private async confirmDelivery(key: string, live: Live) {
+    const delivery = live.delivery, count = delivery.inputs.length
+    if (!count && !live.replaying) return true
+    const entry = (await this.index())[key]!
+    const checked = await this.unrecorded(entry.session!, delivery)
+    // 核对日志时也可能又收到一句话，不能把新来的那句一起清掉。
+    if (checked.inputs.length || delivery.inputs.length !== count) return false
+    if (live.delivery === delivery) live.delivery = checked
+    if (live.replaying && !this.closed && !live.halted) {
+      delete live.replaying
+      delete entry.interrupted
+      await this.save()
+    }
+    return !live.delivery.inputs.length
+  }
+
+  private settled(run: DispatchRun) {
+    if (run.state !== 'lost') return run.state !== 'running'
+    if (!this.lost.has(run.id)) this.lost.set(run.id, this.now())
+    return this.now() - this.lost.get(run.id)! >= (this.options.lostMs ?? LOST_MS)
+  }
+
   /** 三家各自汇报：哪件活结束了，就用那一家的名字发到派它的群里。 */
-  private sweep(): Promise<DispatchRun[]> {
+  private sweep(): Promise<Sweep> {
     if (this.sweeping && this.now() - this.swept < 1_500) return this.sweeping
     this.swept = this.now()
     const prior = this.sweeping
     return this.sweeping = (async () => {
       await prior?.catch(() => {})
-      const runs = (await this.options.dispatch.state())?.runs ?? []
-      for (const id of this.lost.keys()) if (!runs.some(run => run.id === id && run.state === 'lost')) this.lost.delete(id)
-      const settled = (run: DispatchRun) => {
-        if (run.state !== 'lost') return run.state !== 'running'
-        if (!this.lost.has(run.id)) this.lost.set(run.id, this.now())
-        return this.now() - this.lost.get(run.id)! >= (this.options.lostMs ?? LOST_MS)
+      const index = await this.index()
+      const since = new Map<string, number>()
+      for (const [key, entry] of Object.entries(index)) {
+        const live = this.live.get(key)
+        if (live?.replaying) await this.confirmDelivery(key, live)
+        // 等待期间电脑也可能休眠超过一天。脚本只记整秒，同一秒交回的也要核对。
+        const at = entry.interrupted?.at ?? (live?.waiting.size ? live.waitingSince : undefined)
+        if (entry.session && at !== undefined) since.set(entry.session, Math.floor(at / 1000) * 1000)
       }
-      const running = new Set<string>()
-      for (const [key, entry] of Object.entries(await this.index())) {
+      const snapshot = await this.options.dispatch.state(since)
+      const runs = snapshot?.runs.slice() ?? []
+      const recovery: Sweep['recovery'] = new Map()
+      const running = new Map<string, string[]>()
+      for (const [key, entry] of Object.entries(index)) {
         if (!entry.session) continue
-        if (runs.some(run => run.session === entry.session && run.state === 'running')) running.add(key)
+        const live = this.live.get(key), interrupted = live?.replaying ? undefined : entry.interrupted
+        // 转派可能发生在退出期间，也可能发生在接回之后。先换成实际执行的编号，再补查缺的记录。
+        const actual = (id: string) => snapshot?.transfers?.get(id) ?? id
+        const tracked = new Set(interrupted?.runs.map(actual))
+        if (live?.waiting.size) live.waiting = new Set([...live.waiting].map(actual))
+        for (const id of new Set([...tracked, ...live?.waiting ?? []])) {
+          if (runs.some(run => run.id === id)) continue
+          const detail = await this.options.dispatch.detail(id)
+          if (detail && detail.run.session === entry.session) runs.push(detail.run)
+        }
         const posted = new Map((await this.log(key)).map(message => [message.run, message.kind]))
-        const ended = runs.filter(run => run.session === entry.session && // 先前以为断了、后来读到做完的，补一条汇报。
-          (!posted.has(run.id) || (posted.get(run.id) === 'failed' && run.state === 'done')) && settled(run)).sort((a, b) => (a.endedAt ?? a.lastAt) - (b.endedAt ?? b.lastAt))
-        for (const run of ended) {
-          const report = run.state === 'done' ? plainReport((await this.options.dispatch.detail(run.id))?.report ?? '') : ''
-          await this.post(key, { from: run.agent, at: run.endedAt ?? run.lastAt, run: run.id,
-            kind: run.state === 'done' ? 'report' : run.state === 'stopped' ? 'stopped' : 'failed',
-            text: run.state === 'done' ? report || `「${run.title}」做完了。` : run.state === 'stopped' ? `「${run.title}」已停下，已经改的文件留着。` : `「${run.title}」出错没做完。想重做或换个做法，在下面说一句就行。` })
+        const pending: DispatchRun[] = [], ended: DispatchRun[] = []
+        for (const run of runs) {
+          if (run.session !== entry.session) continue
+          if (run.state === 'lost' && posted.has(run.id) && !live?.waiting.has(run.id)) continue
+          if (this.settled(run)) ended.push(run)
+          else pending.push(run)
+        }
+        const active = pending.filter(run => run.state === 'running').map(run => run.id)
+        if (active.length) running.set(key, active)
+        const results: string[] = []
+        if (interrupted) recovery.set(key, { pending, ended: results })
+        const done = (run: DispatchRun) => run.state === 'done' || isReviewDone(run)
+        for (const run of ended.sort((a, b) => (a.endedAt ?? a.lastAt) - (b.endedAt ?? b.lastAt))) {
+          // 先前以为断了、后来读到做完的，补一条汇报。
+          const announce = !posted.has(run.id) || (posted.get(run.id) === 'failed' && done(run))
+          const missed = interrupted && (tracked.has(run.id) ||
+            (announce && (run.endedAt ?? run.lastAt) >= since.get(entry.session)!))
+          const waiting = live?.waiting.has(run.id)
+          if (!announce && !missed && !waiting) continue
+          const raw = done(run) || waiting || missed ? (await this.options.dispatch.detail(run.id))?.report ?? '' : ''
+          if (missed) results.push(finished(run, raw))
+          if (announce) await this.post(key, { from: run.agent, at: run.endedAt ?? run.lastAt, run: run.id, ...formatRunMessage(run, raw) })
+          if (live && waiting) await this.enqueue(key, async () => {
+            if (this.closed || live.halted || this.live.get(key) !== live || this.options.disabled().includes('claude')) return 'failed'
+            const sent = await this.send(key, live, [{ type: 'text', text: finished(run, raw) }])
+            if (sent === 'ok') live.waiting.delete(run.id)
+            return sent
+          })
         }
       }
+      for (const id of this.lost.keys()) if (!runs.some(run => run.id === id && run.state === 'lost')) this.lost.delete(id)
       this.running = running
-      return runs
+      return { runs, recovery }
     })()
   }
 
   async groups(): Promise<GroupsSnapshot | null> {
     if (this.options.disabled().includes('claude') || !await this.options.dispatch.state()) return null
-    const runs = await this.sweep(), index = await this.index()
+    const { runs } = await this.sweep(), index = await this.index()
     const groups = await Promise.all((await this.list()).map(async ({ key, name, dir }): Promise<GroupInfo> => {
       const messages = await this.sorted(key), session = index[key]?.session, live = this.live.get(key)
       return { key, name, dir, ...(messages.length && { last: messages.at(-1)! }), waiting: openAsks(messages).size > 0,
-        busy: !!live?.turn || !!live?.tasks || (!!session && runs.some(run => run.session === session && run.state === 'running')) }
+        busy: (!!live && busy(live)) || (!!session && runs.some(run => run.session === session && run.state === 'running')) }
     }))
     return { at: this.now(), groups, ...(this.focused && this.now() - this.focused.at < FOCUS_MS && { focus: this.focused }), ...(await this.options.configurable() && { roles: true as const }) }
   }
 
   async chat(key: string): Promise<GroupChat | null> {
     if (this.options.disabled().includes('claude') || !(await this.list()).some(group => group.key === key)) return null
-    const runs = await this.sweep(), session = (await this.index())[key]?.session, turn = this.live.get(key)?.turn
+    const { runs } = await this.sweep(), session = (await this.index())[key]?.session, turn = this.live.get(key)?.turn
     return { key, messages: (await this.sorted(key)).slice(-KEEP),
       runs: session ? runs.filter(run => run.session === session && run.state === 'running') : [], ...(turn && { claude: { ...turn } }) }
   }
@@ -516,12 +749,32 @@ export class Groups {
     if (!words && !fileIds.length) return Promise.resolve('failed')
     if (ask !== undefined && !words) return Promise.resolve('failed')
     if (fileIds.some(id => typeof id !== 'string' || !FILE_ID.test(id))) return Promise.resolve('failed')
-    // 同一个群连着说几句时按顺序送，免得开出两个进程。
-    const turn = (this.turns.get(key) ?? Promise.resolve()).then(() => this.deliver(key, words, ask, fileIds)).catch((): GroupSay => 'failed')
+    return this.enqueue(key, () => this.deliver(key, words, ask, fileIds))
+  }
+
+  /** 总指挥的话和重启后补给 Claude 的通知排在同一队，免得开出两个进程。 */
+  private enqueue(key: string, action: () => Promise<GroupSay>) {
+    const turn = (this.turns.get(key) ?? Promise.resolve()).then(action).catch((): GroupSay => 'failed')
     this.turns.set(key, turn)
     this.starting.add(key)
     void turn.then(() => { if (this.turns.get(key) === turn) this.starting.delete(key) })
     return turn
+  }
+
+  private async attachmentsFor(key: string, fileIds: readonly string[]) {
+    const files: GroupFile[] = [], images: ClaudeInput[] = [], paths: string[] = []
+    for (const id of fileIds) {
+      const item = await this.lookupFile(id, key)
+      if (!item) return
+      files.push(item.file)
+      paths.push(`- ${item.file.name}：${item.path}`)
+      if (item.file.kind === 'image' && item.mediaType) {
+        const raw = await readBoundedFile(item.path, MAX_IMAGE_BYTES)
+        if (typeof raw === 'string' || !detectImageMediaType(raw, raw.byteLength)) return
+        images.push({ type: 'image', source: { type: 'base64', media_type: item.mediaType, data: raw.toString('base64') } })
+      }
+    }
+    return { files, images, text: paths.length ? '附件：\n' + paths.join('\n') : '' }
   }
 
   private async deliver(key: string, text: string, ask?: string, fileIds: readonly string[] = []): Promise<GroupSay> {
@@ -531,30 +784,16 @@ export class Groups {
     // 点的是哪一题就说清是哪一题，几个问题同时在等时不会答串。
     const asked = ask === undefined ? undefined : (await this.log(key)).find(message => message.id === ask)
     if (ask !== undefined && (!asked || !openAsks(await this.sorted(key)).has(ask))) return 'failed'
-    const attached: { item: StoredFile; base64?: string }[] = []
-    for (const id of fileIds) {
-      const item = await this.lookupFile(id, key)
-      if (!item) return 'failed'
-      if (item.file.kind === 'image' && item.mediaType) {
-        const raw = await readBoundedFile(item.path, MAX_IMAGE_BYTES)
-        if (typeof raw === 'string' || !detectImageMediaType(raw, raw.byteLength)) return 'failed'
-        attached.push({ item, base64: raw.toString('base64') })
-      } else {
-        attached.push({ item })
-      }
-    }
+    const attached = await this.attachmentsFor(key, fileIds)
+    if (!attached) return 'failed'
     const baseText = asked ? `你问的这一条：\n${bare(asked.text)}\n\n我选：${text}` : text
-    const attachmentText = attached.length ? '附件：\n' + attached.map(({ item }) => `- ${item.file.name}：${item.path}`).join('\n') : ''
-    const words = baseText && attachmentText ? `${baseText}\n\n${attachmentText}` : baseText || attachmentText
-    const content: ({ type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: ImageMediaType; data: string } })[] = [
-      { type: 'text', text: words },
-      ...attached.flatMap(({ item, base64 }) => base64 && item.mediaType
-        ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: item.mediaType, data: base64 } }]
-        : []),
-    ]
+    const words = [baseText, attached.text].filter(Boolean).join('\n\n')
+    const content: ClaudeInput[] = [{ type: 'text', text: words }, ...attached.images]
+    const entry = (await this.index())[key]
+    const recovery = entry?.interrupted && !this.live.get(key)?.replaying ? (await this.sweep()).recovery.get(key) : undefined
     let live = this.live.get(key)
     // 歇着的进程还用着旧模型时先收掉，按新选的重开；正在干的不打断。
-    if (live && !live.turn && !live.tasks && !live.closing && modelArgs(await this.options.roles()).join('\n') !== live.models.join('\n')) { live.closing = true; live.child.stdin.end() }
+    if (live && !busy(live) && !live.closing && modelArgs(await this.options.roles()).join('\n') !== live.models.join('\n')) { live.closing = true; live.child.stdin.end() }
     if (live?.closing || live?.halted) { await live.exited; live = undefined }
     if (!live) {
       if (!(await stat(group.dir).catch(() => null))?.isDirectory()) return 'folder-missing'
@@ -562,42 +801,80 @@ export class Groups {
       if (typeof started === 'string') return started
       live = started
     }
+    const message: GroupMessage = { id: randomUUID(), at: this.now(), from: 'me', kind: 'say', text,
+      ...(ask !== undefined && { answer: ask }), ...(attached.files.length && { files: attached.files }) }
+    if (entry?.interrupted && recovery) return this.recover(key, entry, live, recovery, { content, message })
+    return this.send(key, live, content, message)
+  }
+
+  private async send(key: string, live: Live, content: ClaudeInput[], message?: GroupMessage): Promise<GroupSay> {
     clearTimeout(live.idle)
-    live.owed = true
-    live.turn ??= { startedAt: this.now(), lastAt: this.now(), text: '' }
-    const at = this.now(), target = live
-    const savedFiles = attached.map(({ item }) => item.file)
+    if (message && content[0]?.type === 'text') {
+      live.owed = true
+      live.delivery.inputs.push({ message, words: content[0].text })
+    }
+    const at = this.now()
+    live.turn ??= { startedAt: at, lastAt: at, text: '' }
     const sending = (async () => {
-      const sent = await Promise.race([target.exited.then(() => false), new Promise<boolean>(resolve => {
-        target.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n', error => resolve(!error))
+      const sent = await Promise.race([live.exited.then(() => false), new Promise<boolean>(resolve => {
+        live.child.stdin.write(JSON.stringify({ type: 'user', uuid: message?.id, message: { role: 'user', content } }) + '\n', error => resolve(!error))
       })])
-      if (sent) await this.post(key, { from: 'me', kind: 'say', text, at, ...(ask !== undefined && { answer: ask }), ...(savedFiles.length && { files: savedFiles }) })
+      if (message) {
+        if (!sent) live.delivery.inputs = live.delivery.inputs.filter(input => input.message !== message)
+        else if (!(await this.log(key)).some(item => item.id === message.id)) await this.post(key, message)
+      }
       return sent
     })()
     live.sending = sending.catch(() => {})
     return await sending ? 'ok' : 'failed'
   }
 
-  private async recorded(session: string) {
+  private async sessionLog(session: string) {
     const root = join(await this.options.cli.root('claude'), 'projects')
-    for (const name of await readdir(root).catch(() => [])) if (await stat(join(root, name, session + '.jsonl')).catch(() => null)) return true
-    return false
+    for (const name of await readdir(root).catch(() => [])) {
+      const path = join(root, name, session + '.jsonl')
+      const info = await lstat(path).catch(() => null)
+      if (info?.isFile() && info.size) return { path, size: info.size }
+    }
+  }
+
+  /** 管道写完不代表 Claude 已记下这句话。只认同一会话的用户记录，一条记录只抵一条指令。 */
+  private async unrecorded(session: string, delivery: Delivery): Promise<Delivery> {
+    const missing = delivery.inputs.slice()
+    const log = await this.sessionLog(session)
+    if (!log || log.size <= delivery.offset) return delivery
+    const file = await open(log.path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    try {
+      for await (const line of file.readLines({ start: delivery.offset, end: log.size - 1 })) {
+        let row
+        try { row = JSON.parse(line) } catch { continue }
+        if (row?.type !== 'user' || row.isSidechain || (row.sessionId && row.sessionId !== session)) continue
+        const content = row.message?.content
+        const text = Array.isArray(content) ? content.find(block => block?.type === 'text')?.text : content
+        let i = missing.findIndex(input => input.message.id === row.uuid)
+        if (i < 0) i = missing.findIndex(input => input.words === text)
+        if (i >= 0) missing.splice(i, 1)
+        if (!missing.length) break
+      }
+    } finally { await file.close() }
+    return { offset: log.size, inputs: missing }
   }
 
   private async start(key: string, dir: string): Promise<Live | GroupSay> {
     const { binary, state, env } = await this.options.cli.available('claude', await this.options.cli.root('claude'), dir)
     if (!binary || !env || !state.available) return state.problem === 'not-installed' || !binary ? 'not-installed' : 'signed-out'
     const index = await this.index(), entry = index[key] ??= { dir }
-    // Claude 会清掉放久了的对话记录，接不上时在同一个群里另起一段。
-    const resume = entry.session !== undefined && await this.recorded(entry.session)
-    if (!resume) { entry.session = randomUUID(); entry.dir = dir; await this.save() }
+    // 第一条指令还没记下就被打断时，没有可恢复的日志，沿用原编号开工。
+    const log = entry.session && await this.sessionLog(entry.session)
+    if (!log && !entry.interrupted) { entry.session = randomUUID(); entry.dir = dir; await this.save() }
     const models = modelArgs(await this.options.roles())
     // 不指定权限模式，沿用总指挥自己的 Claude 设置；没有人能点「允许」，所以要问的一律拒绝，不挂着等。
     const child = spawn(binary.path, ['-p', '--permission-prompts', 'none', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      ...models, '--disallowedTools', 'AskUserQuestion', resume ? '--resume' : '--session-id', entry.session!], { cwd: dir, env, stdio: 'pipe', detached: true })
+      ...models, '--disallowedTools', 'AskUserQuestion', log ? '--resume' : '--session-id', entry.session!], { cwd: dir, env, stdio: 'pipe', detached: true })
     const spawned = await new Promise<boolean>(resolve => { child.once('spawn', () => resolve(true)); child.once('error', () => resolve(false)) })
     if (!spawned) return 'failed'
-    const live: Live = { child, models, owed: false, last: '', tasks: 0, sending: Promise.resolve(), halted: false, closing: false, exited: new Promise(resolve => child.once('close', () => resolve())) }
+    const live: Live = { child, models, delivery: { offset: log ? log.size : 0, inputs: [] },
+      owed: false, last: '', tasks: 0, waiting: new Set(), sending: Promise.resolve(), halted: false, closing: false, exited: new Promise(resolve => child.once('close', () => resolve())) }
     this.live.set(key, live)
     this.timer ??= setInterval(() => { void this.sweep().catch(() => {}) }, SWEEP_MS)
     child.stdin.on('error', () => {})
@@ -616,7 +893,8 @@ export class Groups {
         await live.sending
         if (this.live.get(key) === live) this.live.delete(key)
         if (!this.live.size) { clearInterval(this.timer); this.timer = undefined }
-        if (!live.halted && (live.turn || live.tasks > 0)) await this.post(key, { from: 'claude', kind: 'failed', text: failure(errors) })
+        if (this.closed) return
+        if (!live.halted && busy(live)) await this.post(key, { from: 'claude', kind: 'failed', text: failure(errors) })
         this.swept = 0
         await this.sweep()
       }).catch(() => {})
@@ -652,53 +930,107 @@ export class Groups {
       }
     }
     if (row.type !== 'result') return
-    if (row.is_error === true || (typeof row.subtype === 'string' && row.subtype !== 'success')) {
+    const failed = row.is_error === true || (typeof row.subtype === 'string' && row.subtype !== 'success')
+    const confirmed = await this.confirmDelivery(key, live)
+    if (failed) {
       await this.post(key, { from: 'claude', kind: 'failed', text: failure([row.subtype, row.result, ...Array.isArray(row.errors) ? row.errors : []].join('\n')) })
-    } else if (live.last && (live.owed || live.tasks === 0)) {
+    } else if (live.last && (live.owed || (!live.tasks && !live.waiting.size))) {
       // 没按标签说话的回答也要让总指挥看到；只是在等活交回时的自言自语不发。
       await this.post(key, { from: 'claude', kind: 'say', text: live.last })
     }
-    live.owed = false
     live.last = ''
+    // 上一轮结束时，补充指令可能还在管道里。
+    if (!confirmed && live.delivery.inputs.length > 1) return
+    live.owed = false
     delete live.turn
     this.rest(live)
   }
 
   private rest(live: Live) {
     clearTimeout(live.idle)
-    if (live.turn || live.tasks > 0 || live.closing) return
+    if (busy(live) || live.closing) return
     live.idle = setTimeout(() => { live.closing = true; live.child.stdin.end() }, this.options.idleMs ?? IDLE_MS)
   }
 
-  async halt(key: string, text = '都停下了，已经改的文件留着。再说一句就接着干。'): Promise<boolean> {
-    const live = this.live.get(key), session = (await this.index())[key]?.session
-    const runs = session ? ((await this.options.dispatch.state())?.runs ?? []).filter(run => run.session === session && run.state === 'running') : []
-    if (!live && !runs.length) return true
+  async halt(key: string): Promise<boolean> {
+    const entry = (await this.index())[key], session = entry?.session
+    if (entry?.interrupted) {
+      // 点停时可能正在启动恢复进程。撤掉恢复请求，等它登记好再一起停。
+      delete entry.interrupted
+      await this.save()
+      await this.turns.get(key)
+    }
+    const live = this.live.get(key)
     if (live) live.halted = true
-    const left = (await Promise.all(runs.map(async run => await this.options.dispatch.stop(run.id) === 'failed' ? [run] : []))).flat()
-    if (live?.child.pid) { await stopGroup(live.child.pid, 2_000, 3_000, new AbortController().signal); await live.exited }
+    let left: DispatchRun[] = []
+    let unknown = false
+    try {
+      const runs = session ? ((await this.options.dispatch.state())?.runs ?? []).filter(run => run.session === session && run.state === 'running') : []
+      if (!live && !runs.length) return true
+      left = (await Promise.all(runs.map(async run => await this.options.dispatch.stop(run.id) === 'failed' ? [run] : []))).flat()
+    } catch {
+      unknown = true
+    } finally {
+      if (live?.child.pid) { await stopGroup(live.child.pid, 2_000, 3_000, new AbortController().signal); await live.exited }
+    }
     this.swept = 0
     await this.sweep().catch(() => {})
-    await this.post(key, left.length ? { from: 'claude', kind: 'failed', text: `${left.map(run => `「${run.title}」`).join('')}没停下来，还在干，其他的都停下了。再点一次「都停下」。` } : { from: 'claude', kind: 'stopped', text })
+    if (unknown) {
+      await this.post(key, { from: 'claude', kind: 'failed', text: '没能确认派出去的活是否停下了。再点一次「都停下」。' })
+      return false
+    }
+    await this.post(key, left.length ? { from: 'claude', kind: 'failed', text: `${left.map(run => `「${run.title}」`).join('')}没停下来，还在干，其他的都停下了。再点一次「都停下」。` } : { from: 'claude', kind: 'stopped', text: '都停下了，已经改的文件留着。再说一句就接着干。' })
     return !left.length
   }
 
   async shutdown() {
+    if (this.closed) return
     this.closed = true
+    const at = this.now()
+    let timeout: NodeJS.Timeout | undefined
+    const deadline = new Promise<undefined>(resolve => { timeout = setTimeout(() => resolve(undefined), this.options.shutdownMs ?? SHUTDOWN_WAIT_MS) })
+    const previous = new Map<Entry, Entry['interrupted']>()
+    const interrupted = new Set<Live>()
+    try {
+      await Promise.race([Promise.allSettled(this.turns.values()), deadline])
+      if (!this.live.size) return
+      const index = await this.index()
+      // 直接查派活，不用上次检查的缓存。查不到时仍保留已知编号，重启再按时间补查。
+      const snapshot = await Promise.race([this.options.dispatch.state().catch(() => null), deadline])
+      for (const [key, live] of this.live) {
+        if (live.halted) continue
+        const entry = index[key]!
+        const runs = new Set([...(this.running.get(key) ?? []), ...live.waiting].map(id => snapshot?.transfers?.get(id) ?? id))
+        const since = Math.floor((this.swept || live.turn?.startedAt || at) / 1000) * 1000
+        const posted = new Set((await this.log(key)).map(message => message.run))
+        for (const run of snapshot?.runs ?? []) {
+          if (run.session !== entry.session) continue
+          // 两次检查之间已派出又交回的活，结束时间可能早于中断时间。
+          if (run.state === 'running' || (!posted.has(run.id) && (run.endedAt ?? run.lastAt) >= since)) runs.add(run.id)
+        }
+        if (!busy(live) && !runs.size) continue
+        previous.set(entry, entry.interrupted)
+        entry.interrupted = { at, runs: [...runs], ...(live.delivery.inputs.length && { delivery: live.delivery }) }
+        interrupted.add(live)
+      }
+      if (interrupted.size) await this.save()
+    } catch (error) {
+      for (const [entry, old] of previous) {
+        if (old) entry.interrupted = old
+        else delete entry.interrupted
+      }
+      this.closed = false
+      throw error
+    } finally { clearTimeout(timeout) }
     clearInterval(this.timer)
-    let timer: NodeJS.Timeout | undefined
-    const stopping = (async () => {
-      // 正在开的那一个先等它开好，再一起停。
-      await Promise.allSettled(this.turns.values())
-      await Promise.allSettled([...new Set([...this.live.keys(), ...this.running])].map(async key => {
-        const live = this.live.get(key)
-        if (!live || live.turn || live.tasks > 0 || this.running.has(key)) return this.halt(key, '监控台退出时活已停下，已经改的文件留着。再说一句就接着干。')
-        live.child.stdin.end()
-        return live.exited
-      }))
-    })()
-    await Promise.race([stopping, new Promise(resolve => { timer = setTimeout(resolve, QUIT_MS) })])
-    clearTimeout(timer)
+    for (const live of this.live.values()) {
+      if (live.halted) continue
+      clearTimeout(live.idle)
+      live.halted = true
+      // 整份记录已存好，只结束 Claude 本身，不向后台任务发信号。
+      if (interrupted.has(live)) live.child.kill('SIGKILL')
+      else live.child.stdin.end()
+    }
   }
 }
 

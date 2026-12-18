@@ -32,6 +32,8 @@ type Attached = { local: string; name: string; size: number; image: boolean; fil
 const memory: { key?: string | undefined; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; chats: Map<string, GroupChat>; roles?: RolesSnapshot | null | undefined } = { view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), chats: new Map() }
 /** 取到的缩略图，换页、重画都不再取。 */
 const thumbs = new Map<string, Promise<string | null>>()
+/** 缩略图最多记这么多张，多了先丢最久没看的。 */
+const THUMB_LIMIT = 200
 /** 页面离开后回来的结果也要同步到正在显示的页面。 */
 const watchers = new Set<() => void>()
 const changed = () => { for (const sync of watchers) sync() }
@@ -109,9 +111,12 @@ function usePreview(bridge: DispatchBridge, id: string | undefined): string | nu
   useEffect(() => {
     if (id === undefined) return
     let live = true, asked = thumbs.get(id)
+    // 看过的挪到最后，超出上限时从最前面丢。
+    if (asked) { thumbs.delete(id); thumbs.set(id, asked) }
     if (!asked) {
       asked = bridge.preview(id).catch(() => null)
       thumbs.set(id, asked)
+      for (const old of thumbs.keys()) { if (thumbs.size <= THUMB_LIMIT) break; thumbs.delete(old) }
       // 取不到的不记，下次再画时重取。
       void asked.then(url => { if (url === null && thumbs.get(id) === asked) thumbs.delete(id) })
     }
@@ -262,8 +267,8 @@ export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
       const local = `local:${++serial}`
       setFiles(group, now => [...now, { local, name, size: file.size, image: file.type.startsWith('image/') }])
       void bridge.attach(group, file).catch(() => 'failed' as const).then(result => {
-        // 存的时候已经去掉了，就不再放回来。
-        if (!memory.files.get(group)?.some(item => item.local === local)) return
+        // 存的时候已经去掉了，就不再放回来，存下的那份也删掉。
+        if (!memory.files.get(group)?.some(item => item.local === local)) { if (typeof result !== 'string') void bridge.discard(group, result.id).catch(() => false); return }
         if (typeof result === 'string') {
           setFiles(group, now => now.filter(item => item.local !== local))
           alert(group, t(result === 'too-big' ? 'dispatch.attach.tooBig' : 'dispatch.attach.failed', { name, max }))
@@ -297,6 +302,12 @@ export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
     }
     setSayError({ key: group, text: t(`dispatch.say.${result}`) })
   }, [bridge, refreshChat, refreshGroups, setDraft, setFiles, t])
+  /** 去掉待发的附件，已经存下的那份一起删。 */
+  const unattach = useCallback((group: string, local: string) => {
+    const saved = memory.files.get(group)?.find(item => item.local === local)?.file
+    setFiles(group, now => now.filter(item => item.local !== local))
+    if (saved) void bridge.discard(group, saved.id).catch(() => false)
+  }, [bridge, setFiles])
   const openFile = useCallback((id: string) => {
     void bridge.openFile(id).catch(() => false).then(ok => { if (!ok) setToast({ text: t('dispatch.file.openFailed'), id: Date.now() }) })
   }, [bridge, t])
@@ -385,7 +396,7 @@ export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
         openId={opened?.id} haltAsk={haltAsk} halting={halting} now={now} t={t} bridge={bridge}
         onDraft={text => { setDraft(info.key, () => text); setSayError(undefined) }}
         speaking={speaking.has(info.key)} onSpeaking={on => setSpeaking(info.key, on)} onSpeech={(tail, next) => setSpeech(info.key, tail, next)} onSend={(text, answer) => void send(info.key, text, answer)} onOpen={open} onOpenFile={openFile}
-        onAttach={list => attach(info.key, list)} onUnattach={local => setFiles(info.key, now => now.filter(item => item.local !== local))} onAlert={text => alert(info.key, text)}
+        onAttach={list => attach(info.key, list)} onUnattach={local => unattach(info.key, local)} onAlert={text => alert(info.key, text)}
         onHaltAsk={setHaltAsk} onHalt={() => void halt()} onBack={() => setView('list')} />
         : <div className={css.chat} data-blank=""><p>{t('dispatch.noGroups')}</p>{addButton}</div>}
     </div>

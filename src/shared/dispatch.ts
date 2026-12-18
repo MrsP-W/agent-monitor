@@ -9,6 +9,29 @@ export interface DispatchStep {
   ok?: boolean
 }
 
+/**
+ * 派活没正常做完时的原因（运行中、正常做完或认不出原因时为空）：
+ * - stalled：15 分钟没有进展，被自动停下（退出码 124）
+ * - time-limit：运行总时长超过上限，被自动停下（退出码 124）
+ * - handoff：额度用完或需要换人接手（退出码 75）
+ * - quota：从错误日志末尾认出额度用完
+ * - signed-out：从错误日志末尾认出没登录或登录失效
+ * - sandbox：从错误日志末尾认出沙箱拦了命令或写入
+ * - network：从错误日志末尾认出网络超时或连接失败
+ * - stopped：收到终止信号被停下（退出码 129、130、143）
+ * - lost：进程没了也没留下结束记录
+ */
+export type DispatchReason =
+  | 'stalled'
+  | 'time-limit'
+  | 'handoff'
+  | 'quota'
+  | 'signed-out'
+  | 'sandbox'
+  | 'network'
+  | 'stopped'
+  | 'lost'
+
 export interface DispatchRun {
   /** 「脚本名/记录目录名」。 */
   id: string
@@ -21,6 +44,10 @@ export interface DispatchRun {
   session: string
   /** lost 表示进程没了却没留下结束记录。 */
   state: 'running' | 'done' | 'failed' | 'stopped' | 'lost'
+  /** 读到 exit 文件时的退出码；运行中或 lost 时为空。 */
+  exitCode?: number
+  /** 没正常做完时的原因；运行中、正常做完或认不出时为空。 */
+  reason?: DispatchReason
   startedAt: number
   endedAt?: number
   /** 最后一次有动静的时间。 */
@@ -158,6 +185,8 @@ export interface DispatchBridge {
   preview(id: string): Promise<string | null>
   /** 用系统默认程序打开附件。 */
   openFile(id: string): Promise<boolean>
+  /** 发之前去掉的附件：删掉存下的那份；已经随话发出去的不删。 */
+  discard(key: string, id: string): Promise<boolean>
   /** 开始听：录音和识别都在本机，不往外传。 */
   listen(): Promise<GroupListen>
   /** 停下并拿到整段文字。 */
