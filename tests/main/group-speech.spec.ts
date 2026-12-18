@@ -104,6 +104,28 @@ it('助手到时自动停下，告诉窗口收尾，稍后点停止仍可取回�
   expect(await voice.stopListening()).toBe('failed')
 })
 
+it('窗口藏到菜单栏时照常停下话筒，告诉页面收尾，再打开时能取回整段文字', async () => {
+  const { voice, helper, window } = await fixture()
+  const receive = vi.fn()
+  voice.onHearing(receive)
+  const child = helper()
+  const started = voice.listen()
+  child.send('ready')
+  expect(await started).toBe('ok')
+  child.send('partial', '先记')
+  window.close()
+  expect(child.stdin.read()?.toString()).toBe('stop\n')
+  expect(child.kill).not.toHaveBeenCalled()
+  // 助手退出前又关一次窗、或点了停止，都不再重复关输入。
+  const write = vi.spyOn(child.stdin, 'end')
+  window.close()
+  const early = voice.stopListening()
+  expect(write).not.toHaveBeenCalled()
+  child.send('final', '先记一下')
+  child.close()
+  expect(await early).toEqual({ text: '先记一下' })
+})
+
 it('启动失败、录音中断或收尾时异常退出都回 failed，不拿中间文字当结果', async () => {
   const { voice, helper, spawn } = await fixture()
   spawn.mockImplementationOnce(() => { throw new Error('spawn EPERM') })
@@ -130,7 +152,7 @@ it('启动失败、录音中断或收尾时异常退出都回 failed，不拿中
   expect(await heard).toBe('failed')
 })
 
-it.each(['关窗留在菜单栏', '窗口销毁', '窗口崩溃', '重新加载', '退出应用'])('%s 时停止助手，丢弃迟到的文字', async action => {
+it.each(['窗口销毁', '窗口崩溃', '重新加载', '退出应用'])('%s 时停止助手，丢弃迟到的文字', async action => {
   const { app, window, voice, helper } = await fixture()
   const child = helper()
   const receive = vi.fn()
@@ -139,7 +161,6 @@ it.each(['关窗留在菜单栏', '窗口销毁', '窗口崩溃', '重新加载'
   child.send('ready')
   expect(await started).toBe('ok')
   if (action === '退出应用') app.emit('before-quit')
-  if (action === '关窗留在菜单栏') window.close()
   if (action === '窗口销毁') window.emit('closed')
   if (action === '窗口崩溃') window.webContents.emit('render-process-gone', {}, { reason: 'clean-exit' })
   if (action === '重新加载') window.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })

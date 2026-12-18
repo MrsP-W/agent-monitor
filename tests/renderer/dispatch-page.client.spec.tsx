@@ -862,6 +862,64 @@ it('话筒：没权限、本机不支持、正被占用时说清怎么办；切�
   expect(input().value).toBe('先记一下这个')
 })
 
+it('话筒：切走时最终文字还没回来，切回来锁住不能改、不能发、不能点名，回来的字只换录音那段', async () => {
+  const api = bridge([group('网店'), group('知识库')])
+  await open(api)
+  const pick = (name: string) => fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getByRole('button', { name: new RegExp(name, 'u') }))
+  const member = () => within(screen.getByRole('group', { name: t('dispatch.members') })).getAllByRole('button')[0]!
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
+  act(() => api.hearing!('同意'))
+  let final!: (value: { text: string }) => void
+  api.stopListening.mockImplementationOnce(() => new Promise(resolve => { final = resolve }))
+  pick('知识库')
+  await settle()
+  pick('网店')
+  await settle()
+  expect(input().value).toBe('同意')
+  expect(input().readOnly).toBe(true)
+  expect(sendButton().disabled).toBe(true)
+  expect((member() as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByRole('button', { name: t('dispatch.mic.start') }) as HTMLButtonElement).disabled).toBe(true)
+  await act(async () => { final({ text: '同意退款' }) })
+  expect(input().value).toBe('同意退款')
+  expect(input().readOnly).toBe(false)
+  expect(sendButton().disabled).toBe(false)
+})
+
+it('话筒：还没听到字时上一句发送失败退回，和接下来听到的字分两行', async () => {
+  const api = bridge()
+  await open(api)
+  type('首笔退款100')
+  let answer!: (value: 'failed') => void
+  api.say.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  await act(async () => { fireEvent.click(sendButton()) })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
+  await act(async () => { answer('failed') })
+  act(() => api.hearing!('50元另退'))
+  api.stopListening.mockResolvedValueOnce({ text: '50元另退' })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.stop') })) })
+  expect(input().value).toBe('首笔退款100\n50元另退')
+})
+
+it('话筒：录音时上一句发送失败退回，退回的话和录音的字都留着', async () => {
+  const api = bridge()
+  await open(api)
+  type('上句')
+  let answer!: (value: 'failed') => void
+  api.say.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(input().value).toBe('')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
+  act(() => api.hearing!('总数'))
+  let final!: (value: { text: string }) => void
+  api.stopListening.mockImplementationOnce(() => new Promise(resolve => { final = resolve }))
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.stop') })) })
+  await act(async () => { answer('failed') })
+  expect(input().value).toBe('上句\n总数')
+  await act(async () => { final({ text: '总数改成十' }) })
+  expect(input().value).toBe('上句\n总数改成十')
+})
+
 it('附件：发送中离开调度页、发送失败后回来，退回的附件和草稿看得见，下一句只带看得见的附件', async () => {
   const api = bridge()
   const page = await open(api)

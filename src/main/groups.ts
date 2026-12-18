@@ -289,7 +289,8 @@ export class Groups {
     const dir = join(this.filesRoot, keyHash, id)
     const dirInfo = await lstat(dir).catch(() => null)
     if (!dirInfo || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return null
-    const names = (await readdir(dir).catch(() => [])).filter(name => !name.endsWith('.tmp'))
+    // 写入时的临时文件叫「原名.12位十六进制.tmp」，只跳过它；用户自己的 .tmp 文件照常找回。
+    const names = (await readdir(dir).catch((): string[] => [])).filter(name => !/.\.[0-9a-f]{12}\.tmp$/u.test(name))
     for (const name of names) {
       const filePath = join(dir, name)
       if (dirname(filePath) !== dir || basename(filePath) !== name) continue

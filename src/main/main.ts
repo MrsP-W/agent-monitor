@@ -504,8 +504,9 @@ function openWindow(showOnReady = true): void {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   monitor = createMonitor()
   mainWindow.on('close', event => {
-    speech.dispose()
-    if (quitting) return
+    if (quitting) { speech.dispose(); return }
+    // 窗口藏起来或等确认退出时页面还在：让录音照常收尾，不然再打开时一直显示在录音；真关掉时 closed 里再丢弃。
+    speech.end()
     if (tray && !settings.disabled.includes('keepInTray')) { event.preventDefault(); mainWindow?.hide() }
     else if (chat.count + groups.count) { event.preventDefault(); app.quit() }
   })

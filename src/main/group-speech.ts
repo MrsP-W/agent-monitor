@@ -12,6 +12,8 @@ interface Recording {
   child: ReturnType<typeof launch>
   heard: PromiseWithResolvers<GroupHeard>
   stopping: boolean
+  /** 已经叫助手停下（自己点停止或窗口藏起来），不再重复关输入。 */
+  ended: boolean
   discarded: boolean
 }
 
@@ -25,7 +27,7 @@ export class GroupSpeech {
     let child: ReturnType<typeof launch>
     try { child = launch() } catch { return 'failed' }
     const started = Promise.withResolvers<GroupListen>()
-    const recording: Recording = { child, heard: Promise.withResolvers(), stopping: false, discarded: false }
+    const recording: Recording = { child, heard: Promise.withResolvers(), stopping: false, ended: false, discarded: false }
     this.current = recording
     let ready = false
     let status: GroupListen = 'failed'
@@ -82,11 +84,17 @@ export class GroupSpeech {
       this.automatic = 'failed'
       return result
     }
-    if (!recording.stopping) {
-      recording.stopping = true
-      recording.child.stdin.end('stop\n')
-    }
+    recording.stopping = true
+    if (!recording.ended) { recording.ended = true; recording.child.stdin.end('stop\n') }
     return recording.heard.promise
+  }
+
+  /** 窗口藏起来时关掉话筒：像到时自己停下一样收尾，告诉窗口录音结束，窗口取字时仍拿到整段。 */
+  end() {
+    const recording = this.current
+    if (!recording || recording.ended || recording.discarded) return
+    recording.ended = true
+    recording.child.stdin.end('stop\n')
   }
 
   dispose() {

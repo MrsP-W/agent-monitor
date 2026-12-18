@@ -333,9 +333,19 @@ it('附件拷存、权限、文件名清洗、魔数与 5 MB 判定、预览缩�
   at.openPath.mockResolvedValueOnce('打不开')
   expect(await groups.openFile(png.id)).toBe(false)
 
+  // 用户自己的 .tmp 文件照常找回；写到一半留下的临时文件不当附件。
+  const own = await groups.attach('cg-1', { name: 'example.tmp', bytes: new Uint8Array([1, 2, 3]) })
+  if (typeof own === 'string') throw new Error('expected GroupFile')
+  await writeFile(join(storedDir, '报错.png.0123456789ab.tmp'), 'half')
+
   // 重启后不依赖内存缓存也能反查附件。
   await groups.shutdown()
   const again = at.open()
+  at.openPath.mockClear()
+  expect(await again.openFile(own.id)).toBe(true)
+  expect(at.openPath).toHaveBeenLastCalledWith(join(at.store, 'files', hash, own.id, 'example.tmp'))
+  expect(await again.openFile(png.id)).toBe(true)
+  expect(at.openPath).toHaveBeenLastCalledWith(storedPath)
   expect(await again.preview(jpeg.id)).toMatch(/^data:/u)
   expect(await again.preview(fake.id)).toBeNull()
   expect(await again.openFile(fake.id)).toBe(true)
