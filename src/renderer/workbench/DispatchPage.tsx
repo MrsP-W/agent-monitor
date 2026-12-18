@@ -8,7 +8,8 @@ import { DispatchRoles } from './DispatchRoles.tsx'
 import { PaneSplit } from './PaneSplit.tsx'
 import { fitGroups, GROUPS_INSET, readGroupsWidth, writeGroupsWidth } from './monitor/layout.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
-import { agentInitials, agentKeys, clockText, dayText, dispatchAgents, firstSentence, folderName, groupTurns, modelName, nowText, pickGroup, plainSteps, spanText, stalledMinutes, type GroupTurn } from './monitor/dispatch-view.ts'
+import { agentInitials, agentKeys, clockText, dayText, dispatchAgents, firstSentence, folderName, groupTurns, lastMoveAt, modelName, nowText, pickGroup, plainSteps, rivalSessions, spanText, stalledMinutes, type GroupTurn } from './monitor/dispatch-view.ts'
+import type { MonitorSession } from './monitor/model.ts'
 import css from './DispatchPage.module.css'
 
 /** 群清单和某件活的细节多久取一次。 */
@@ -48,6 +49,12 @@ export interface DispatchPageProps {
   /** 进页面前已经取到的那一份，免得先闪一下空状态。 */
   initial?: GroupsSnapshot | null | undefined
   t: WorkbenchText
+  /** 监控台看到的全部对话，用来提示「另有对话也在改这个项目」。 */
+  sessions?: readonly MonitorSession[] | undefined
+  /** 对话在监控台里显示的名字。 */
+  titleOf?: ((session: MonitorSession) => string) | undefined
+  /** 打开一段对话。 */
+  onOpenSession?: ((session: MonitorSession) => void) | undefined
 }
 
 /** 页面打开且窗口在前面时定时取；取失败留着上次的。 */
@@ -126,8 +133,10 @@ function usePreview(bridge: DispatchBridge, id: string | undefined): string | nu
   return shown && shown.id === id ? shown.url : undefined
 }
 
-export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
-  const readGroups = useCallback(() => bridge.groups(), [bridge])
+export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSession }: DispatchPageProps) {
+  // 这一页自己取到过一次群清单，才算清单是新的。
+  const [loaded, setLoaded] = useState(false)
+  const readGroups = useCallback(() => bridge.groups().then(value => { setLoaded(true); return value }), [bridge])
   const [snapshot, refreshGroups] = usePolled(readGroups, DISPATCH_REFRESH_MS, initial)
   const groups = useMemo(() => snapshot?.groups ?? [], [snapshot]), focus = snapshot?.focus
   const [picked, setPicked] = useState(memory.key)
@@ -157,17 +166,19 @@ export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
   const wanted = useRef<string>()
 
   // 没选过或选的群不在了，按默认规矩挑一个并记住，免得清单一变就自己换群。
-  const key = groups.some(group => group.key === picked) ? picked : pickGroup(groups)
+  // 清单还是打开页面时带进来的旧数据、里面没有选过的群时，先不换，等新清单确认它真不在了再换，免得话发到别的群。
+  const fresh = loaded
+  const key = groups.some(group => group.key === picked) ? picked : picked !== undefined && !fresh ? undefined : pickGroup(groups)
   const info = groups.find(group => group.key === key)
-  useEffect(() => { memory.key = key; memory.view = view; memory.panel = panel; memory.opened = opened }, [key, view, panel, opened])
+  useEffect(() => { if (key !== undefined) memory.key = key; memory.view = view; memory.panel = panel; memory.opened = opened }, [key, view, panel, opened])
   const choose = useCallback((next: string) => { setPicked(next); setView('chat'); setPanel('chat'); setOpened(undefined); setConfirm(false); setHaltAsk(false) }, [])
   useEffect(() => {
     const target = wanted.current
     // 点了系统通知进来的，切到发通知的那个群。
     if (focus && focus.at !== memory.focused && groups.some(group => group.key === focus.key)) { memory.focused = focus.at; choose(focus.key) }
     else if (target !== undefined && groups.some(group => group.key === target)) { wanted.current = undefined; choose(target) }
-    else if (key !== picked) setPicked(key)
-  }, [groups, key, picked, choose, focus])
+    else if (key !== picked && (picked === undefined || fresh)) setPicked(key)
+  }, [groups, key, picked, choose, focus, fresh])
 
   const readChat = useMemo(() => key === undefined ? undefined : () => bridge.chat(key), [bridge, key])
   const [fetched, refreshChat] = usePolled(readChat, CHAT_REFRESH_MS)
@@ -394,6 +405,7 @@ export function DispatchPage({ bridge, initial, t }: DispatchPageProps) {
       {showRoles ? <DispatchRoles snapshot={roles} t={t} onSave={saveRole} onBack={leaveRoles} />
         : info ? <Chat key={info.key} info={info} chat={chat} pending={pending.filter(item => item.key === info.key)} draft={drafts.get(info.key) ?? ''} files={attached.get(info.key) ?? []} error={sayError?.key === info.key ? sayError.text : undefined}
         openId={opened?.id} haltAsk={haltAsk} halting={halting} now={now} t={t} bridge={bridge}
+        rivals={sessions ? rivalSessions(sessions, info, now) : []} titleOf={titleOf ?? (session => session.title)} onOpenSession={onOpenSession}
         onDraft={text => { setDraft(info.key, () => text); setSayError(undefined) }}
         speaking={speaking.has(info.key)} onSpeaking={on => setSpeaking(info.key, on)} onSpeech={(tail, next) => setSpeech(info.key, tail, next)} onSend={(text, answer) => void send(info.key, text, answer)} onOpen={open} onOpenFile={openFile}
         onAttach={list => attach(info.key, list)} onUnattach={local => unattach(info.key, local)} onAlert={text => alert(info.key, text)}
@@ -425,6 +437,23 @@ function GroupRow({ group, current, now, t, onClick }: { group: GroupInfo; curre
   </button>
 }
 
+/** 群头下面的提示：别的对话也在改这个项目。只列前两个，标题点了打开那段对话。 */
+function Rivals({ rivals, titleOf, onOpen, now, t }: { rivals: readonly MonitorSession[]; titleOf: (session: MonitorSession) => string; onOpen: ((session: MonitorSession) => void) | undefined; now: number; t: WorkbenchText }) {
+  const one = rivals.length === 1, first = rivals[0]!
+  const title = (session: MonitorSession) => {
+    const name = titleOf(session) || t('dispatch.rival.untitled')
+    return onOpen ? <button type="button" key={session.id} title={t('dispatch.rival.open', { title: name })} onClick={() => onOpen(session)}>{name}</button> : <b key={session.id}>{name}</b>
+  }
+  const ago = now - lastMoveAt(first)
+  return <p className={css.rival} role="note">
+    {one ? t('dispatch.rival.one', { agent: t(agentKeys[first.agent]) }) : t('dispatch.rival.many', { n: rivals.length })}
+    {rivals.slice(0, 2).map((session, index) => <span key={session.id}>{index > 0 && '、'}「{title(session)}」</span>)}
+    {rivals.length > 2 && t('dispatch.rival.more')}
+    {one ? t('dispatch.rival.when', { text: t('dispatch.lastMove', { text: ago < 60_000 ? t('dispatch.just') : t('dispatch.ago', { span: spanText(ago, t) }) }) }) : '。'}
+    {t(one ? 'dispatch.rival.tail' : 'dispatch.rival.tailMany')}
+  </p>
+}
+
 /** 任务是随手写的纯文本，单个换行也要保留；代码块里的原样。 */
 const hardBreaks = (text: string) => text.split(/(^```[\s\S]*?^```)/mu).map((part, index) => index % 2 ? part : part.replace(/([^\n])\n(?=[^\n])/gu, '$1  \n')).join('')
 /** 群里的话、任务和回报是 Markdown 纯文本。外层不给打开链接的能力，链接和图片都只当文字显示。 */
@@ -434,8 +463,10 @@ function Markdown({ text }: { text: string }) {
 
 type ChatParts = { t: WorkbenchText; now: number; openId: string | undefined; bridge: DispatchBridge; onOpen: (opened: Opened, event: { currentTarget: HTMLElement }) => void; onSend: (text: string, answer?: string) => void; onOpenFile: (id: string) => void }
 
-function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halting, now, t, bridge, speaking, onDraft, onSpeaking, onSpeech, onSend, onOpen, onOpenFile, onAttach, onUnattach, onAlert, onHaltAsk, onHalt, onBack }: {
+function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halting, now, t, bridge, rivals, titleOf, onOpenSession, speaking, onDraft, onSpeaking, onSpeech, onSend, onOpen, onOpenFile, onAttach, onUnattach, onAlert, onHaltAsk, onHalt, onBack }: {
   info: GroupInfo; chat: GroupChat | undefined; pending: readonly Pending[]; draft: string; files: readonly Attached[]; error: string | undefined
+  /** 另外在改这个项目的对话，最近有动静的在前。 */
+  rivals: readonly MonitorSession[]; titleOf: (session: MonitorSession) => string; onOpenSession: ((session: MonitorSession) => void) | undefined
   openId: string | undefined; haltAsk: boolean; halting: boolean; now: number; t: WorkbenchText; bridge: DispatchBridge
   speaking: boolean; onDraft: (text: string) => void; onSpeaking: (on: boolean) => void
   /** 把录音写在草稿末尾的 tail 换成 next。 */
@@ -640,6 +671,7 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
       <div><button type="button" className={css.btn} data-danger="" disabled={halting} onClick={onHalt}>{t(halting ? 'dispatch.stopping' : 'dispatch.halt')}</button>
         <button type="button" className={css.btn} disabled={halting} onClick={() => onHaltAsk(false)}>{t('dispatch.stopNo')}</button></div>
     </div>}
+    {rivals.length > 0 && <Rivals rivals={rivals} titleOf={titleOf} onOpen={onOpenSession} now={now} t={t} />}
     <div className={css.feedWrap}>
       <div ref={feed} className={css.feed} onScroll={scrolled}>
         {empty ? <div className={css.hint}><h3>{t('dispatch.empty.title')}</h3><p>{t('dispatch.empty.body')}</p></div> : <div className={css.flow}>

@@ -793,9 +793,10 @@ class LogDirectory {
     const inspections: (() => Promise<void>)[] = []
     const add = (dir: string, name: string, since = -Infinity, printDispatchTimes?: readonly number[]) => inspections.push(async () => {
       const path = join(dir, name)
-      if (!monitorPathAllowed(path, [this.path])) return
       let pending = this.metadata.get(path)
       if (!pending) {
+        // 同一目录只缓存通过路径检查的条目。失效后重新检查，实际文件仍由 inspectLog 核实。
+        if (!monitorPathAllowed(path, [this.path])) return
         pending = inspect(path)
         this.metadata.set(path, pending)
       }

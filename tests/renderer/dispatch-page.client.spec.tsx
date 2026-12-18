@@ -5,7 +5,7 @@ import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, ty
 import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { ROLE_SAVED_MS } from '../../src/renderer/workbench/DispatchRoles.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import type { MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
+import type { MonitorSession, MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
 import { DISPATCH_NAV_MS, WorkbenchShell, type WorkbenchShellProps, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
@@ -298,6 +298,41 @@ it('正在干的每件一条，排在所有消息后面，内容原地换；很�
   expect(screen.getAllByRole('article')[2]).toBe(live)
   fireEvent.click(within(live).getByRole('button', { name: '▲ 11 分钟没动静' }))
   expect(screen.getByRole('complementary', { name: t('dispatch.drawer') })).toBeTruthy()
+})
+
+const talk = (id: string, title: string, cwd: string, ago: number, more: Partial<MonitorSession> = {}): MonitorSession =>
+  ({ id, agent: 'claude', surface: 'cli', title, cwd, startedAt: now - 60 * min, status: 'done', prompt: '', steps: [], files: [], activityAt: now - ago * min, ...more })
+const note = () => screen.queryByRole('note')
+it('另有对话也在改这个项目时，群头下面提示一条，标题点了打开那段对话；群自己和派出去的活不算，没有时什么都不显示', async () => {
+  const self = 'claude:/Users/me/.claude/projects/-Users-me-shop/s-网店.jsonl'
+  const other = talk('claude:/Users/me/.claude/projects/-Users-me-shop/s-别的.jsonl', '把结算页改成两栏', '/Users/me/网店/.claude/worktrees/a', 3)
+  const sessions = [other, talk(self, '群自己', '/Users/me/网店', 0, { status: 'running' }), talk('codex:1', '派出去的', '/Users/me/网店', 0, { agent: 'codex', surface: 'exec' }), talk('claude:书店', '书店那边', '/Users/me/书店', 1)]
+  const opened = vi.fn<(session: MonitorSession) => void>()
+  const api = bridge([group('网店', { session: 's-网店' }), group('知识库')])
+  const page = render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} sessions={sessions} titleOf={session => session.title} onOpenSession={opened} />)
+  await settle()
+  expect(note()!.textContent).toBe('Claude Code 里另有一个对话也在改这个项目：「把结算页改成两栏」，3 分钟前有动静。两边同时改容易撞车，最好等它做完再在这里开工。')
+  // 提示在群头下面、消息上方；群清单里不加东西。
+  expect(note()!.previousElementSibling?.tagName).toBe('HEADER')
+  expect(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).queryByText(/另有/u)).toBeNull()
+  fireEvent.click(within(note()!).getByRole('button', { name: '把结算页改成两栏' }))
+  expect(opened).toHaveBeenCalledWith(other)
+
+  // 那个对话 10 分钟没动静了，提示收起。
+  page.rerender(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} sessions={[{ ...other, activityAt: now - 11 * min }]} titleOf={session => session.title} onOpenSession={opened} />)
+  expect(note()).toBeNull()
+
+  // 多个时说有几个，只列最近的两个。
+  const many = [talk('codex:a', '甲', '/Users/me/网店', 5, { agent: 'codex', surface: 'desktop' }), talk('claude:b', '乙', '/Users/me/网店', 1), talk('claude:c', '丙', '/Users/me/网店/src', 8)]
+  page.rerender(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} sessions={many} titleOf={session => session.title} onOpenSession={opened} />)
+  expect(note()!.textContent).toBe('另有 3 个对话也在改这个项目：「乙」、「甲」等。两边同时改容易撞车，最好等它们做完再在这里开工。')
+  expect(within(note()!).getAllByRole('button').map(button => button.textContent)).toEqual(['乙', '甲'])
+
+  // 别的群的文件夹没人在动，不显示。
+  fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getByRole('button', { name: /知识库/u }))
+  await settle()
+  expect(screen.getByRole('heading', { level: 2, name: '知识库' })).toBeTruthy()
+  expect(note()).toBeNull()
 })
 
 it('较早的事有了总结就缩成一行，点开是完整消息，再点收起；最新的那件和没总结的不缩', async () => {
@@ -640,13 +675,26 @@ it('改过的行有「恢复默认」；模型选不到了的那一行说明要�
   expect(within(screen.getByRole('region', { name: 'Codex' })).queryByText(t('dispatch.roleNoModels'))).toBeNull()
 })
 
-function shell(dispatch: WorkbenchShellProps['dispatch']) {
-  const snapshot: MonitorSnapshot = { sessions: [], running: 0, ready: true }
+function shell(dispatch: WorkbenchShellProps['dispatch'], sessions: MonitorSession[] = []) {
+  const snapshot: MonitorSnapshot = { sessions, running: 0, ready: true }
   return render(<WorkbenchShell t={t} useActivity={select => select({ steps: [], trace: [], files: [], file: null, sending: false, failed: false })} useMonitor={select => select(snapshot)}
     dispatch={dispatch} projectUsage={async () => null} sessionOf={() => undefined} SessionProvider={({ children }) => <>{children}</>} renderSlot={() => null} />)
 }
 const navNames = () => within(screen.getByRole('navigation', { name: t('rail.label') })).getAllByRole('button').map(button => button.getAttribute('aria-label'))
   .filter(name => [t('monitor.overview'), t('dispatch.title'), t('dispatch.navWaiting'), t('usage.title'), t('monitor.sources'), t('rail.settings')].includes(name ?? ''))
+
+it('从调度页的提示点开另一个对话，看完能返回调度页', async () => {
+  vi.useRealTimers()
+  shell(bridge([group('网店', { session: 's-网店' })]), [talk('claude:/Users/me/.claude/projects/x/s-别的.jsonl', '把结算页改成两栏', '/Users/me/网店', 0, { activityAt: Date.now() - 2 * min })])
+  await act(async () => {})
+  fireEvent.click(screen.getByRole('button', { name: t('dispatch.title') }))
+  await act(async () => {})
+  fireEvent.click(within(await screen.findByRole('note')).getByRole('button', { name: '把结算页改成两栏' }))
+  expect(screen.queryByRole('region', { name: t('dispatch.title') })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: t('monitor.returnToOrigin') }))
+  expect(screen.getByRole('region', { name: t('dispatch.title') })).toBeTruthy()
+  cleanup()
+})
 
 it('左栏顺序是总览、调度、项目用量、来源、设置；没装派活脚本或宿主没有这项能力时不出现调度', async () => {
   vi.useRealTimers()
@@ -1032,4 +1080,38 @@ it('点了恢复默认马上改别的角色，恢复的那一行立刻是默认�
   await settle()
   expect(api.setRole).toHaveBeenLastCalledWith('codex-write', { model: 'gpt-6.3-astra', effort: 'medium' })
   expect([shown(modelBox('写关键代码')), shown(effortBox('写关键代码')), shown(modelBox('读文件查问题'))]).toEqual(['GPT-6.3 Astra', '中', 'Gemini 4 Neon'])
+})
+
+it('换页回来时打开页面带的群清单还没有刚选的群，先不换群，等新清单确认后话照常发到原来那个群', async () => {
+  const api = bridge([group('dir:/Users/me/旧群/shop', { name: 'shop' }), group('dir:/Users/me/新群/shop', { name: 'shop' })])
+  const first = render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} />)
+  await settle()
+  fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getAllByRole('button', { name: /shop/u })[1]!)
+  await settle()
+  first.unmount()
+  // 回来时带进来的还是只有旧群的清单。
+  render(<DispatchPage bridge={api} initial={{ at: now, groups: [api.list[0]!] }} t={t} />)
+  await settle()
+  type('继续改结算页')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined)
+})
+
+it('换页回来时侧栏先刷新、调度页自己的清单还没到，也不切到同名的另一个群', async () => {
+  const api = bridge([group('dir:/Users/me/旧群/shop', { name: 'shop' }), group('dir:/Users/me/新群/shop', { name: 'shop' })])
+  const first = render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} />)
+  await settle()
+  fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getAllByRole('button', { name: /shop/u })[1]!)
+  await settle()
+  first.unmount()
+  let arrive!: (value: Awaited<ReturnType<DispatchBridge['groups']>>) => void
+  api.groups.mockImplementationOnce(() => new Promise(resolve => { arrive = resolve }))
+  const page = render(<DispatchPage bridge={api} initial={{ at: now, groups: [api.list[0]!] }} t={t} />)
+  // 侧栏先刷新，换了一份同样旧的清单进来。
+  page.rerender(<DispatchPage bridge={api} initial={{ at: now + 1, groups: [api.list[0]!] }} t={t} />)
+  await act(async () => { arrive({ at: now + 2, groups: [...api.list] }) })
+  await settle()
+  type('继续改结算页')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined)
 })

@@ -1705,7 +1705,7 @@ function MonitorBoard({
       </div>}
     </MonitorSettings>
   }
-  if (page === 'dispatch' && dispatch) return <DispatchPage bridge={dispatch.bridge} initial={dispatch.initial} t={t} />
+  if (page === 'dispatch' && dispatch) return <DispatchPage bridge={dispatch.bridge} initial={dispatch.initial} t={t} sessions={catalog} titleOf={session => redactText(displayName(session, catalog)).text} onOpenSession={onOpenSession} />
   if (page === 'usage' && projectUsage) return <ProjectUsagePage read={projectUsage} catalog={catalog} agents={agents} t={t} nameOf={session => redactText(displayName(session, catalog)).text} onOpen={onOpenSession} />
   if (page === 'sources') {
     return (
@@ -1974,8 +1974,8 @@ export function WorkbenchShell({
   const session = sessionOf()
   const shellRef = useRef<HTMLDivElement | null>(null)
   const openWhole = (item: MonitorSession) => {
-    // 从项目用量点进来的，返回时回到那一页。
-    const origin = page === 'usage' ? { page, filter: chosenFilter, ioPage, query, monitorId, selectedPath } : undefined
+    // 从项目用量或调度页点进来的，返回时回到那一页。
+    const origin = page === 'usage' || page === 'dispatch' ? { page, filter: chosenFilter, ioPage, query, monitorId, selectedPath } : undefined
     setQuery(''); setPage('overview'); setMonitorId(undefined); setSelectedPath(undefined)
     setFilter(value => value === item.agent ? value : 'all')
     focusOn(item, undefined, undefined, 0, undefined, origin)

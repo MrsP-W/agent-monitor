@@ -1,5 +1,6 @@
 import { openAsks, type DispatchRun, type DispatchStep, type GroupInfo, type GroupMessage } from '../../../shared/dispatch.ts'
 import type { WorkbenchKey } from '../locales/workbench.ts'
+import type { MonitorSession } from './model.ts'
 
 /** 调度页：把群里的消息和派活记录整理成页面要画的样子。这里不碰界面，也不取数。 */
 
@@ -80,6 +81,31 @@ export function stalledMinutes(run: Pick<DispatchRun, 'state' | 'lastAt' | 'step
   const last = run.steps.at(-1)
   if (last && (last.kind === 'test' || last.kind === 'command') && last.ok === undefined) return undefined
   return Math.floor((now - run.lastAt) / 60_000)
+}
+
+/** 另一个对话最近这么久内有动静，就算它也在改这个项目。 */
+export const RIVAL_MS = 10 * 60_000
+/** 记录停在半截的对话（跑长命令、等人点允许）这么久内都算还在跑；更久的多半是被强行关掉的，不再提示。 */
+export const RIVAL_RUNNING_MS = 60 * 60_000
+const trimDir = (path: string) => path.length > 1 ? path.replace(/[/\\]+$/u, '') : path
+/** 最近一次动静：没有记录时退回到开始的时间。 */
+export const lastMoveAt = (session: Pick<MonitorSession, 'activityAt' | 'lastRecordedAt' | 'startedAt'>) => session.activityAt || session.lastRecordedAt || session.startedAt
+/**
+ * 另外在改这个项目的对话：目录是群的文件夹或在它底下（工作树也算），正在跑或 10 分钟内有动静，按最近动静排在前。
+ * 「正在跑」只信 1 小时内的：被强行关掉的对话记录会一直停在跑的状态。
+ * 不算群自己那段 Claude 会话（监控台里它的编号是「claude:日志路径」，日志文件名就是群记的会话编号），
+ * 也不算一次性的后台运行和子任务：群派出去的 Codex、Antigravity 活都是这种。
+ */
+export function rivalSessions(sessions: readonly MonitorSession[], group: Pick<GroupInfo, 'dir' | 'session'>, now: number): MonitorSession[] {
+  const dir = trimDir(group.dir)
+  if (!dir) return []
+  const own = group.session && `/${group.session.toLowerCase()}.jsonl`
+  const inside = (cwd: string) => { const path = trimDir(cwd); return path === dir || path.startsWith(dir + '/') }
+  return sessions.filter(session => inside(session.verifiedCwd || session.cwd)
+    && now - lastMoveAt(session) <= (session.status === 'running' ? RIVAL_RUNNING_MS : RIVAL_MS)
+    && !session.nonInteractive && session.surface !== 'exec' && session.surface !== 'subagent'
+    && !(own && session.agent === 'claude' && session.id.replace(/\\/gu, '/').toLowerCase().endsWith(own)))
+    .sort((a, b) => lastMoveAt(b) - lastMoveAt(a))
 }
 
 /** 进页面先看哪个群：有等回话的看它，没有就看最近说过话的，再没有看第一个。 */

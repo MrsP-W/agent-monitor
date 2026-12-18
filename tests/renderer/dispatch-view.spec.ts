@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest'
 import type { DispatchStep, GroupInfo, GroupMessage } from '../../src/shared/dispatch.ts'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { dayText, firstSentence, folderName, groupTurns, modelName, nowText, pickGroup, plainSteps, spanText, stalledMinutes, type DispatchText } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
+import { dayText, firstSentence, folderName, groupTurns, modelName, nowText, pickGroup, plainSteps, rivalSessions, RIVAL_MS, RIVAL_RUNNING_MS, spanText, stalledMinutes, type DispatchText } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
+import type { MonitorSession } from '../../src/renderer/workbench/monitor/model.ts'
 
 const t: DispatchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
 const now = new Date(2026, 11, 17, 15).getTime()
@@ -71,4 +72,31 @@ it('以总指挥的每句话为起点算一件事：有总结又不是最新的�
   expect(groupTurns([])).toEqual([])
   // 回答拍板问题的那句不另起一件事。
   expect(groupTurns([say('起名', 'me'), say('选哪个', 'claude', 'ask'), say('甲', 'me'), say('定了', 'claude', 'summary'), say('下一件', 'me')]).map(turn => [turn.key, turn.messages.length, !!turn.fold])).toEqual([['起名', 4, true], ['下一件', 1, false]])
+})
+
+const own = '0f3c1a2e-7b44-4c1d-9a55-2d8e6f1b3c90'
+const talk = (id: string, cwd: string, ago: number, more: Partial<MonitorSession> = {}): MonitorSession =>
+  ({ id, agent: 'claude', surface: 'cli', title: id, cwd, startedAt: now - 60 * min, status: 'done', prompt: '', steps: [], files: [], activityAt: now - ago, ...more })
+it('另有对话在改这个项目：群的文件夹和它底下的工作树都算，10 分钟内有动静或 1 小时内还停在跑的状态，排除群自己和派出去的后台活，最近的在前', () => {
+  const dir = '/Users/me/网店'
+  const sessions = [
+    talk('边界', dir + '/', RIVAL_MS),
+    talk('工作树', dir + '/.burn-wt/x', 2 * min, { agent: 'codex', surface: 'desktop' }),
+    talk('Claude 工作树', '/elsewhere', 3 * min, { verifiedCwd: dir + '/.claude/worktrees/a' }),
+    talk('刚过 10 分钟', dir, RIVAL_MS + 1),
+    talk('早就开着、还在跑', dir + '/src', 50 * min, { status: 'running' }),
+    talk('停在跑的状态一个多小时', dir, RIVAL_RUNNING_MS + 1, { status: 'running' }),
+    talk('名字相近的别的项目', dir + '-旧版', 1 * min),
+    talk('上一级目录', '/Users/me', 1 * min),
+    talk('核实过的目录在别处', dir, 1 * min, { verifiedCwd: '/Users/me/书店' }),
+    talk(`claude:/Users/me/.claude/projects/-Users-me--/${own}.jsonl`, dir, 0, { status: 'running' }),
+    talk('派出去的 Codex', dir, 0, { agent: 'codex', surface: 'exec' }),
+    talk('子任务', dir, 0, { surface: 'subagent' }),
+    talk('非交互', dir, 0, { nonInteractive: true }),
+  ]
+  expect(rivalSessions(sessions, { dir, session: own }, now).map(item => item.id)).toEqual(['工作树', 'Claude 工作树', '边界', '早就开着、还在跑'])
+  // 群还没开过口、没有自己的会话时，同目录的 Claude 会话都算别人；Codex 的编号碰巧以同名结尾也不当成群自己。
+  expect(rivalSessions(sessions, { dir }, now).map(item => item.id)[0]).toBe(`claude:/Users/me/.claude/projects/-Users-me--/${own}.jsonl`)
+  expect(rivalSessions([talk(`codex:/x/${own}.jsonl`, dir, 0, { agent: 'codex', surface: 'desktop' })], { dir, session: own }, now)).toHaveLength(1)
+  expect(rivalSessions(sessions, { dir: '' }, now)).toEqual([])
 })

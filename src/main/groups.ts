@@ -145,6 +145,7 @@ const groupRules = `你在「Agent 监控台」的项目群里。群成员：总
 派活：用后台方式跑派活命令（run_in_background），派完就结束这一回合，活结束时你会收到通知，不要轮询。每份任务末尾都加上这一句：「交回的报告第一行以『给总指挥：』开头，用两三句不懂技术也看得懂的话说做了什么、结果怎样。」
 Codex 和 Antigravity 的汇报会自动以它们自己的名字发到群里，你不转述。
 他写 @Codex、@Antigravity 或 @Claude Code 点名时，那件活就交给点到的那家，不改派；没点名的按分工规则来。
+动手改代码前，先看一眼这个项目的分支、工作树和最近提交；发现别人做到一半的同类改动，先发【等你拍板】说清，不要重做一遍。
 一句话就能答的问题，或你自己几步就能做完的小事，不发【分工】，做完直接发【汇报】。`
 
 /** 群里的规矩加上分工页选的界面模型。 */
@@ -326,7 +327,7 @@ export interface GroupsOptions {
   /** 群聊记录放哪里。 */
   store: string
   home: string
-  dispatch: Pick<Dispatch, 'state' | 'detail' | 'stop' | 'pickFolder'>
+  dispatch: Pick<Dispatch, 'available' | 'state' | 'detail' | 'stop' | 'pickFolder'>
   projects: Pick<ClaudeProjects, 'read'>
   cli: Pick<ChatCli, 'available' | 'root'>
   disabled: () => readonly string[]
@@ -712,11 +713,11 @@ export class Groups {
   }
 
   async groups(): Promise<GroupsSnapshot | null> {
-    if (this.options.disabled().includes('claude') || !await this.options.dispatch.state()) return null
+    if (this.options.disabled().includes('claude') || !await this.options.dispatch.available()) return null
     const { runs } = await this.sweep(), index = await this.index()
     const groups = await Promise.all((await this.list()).map(async ({ key, name, dir }): Promise<GroupInfo> => {
       const messages = await this.sorted(key), session = index[key]?.session, live = this.live.get(key)
-      return { key, name, dir, ...(messages.length && { last: messages.at(-1)! }), waiting: openAsks(messages).size > 0,
+      return { key, name, dir, ...(session && { session }), ...(messages.length && { last: messages.at(-1)! }), waiting: openAsks(messages).size > 0,
         busy: (!!live && busy(live)) || (!!session && runs.some(run => run.session === session && run.state === 'running')) }
     }))
     return { at: this.now(), groups, ...(this.focused && this.now() - this.focused.at < FOCUS_MS && { focus: this.focused }), ...(await this.options.configurable() && { roles: true as const }) }

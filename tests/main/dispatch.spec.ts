@@ -1,10 +1,15 @@
-import { appendFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, mkdtemp, open, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatOutput, classify } from '../../src/main/chat-output.ts'
 import { classifyCommand, classifyDispatchReason, Dispatch, type DispatchProcessInfo } from '../../src/main/dispatch.ts'
 import { standaloneFixture } from './monitor-standalone-fixture.ts'
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, open: vi.fn(fs.open), lstat: vi.fn(fs.lstat) }
+})
 
 const BASE_SEC = 1_760_000_000
 const BASE_MS = BASE_SEC * 1000
@@ -74,6 +79,8 @@ function iso(ms: number): string {
 }
 
 afterEach(async () => {
+  vi.mocked(open).mockClear()
+  vi.mocked(lstat).mockClear()
   while (tempRoots.length) {
     await rm(tempRoots.pop()!, { recursive: true, force: true })
   }
@@ -293,8 +300,35 @@ describe('Dispatch 派活记录与原生步骤', () => {
     const dispatch = new Dispatch({ home, now: () => BASE_MS,
       inspectProcesses: async () => new Map([[201, { startedAt: BASE_MS, command: `/bin/bash ${home}/bin/codex-worker /w task` }]]) })
     expect((await dispatch.state())!.runs[0]!.steps).toEqual([{ at: expect.any(Number), kind: 'test', text: 'pnpm test' }])
+    vi.mocked(open).mockClear()
+    expect((await dispatch.state())!.runs[0]!.steps[0]?.text).toBe('pnpm test')
+    expect(open).not.toHaveBeenCalled()
     await appendFile(join(run, 'events.jsonl'), JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'pnpm test' } }) + '\n')
     expect((await dispatch.state())!.runs[0]!.steps).toEqual([{ at: expect.any(Number), kind: 'test', text: 'pnpm test' }])
+    vi.mocked(open).mockClear()
+    expect((await dispatch.state())!.runs[0]!.steps).toHaveLength(1)
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('已结束的日志不再打开，替换、删除和改成软链后不沿用旧步骤', async () => {
+    const home = await makeTempHome()
+    const dir = await createRun(home, 'codex-worker', '20251009-000002-202', {}, {
+      ...codexEvents([[BASE_MS, say('旧步骤')]]), exit: `0 ${BASE_SEC + 5}`,
+    })
+    const path = join(dir, 'events.jsonl')
+    const dispatch = new Dispatch({ home, now: () => BASE_MS + 10_000 })
+    const steps = async () => (await dispatch.state())!.runs[0]!.steps.map(step => step.text)
+    expect(await steps()).toEqual(['旧步骤'])
+    vi.mocked(open).mockClear()
+    expect(await steps()).toEqual(['旧步骤'])
+    expect(open).not.toHaveBeenCalled()
+    await rm(path)
+    expect(await steps()).toEqual([])
+    await writeFile(path, codexEvents([[BASE_MS, say('新步骤')]])['events.jsonl']!)
+    expect(await steps()).toEqual(['新步骤'])
+    await rm(path)
+    await symlink(join(dir, 'clock'), path)
+    expect(await steps()).toEqual([])
   })
 
   it('续接同一个会话时，每次派活只取自己起止之间的步骤，没改成的文件不算', async () => {
@@ -390,6 +424,29 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect(byId.get('agy-ask-plan/20251009-110000-502')?.steps).toEqual([{ at: BASE_MS + 2000, kind: 'say', text: '缓存淘汰结论' }])
     expect(byId.get('agy-ask-read/20251009-110000-503')?.title).toBe('')
     expect(byId.get('agy-ask-read/20251009-110000-503')?.steps).toEqual([])
+  })
+
+  it('已配对的 agy-ask 只核对自己的日志，追加继续读，原日志消失时重新匹配', async () => {
+    const home = await makeTempHome()
+    const id = 'agy-ask-read/20251009-110000-510'
+    await createRun(home, 'agy-ask-read', id.split('/')[1]!, {}, { 'prompt.md': '查一下耗时', exit: `0 ${BASE_SEC + 20}` })
+    const header = JSON.stringify({ type: 'USER_INPUT', created_at: iso(BASE_MS), content: '查一下耗时' })
+    const reply = (content: string) => JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: iso(BASE_MS + 1000), content })
+    const path = await writeTranscript(home, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', [header])
+    const other = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    await writeTranscript(home, other, [JSON.stringify({ type: 'USER_INPUT', created_at: iso(BASE_MS), content: '别的事' })])
+    const dispatch = new Dispatch({ home, now: () => BASE_MS + 30_000 })
+    await dispatch.state()
+    vi.mocked(lstat).mockClear()
+    vi.mocked(open).mockClear()
+    expect((await dispatch.state())!.runs[0]!.steps).toEqual([])
+    expect(open).not.toHaveBeenCalled()
+    await appendFile(path, reply('原日志追加') + '\n')
+    expect((await dispatch.detail(id))!.run.steps[0]?.text).toBe('原日志追加')
+    expect(vi.mocked(lstat).mock.calls.some(([file]) => String(file).includes(other))).toBe(false)
+    await rm(path)
+    await writeTranscript(home, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', [header, reply('换了日志')])
+    expect((await dispatch.state())!.runs[0]!.steps.map(step => step.text)).toEqual(['换了日志'])
   })
 
   it('同时派出两件一样的 agy-ask，各对各的日志', async () => {
