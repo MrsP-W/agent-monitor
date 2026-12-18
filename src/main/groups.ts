@@ -215,9 +215,11 @@ const unresolved = (run: DispatchRun) => isReviewDone(run) && (run.exitCode === 
 function formatReviewMessage(run: DispatchRun, rawReport: string): string {
   const count = reviewBlockerCount(rawReport)
   if (run.exitCode === 3) {
+    // 写明审的是哪一处：几处审查同时来问时，看的人和接话的 Claude 都分得清答的是哪个。
+    const name = run.title ? `「${run.title}」` : '代码审查'
     return count !== undefined && count > 0
-      ? `代码审查两轮后还剩 ${count} 处问题，要你拍板。`
-      : '代码审查两轮后还有问题，要你拍板。'
+      ? `${name}两轮后还剩 ${count} 处问题，要你拍板。`
+      : `${name}两轮后还有问题，要你拍板。`
   }
   if (run.exitCode === 2 || (run.exitCode === undefined && count !== undefined && count > 0)) {
     return count !== undefined && count > 0
@@ -415,6 +417,15 @@ function questions(key: string, name: string, messages: GroupMessage[]): BoardIt
   }
   return asks
 }
+
+/** 除了拍板，总看板还从群里列哪些消息：今天的总结，和 Claude 最后一条正好是出错。 */
+function boardMessages(messages: readonly GroupMessage[], today: string) {
+  const last = messages.findLast(message => message.from === 'claude')
+  return messages.filter((message): message is GroupMessage & { from: Exclude<GroupMessage['from'], 'me'> } => message.from !== 'me'
+    && ((message === last && message.kind === 'failed') || (message.kind === 'summary' && new Date(message.at).toDateString() === today)))
+}
+/** Claude 正在干的那件事，从看板点过来停在哪条消息上。 */
+const speaking = (messages: readonly GroupMessage[]) => messages.findLast(message => message.from === 'me' || message.from === 'claude') ?? messages.at(-1)
 
 export interface GroupsOptions {
   /** 群聊记录放哪里。 */
@@ -857,9 +868,10 @@ export class Groups {
     const context: GroupContext | undefined = usage && { ...usage, limit: live?.limit ?? (await this.options.roles()).lead.context,
       ...((live?.manual || live?.compacting) && { compacting: true }) }
     const today = new Date(this.now()).toDateString()
-    const messages = await this.sorted(key), open = openAsks(messages)
-    // 很久以前的问题只要还没答，也要带上，总看板才跳得过去、群里才有选项可点。
-    const oldest = messages.findIndex(message => open.has(message.id)), from = Math.max(0, messages.length - KEEP)
+    const messages = await this.sorted(key), open = openAsks(messages), shown = new Set<GroupMessage>(boardMessages(messages, today))
+    const anchor = turn && speaking(messages)
+    // 总看板上列着的，不管多久以前都要带上，点了才跳得过去；没答的问题在群里也才有选项可点。
+    const oldest = messages.findIndex(message => open.has(message.id) || shown.has(message) || message === anchor), from = Math.max(0, messages.length - KEEP)
     return { key, ...(context && { context }), messages: messages.slice(oldest < 0 ? from : Math.min(oldest, from)),
       runs: runs.filter(run => run.session === session && run.state === 'running').map(recentSteps),
       outside: runs.filter(run => run.session !== session && (run.state === 'running' || new Date(endTime(run)).toDateString() === today))
@@ -898,18 +910,15 @@ export class Groups {
     for (const { key, name, session } of groups) {
       const messages = await this.sorted(key), runs = byGroup.get(key) ?? []
       items.push(...questions(key, name, messages))
-      const last = messages.findLast(message => message.from === 'claude')
-      for (const message of messages) {
-        if (message.from === 'me') continue
-        const blocked = message === last && message.kind === 'failed'
-        if (!blocked && !(message.kind === 'summary' && new Date(message.at).toDateString() === today)) continue
+      for (const message of boardMessages(messages, today)) {
+        const blocked = message.kind === 'failed'
         const kind = blocked ? 'blocked' : 'done'
         items.push({ id: kind + ':' + message.id, project: key, projectName: name, kind,
           text: boardText(message.text, blocked ? '出错停下了。' : '这件事做完了。'), from: message.from,
           at: message.at, source: { type: 'message', id: message.id } })
       }
       const turn = this.live.get(key)?.turn
-      const anchor = turn && (messages.findLast(message => message.from === 'me' || message.from === 'claude') ?? messages.at(-1))
+      const anchor = turn && speaking(messages)
       if (turn && anchor) items.push({ id: `turn:${key}:${turn.startedAt}`, project: key, projectName: name, kind: 'running',
         text: boardText(turn.text, '正在处理这件事。'), from: 'claude', at: turn.startedAt, source: { type: 'message', id: anchor.id } })
 

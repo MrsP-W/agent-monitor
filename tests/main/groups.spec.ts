@@ -1507,12 +1507,12 @@ it('failed 消息按原因说大白话，认不出时说「出错停下了」；
   })
   expect(formatRunMessage(run('codex-review/r3', 's', { role: 'review', title: '审查 shop', state: 'done', exitCode: 3 }), '挡上线：1\n')).toEqual({
     kind: 'ask',
-    text: '代码审查两轮后还剩 1 处问题，要你拍板。',
+    text: '「审查 shop」两轮后还剩 1 处问题，要你拍板。',
     options: ['继续修再审一轮', '按现在的上线'],
   })
   expect(formatRunMessage(run('codex-review/r3f', 's', { role: 'review', title: '审查 shop', state: 'failed', exitCode: 3 }), '没有计数行\n')).toEqual({
     kind: 'ask',
-    text: '代码审查两轮后还有问题，要你拍板。',
+    text: '「审查 shop」两轮后还有问题，要你拍板。',
     options: ['继续修再审一轮', '按现在的上线'],
   })
 
@@ -1548,8 +1548,8 @@ it('failed 消息按原因说大白话，认不出时说「出错停下了」；
     ['codex', 'report', '代码审查通过了。', undefined],
     ['codex', 'report', '代码审查发现 2 处要改的问题。', undefined],
     ['codex', 'report', '代码审查发现要改的问题。', undefined],
-    ['codex', 'ask', '代码审查两轮后还剩 1 处问题，要你拍板。', ['继续修再审一轮', '按现在的上线']],
-    ['codex', 'ask', '代码审查两轮后还有问题，要你拍板。', ['继续修再审一轮', '按现在的上线']],
+    ['codex', 'ask', '「审查 shop」两轮后还剩 1 处问题，要你拍板。', ['继续修再审一轮', '按现在的上线']],
+    ['codex', 'ask', '「审查 shop」两轮后还有问题，要你拍板。', ['继续修再审一轮', '按现在的上线']],
     ['codex', 'report', '代码审查发现 1 处要改的问题。', undefined],
   ])
   // 群消息里绝不出现审查原文内容
@@ -1636,7 +1636,7 @@ it('审查 exit 3 发成带两个选项的拍板并计入待办，点选项后�
   expect(r2Msg).toMatchObject({
     from: 'codex',
     kind: 'ask',
-    text: '代码审查两轮后还剩 2 处问题，要你拍板。',
+    text: '「审查 shop」两轮后还剩 2 处问题，要你拍板。',
     options: ['继续修再审一轮', '按现在的上线'],
   })
   expect([...openAsks(afterRound2)]).toEqual([r2Msg!.id])
@@ -1644,7 +1644,7 @@ it('审查 exit 3 发成带两个选项的拍板并计入待办，点选项后�
 
   // 点选项后正常交给群里的 Claude，原题带清楚，且该拍板关闭、不可重复点。
   expect(await groups.say('cg-1', '继续修再审一轮', r2Msg!.id)).toBe('ok')
-  const expectedPrompt = '你问的这一条：\n代码审查两轮后还剩 2 处问题，要你拍板。\n\n我选：继续修再审一轮'
+  const expectedPrompt = '你问的这一条：\n「审查 shop」两轮后还剩 2 处问题，要你拍板。\n\n我选：继续修再审一轮'
   await until(async () => expect((await at.texts()).at(-1)).toBe(expectedPrompt))
   await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'say', '答：' + expectedPrompt]))
   expect((await groups.groups())!.groups[0]!.waiting).toBe(false)
@@ -1664,7 +1664,7 @@ it('报告这次没读到：看板照常打开，先用默认的说法，下一�
   expect(await text()).toEqual(['改快了一半。'])
 })
 
-it('没答的老问题超出最近 400 条也带上，看板能跳过去', async () => {
+it('看板上列着的消息超出最近 400 条也带上，点了能跳过去', async () => {
   const at = await setup()
   await mkdir(at.store)
   await writeFile(join(at.store, 'groups.json'), JSON.stringify({ 'cg-1': { dir: at.dir, session: '群里' } }))
@@ -1673,6 +1673,12 @@ it('没答的老问题超出最近 400 条也带上，看板能跳过去', async
   await write([say('最早', 'say', 0), say('老问题', 'ask', 1), ...Array.from({ length: 450 }, (_, n) => say('话' + n, 'say', n + 2))])
   const messages = (await at.open(() => now).chat('cg-1'))!.messages
   expect([messages[0]!.id, messages.length]).toEqual(['老问题', 451])
+  // 今天较早的总结、Claude 最后一条出错，看板上列着的也一样跳得过去。
+  const later = Array.from({ length: 450 }, (_, n): GroupMessage => ({ ...say('报' + n, 'report', n + 2), from: 'codex' }))
+  await write([say('最早', 'say', 0), say('总结', 'summary', 1), ...later])
+  expect((await at.open(() => now).chat('cg-1'))!.messages[0]!.id).toBe('总结')
+  await write([say('最早', 'say', 0), say('出错', 'failed', 1), ...later])
+  expect((await at.open(() => now).chat('cg-1'))!.messages[0]!.id).toBe('出错')
 })
 
 it('点选项时把原题一字不改地带回去，名字里的记号不丢', async () => {
