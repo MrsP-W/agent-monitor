@@ -119,13 +119,27 @@ export type GroupAttach = GroupFile | 'too-big' | 'failed'
 export type GroupListen = 'ok' | 'denied' | 'unavailable' | 'busy' | 'failed'
 /** 停下后识别出的整段文字；没听到话时 text 为空串。 */
 export type GroupHeard = { text: string } | 'failed'
+/** 做出来的东西，点一下能打开。file 的 target 是完整路径，link 是网址。 */
+export interface GroupResult { name: string; kind: 'file' | 'link'; target: string }
 export interface GroupMessage {
   id: string
   at: number
   from: GroupSpeaker
-  /** say 普通的话；plan 分工；report 做完自己那份的汇报；ask 等总指挥拍板；summary 全做完后的收尾；failed 出错没做完；stopped 被停下。 */
-  kind: 'say' | 'plan' | 'report' | 'ask' | 'summary' | 'failed' | 'stopped'
+  /**
+   * say 普通的话；plan 分工；report 做完自己那份的汇报；ask 等总指挥拍板；summary 全做完后的收尾；failed 出错没做完；stopped 被停下；
+   * note 记下总指挥定过的长期要求或项目目标，换新对话时一直带着；status 监控台自己算出来说的（答进度、用量超线），没有调模型，from 固定是 claude 但界面写「监控台」。 */
+  kind: 'say' | 'plan' | 'report' | 'ask' | 'summary' | 'failed' | 'stopped' | 'note' | 'status'
   text: string
+  /** 只有 plan 有：这件事的目标，一句话。和上一件写得一样就是接着做上一件。 */
+  goal?: string
+  /** 只有 report、summary 可能有：成果。 */
+  results?: GroupResult[]
+  /** Codex、Antigravity 的消息：这件活是什么时候派出去的，用来归到当时那件事。 */
+  began?: number
+  /** 总指挥这句只是问进度，监控台自己答了，没有送给 Claude；不算新的事，也不算回答拍板。 */
+  query?: true
+  /** 只有用量超线的 status 有：「task:<这件事的 id>」或「day:<年-月-日>」，同一条只提醒一次。 */
+  over?: string
   /** 只有 plan 有：谁做什么。 */
   tasks?: { from: Exclude<GroupSpeaker, 'me'>; text: string }[]
   /** 只有 ask 有：可以直接点的回答，第一个是推荐的。 */
@@ -142,7 +156,7 @@ export function openAsks(messages: readonly GroupMessage[]): ReadonlySet<string>
   const open = new Set<string>()
   for (const message of messages) {
     if (message.kind === 'ask') { open.delete(message.id); open.add(message.id) }
-    else if (message.from === 'me') {
+    else if (message.from === 'me' && !message.query) {
       if (message.answer !== undefined) open.delete(message.answer)
       else {
         let latest: string | undefined
@@ -158,8 +172,8 @@ export interface GroupInfo {
   name: string
   /** 三家干活用的文件夹，完整路径。 */
   dir: string
-  /** 群里 Claude Code 那段固定会话的编号（日志文件名去掉 .jsonl）。界面用它把群自己从「另有对话在改这个项目」里排除；还没开过口的群没有。 */
-  session?: string
+  /** 群里 Claude Code 用过的全部会话编号（日志文件名去掉 .jsonl），按先后，最后一个是现在这段。一件事做完会换一段新的。界面用它把群自己从「另有对话在改这个项目」里排除；还没开过口的群没有。 */
+  sessions?: string[]
   last?: GroupMessage
   /** 有人在干活。 */
   busy: boolean
@@ -174,6 +188,39 @@ export interface GroupsSnapshot {
   /** 派活脚本会读分工配置，可以给角色选模型。 */
   roles?: true
 }
+/** 花掉的 token，口径和「项目用量」页一样：读进去的（含缓存）加写出来的。 */
+export type GroupTokens = Partial<Record<Exclude<GroupSpeaker, 'me'>, number>>
+/** 一件事用到这么多、一个项目一天用到这么多，各提醒一次。 */
+export const taskTokenLine = 20_000_000
+export const dayTokenLine = 50_000_000
+export interface GroupTaskStep {
+  from: Exclude<GroupSpeaker, 'me'>
+  text: string
+  state: 'waiting' | 'running' | 'done' | 'failed'
+}
+/** 群里的一件事。全部由监控台从群消息和派活记录算出来，不调模型。 */
+export interface GroupTask {
+  /** 起头那句话的消息 id。 */
+  id: string
+  goal: string
+  /** 总指挥最近一句要求；只说过一句而且就是目标时为空。 */
+  latest?: { text: string; at: number }
+  /** running 有人在干；waiting 等总指挥拍板；blocked 卡住了；done 做完了；idle 没做完，但现在没人在干。 */
+  state: 'running' | 'waiting' | 'blocked' | 'done' | 'idle'
+  /** 最近一次分工里每家做到哪一步；没分过工时是空的。 */
+  steps: GroupTaskStep[]
+  /** 卡在哪：等拍板的问题，或还没补救成功的失败；message 是那条消息的 id。 */
+  blocked?: { text: string; message: string }
+  /** 成果，新的在前，最多 5 个；message、index 用来打开。 */
+  results: (Omit<GroupResult, 'target'> & { message: string; index: number })[]
+  /** 做完时的那句总结。 */
+  summary?: string
+  startedAt: number
+  /** 这件事里最后一次有动静。 */
+  lastAt: number
+  /** 还没统计出来时为空。 */
+  tokens?: GroupTokens
+}
 export interface GroupChat {
   key: string
   /** 按时间升序，最多最近 400 条。 */
@@ -184,6 +231,10 @@ export interface GroupChat {
   claude?: { text: string; startedAt: number; lastAt: number }
   /** 还没开过口、读不到用量时为空。 */
   context?: GroupContext
+  /** 最近 20 件事，新的在前，第一件是现在这件；从没说过事的群是空的。 */
+  tasks: GroupTask[]
+  /** 这个群今天花了多少，含群外派到这个项目的活；还没统计出来时为空。 */
+  today?: GroupTokens
   /** 群外（Claude 桌面普通对话、终端等）派到这个项目的活：在跑的全部，加今天结束的；按开始时间倒序，只带最近 6 步。 */
   outside: DispatchRun[]
 }
@@ -251,6 +302,8 @@ export interface DispatchBridge {
   attach(key: string, file: File): Promise<GroupAttach>
   /** 图片附件的缩略图（data: 地址，长边不超过 480 像素）；不是图片或找不到时为 null。 */
   preview(id: string): Promise<string | null>
+  /** 打开一个成果：常见文档、图片、音视频和网页直接打开，其余在访达里指出来；文件不在了为 false。 */
+  openResult(key: string, message: string, index: number): Promise<boolean>
   /** 用系统默认程序打开附件。 */
   openFile(id: string): Promise<boolean>
   /** 发之前去掉的附件：删掉存下的那份；已经随话发出去的不删。 */

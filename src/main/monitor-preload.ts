@@ -105,6 +105,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
         return ipcRenderer.invoke(dispatch, 'attach', key, { name: file.name, bytes })
       },
       preview: id => ipcRenderer.invoke(dispatch, 'preview', id),
+      openResult: (key, message, index) => ipcRenderer.invoke(dispatch, 'open-result', key, message, index),
       openFile: id => ipcRenderer.invoke(dispatch, 'open-file', id),
       discard: (key, id) => ipcRenderer.invoke(dispatch, 'discard', key, id),
       listen: () => ipcRenderer.invoke(voice.listen, 'start'),

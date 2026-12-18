@@ -5,7 +5,11 @@ import { appendFile, lstat, mkdir, open, readdir, readFile, rm, stat } from 'nod
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { types } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
+import { dayTokenLine, taskTokenLine, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
+import { groupTasks, partOf, taskClosed, taskParts } from '../shared/group-tasks.ts'
+import { dayKeyOf } from './monitor-usage.ts'
+import type { GroupLog, GroupUsage, GroupUsageRequest, UsageSource } from './log-usage.ts'
+import { handoff } from './handoff.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import type { ClaudeProjects } from './claude-projects.ts'
 import type { ChatCli } from './chat-cli.ts'
@@ -17,6 +21,9 @@ import type { RoleChoice } from './roles.ts'
 
 /** 全部说完、没有活在后台时，多等一会儿再收掉进程：总指挥接着说就不用重开。 */
 const IDLE_MS = 20_000
+export const CLOSED_CONTEXT_LINE = 80_000
+export const OPEN_CONTEXT_LINE = 120_000
+const USAGE_MS = 30_000
 const SWEEP_MS = 3_000
 const KEEP = 400
 /** 点了通知后这么久内都告诉页面；左栏每 15 秒才来取一次，要比它长。 */
@@ -133,18 +140,21 @@ interface StoredFile {
 /** 群里的规矩。只补群聊怎么说话，怎么分工仍按总指挥自己的规则文件。 */
 const groupRules = `你在「Agent 监控台」的项目群里。群成员：总指挥（就是你的用户本人）、你（Claude Code，负责分工）、Codex、Antigravity。总指挥在群里说一句话，你按他的分工规则安排三家干活，谁做完谁自己汇报。
 
-只有以下面四种标签开头的话会发到群里，别的话总指挥看不到。标签单独起头，一次只发一条，用不懂技术也看得懂的大白话，不写文件名和命令：
-【分工】动手前发一次。第一行一句话说你的判断，然后每家一行，没活的不写：
+只有以下面五种标签开头的话会发到群里，别的话总指挥看不到。标签单独起头，一次只发一条，用不懂技术也看得懂的大白话，不写文件名和命令：
+【分工】动手前发一次。第一行写「目标：」加一句不超过 30 字的目标。他这句话是在补充或接着做同一件事，就照抄原来的目标，是另一件事才写新的。接着一句话说你的判断，然后每家一行，没活的不写：
 - Codex：做什么
 - Antigravity：做什么
 - Claude Code：你自己做什么
 【汇报】你自己那一份做完时发：做了什么、结果怎样，两三句。
 【等你拍板】有事非他定不可时发：第一行是问题，接着说清各选项的后果和你的建议，最后每个选项一行「- 选项」，推荐的放第一个，最多四个，每个不超过 12 个字。发完就结束这一回合，等他回话。不要用提问工具。
 【总结】全部做完后发一句：做成了什么、要不要他做什么。不重复各家说过的。
+【记下】总指挥定下以后都要照做的要求、或说清了项目目标时发一条，一句话。不记临时的事和猜测。
+【总结】和【汇报】只有在有能打开看的东西时，才在末尾写「成果：名字 | 完整路径或网址」，每行一个，最多五个。这一行可以写文件名，只用绝对路径、https:// 或 http://localhost、http://127.0.0.1。
 
 删数据、停服、花钱、对外发消息、改产品方向、新建或轮换密钥、修改权限，这几类事动手前必须先发【等你拍板】，他在群里同意了再做；也不要派给别人去做。
 
-派活：用后台方式跑派活命令（run_in_background），派完就结束这一回合，活结束时你会收到通知，不要轮询。每份任务末尾都加上这一句：「交回的报告第一行以『给总指挥：』开头，用两三句不懂技术也看得懂的话说做了什么、结果怎样。」
+派活：用后台方式跑派活命令（run_in_background），派完就结束这一回合，活结束时你会收到通知，只读报告结论，不整篇读日志。查进度看监控台，不要反复轮询。
+任务卡第一行标题不超过 20 个字，接着只写四行：目标、位置（文件路径和行号，不贴源码）、边界（不许动什么）、验收（跑什么算过）。每份任务末尾都加上这一句：「交回的报告第一行以『给总指挥：』开头，用两三句大白话说做了什么、结果怎样，后面最多再写五行：改了哪些文件、检查结果、没做完的。大方案、审查和调研的报告不受五行限制。」
 Codex 和 Antigravity 的汇报会自动以它们自己的名字发到群里，你不转述。
 他写 @Codex、@Antigravity 或 @Claude Code 点名时，那件活就交给点到的那家，不改派；没点名的按分工规则来。
 动手改代码前，先看一眼这个项目的分支、工作树和最近提交；发现别人做到一半的同类改动，先发【等你拍板】说清，不要重做一遍。
@@ -156,26 +166,53 @@ export function rulesWith(ui: RoleChoice): string {
   return picks.length ? `${groupRules}\n\n总指挥没点名让谁做时，做界面和视觉的活交给子 Agent（Agent 工具的 ${picks.join('，')}），你负责说清要求和验收。几行以内的样式小改自己做。` : groupRules
 }
 
-type Speech = Pick<GroupMessage, 'kind' | 'text' | 'tasks' | 'options'>
-const KINDS = { 分工: 'plan', 汇报: 'report', 等你拍板: 'ask', 总结: 'summary' } as const
+type Speech = Pick<GroupMessage, 'kind' | 'text' | 'tasks' | 'options' | 'goal' | 'results'>
+const KINDS = { 分工: 'plan', 汇报: 'report', 等你拍板: 'ask', 总结: 'summary', 记下: 'note' } as const
 const bullet = /^\s*[-*•]\s+(.+?)\s*$/u
 const bare = (text: string) => text.replace(/\*\*/gu, '').trim()
 
+function allowedLink(target: string) {
+  if (!/^https?:\/\/[^/\s\\]/iu.test(target) || /[\p{Cc}\\]/u.test(target)) return false
+  try {
+    const url = new URL(target)
+    return url.protocol === 'https:' || (url.protocol === 'http:' && /^(?:localhost|127\.0\.0\.1)$/u.test(url.hostname)
+      && /^http:\/\/(?:localhost|127\.0\.0\.1)(?=[:/?#]|$)/iu.test(target))
+  } catch { return false }
+}
+
+function takeResults(lines: string[]) {
+  const results: GroupResult[] = []
+  while (lines.length) {
+    // 写成「- 成果：」「**成果**：」的也认。
+    const line = bare(lines.at(-1)!).replace(/^[-*•]\s+/u, '')
+    if (line && !/^成果\s*[：:]/u.test(line)) break
+    lines.pop()
+    const match = /^成果\s*[：:]\s*([^|]+?)\s*\|\s*(.+)$/u.exec(line)
+    const name = match?.[1]?.trim(), target = match?.[2]?.trim()
+    if (!name || !target || target.includes('\0')) continue
+    if (isAbsolute(target)) results.unshift({ name, kind: 'file', target })
+    else if (allowedLink(target)) results.unshift({ name, kind: 'link', target })
+  }
+  return results.slice(0, 5)
+}
+
 /** 把 Claude 说的一段话按标签拆成群消息；标签前面的话不发。 */
 export function parseSpeech(text: string): Speech[] {
-  const parts = text.split(/^[ \t>*#]*【(分工|汇报|等你拍板|总结)】(?:\*\*)?[ \t]*[：:]?/mu)
+  const parts = text.split(/^[ \t>*#]*【(分工|汇报|等你拍板|总结|记下)】(?:\*\*)?[ \t]*[：:]?/mu)
   const speeches: Speech[] = []
   for (let i = 1; i < parts.length; i += 2) {
     const kind = KINDS[parts[i] as keyof typeof KINDS]
     const lines = parts[i + 1]!.trim().split('\n')
     if (kind === 'plan') {
+      const goal = /^目标\s*[：:]\s*(.+)$/u.exec(bare(lines[0]!))?.[1]?.trim()
+      if (goal) lines.shift()
       const tasks: NonNullable<GroupMessage['tasks']> = [], rest: string[] = []
       for (const line of lines) {
         const item = /^(Codex|Antigravity|Claude Code|Claude)\s*[：:]\s*(.+)$/iu.exec(bare(bullet.exec(line)?.[1] ?? ''))
         if (item) tasks.push({ from: item[1]!.toLowerCase().split(' ')[0] as 'codex' | 'antigravity' | 'claude', text: item[2]! })
         else rest.push(line)
       }
-      speeches.push({ kind, text: rest.join('\n').trim(), ...(tasks.length && { tasks }) })
+      speeches.push({ kind, text: rest.join('\n').trim(), ...(goal && { goal }), ...(tasks.length && { tasks }) })
     } else if (kind === 'ask') {
       const options: string[] = []
       while (lines.length > 1) {
@@ -185,9 +222,12 @@ export function parseSpeech(text: string): Speech[] {
         lines.pop()
       }
       speeches.push({ kind, text: lines.join('\n').trim(), ...(options.length && { options: options.slice(0, 4) }) })
-    } else speeches.push({ kind, text: lines.join('\n').trim() })
+    } else {
+      const results = kind === 'note' ? [] : takeResults(lines)
+      speeches.push({ kind, text: lines.join('\n').trim(), ...(results.length && { results }) })
+    }
   }
-  return speeches.filter(item => item.text || item.tasks || item.options)
+  return speeches.filter(item => item.text || item.tasks || item.options || item.goal || item.results)
 }
 
 /** 报告里写给总指挥的那几句；没按要求写的取第一段。 */
@@ -257,7 +297,11 @@ function formatFailureMessage(run: DispatchRun): string {
 }
 
 /** 把派活结束后的结果整理成发到项目群里的消息。审查不贴原文，两轮后仍有问题发成拍板，失败/停下写清大白话原因。 */
-export function formatRunMessage(run: DispatchRun, rawReport = ''): Pick<GroupMessage, 'kind' | 'text' | 'options'> {
+export function formatRunMessage(run: DispatchRun, rawReport = '') {
+  return { ...runSpeech(run, rawReport), began: run.startedAt }
+}
+
+function runSpeech(run: DispatchRun, rawReport: string): Speech {
   if (isReviewDone(run)) {
     const text = formatReviewMessage(run, rawReport)
     if (run.exitCode === 3) return { kind: 'ask', text, options: ['继续修再审一轮', '按现在的上线'] }
@@ -281,11 +325,13 @@ interface Delivery {
 interface Entry {
   dir: string
   session?: string
+  past?: string[]
   /** 在这里手动加的文件夹。 */
   added?: string
   /** 退出时 Claude 还在干活，记下时间和当时等着交回的派活。 */
   interrupted?: { at: number; runs: string[]; delivery?: Delivery }
 }
+const sessionsOf = (entry: Entry) => entry.session ? [...entry.past ?? [], entry.session] : []
 interface Recovery { pending: DispatchRun[]; ended: string[] }
 interface Sweep {
   runs: DispatchRun[]
@@ -356,6 +402,7 @@ async function readContext(log: SessionLog): Promise<Usage | undefined> {
 interface Live {
   child: ChildProcessWithoutNullStreams
   delivery: Delivery
+  handoff?: string
   /** 已经补发，等日志确认后才能清掉磁盘上的中断记录。 */
   replaying?: boolean
   /** 开起来时用的模型参数；分工页改了就不再一样。 */
@@ -420,18 +467,46 @@ function questions(key: string, name: string, messages: GroupMessage[]): BoardIt
 
 /** 除了拍板，总看板还从群里列哪些消息：今天的总结，和 Claude 最后一条正好是出错。 */
 function boardMessages(messages: readonly GroupMessage[], today: string) {
-  const last = messages.findLast(message => message.from === 'claude')
+  const last = messages.findLast(message => message.from === 'claude' && message.kind !== 'note' && message.kind !== 'status')
   return messages.filter((message): message is GroupMessage & { from: Exclude<GroupMessage['from'], 'me'> } => message.from !== 'me'
     && ((message === last && message.kind === 'failed') || (message.kind === 'summary' && new Date(message.at).toDateString() === today)))
 }
 /** Claude 正在干的那件事，从看板点过来停在哪条消息上。 */
-const speaking = (messages: readonly GroupMessage[]) => messages.findLast(message => message.from === 'me' || message.from === 'claude') ?? messages.at(-1)
+const speaking = (messages: readonly GroupMessage[]) => messages.findLast(message => !message.query && message.kind !== 'note' && message.kind !== 'status' && (message.from === 'me' || message.from === 'claude'))
+
+function progressQuery(text: string) {
+  const clean = text.replace(/[\s\p{P}]/gu, '')
+  const words = clean.replace(/[了呢吗么嘛呀啊啦]+$/u, '')
+  // 「好」「好了」「做完」也可能是同意或指令，必须带疑问语气。
+  if (/^(?:现在)?(?:有结果|做完|好|还在跑)$/u.test(words)) return /[吗么呢？?]/u.test(text)
+  return /^(?:现在)?(?:进度(?:怎么样|如何)|什么进度|到哪一步|做到哪(?:里)?|怎么样)$/u.test(words)
+}
+
+function progress(messages: GroupMessage[], runs: DispatchRun[], turn: Live['turn'], now: number) {
+  const task = groupTasks(messages, runs, !!turn, 1)[0]
+  if (!task) return
+  const names = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
+  const states = { waiting: '还没交回', running: '正在做', done: '已完成', failed: '没做完' }
+  const steps = task.steps.map(step => names[step.from] + '负责「' + firstSentence(step.text, 40) + '」，' + states[step.state])
+  const here = runs.filter(run => run.startedAt >= task.startedAt)
+  for (const run of here) {
+    if (run.state === 'running' && !task.steps.some(s => s.from === run.agent)) steps.push(names[run.agent] + '正在做「' + boardText(run.title, '派给它的活') + '」')
+  }
+  if (turn && !task.steps.some(s => s.from === 'claude')) steps.push('Claude Code 正在处理')
+  const state = { waiting: '在等你拍板', running: '还在做', done: '已经做完了', blocked: '还没做完', idle: '还没做完，现在没人动手' }
+  const last = Math.max(task.lastAt, turn?.lastAt ?? 0, ...here.map(run => run.lastAt))
+  const seconds = Math.max(0, Math.floor((now - last) / 1000))
+  const ago = seconds < 60 ? '刚刚' : seconds < 3600 ? Math.floor(seconds / 60) + ' 分钟前' : Math.floor(seconds / 3600) + ' 小时前'
+  if (task.blocked) steps.push('卡在「' + firstSentence(task.blocked.text) + '」')
+  return '「' + task.goal + '」' + state[task.state] + '。' + (steps.length ? steps.join('，') + '。' : '') + '最近动静：' + ago + '。'
+}
 
 export interface GroupsOptions {
   /** 群聊记录放哪里。 */
   store: string
   home: string
-  dispatch: Pick<Dispatch, 'available' | 'state' | 'detail' | 'stop' | 'pickFolder'>
+  dispatch: Pick<Dispatch, 'available' | 'state' | 'detail' | 'stop' | 'pickFolder'> & Partial<Pick<Dispatch, 'usageLogs'>>
+  usage?: (request: GroupUsageRequest) => Promise<GroupUsage | undefined>
   projects: Pick<ClaudeProjects, 'read'>
   cli: Pick<ChatCli, 'available' | 'root'>
   disabled: () => readonly string[]
@@ -447,6 +522,8 @@ export interface GroupsOptions {
   previewImage?: (path: string) => string | null
   /** 用系统默认程序打开附件，成功返回空串，失败返回错误原因。 */
   openPath?: (path: string) => Promise<string>
+  showItemInFolder?: (path: string) => void
+  openExternal?: (url: string) => Promise<void>
   now?: () => number
   idleMs?: number
   lostMs?: number
@@ -454,7 +531,7 @@ export interface GroupsOptions {
   shutdownMs?: number
 }
 
-/** 项目群：一个项目一段一直接着说的 Claude 对话，由它给三家分工；群聊记录自己存一份。 */
+/** 项目群：一个项目按事换新的 Claude 对话，由它给三家分工；群聊记录自己存一份。 */
 export class Groups {
   private entries: Promise<Record<string, Entry>> | undefined
   private readonly messages = new Map<string, Promise<GroupMessage[]>>()
@@ -467,6 +544,9 @@ export class Groups {
   private sweeping: Promise<Sweep> | undefined
   private readonly projects = new RunProjects()
   private readonly conclusions = new Map<string, Promise<string>>()
+  private readonly totals = new Map<string, { at: number; pending: boolean; value?: GroupUsage }>()
+  private usageSince?: Promise<number>
+  private readonly startedAt: number
   private swept = 0
   private timer: NodeJS.Timeout | undefined
   private names = new Map<string, string>()
@@ -481,7 +561,7 @@ export class Groups {
   private focused: { key: string; at: number } | undefined
   private closed = false
   private readonly now: () => number
-  constructor(private readonly options: GroupsOptions) { this.now = options.now ?? Date.now }
+  constructor(private readonly options: GroupsOptions) { this.now = options.now ?? Date.now; this.startedAt = this.now() }
 
   get count() { return new Set([...this.starting, ...this.running.keys(), ...[...this.live].filter(([, item]) => busy(item)).map(([key]) => key)]).size }
   /** 点了这个群的通知：页面下一次来取时带上，直接切过去。 */
@@ -623,6 +703,30 @@ export class Groups {
       return false
     }
   }
+  async openResult(key: string, messageId: string, index: number): Promise<boolean> {
+    if (this.closed || !Number.isInteger(index) || index < 0 || index >= 5) return false
+    const message = (await this.log(key)).find(m => m.id === messageId)
+    if (!message || (message.kind !== 'summary' && message.kind !== 'report')) return false
+    const result = message.results?.[index]
+    if (!result) return false
+    const { target } = result
+    try {
+      if (result.kind === 'link') {
+        if (!this.options.openExternal || !allowedLink(target)) return false
+        await this.options.openExternal(target)
+        return true
+      }
+      if (result.kind !== 'file' || !isAbsolute(target)) return false
+      const info = await lstat(target)
+      if (info.isFile() && /^\.(?:pdf|txt|md|rtf|docx?|xlsx?|pptx?|csv|pages|numbers|key|png|jpe?g|gif|webp|heic|bmp|tiff?|svg|mp3|wav|m4a|aac|flac|ogg|mp4|mov|m4v|webm|avi|mkv|html?)$/iu.test(extname(target))) {
+        return (await this.options.openPath?.(target)) === ''
+      }
+      if (!this.options.showItemInFolder) return false
+      this.options.showItemInFolder(target)
+      return true
+    } catch { return false }
+  }
+
   async discard(key: string, id: string): Promise<boolean> {
     if (this.closed) return false
     const found = await this.lookupFile(id, key)
@@ -654,7 +758,7 @@ export class Groups {
     }
     list.push(full)
     if (full.kind === 'ask' || full.from === 'me') await this.publishAsks()
-    if (full.kind === 'ask' || full.kind === 'summary' || (full.kind === 'failed' && full.from === 'claude')) this.options.notify(key, this.names.get(key) ?? basename((await this.index())[key]?.dir ?? ''), full)
+    if (full.over || full.kind === 'ask' || full.kind === 'summary' || (full.kind === 'failed' && full.from === 'claude')) this.options.notify(key, this.names.get(key) ?? basename((await this.index())[key]?.dir ?? ''), full)
   }
 
   private async publishAsks() {
@@ -680,8 +784,8 @@ export class Groups {
     }
     for (const [key, entry] of Object.entries(index)) if (entry.added && !groups.some(group => group.key === key)) groups.push({ key, name: entry.added, dir: entry.dir, registered: [] })
     for (const group of groups) {
-      const session = index[group.key]?.session
-      if (session) group.session = session
+      const entry = index[group.key]
+      if (entry?.session) group.sessions = sessionsOf(entry)
     }
     this.names = new Map(groups.map(group => [group.key, group.name]))
     return groups
@@ -690,9 +794,15 @@ export class Groups {
   /** 启动时就接回被打断的群，不用先打开调度页。 */
   async resume() {
     if (this.closed || this.options.disabled().includes('claude')) return
-    if (this.options.onAsks && await this.options.dispatch.available()) {
-      await this.list()
-      await this.publishAsks()
+    if ((this.options.onAsks || this.options.usage) && await this.options.dispatch.available()) {
+      if (this.options.onAsks) {
+        await this.list()
+        await this.publishAsks()
+      }
+      if (this.options.usage) {
+        void this.alertStart().catch(() => {})
+        this.watch()
+      }
     }
     const interrupted = Object.entries(await this.index()).filter(([key, entry]) => entry.interrupted && entry.session && !this.live.get(key)?.replaying)
     if (!interrupted.length) return
@@ -783,7 +893,7 @@ export class Groups {
         if (live?.replaying) await this.confirmDelivery(key, live)
         // 等待期间电脑也可能休眠超过一天。脚本只记整秒，同一秒交回的也要核对。
         const at = entry.interrupted?.at ?? (live?.waiting.size ? live.waitingSince : undefined)
-        if (entry.session && at !== undefined) since.set(entry.session, Math.floor(at / 1000) * 1000)
+        if (at !== undefined) for (const session of sessionsOf(entry)) since.set(session, Math.floor(at / 1000) * 1000)
       }
       const snapshot = await this.options.dispatch.state(since)
       const runs = snapshot?.runs.slice() ?? []
@@ -794,17 +904,18 @@ export class Groups {
         const live = this.live.get(key), interrupted = live?.replaying ? undefined : entry.interrupted
         // 转派可能发生在退出期间，也可能发生在接回之后。先换成实际执行的编号，再补查缺的记录。
         const actual = (id: string) => snapshot?.transfers?.get(id) ?? id
+        const sessions = new Set(sessionsOf(entry))
         const tracked = new Set(interrupted?.runs.map(actual))
         if (live?.waiting.size) live.waiting = new Set([...live.waiting].map(actual))
         for (const id of new Set([...tracked, ...live?.waiting ?? []])) {
           if (runs.some(run => run.id === id)) continue
           const detail = await this.options.dispatch.detail(id)
-          if (detail && detail.run.session === entry.session) runs.push(detail.run)
+          if (detail && sessions.has(detail.run.session)) runs.push(detail.run)
         }
         const posted = new Map((await this.log(key)).map(message => [message.run, message.kind]))
         const pending: DispatchRun[] = [], ended: DispatchRun[] = []
         for (const run of runs) {
-          if (run.session !== entry.session) continue
+          if (!sessions.has(run.session)) continue
           if (run.state === 'lost' && posted.has(run.id) && !live?.waiting.has(run.id)) continue
           if (this.settled(run)) ended.push(run)
           else pending.push(run)
@@ -836,8 +947,128 @@ export class Groups {
       const ids = new Set(runs.map(run => run.id))
       for (const id of this.conclusions.keys()) if (!ids.has(id)) this.conclusions.delete(id)
       this.running = running
-      return { runs, recovery }
+      const result = { runs, recovery }
+      if (this.options.usage && !this.closed) void this.checkUsage(result).catch(() => {})
+      return result
     })()
+  }
+
+  private watch() {
+    this.timer ??= setInterval(() => {
+      if (this.closed || this.options.disabled().includes('claude')) return
+      if (this.live.size || this.running.size || this.now() - this.swept >= USAGE_MS) void this.sweep().catch(() => {})
+    }, SWEEP_MS)
+  }
+
+  /** 记下第一次启用统计的时间，重启后仍只提醒此后有动静的事。 */
+  private alertStart() {
+    const path = join(this.options.store, 'usage-since')
+    return this.usageSince ??= readFile(path, 'utf8').then(Number, async error => {
+      if (error.code !== 'ENOENT') throw error
+      await writeFileAtomic(path, String(this.startedAt), { mode: 0o600 })
+      return this.startedAt
+    })
+  }
+
+  private async checkUsage(sweep: Sweep) {
+    const groups = await this.list(), assigned = await this.assigned(groups, sweep), since = await this.alertStart()
+    for (const group of groups) {
+      const runs = assigned.get(group.key) ?? []
+      // 刚启动时从开始提醒的时间查起，关着时做完的活也要算。
+      const at = this.totals.get(group.key)?.at ?? since
+      if (this.live.has(group.key) || runs.some(run => run.state === 'running' || endTime(run) >= at)
+        || (group.sessions && (await this.log(group.key)).some(m => m.at >= at && m.kind !== 'status' && !m.query))) {
+        this.refreshUsage(group, runs)
+      }
+    }
+  }
+
+  private refreshUsage(group: ProjectGroup, runs: DispatchRun[]) {
+    const now = this.now(), prior = this.totals.get(group.key)
+    if (!this.options.usage || this.closed || prior?.pending || (prior && now - prior.at < USAGE_MS)) return
+    const sameDay = prior && dayKeyOf(new Date(prior.at)) === dayKeyOf(new Date(now))
+    const cache = { at: now, pending: true, ...(sameDay && prior.value && { value: prior.value }) }
+    this.totals.set(group.key, cache)
+    void this.measure(group, runs, now).then(value => {
+      if (value) cache.value = value
+    }).catch(() => {}).finally(() => { cache.pending = false })
+  }
+
+  private async claudeLogs(sessions: string[]) {
+    const logs: GroupLog[] = []
+    if (!sessions.length) return logs
+    const root = join(await this.options.cli.root('claude'), 'projects')
+    const add = async (path: string) => {
+      const info = await lstat(path, { bigint: true }).catch(() => null)
+      if (info?.isFile()) logs.push({ agent: 'claude', path, dev: String(info.dev), ino: String(info.ino) })
+    }
+    const ids = new Set(sessions)
+    for (const project of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+      if (!project.isDirectory()) continue
+      const dir = join(root, project.name)
+      for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+        if (entry.isFile() && entry.name.endsWith('.jsonl') && ids.has(basename(entry.name, '.jsonl'))) await add(join(dir, entry.name))
+        if (!entry.isDirectory() || !ids.has(entry.name)) continue
+        const sub = join(dir, entry.name, 'subagents')
+        if (!(await lstat(sub).catch(() => null))?.isDirectory()) continue
+        for (const file of await readdir(sub).catch(() => [])) if (file.endsWith('.jsonl')) await add(join(sub, file))
+      }
+    }
+    return logs
+  }
+
+  /** 派活记录和对话日志会被清理。每份日志算出来的数都存在群记录旁边，日志没了就用存下的那份接着加。 */
+  private async keepUsage(key: string, value: GroupUsage, day: string) {
+    const path = join(this.options.store, this.keyHash(key) + '.usage.json')
+    const text = await readFile(path, 'utf8').catch(() => '')
+    let saved: { day?: string; sources?: Record<string, UsageSource> } = {}
+    try { saved = JSON.parse(text) } catch { /* 还没存过，或没写完整，从这次算起 */ }
+    const add = (to: GroupTokens, from: GroupTokens) => {
+      for (const agent of ['claude', 'codex', 'antigravity'] as const) if (from[agent]) to[agent] = (to[agent] ?? 0) + from[agent]
+      return to
+    }
+    for (const [id, source] of Object.entries(saved.sources ?? {})) {
+      if (value.sources.has(id)) continue
+      const today = saved.day === day ? source.today : {}
+      value.sources.set(id, { ...source, today })
+      add(value.today, today)
+      for (const [task, tokens] of Object.entries(source.tasks)) value.tasks.set(task, add(value.tasks.get(task) ?? {}, tokens))
+    }
+    const next = JSON.stringify({ day, sources: Object.fromEntries(value.sources) })
+    if (next !== text) await writeFileAtomic(path, next, { mode: 0o600, dirMode: 0o700 })
+  }
+
+  private async measure({ key, sessions = [] }: ProjectGroup, runs: DispatchRun[], now: number) {
+    const messages = await this.sorted(key), parts = taskParts(messages)
+    const ids = new Set(runs.map(run => run.id))
+    for (const m of messages) if (m.run) ids.add(m.run)
+    const [claude, dispatched, since] = await Promise.all([
+      this.claudeLogs(sessions), this.options.dispatch.usageLogs?.([...ids]), this.alertStart(),
+    ])
+    const value = await this.options.usage!({ key, now, sessions, logs: [...claude, ...dispatched ?? []],
+      parts: parts.map(({ id, startedAt }) => ({ id, startedAt })) })
+    if (!value || this.closed) return
+    await this.keepUsage(key, value, dayKeyOf(new Date(now)))
+    const posted = new Set((await this.log(key)).map(m => m.over))
+    const warn = async (over: string, name: string, tokens: GroupTokens, limit: number) => {
+      const total = Object.values(tokens).reduce((a, b) => a + b, 0)
+      if (total <= limit || posted.has(over)) return
+      const text = name + '用了 ' + Math.round(total / 10_000) + ' 万 token，比一般的事多，要不要停下看看？'
+      await this.post(key, { kind: 'status', from: 'claude', text, over })
+    }
+    for (const run of runs) {
+      const part = sessions.includes(run.session) && partOf(parts, run.startedAt)
+      if (part) value.last.set(part.id, Math.max(value.last.get(part.id) ?? 0, endTime(run)))
+    }
+    let active = value.lastAt >= since || runs.some(run => endTime(run) >= since)
+    for (const part of parts) {
+      if ((value.last.get(part.id) ?? 0) < since && !part.messages.some(m => m.at >= since)) continue
+      active = true
+      const tokens = value.tasks.get(part.id)
+      if (tokens) await warn('task:' + part.id, '「' + part.goal + '」', tokens, taskTokenLine)
+    }
+    if (active) await warn('day:' + dayKeyOf(new Date(now)), '这个项目今天', value.today, dayTokenLine)
+    return value
   }
 
   async groups(): Promise<GroupsSnapshot | null> {
@@ -846,11 +1077,11 @@ export class Groups {
       return null
     }
     const { runs } = await this.sweep()
-    const rows = await Promise.all((await this.list()).map(async ({ key, name, dir, session }) => {
+    const rows = await Promise.all((await this.list()).map(async ({ key, name, dir, sessions }) => {
       const messages = await this.sorted(key), live = this.live.get(key)
       const asks = questions(key, name, messages)
-      const group: GroupInfo = { key, name, dir, ...(session && { session }), ...(messages.length && { last: messages.at(-1)! }), waiting: asks.length > 0,
-        busy: (!!live && busy(live)) || (!!session && runs.some(run => run.session === session && run.state === 'running')) }
+      const group: GroupInfo = { key, name, dir, ...(sessions && { sessions }), ...(messages.length && { last: messages.at(-1)! }), waiting: asks.length > 0,
+        busy: (!!live && busy(live)) || (!!sessions && runs.some(run => sessions.includes(run.session) && run.state === 'running')) }
       return { group, asks }
     }))
     this.options.onAsks?.(rows.flatMap(row => row.asks))
@@ -862,24 +1093,36 @@ export class Groups {
     if (this.options.disabled().includes('claude')) return null
     const groups = await this.list(), group = groups.find(item => item.key === key)
     if (!group) return null
-    const runs = (await this.byGroup(groups)).get(key) ?? [], { session } = group
+    const runs = (await this.byGroup(groups)).get(key) ?? [], session = group.sessions?.at(-1)
     const live = this.live.get(key), turn = live?.turn
     const usage = live ? live.usage : session ? await this.savedContext(await this.sessionLog(session)) : undefined
     const context: GroupContext | undefined = usage && { ...usage, limit: live?.limit ?? (await this.options.roles()).lead.context,
       ...((live?.manual || live?.compacting) && { compacting: true }) }
     const today = new Date(this.now()).toDateString()
     const messages = await this.sorted(key), open = openAsks(messages), shown = new Set<GroupMessage>(boardMessages(messages, today))
+    this.refreshUsage(group, runs)
+    const cache = this.totals.get(key)
+    const inside = runs.filter(run => group.sessions?.includes(run.session))
+    const tasks = groupTasks(messages, inside, !!turn)
+    for (const task of tasks) {
+      const tokens = cache?.value?.tasks.get(task.id)
+      if (tokens) task.tokens = tokens
+    }
     const anchor = turn && speaking(messages)
     // 总看板上列着的，不管多久以前都要带上，点了才跳得过去；没答的问题在群里也才有选项可点。
     const oldest = messages.findIndex(message => open.has(message.id) || shown.has(message) || message === anchor), from = Math.max(0, messages.length - KEEP)
     return { key, ...(context && { context }), messages: messages.slice(oldest < 0 ? from : Math.min(oldest, from)),
-      runs: runs.filter(run => run.session === session && run.state === 'running').map(recentSteps),
-      outside: runs.filter(run => run.session !== session && (run.state === 'running' || new Date(endTime(run)).toDateString() === today))
+      tasks, ...(cache?.value && new Date(cache.at).toDateString() === today && { today: cache.value.today }),
+      runs: inside.filter(run => run.state === 'running').map(recentSteps),
+      outside: runs.filter(run => !group.sessions?.includes(run.session) && (run.state === 'running' || new Date(endTime(run)).toDateString() === today))
         .sort((a, b) => b.startedAt - a.startedAt).map(recentSteps), ...(turn && { claude: { ...turn } }) }
   }
 
   private async byGroup(groups: ProjectGroup[]) {
-    const sweep = await this.sweep()
+    return this.assigned(groups, await this.sweep())
+  }
+
+  private assigned(groups: ProjectGroup[], sweep: Sweep) {
     const signature = JSON.stringify(groups)
     if (sweep.byGroup?.signature !== signature) sweep.byGroup = { signature, result: this.projects.assign(groups, sweep.runs) }
     return sweep.byGroup.result
@@ -907,7 +1150,7 @@ export class Groups {
     const groups = await this.list(), byGroup = await this.byGroup(groups)
     const at = this.now(), today = new Date(at).toDateString()
     const items: BoardItem[] = []
-    for (const { key, name, session } of groups) {
+    for (const { key, name, sessions } of groups) {
       const messages = await this.sorted(key), runs = byGroup.get(key) ?? []
       items.push(...questions(key, name, messages))
       for (const message of boardMessages(messages, today)) {
@@ -928,13 +1171,13 @@ export class Groups {
       }
       for (const run of runs) {
         const base = { id: 'run:' + run.id, project: key, projectName: name, from: run.agent,
-          source: { type: 'run' as const, id: run.id }, ...(run.session !== session && { outside: true as const }) }
+          source: { type: 'run' as const, id: run.id }, ...(!sessions?.includes(run.session) && { outside: true as const }) }
         const title = boardText(run.title, '')
         if (run.state === 'running') {
           items.push({ ...base, kind: 'running', at: run.startedAt, text: title || '正在处理这件事。' })
         } else if (run.state === 'done') {
           // 审查给出了结论不算卡住；两轮没过的，群里派的已经是一条拍板，只有群外派的才在这里提醒。
-          if (run.exitCode === 3 && isReviewDone(run) && run.session !== session && (successes.get(run.title) ?? 0) <= endTime(run)) items.push({ ...base, kind: 'blocked', at: endTime(run), text: formatReviewMessage(run, '') })
+          if (run.exitCode === 3 && isReviewDone(run) && !sessions?.includes(run.session) && (successes.get(run.title) ?? 0) <= endTime(run)) items.push({ ...base, kind: 'blocked', at: endTime(run), text: formatReviewMessage(run, '') })
           if (run.role === 'review' || new Date(endTime(run)).toDateString() !== today) continue
           const text = boardText(await this.conclusion(run, messages), formatRunMessage({ ...run, title }).text)
           items.push({ ...base, kind: 'done', at: endTime(run), text })
@@ -1028,6 +1271,15 @@ export class Groups {
     if (this.options.disabled().includes('claude')) return 'failed'
     const group = (await this.list()).find(item => item.key === key)
     if (!group) return 'failed'
+    if (ask === undefined && !fileIds.length && progressQuery(text)) {
+      const runs = (await this.options.dispatch.state())?.runs.filter(run => group.sessions?.includes(run.session)) ?? []
+      const answer = progress(await this.sorted(key), runs, this.live.get(key)?.turn, this.now())
+      if (answer) {
+        await this.post(key, { from: 'me', kind: 'say', text, query: true })
+        await this.post(key, { from: 'claude', kind: 'status', text: answer })
+        return 'ok'
+      }
+    }
     // 点的是哪一题就说清是哪一题，几个问题同时在等时不会答串。
     const asked = ask === undefined ? undefined : (await this.log(key)).find(message => message.id === ask)
     if (ask !== undefined && (!asked || !openAsks(await this.sorted(key)).has(ask))) return 'failed'
@@ -1039,7 +1291,8 @@ export class Groups {
     const content: ClaudeInput[] = [{ type: 'text', text: words }, ...attached.images]
     const entry = (await this.index())[key]
     const recovery = entry?.interrupted && !this.live.get(key)?.replaying ? (await this.sweep()).recovery.get(key) : undefined
-    const live = await this.ready(key, group.dir)
+    const rotate = !!entry?.session && !entry.interrupted && await this.shouldRotate(key, entry)
+    const live = await this.ready(key, group.dir, rotate)
     if (typeof live === 'string') return live
     const message: GroupMessage = { id: randomUUID(), at: this.now(), from: 'me', kind: 'say', text,
       ...(ask !== undefined && { answer: ask }), ...(attached.files.length && { files: attached.files }) }
@@ -1047,12 +1300,27 @@ export class Groups {
     return this.send(key, live, content, message)
   }
 
+  private async shouldRotate(key: string, entry: Entry) {
+    const live = this.live.get(key)
+    if (live && busy(live)) return false
+    const usage = live?.usage ?? await this.savedContext(await this.sessionLog(entry.session!))
+    if (!usage || usage.used < CLOSED_CONTEXT_LINE) return false
+    const snapshot = await this.options.dispatch.state()
+    const messages = await this.sorted(key)
+    if (openAsks(messages).size || (live && busy(live))) return false
+    const sessions = sessionsOf(entry)
+    if (!snapshot || snapshot.runs.some(run => sessions.includes(run.session) && run.state === 'running')) return false
+    const part = taskParts(messages).at(-1)
+    return usage.used >= (part && taskClosed(part) ? CLOSED_CONTEXT_LINE : OPEN_CONTEXT_LINE)
+  }
+
   /** 歇着时按新模型和上限重开，正在干的不打断。 */
-  private async ready(key: string, dir: string) {
+  private async ready(key: string, dir: string, rotate = false) {
     const live = this.live.get(key)
     if (live && !busy(live) && !live.closing && !live.halted) {
-      const roles = await this.options.roles()
-      if (!busy(live) && (roles.lead.context !== live.limit || modelArgs(roles).join('\n') !== live.models.join('\n'))) {
+      const roles = rotate ? undefined : await this.options.roles()
+      if (!busy(live) && (!roles || roles.lead.context !== live.limit || modelArgs(roles).join('\n') !== live.models.join('\n'))) {
+        clearTimeout(live.idle)
         live.closing = true
         live.child.stdin.end()
       }
@@ -1060,7 +1328,7 @@ export class Groups {
     if (live && !live.closing && !live.halted) return live
     if (live) await live.exited
     if (!(await stat(dir).catch(() => null))?.isDirectory()) return 'folder-missing' as const
-    return this.start(key, dir)
+    return this.start(key, dir, rotate)
   }
 
   private writeInput(live: Live, content: ClaudeInput[], uuid?: string) {
@@ -1071,6 +1339,10 @@ export class Groups {
 
   private async send(key: string, live: Live, content: ClaudeInput[], message?: GroupMessage): Promise<GroupSay> {
     clearTimeout(live.idle)
+    if (live.handoff && content[0]?.type === 'text') {
+      content[0].text = live.handoff + '\n\n总指挥现在说：\n' + content[0].text
+      delete live.handoff
+    }
     if (message && content[0]?.type === 'text') {
       live.owed = true
       live.delivery.inputs.push({ message, words: content[0].text })
@@ -1134,26 +1406,40 @@ export class Groups {
     return { offset: log.size, inputs: missing }
   }
 
-  private async start(key: string, dir: string): Promise<Live | GroupSay> {
+  private async start(key: string, dir: string, rotate = false): Promise<Live | GroupSay> {
     const { binary, state, env: inherited } = await this.options.cli.available('claude', await this.options.cli.root('claude'), dir)
     if (!binary || !inherited || !state.available) return state.problem === 'not-installed' || !binary ? 'not-installed' : 'signed-out'
     const index = await this.index(), entry = index[key] ??= { dir }
     // 第一条指令还没记下就被打断时，没有可恢复的日志，沿用原编号开工。
-    const log = entry.session ? await this.sessionLog(entry.session) : undefined
-    if (!log && !entry.interrupted) { entry.session = randomUUID(); entry.dir = dir; await this.save() }
+    const log = !rotate && entry.session ? await this.sessionLog(entry.session) : undefined
+    const fresh = !log && !entry.interrupted
+    const history = fresh ? await this.sorted(key) : []
+    const brief = history.length ? handoff(history, { historyPath: this.logPath(key), dir }) : undefined
     const roles = await this.options.roles(), models = modelArgs(roles), limit = roles.lead.context
     const env = { ...inherited }, usage = await this.savedContext(log)
     if (limit) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(limit)
     else delete env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
     // 不指定权限模式，沿用总指挥自己的 Claude 设置；没有人能点「允许」，所以要问的一律拒绝，不挂着等。
-    const child = spawn(binary.path, ['-p', '--permission-prompts', 'none', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      ...models, '--disallowedTools', 'AskUserQuestion', log ? '--resume' : '--session-id', entry.session!], { cwd: dir, env, stdio: 'pipe', detached: true })
-    const spawned = await new Promise<boolean>(resolve => { child.once('spawn', () => resolve(true)); child.once('error', () => resolve(false)) })
-    if (!spawned) return 'failed'
-    const live: Live = { child, models, limit, usage, delivery: { offset: log ? log.size : 0, inputs: [] },
+    let child: ChildProcessWithoutNullStreams
+    const previous = { ...entry }
+    try {
+      if (fresh) {
+        if (entry.session) entry.past = sessionsOf(entry)
+        entry.session = randomUUID()
+        entry.dir = dir
+        await this.save()
+      }
+      child = spawn(binary.path, ['-p', '--permission-prompts', 'none', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+        ...models, '--disallowedTools', 'AskUserQuestion', log ? '--resume' : '--session-id', entry.session!], { cwd: dir, env, stdio: 'pipe', detached: true })
+      await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
+    } catch {
+      if (fresh) { index[key] = previous; await this.save() }
+      return 'failed'
+    }
+    const live: Live = { child, models, limit, usage, ...(brief && { handoff: brief }), delivery: { offset: log ? log.size : 0, inputs: [] },
       owed: false, last: '', tasks: 0, waiting: new Set(), sending: Promise.resolve(), halted: false, closing: false, exited: new Promise(resolve => child.once('close', () => resolve())) }
     this.live.set(key, live)
-    this.timer ??= setInterval(() => { void this.sweep().catch(() => {}) }, SWEEP_MS)
+    this.watch()
     child.stdin.on('error', () => {})
     let buffer = '', errors = ''
     let queue = Promise.resolve()
@@ -1170,7 +1456,7 @@ export class Groups {
         await live.sending
         live.manual?.resolve('failed')
         if (this.live.get(key) === live) this.live.delete(key)
-        if (!this.live.size) { clearInterval(this.timer); this.timer = undefined }
+        if (!this.live.size && !this.options.usage) { clearInterval(this.timer); this.timer = undefined }
         if (this.closed) return
         if (!live.halted && working(live)) await this.post(key, { from: 'claude', kind: 'failed', text: failure(errors) })
         this.swept = 0
@@ -1277,7 +1563,7 @@ export class Groups {
   async halt(key: string): Promise<boolean> {
     const request = this.compactRequests.get(key)
     if (request) request.cancelled = true
-    const entry = (await this.index())[key], session = entry?.session
+    const entry = (await this.index())[key], sessions = entry && new Set(sessionsOf(entry))
     if (entry?.interrupted) {
       // 点停时可能正在启动恢复进程。撤掉恢复请求，等它登记好再一起停。
       delete entry.interrupted
@@ -1289,7 +1575,7 @@ export class Groups {
     let left: DispatchRun[] = []
     let unknown = false
     try {
-      const runs = session ? ((await this.options.dispatch.state())?.runs ?? []).filter(run => run.session === session && run.state === 'running') : []
+      const runs = sessions?.size ? ((await this.options.dispatch.state())?.runs ?? []).filter(run => sessions.has(run.session) && run.state === 'running') : []
       if (!live && !runs.length) return true
       left = (await Promise.all(runs.map(async run => await this.options.dispatch.stop(run.id) === 'failed' ? [run] : []))).flat()
     } catch {
@@ -1318,7 +1604,7 @@ export class Groups {
     const interrupted = new Set<Live>()
     try {
       await Promise.race([Promise.allSettled(this.turns.values()), deadline])
-      if (!this.live.size) return
+      if (!this.live.size) { clearInterval(this.timer); return }
       const index = await this.index()
       // 直接查派活，不用上次检查的缓存。查不到时仍保留已知编号，重启再按时间补查。
       const snapshot = await Promise.race([this.options.dispatch.state().catch(() => null), deadline])
@@ -1327,9 +1613,10 @@ export class Groups {
         const entry = index[key]!
         const runs = new Set([...(this.running.get(key) ?? []), ...live.waiting].map(id => snapshot?.transfers?.get(id) ?? id))
         const since = Math.floor((this.swept || live.turn?.startedAt || at) / 1000) * 1000
+        const sessions = new Set(sessionsOf(entry))
         const posted = new Set((await this.log(key)).map(message => message.run))
         for (const run of snapshot?.runs ?? []) {
-          if (run.session !== entry.session) continue
+          if (!sessions.has(run.session)) continue
           // 两次检查之间已派出又交回的活，结束时间可能早于中断时间。
           if (run.state === 'running' || (!posted.has(run.id) && (run.endedAt ?? run.lastAt) >= since)) runs.add(run.id)
         }

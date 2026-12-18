@@ -3,12 +3,34 @@ import { join, relative } from 'node:path'
 import type { CodexHomeGrant } from './codex-home-grant.ts'
 import { codexSessionBinding } from './codex-session-binding.ts'
 import { openCodexLog } from './codex-session-tree.ts'
+import type { GroupTokens } from '../shared/dispatch.ts'
+import { partOf } from '../shared/group-tasks.ts'
 import type { SessionUsage } from '../shared/project-usage.ts'
 
 /** 主进程核对过的一份日志。读之前再比一次设备号和节点号，文件被换掉就不读。额外添加的目录带授权，从核对过的目录句柄逐级打开。 */
 export interface UsageLog { id: string; agent: 'codex' | 'claude'; path: string; home: string; grant?: CodexHomeGrant; dev: string; ino: string; mtime: number; created: number }
 /** archive 是当前 Codex 主目录，只在它下面找归档。 */
 export interface LogUsageRequest { logs: UsageLog[]; archive?: { home: string; dev: string; ino: string } | undefined; now: number }
+
+export type GroupLog = Pick<UsageLog, 'path' | 'dev' | 'ino'> & (
+  { agent: 'claude' } | { agent: 'codex' | 'antigravity'; session: string; startedAt: number; endedAt?: number }
+)
+export interface GroupUsageRequest {
+  key: string
+  now: number
+  sessions: string[]
+  logs: GroupLog[]
+  parts: { id: string; startedAt: number }[]
+}
+/** 一份日志（派活按每次派出分开）贡献的用量。日志被清掉后，靠存下的这份接着算。 */
+export interface UsageSource { today: GroupTokens; tasks: Record<string, GroupTokens> }
+export interface GroupUsage {
+  sources: Map<string, UsageSource>
+  today: GroupTokens
+  tasks: Map<string, GroupTokens>
+  last: Map<string, number>
+  lastAt: number
+}
 
 type Entry = { tokens: number; at: number }
 interface FileState {
@@ -38,7 +60,7 @@ export function startOfDay(now: number, daysAgo = 0) {
   return new Date(day.getFullYear(), day.getMonth(), day.getDate() - daysAgo).getTime()
 }
 
-function ingest(state: FileState, agent: UsageLog['agent'], line: Buffer) {
+function ingest(state: FileState, agent: GroupLog['agent'], line: Buffer) {
   // 只解析带用量的行，外加找到工作目录之前的行。正文不解析也不留存。
   const relevant = line.includes(agent === 'codex' ? '"token_count"' : '"usage"')
   if (!relevant && (state.cwd || !line.includes('"cwd"'))) return
@@ -53,6 +75,18 @@ function ingest(state: FileState, agent: UsageLog['agent'], line: Buffer) {
   if (agent === 'codex' && !state.session && row.type === 'session_meta' && typeof payload?.id === 'string') state.session = payload.id
   if (!relevant) return
   const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : typeof row.timestamp === 'number' ? row.timestamp : NaN
+  if (agent === 'antigravity') {
+    const step = object(row.step_update) ?? (row.type === 'step_update' ? row : undefined)
+    const usage = object(step?.usage)
+    if (!usage) return
+    const input = count(usage.input_tokens), cache = count(usage.cache_read_tokens ?? 0), output = count(usage.output_tokens ?? 0)
+    if (input === undefined || cache === undefined || output === undefined) return
+    const tokens = input + cache + output
+    const stepId = step?.step_id ?? step?.step_index ?? step?.id ?? row.step_id
+    const id = stepId === undefined ? 'offset:' + state.offset : 'step:' + stepId
+    if (tokens > (state.entries.get(id)?.tokens ?? 0)) state.entries.set(id, { tokens, at })
+    return
+  }
   if (agent === 'codex') {
     if (payload?.type !== 'token_count') return
     const info = object(payload.info)
@@ -83,7 +117,7 @@ function ingest(state: FileState, agent: UsageLog['agent'], line: Buffer) {
 }
 
 /** 读完关闭 fd。 */
-function read(fd: number, log: UsageLog, previous: FileState | undefined): FileState {
+function read(fd: number, log: UsageLog | GroupLog, previous: FileState | undefined): FileState {
   try {
     const info = fs.fstatSync(fd, { bigint: true })
     if (!info.isFile() || String(info.dev) !== log.dev || String(info.ino) !== log.ino) throw new Error('日志已被替换')
@@ -207,5 +241,76 @@ export class LogUsage {
       if (entry.at >= today) row.today += entry.tokens
     }
     return { sessions: [...sessions.values()], partial }
+  }
+}
+
+/** 群统计保留跨周的历史，与项目用量分开缓存，复用增量读取和换文件核对。 */
+export class GroupLogUsage {
+  private readonly groups = new Map<string, Map<string, FileState>>()
+
+  read({ key, now, parts, logs, sessions }: GroupUsageRequest): GroupUsage {
+    const previous = this.groups.get(key), files = new Map<string, FileState>()
+    this.groups.set(key, files)
+    const today = startOfDay(now)
+    const result: GroupUsage = { sources: new Map(), tasks: new Map(), today: {}, last: new Map(), lastAt: 0 }
+    const sourceOf = (id: string) => {
+      let source = result.sources.get(id)
+      if (!source) result.sources.set(id, source = { today: {}, tasks: {} })
+      return source
+    }
+    const add = (source: UsageSource, agent: GroupLog['agent'], entry: Entry, taskAt?: number) => {
+      if (!entry.tokens || entry.at > now) return
+      result.lastAt = Math.max(result.lastAt, entry.at)
+      if (entry.at >= today) {
+        result.today[agent] = (result.today[agent] ?? 0) + entry.tokens
+        source.today[agent] = (source.today[agent] ?? 0) + entry.tokens
+      }
+      const part = taskAt === undefined ? undefined : partOf(parts, taskAt)
+      if (!part) return
+      const row = result.tasks.get(part.id) ?? {}
+      row[agent] = (row[agent] ?? 0) + entry.tokens
+      result.tasks.set(part.id, row)
+      const own = source.tasks[part.id] ??= {}
+      own[agent] = (own[agent] ?? 0) + entry.tokens
+      result.last.set(part.id, Math.max(result.last.get(part.id) ?? 0, entry.at))
+    }
+    const replies = new Map<string, { entry: Entry; source: UsageSource }>()
+    const windows = new Map<string, Extract<GroupLog, { startedAt: number }>[]>()
+    for (const log of logs) {
+      if (log.agent !== 'claude') {
+        const runs = windows.get(log.path) ?? []
+        runs.push(log)
+        windows.set(log.path, runs)
+      }
+      if (files.has(log.path)) continue
+      try {
+        const fd = fs.openSync(log.path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
+        const state = read(fd, log, previous?.get(log.path))
+        files.set(log.path, state)
+        if (log.agent !== 'claude') continue
+        const source = sourceOf(log.path)
+        for (const [id, entry] of state.entries) {
+          const prior = replies.get(id)
+          if (!prior) replies.set(id, { entry, source })
+          else prior.entry = { tokens: Math.max(prior.entry.tokens, entry.tokens), at: Math.min(prior.entry.at, entry.at) }
+        }
+      } catch { continue }
+    }
+    for (const { entry, source } of replies.values()) add(source, 'claude', entry, entry.at)
+    for (const [path, runs] of windows) {
+      // 续接复用同一份累计日志。脚本只记到秒，交界的一秒只归给后派的活。
+      runs.sort((a, b) => a.startedAt - b.startedAt)
+      const state = files.get(path)
+      if (!state) continue
+      for (const run of runs) sourceOf(path + ':' + run.startedAt)
+      for (const entry of state.entries.values()) {
+        const run = Number.isFinite(entry.at) ? partOf(runs, entry.at) : runs[0]
+        if (!run || (run.endedAt !== undefined && entry.at >= run.endedAt + 1000)) continue
+        // Antigravity 的步骤没有时间时，按这件活派出的本地日期入账。
+        const at = Number.isFinite(entry.at) ? entry.at : run.startedAt
+        add(sourceOf(path + ':' + run.startedAt), run.agent, { at, tokens: entry.tokens }, sessions.includes(run.session) ? run.startedAt : undefined)
+      }
+    }
+    return result
   }
 }
