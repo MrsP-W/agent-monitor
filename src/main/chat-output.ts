@@ -1,11 +1,22 @@
 import type { ChatAgent, ChatError, ChatTask } from '../shared/chat.ts'
 import { outputLimit } from './chat-cli.ts'
 
+const SIGNED_OUT_ERROR_PATTERN =
+  /unauthenticated|unauthorized|not (?:logged|signed) in|login required|please (?:log|sign) in|run \/login|authentication[\s_-]*(?:failed|error|required|invalid|expired)|failed to authenticate|invalid api key|token expired|session expired|(?<![\w/.-])401(?![\w/-]|\.\w)|未登录|没登录|请先登录|重新登录|登录已过期/iu
+const QUOTA_ERROR_PATTERN =
+  /\b(?:resource_exhausted|out of credits|hit your (?:\d+[- ]hour |weekly |daily |monthly |session |usage )?limit|insufficient[\s_-]+(?:credits?|quota)|(?:quota|(?:usage|rate)[\s_-]+limit)[\s_-]+(?:reached|exceeded|exhausted)|too many requests)\b|(?<![\w/.-])429(?![\w/-]|\.\w)|(?:额度|配额)(?:已)?(?:用完|不足)/iu
+
+/** 群聊、快捷回复和后台派活共用。报错中提到额度接口并不代表额度耗尽。 */
+export function accountError(value: string) {
+  if (SIGNED_OUT_ERROR_PATTERN.test(value)) return 'signed-out'
+  if (QUOTA_ERROR_PATTERN.test(value)) return 'quota'
+}
+
 export function classify(value: unknown): ChatError | undefined {
   if (typeof value !== 'string') return
   if (/already has an active writer/iu.test(value)) return 'open-elsewhere'
-  if (/quota|usage.limit|rate.limit|out of credits|hit your (?:\d+[- ]hour |weekly |daily |monthly |session |usage )?limit|insufficient.credit|limit.reached|too many requests|\b429\b/iu.test(value)) return 'quota'
-  if (/unauthenticated|unauthorized|not (?:logged|signed) in|authentication|login required|please (?:log in|run \/login)|\b401\b/iu.test(value)) return 'signed-out'
+  const account = accountError(value)
+  if (account) return account
   if (/permission|not permitted|access.denied|approval.required|\b403\b/iu.test(value)) return 'permission'
 }
 
@@ -59,7 +70,7 @@ export class ChatOutput {
       if (row.type === 'error') this.diagnostic = classify(row.message) ?? this.diagnostic
       if (row.type === 'turn.completed') this.result = { ok: true }
       if (row.type === 'turn.failed') {
-        const error = classify(row.error?.code) ?? classify(row.error?.message) ?? this.diagnostic
+        const error = classify([row.error?.code, row.error?.message].filter(value => typeof value === 'string').join('\n')) ?? this.diagnostic
         this.result = { ok: false, ...(error && { error }) }
       }
     } else {
@@ -76,8 +87,8 @@ export class ChatOutput {
       } else if (row.is_error === false && row.subtype === 'success') {
         this.result = { ok: true }
       } else {
-        const error = classify(row.subtype) ?? classify(row.result) ??
-          (Array.isArray(row.errors) ? row.errors.map(classify).find(Boolean) : undefined)
+        const details = [row.subtype, row.result, ...Array.isArray(row.errors) ? row.errors : []]
+        const error = classify(details.filter(value => typeof value === 'string').join('\n'))
         this.result = { ok: false, ...(error && { error }) }
       }
     }

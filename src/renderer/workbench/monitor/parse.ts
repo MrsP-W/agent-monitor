@@ -227,7 +227,8 @@ function openTurn(draft: LogDraft) {
 
 function failTurn(draft: LogDraft, at: number, offset: number, diagnostic: string, position = offset) {
   const label = /timed?[_ -]?out|timeout|超时/iu.test(diagnostic) ? '会话超时'
-    : /quota|rate[_ -]?limit|usage[_ -]?limit|credits|额度/iu.test(diagnostic) ? '额度不足'
+    // 只认明确说额度用完的写法；报错里出现 quota.ts、/api/quota 这类字样不算。
+    : /resource_exhausted|out of credits|insufficient[\s_-]*(?:credits?|quota)|hit your (?:[\w-]+ )?limit|quota[\s_-]*(?:reached|exceeded|exhausted)|(?:usage|rate)[_ -]?limit|too many requests|(?<![\w/.-])429(?![\w/-])|额度/iu.test(diagnostic) ? '额度不足'
     : /auth|login|logged in|signed in|登录/iu.test(diagnostic) ? '需要登录' : '会话错误'
   const id = recordId(draft.identity, offset, 'error')
   draft.decision = undefined

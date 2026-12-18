@@ -12,15 +12,16 @@ const utf8 = (slice: { data: Uint8Array } | null | undefined) => slice ? Buffer.
 let tray: MonitorTray
 const state = vi.hoisted(() => ({
   home: '/fixture', attachTray: vi.fn(), handle: vi.fn(), loaded: vi.fn(async (_path: string) => {}), notifications: [] as EventEmitter[],
+  chats: 0, groups: 0, resume: vi.fn(async () => {}), save: vi.fn(async () => {}), stopChat: vi.fn(async () => {}),
 }))
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
   const app = Object.assign(new EventEmitter(), {
-    setName() {}, setPath: vi.fn(), getPath: (name: string) => '/fixture/' + name, requestSingleInstanceLock: () => true, whenReady: async () => {},
+    setName() {}, setPath: vi.fn(), getPath: (name: string) => '/fixture/' + name, requestSingleInstanceLock: () => true, whenReady: async () => {}, quit: vi.fn(),
     getLoginItemSettings: () => ({ openAtLogin: false, wasOpenedAtLogin: false, status: 'not-registered' as const }), setLoginItemSettings: vi.fn(),
   })
   return {
-    app, BrowserWindow: class extends EventEmitter {
+    app, dialog: { showMessageBoxSync: vi.fn() }, BrowserWindow: class extends EventEmitter {
       webContents = Object.assign(new EventEmitter(), {
         mainFrame: { url: '' }, isDestroyed: () => false, send: vi.fn(), setWindowOpenHandler() {},
         forcefullyCrashRenderer: vi.fn(() => this.webContents.emit('render-process-gone', {}, { reason: 'killed' })),
@@ -67,7 +68,13 @@ vi.mock('../../src/main/generation-monitor.ts', async importOriginal => {
   } }
 })
 vi.mock('../../src/main/chat-cli.ts', () => ({ ChatCli: class { async discover() {} } }))
-vi.mock('../../src/main/chat.ts', () => ({ ChatMonitor: class {}, chatQuit: () => () => true }))
+vi.mock('../../src/main/chat.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/main/chat.ts')>(),
+  ChatMonitor: class { get count() { return state.chats }; shutdown = state.stopChat },
+}))
+vi.mock('../../src/main/groups.ts', () => ({
+  Groups: class { get count() { return state.groups }; resume = state.resume; shutdown = state.save },
+}))
 vi.mock('../../src/main/autoloop.ts', () => ({ AutoloopMonitor: class { start() {} stop() {} } }))
 vi.mock('../../src/main/monitor-usage.ts', () => ({ MonitorUsageReader: class { async close() {} }, spawnSnapshotRead: async () => '' }))
 vi.mock('../../src/main/model-settings.ts', () => ({ createModelSettings: () => ({}) }))
@@ -77,8 +84,14 @@ async function launch() {
   vi.resetModules()
   state.notifications.length = 0
   state.loaded.mockClear()
+  state.chats = state.groups = 0
+  state.resume.mockClear()
+  state.save.mockClear()
+  state.stopChat.mockClear()
   await import('../../src/main/main.ts')
-  const { app } = await import('electron')
+  const { app, dialog } = await import('electron')
+  vi.mocked(app.quit).mockClear()
+  vi.mocked(dialog.showMessageBoxSync).mockClear()
   const win = state.loaded.mock.contexts[0] as Electron.BrowserWindow
   Object.assign(win.webContents.mainFrame, { url: pathToFileURL(state.loaded.mock.calls[0]![0]).href })
   const gone = (reason = 'crashed') => win.webContents.emit('render-process-gone', {}, { reason })
@@ -108,6 +121,43 @@ afterEach(async () => {
 it('启动主进程时沿用原有设置目录', async () => {
   const { app } = await launch()
   expect(app.setPath).toHaveBeenCalledWith('userData', '/fixture/appData/Agent 监控台 v5')
+})
+
+it('启动就恢复群聊，只有群在干活时退出不询问，等中断记录落盘后退出', async () => {
+  const { app } = await launch(), { dialog } = await import('electron')
+  expect(state.resume).toHaveBeenCalledOnce()
+  state.groups = 3
+  const saved = Promise.withResolvers<void>()
+  state.save.mockReturnValueOnce(saved.promise)
+  const event = { preventDefault: vi.fn() }
+  app.emit('before-quit', event)
+  expect(dialog.showMessageBoxSync).not.toHaveBeenCalled()
+  expect(state.save).toHaveBeenCalledOnce()
+  expect(event.preventDefault).toHaveBeenCalledOnce()
+  expect(app.quit).not.toHaveBeenCalled()
+  saved.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(app.quit).toHaveBeenCalledOnce()
+  app.emit('before-quit', event)
+  expect(event.preventDefault).toHaveBeenCalledOnce()
+})
+
+it('群和快捷回复同时在跑时只问快捷回复，取消退出不打断群', async () => {
+  const { app } = await launch(), { dialog } = await import('electron')
+  state.groups = 3
+  state.chats = 1
+  vi.mocked(dialog.showMessageBoxSync).mockReturnValueOnce(1).mockReturnValueOnce(0)
+  const event = { preventDefault: vi.fn() }
+  app.emit('before-quit', event)
+  expect(dialog.showMessageBoxSync).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('1 条快捷回复指令') }))
+  expect(state.stopChat).not.toHaveBeenCalled()
+  expect(state.save).not.toHaveBeenCalled()
+  app.emit('before-quit', event)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(state.stopChat).toHaveBeenCalledOnce()
+  expect(state.save).toHaveBeenCalledOnce()
+  expect(app.quit).toHaveBeenCalledOnce()
+  app.emit('before-quit', event)
 })
 
 it('页面崩溃按次数退避，停报只通知一次，点通知重新首扫', async () => {

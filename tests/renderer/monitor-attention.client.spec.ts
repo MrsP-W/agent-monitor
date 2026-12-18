@@ -36,6 +36,8 @@ it('keeps intermediate failures in the trace, including wrapper, scheduler, poll
 
 it.each([
   ['codex', { type: 'turn.failed', error: { message: 'quota exceeded' } }, '额度不足'],
+  ['codex', { type: 'turn.failed', error: { message: 'ENOENT: no such file, open /project/quota.ts' } }, '会话错误'],
+  ['claude', { type: 'assistant', isApiErrorMessage: true, error: "You've hit your 5-hour limit · resets 12:10pm" }, '额度不足'],
   ['codex', { type: 'task_complete', exit_code: 1 }, '会话错误'],
   ['claude', { type: 'assistant', error: 'authentication_failed' }, '需要登录'],
   ['codex', { type: 'event_msg', payload: { type: 'turn_aborted', reason: 'timeout' } }, '会话超时'],

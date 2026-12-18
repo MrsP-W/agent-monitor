@@ -34,6 +34,7 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
       api.saved.set(saved.id, saved); return saved }),
     preview: vi.fn<DispatchBridge['preview']>(async id => api.saved.get(id)?.kind === 'image' ? `data:image/png;base64,${id}` : null),
     openFile: vi.fn<DispatchBridge['openFile']>(async () => true),
+    discard: vi.fn<DispatchBridge['discard']>(async () => true),
     hearing: undefined as ((text: string, done?: boolean) => void) | undefined,
     listen: vi.fn<DispatchBridge['listen']>(async () => 'ok'),
     stopListening: vi.fn<DispatchBridge['stopListening']>(async () => ({ text: '' })),
@@ -717,6 +718,8 @@ it('附件：选了文件马上排在输入框上方，图片是缩略图、文�
   expect(items[0]!.querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,f9')
   fireEvent.click(screen.getByRole('button', { name: t('dispatch.attach.remove', { name: '多余.txt' }) }))
   expect(within(tray()!).getAllByRole('listitem')).toHaveLength(2)
+  // 去掉的那个已经存下了，存档一起删。
+  expect(api.discard).toHaveBeenCalledWith('网店', 'f2')
   expect(sendButton().disabled).toBe(false)
   await act(async () => { fireEvent.click(sendButton()) })
   expect(api.say).toHaveBeenCalledWith('网店', '', undefined, ['f9', 'f1'])

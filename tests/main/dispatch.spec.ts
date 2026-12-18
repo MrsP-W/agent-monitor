@@ -2,7 +2,8 @@ import { appendFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { classifyCommand, Dispatch, type DispatchProcessInfo } from '../../src/main/dispatch.ts'
+import { ChatOutput, classify } from '../../src/main/chat-output.ts'
+import { classifyCommand, classifyDispatchReason, Dispatch, type DispatchProcessInfo } from '../../src/main/dispatch.ts'
 import { standaloneFixture } from './monitor-standalone-fixture.ts'
 
 const BASE_SEC = 1_760_000_000
@@ -423,7 +424,8 @@ describe('Dispatch 派活记录与原生步骤', () => {
     await writeFile(events, first + second.slice(0, 40))
     await writeFile(clock, `${BASE_SEC + 1} ${Buffer.byteLength(first)}\n`)
 
-    const dispatch = new Dispatch({ home, now: () => BASE_MS + 5000 })
+    // 602 是没有结束记录的模拟进程，不依赖本机此刻的进程表。
+    const dispatch = new Dispatch({ home, now: () => BASE_MS + 5000, inspectProcesses: async () => new Map() })
     const s1 = await dispatch.state()
     expect(s1!.runs).toHaveLength(1)
     expect(s1!.runs[0]!.state).toBe('lost')
@@ -541,6 +543,152 @@ describe('Dispatch 派活记录与原生步骤', () => {
     const dispatch = new Dispatch({ home, pickFolder: async () => reply })
     expect(await dispatch.pickFolder()).toBe(await realpath(picked))
     for (const bad of [null, 'relative/dir', join(home, 'missing'), join(home, 'plain.txt')]) { reply = bad; expect(await dispatch.pickFolder()).toBeNull() }
+  })
+
+  it('派活和快捷回复只认明确的额度错误，登录错误优先', () => {
+    const both = (stderr: string) => [classifyDispatchReason({ state: 'failed', exitCode: 1, stderr }), classify(stderr)]
+    for (const text of ['Error: ENOENT open /project/quota.ts', 'Error: ENOENT open /project/429.ts', 'quota', 'rate limit', 'usage_limit', 'context limit reached', 'You have hit your context limit']) {
+      expect.soft(both(text), text).toEqual([undefined, undefined])
+    }
+    for (const text of ['HTTP 401 Unauthorized at /api/quota', 'not logged in: quota exceeded', 'Unauthorized\n429 Too Many Requests', '401: out of credits']) {
+      expect.soft(both(text), text).toEqual(['signed-out', 'signed-out'])
+    }
+    for (const text of ['RESOURCE_EXHAUSTED', 'quota exceeded', 'hit your 5-hour limit', 'out of credits', 'insufficient credit', 'too many requests', '429', 'usage_limit_reached', 'rate limit reached', '额度不足', '配额已用完']) {
+      expect.soft(both(text), text).toEqual(['quota', 'quota'])
+    }
+  })
+
+  it('快捷回复同一次失败中错误码说额度、错误正文说没登录，优先报登录', () => {
+    const codex = new ChatOutput('codex', '', vi.fn())
+    codex.stdout(Buffer.from(JSON.stringify({ type: 'turn.failed', error: { code: 'usage_limit_reached', message: 'HTTP 401 Unauthorized' } }) + '\n'))
+    const claude = new ChatOutput('claude', '', vi.fn())
+    claude.stdout(Buffer.from(JSON.stringify({ type: 'result', is_error: true, result: 'quota exceeded', errors: ['not logged in'] }) + '\n'))
+    for (const output of [codex, claude]) expect(output.finish(true, true)).toEqual({ phase: 'failed', error: 'signed-out' })
+  })
+
+  it('classifyDispatchReason 准确判断各退出码、stderr 常见报错与认不出', () => {
+    // 运行中与正常完成没有失败原因
+    expect(classifyDispatchReason({ state: 'running' })).toBeUndefined()
+    expect(classifyDispatchReason({ state: 'done', exitCode: 0 })).toBeUndefined()
+    expect(classifyDispatchReason({ state: 'done', exitCode: 2 })).toBeUndefined()
+    expect(classifyDispatchReason({ state: 'done', exitCode: 3 })).toBeUndefined()
+
+    // 已知状态与退出码
+    expect(classifyDispatchReason({ state: 'lost' })).toBe('lost')
+    expect(classifyDispatchReason({ state: 'stopped', exitCode: 143 })).toBe('stopped')
+    expect(classifyDispatchReason({ state: 'stopped', exitCode: 130 })).toBe('stopped')
+    expect(classifyDispatchReason({ state: 'stopped', exitCode: 129 })).toBe('stopped')
+    expect(classifyDispatchReason({
+      state: 'failed',
+      exitCode: 124,
+      stderr: 'Reading additional input from stdin.\n已自动停止：已经 15 分钟没有任何进展。看 events.jsonl 里最后做到哪。',
+    })).toBe('stalled')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 124, stderr: '' })).toBe('stalled')
+    expect(classifyDispatchReason({
+      state: 'failed',
+      exitCode: 124,
+      stderr: '已自动停止：总时长超过 90 分钟。看 events.jsonl 里最后做到哪。',
+    })).toBe('time-limit')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 75, stderr: '' })).toBe('handoff')
+
+    // stderr 常见文字：额度用完、没登录、沙箱拦了命令、网络超时
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'Error: RESOURCE_EXHAUSTED: quota reached' })).toBe('quota')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'HTTP 429 Too Many Requests' })).toBe('quota')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: '错误：额度用完了' })).toBe('quota')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: "You've hit your 5-hour limit · resets 12:10pm" })).toBe('quota')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: "You've hit your weekly limit" })).toBe('quota')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'You have hit your context limit' })).not.toBe('quota')
+
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: '401 Unauthorized: please log in' })).toBe('signed-out')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'Error: not logged in, run /login' })).toBe('signed-out')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: '登录已过期，请重新登录' })).toBe('signed-out')
+
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'sandbox-exec: Operation not permitted' })).toBe('sandbox')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'command blocked by sandbox' })).toBe('sandbox')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'write failed: Read-only file system' })).toBe('sandbox')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: '动作被拒绝（命中禁止名单）' })).toBe('sandbox')
+
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'ERROR codex: failed to refresh models: request timed out' })).toBe('network')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'Error: connect ETIMEDOUT 1.2.3.4:443' })).toBe('network')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'TypeError: fetch failed' })).toBe('network')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: '连接超时，请重试' })).toBe('network')
+
+    // 末尾直接死因优先于早期偶发超时日志；命令行参数 --print-timeout 与普通报错不误判
+    expect(classifyDispatchReason({
+      state: 'failed',
+      exitCode: 1,
+      stderr: 'WARN failed to refresh models: request timed out\nERROR 401 Unauthorized',
+    })).toBe('signed-out')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'agy --print-timeout 90m --print task\nexit 1' })).toBeUndefined()
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: 'unexpected panic at line 42' })).toBeUndefined()
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: '' })).toBeUndefined()
+  })
+
+  it('快照和详情都带出 reason 和 exitCode，大 stderr 只看末尾并拦截软链', async () => {
+    const home = await makeTempHome()
+    await createRun(home, 'codex-worker', '20251009-150001-901', { startedAt: BASE_SEC - 10, pid: 901 }, {
+      'task.md': '合并前自动跑测试',
+      'exit': `124 ${BASE_SEC}`,
+      'stderr.log': 'Reading additional input from stdin.\n已自动停止：已经 15 分钟没有任何进展。\n',
+    })
+    await createRun(home, 'agy-worker', '20251009-150002-902', { startedAt: BASE_SEC - 9, pid: 902 }, {
+      'task.md': '补接口测试',
+      'exit': `75 ${BASE_SEC}`,
+      'stderr.log': '可用模型额度用完或会话不可用\n',
+    })
+    await createRun(home, 'codex-worker', '20251009-150003-903', { startedAt: BASE_SEC - 8, pid: 903 }, {
+      'task.md': '拉取接口',
+      'exit': `1 ${BASE_SEC}`,
+      // 超过 8KB 的大日志：开头有 401，末尾才是真正的网络超时
+      'stderr.log': '401 Unauthorized\n' + '无关日志\n'.repeat(1200) + 'Error: connect ETIMEDOUT\n',
+    })
+    await createRun(home, 'codex-worker', '20251009-150004-904', { startedAt: BASE_SEC - 7, pid: 904 }, {
+      'task.md': '未知失败',
+      'exit': `1 ${BASE_SEC}`,
+      'stderr.log': 'something weird happened\n',
+    })
+    await createRun(home, 'codex-worker', '20251009-150005-905', { startedAt: BASE_SEC - 6, pid: 905 }, {
+      'task.md': '被停下',
+      'exit': `143 ${BASE_SEC}`,
+    })
+    await createRun(home, 'codex-worker', '20251009-150006-906', { startedAt: BASE_SEC - 5, pid: 906 }, {
+      'task.md': '进程没了',
+    })
+    await createRun(home, 'codex-review', '20251009-150007-907', { startedAt: BASE_SEC - 4, pid: 907, dir: '/work/demo' }, {
+      'exit': `2 ${BASE_SEC}`,
+      'report.md': '## 挡上线\n1. 问题\n\n挡上线：1\n',
+    })
+    // 软链 stderr.log 必须忽略
+    const outsideErr = join(home, 'outside-stderr.log')
+    await writeFile(outsideErr, 'RESOURCE_EXHAUSTED\n')
+    const symRun = await createRun(home, 'codex-worker', '20251009-150008-908', { startedAt: BASE_SEC - 3, pid: 908 }, {
+      'task.md': '软链日志',
+      'exit': `1 ${BASE_SEC}`,
+    })
+    await symlink(outsideErr, join(symRun, 'stderr.log'))
+
+    const dispatch = new Dispatch({ home, now: () => BASE_MS, inspectProcesses: async () => new Map() })
+    const snap = await dispatch.state()
+    const byId = new Map(snap!.runs.map(r => [r.id, r]))
+
+    expect(byId.get('codex-worker/20251009-150001-901')).toMatchObject({ state: 'failed', exitCode: 124, reason: 'stalled' })
+    expect(byId.get('agy-worker/20251009-150002-902')).toMatchObject({ state: 'failed', exitCode: 75, reason: 'handoff' })
+    expect(byId.get('codex-worker/20251009-150003-903')).toMatchObject({ state: 'failed', exitCode: 1, reason: 'network' })
+    expect(byId.get('codex-worker/20251009-150004-904')).toMatchObject({ state: 'failed', exitCode: 1 })
+    expect(byId.get('codex-worker/20251009-150004-904')!.reason).toBeUndefined()
+    expect(byId.get('codex-worker/20251009-150005-905')).toMatchObject({ state: 'stopped', exitCode: 143, reason: 'stopped' })
+    expect(byId.get('codex-worker/20251009-150006-906')).toMatchObject({ state: 'lost', reason: 'lost' })
+    expect(byId.get('codex-worker/20251009-150006-906')!.exitCode).toBeUndefined()
+    expect(byId.get('codex-review/20251009-150007-907')).toMatchObject({ state: 'done', exitCode: 2 })
+    expect(byId.get('codex-review/20251009-150007-907')!.reason).toBeUndefined()
+    expect(byId.get('codex-worker/20251009-150008-908')!.reason).toBeUndefined()
+
+    // 详情同样带上 reason 和 exitCode
+    const detailStalled = await dispatch.detail('codex-worker/20251009-150001-901')
+    expect(detailStalled!.run).toMatchObject({ state: 'failed', exitCode: 124, reason: 'stalled' })
+    const detailReview = await dispatch.detail('codex-review/20251009-150007-907')
+    expect(detailReview!.run).toMatchObject({ state: 'done', exitCode: 2 })
+    expect(detailReview!.report).toContain('挡上线：1')
   })
 
   it('classifyCommand 准确区分 test、read 与 command', () => {

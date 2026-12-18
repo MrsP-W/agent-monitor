@@ -105,6 +105,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       },
       preview: id => ipcRenderer.invoke(dispatch, 'preview', id),
       openFile: id => ipcRenderer.invoke(dispatch, 'open-file', id),
+      discard: (key, id) => ipcRenderer.invoke(dispatch, 'discard', key, id),
       listen: () => ipcRenderer.invoke(voice.listen, 'start'),
       stopListening: () => ipcRenderer.invoke(voice.listen, 'stop'),
       onHearing(listener) {
