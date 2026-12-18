@@ -250,6 +250,19 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect(byId.get('agy-ask-research/20251009-000017-108')).toMatchObject({ role: 'research', state: 'stopped' })
   })
 
+  it('今天交回的活超过两百件也不截断，昨天开工、今天零点交回的也在', async () => {
+    const home = await makeTempHome()
+    const midnight = new Date(2026, 11, 18).getTime() / 1000
+    const now = (midnight + 23 * 3600 + 55 * 60) * 1000
+    await createRun(home, 'codex-worker', '20261217-233000-100', { startedAt: midnight - 1800 }, { exit: '0 ' + midnight })
+    for (let i = 0; i < 200; i++) {
+      await createRun(home, 'codex-worker', '20261218-100000-' + (200 + i), { startedAt: midnight + 36000 }, { exit: '0 ' + (midnight + 36100) })
+    }
+    const snapshot = await new Dispatch({ home, now: () => now }).state()
+    expect(snapshot!.runs).toHaveLength(201)
+    expect(snapshot!.runs.at(-1)?.id).toBe('codex-worker/20261217-233000-100')
+  })
+
   it('区分全部结束状态与进程号被复用，保留 24 小时外仍在运行的记录', async () => {
     const home = await makeTempHome()
     await createRun(home, 'codex-worker', '20251009-000001-201', { startedAt: BASE_SEC - 10, pid: 201 }, { 'task.md': '运行中' })
@@ -845,7 +858,8 @@ describe('Dispatch 派活记录与原生步骤', () => {
       host.chooseRoot.mockResolvedValueOnce({ canceled: false, filePaths: [picked] })
       const key = (await bridge.addFolder())!
       expect((await bridge.groups())!.groups).toEqual([{ key, name: 'picked-repo', dir: await realpath(picked), waiting: false, busy: false }])
-      expect(await bridge.chat(key)).toEqual({ key, messages: [], runs: [] })
+      expect(await bridge.chat(key)).toEqual({ key, messages: [], runs: [], outside: [] })
+      expect((await bridge.board())!.items).toEqual([])
       expect(await bridge.chat('dir:/没有的')).toBeNull()
       expect(await bridge.say('dir:/没有的', '你好')).toBe('failed')
 

@@ -90,6 +90,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
     } }),
     ...(dispatch && { dispatch: {
       groups: () => ipcRenderer.invoke(dispatch, 'groups'),
+      board: () => ipcRenderer.invoke(dispatch, 'board'),
       chat: key => ipcRenderer.invoke(dispatch, 'chat', key),
       say: (key, text, ask, files) => ipcRenderer.invoke(dispatch, 'say', key, text, ask, files),
       async attach(key, file) {

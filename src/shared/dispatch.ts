@@ -137,12 +137,19 @@ export interface GroupMessage {
   /** 总指挥点了某个问题的选项时，是哪一条 ask 的 id。 */
   answer?: string
 }
-/** 还没回的拍板问题。点选项只回那一题；自己打字回的，前面的问题都算回过了。 */
+/** 还没回的拍板问题。点选项只关那一题；自己打字只关最近还没回的那一题，其余的留着。 */
 export function openAsks(messages: readonly GroupMessage[]): ReadonlySet<string> {
   const open = new Set<string>()
   for (const message of messages) {
-    if (message.kind === 'ask') open.add(message.id)
-    else if (message.from === 'me') { if (message.answer === undefined) open.clear(); else open.delete(message.answer) }
+    if (message.kind === 'ask') { open.delete(message.id); open.add(message.id) }
+    else if (message.from === 'me') {
+      if (message.answer !== undefined) open.delete(message.answer)
+      else {
+        let latest: string | undefined
+        for (const id of open) latest = id
+        if (latest !== undefined) open.delete(latest)
+      }
+    }
   }
   return open
 }
@@ -177,6 +184,33 @@ export interface GroupChat {
   claude?: { text: string; startedAt: number; lastAt: number }
   /** 还没开过口、读不到用量时为空。 */
   context?: GroupContext
+  /** 群外（Claude 桌面普通对话、终端等）派到这个项目的活：在跑的全部，加今天结束的；按开始时间倒序，只带最近 6 步。 */
+  outside: DispatchRun[]
+}
+
+/** 总看板上的一件事。project 是它归到的群的 key，群外派的活也按项目归到对应的群。 */
+export interface BoardItem {
+  /** 同一件事在多次刷新间保持不变，例如「ask:<消息 id>」「run:<派活 id>」。 */
+  id: string
+  project: string
+  projectName: string
+  /** ask 等总指挥拍板；blocked 出错或被停下、后来还没做成；running 正在干；done 今天交付。 */
+  kind: 'ask' | 'blocked' | 'running' | 'done'
+  /** 一两句大白话，不带文件名和命令；只有 ask 是问题的完整原文，在看板上直接回答的人要看得到自己答应了什么。 */
+  text: string
+  from: Exclude<GroupSpeaker, 'me'>
+  at: number
+  /** 点开去哪：群里的某条消息、某件派活的细节。 */
+  source: { type: 'message'; id: string } | { type: 'run'; id: string }
+  /** 只有 ask 有：可以直接点的回答，第一个是推荐的。 */
+  options?: string[]
+  /** 不是从项目群派的。 */
+  outside?: true
+}
+export interface BoardSnapshot {
+  at: number
+  /** 按 kind（ask、blocked、running、done）再按时间倒序。done 只有今天的。 */
+  items: BoardItem[]
 }
 /** ok 已经送到；folder-missing 群的文件夹不在了；其余是 Claude Code 用不了的原因。 */
 export type GroupSay = 'ok' | 'not-installed' | 'signed-out' | 'folder-missing' | 'failed'
@@ -208,6 +242,8 @@ export interface RolesSnapshot {
 export interface DispatchBridge {
   /** 没装派活脚本或关掉了 Claude Code 时为 null，这一页不出现。 */
   groups(): Promise<GroupsSnapshot | null>
+  /** 跨项目总看板；和 groups 一样，没装派活脚本或关掉 Claude Code 时为 null。 */
+  board(): Promise<BoardSnapshot | null>
   chat(key: string): Promise<GroupChat | null>
   /** 点拍板选项时带上那条 ask 的 id。files 是 attach 拿到的附件 id；带附件时 text 可以是空串。 */
   say(key: string, text: string, ask?: string, files?: string[]): Promise<GroupSay>

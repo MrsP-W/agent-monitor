@@ -10,6 +10,7 @@ import { quotaAlertKey, usageStale, type UsageReport } from '../shared/usage-ale
 import { usageNotification } from './usage-alerts.ts'
 import type { CodexBarProblem } from './codexbar-recovery.ts'
 import { sessionDecisionExpired, sessionDecisionLifetime } from '../shared/chat-decision.ts'
+import type { BoardItem } from '../shared/dispatch.ts'
 import { randomUUID } from 'node:crypto'
 import { codexHomeCandidates, PRINT_FLUSH_MS, type ListedLog } from './generation-monitor.ts'
 import { homedir } from 'node:os'
@@ -602,6 +603,8 @@ export class MonitorTray {
   private expiry: ReturnType<typeof setTimeout> | undefined
   private signature = '[]'
   private pending: readonly Pick<AutoloopCard, 'id' | 'title'>[] = []
+  private groupAsks: { key: string; label: string }[] = []
+  private get asks() { return this.disabled.includes('claude') ? [] : this.groupAsks }
   private readonly reportedQuotas = new Map<string, { resetsAt: number | undefined; reportedAt: number }>()
   private usageWasFresh = false
   private staleReportAt: number | undefined
@@ -613,14 +616,15 @@ export class MonitorTray {
   private doneEnabled = false
   constructor(iconPath: string, private readonly open: () => void, private readonly focus: (issue: SessionFocus) => void, private readonly quit: () => void,
     private readonly focusCard: (id: number) => void = () => open(), private readonly openSession?: OpenSession,
-    private readonly isForeground: () => boolean = () => false) {
+    private readonly isForeground: () => boolean = () => false, private readonly focusGroup?: (key: string) => void) {
     const image = nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 })
     image.setTemplateImage(true)
     this.tray = new Tray(image)
     this.tray.on('click', () => {
-      const total = this.issues.length + this.pending.length
+      const total = this.issues.length + this.pending.length + this.asks.length
       if (total > 1) this.tray.popUpContextMenu(this.menu)
       else if (this.pending.length === 1) this.openCard(this.pending[0]!.id)
+      else if (this.asks.length === 1) this.openGroup(this.asks[0]!.key)
       else if (this.issues.length === 1) void this.openIssue(this.issues[0]!)
       else this.open()
     })
@@ -880,6 +884,11 @@ export class MonitorTray {
     this.clickSequence++
     this.focusCard(id)
   }
+  private openGroup(key: string): void {
+    this.clickSequence++
+    this.focusGroup?.(key)
+    this.open()
+  }
   private async openIssue(issue: TrayIssue, settled?: Promise<void>): Promise<void> {
     const sequence = ++this.clickSequence
     if (settled) {
@@ -900,6 +909,13 @@ export class MonitorTray {
     const next = cards.map(({ id, title }) => ({ id, title }))
     if (JSON.stringify(next) === JSON.stringify(this.pending)) return
     this.pending = next
+    this.render()
+  }
+  /** 一个群可能有好几题，每题在菜单里占一行。 */
+  setGroupAsks(asks: readonly Pick<BoardItem, 'project' | 'projectName' | 'text'>[]): void {
+    const next = asks.map(({ project, projectName, text }) => ({ key: project, label: truncate(`${truncate(projectName, 24)}：${text}`, 40) }))
+    if (JSON.stringify(next) === JSON.stringify(this.groupAsks)) return
+    this.groupAsks = next
     this.render()
   }
   /**
@@ -939,13 +955,14 @@ export class MonitorTray {
     if (Number.isFinite(expires)) {
       this.expiry = setTimeout(() => this.applySettings(this.disabled), Math.min(expires - now, 2_147_483_647))
     }
+    const previousAsks = this.asks.length
     this.disabled = disabled
     this.muted = disabled.includes('approval')
     if (options?.quota !== undefined) this.quotaEnabled = options.quota
     if (options?.done !== undefined) this.doneEnabled = options.done
     this.issues = this.cached.filter(item => !disabled.includes(item.source) && (item.nativeKind || !disabled.includes(item.kind)))
     const signature = JSON.stringify(this.issues.map(issue => JSON.stringify([issueKey(issue), issue.stepId, issue.at, issue.source, issue.kind, issue.project, issue.nativeKind, issue.question, issue.summary, issue.timeRecorded])).sort())
-    if (signature === this.signature) return
+    if (signature === this.signature && previousAsks === this.asks.length) return
     this.signature = signature
     this.render()
   }
@@ -954,7 +971,7 @@ export class MonitorTray {
     const attention = ordinary.length
     const visible = new Set(ordinary.slice(0, 30))
     const more = attention > visible.size ? `还有 ${attention - visible.size} 项，打开监控台查看` : ''
-    const decisions = this.pending.length + this.issues.length - attention
+    const decisions = this.pending.length + this.asks.length + this.issues.length - attention
     const waiting = decisions ? `等你决定 · ${decisions}` : ''
     this.tray.setTitle(waiting ? waiting + (attention ? ` · 关注 ${attention}` : '') : this.issues.length ? String(this.issues.length) : '')
     this.tray.setToolTip(['Agent 监控台', waiting, attention ? `${attention} 项需要关注` : ''].filter(Boolean).join(' · '))
@@ -971,7 +988,10 @@ export class MonitorTray {
       if (short) shortIds.set(short, (shortIds.get(short) ?? 0) + 1)
       return { issue, ordinal, label, short }
     })
-    const cards = this.pending.map(card => ({ label: truncate(card.title, 40), suffix: '', click: () => this.openCard(card.id) }))
+    const cards = [
+      ...this.pending.map(card => ({ label: truncate(card.title, 40), suffix: '', click: () => this.openCard(card.id) })),
+      ...this.asks.map(ask => ({ label: ask.label, suffix: '', click: () => this.openGroup(ask.key) })),
+    ]
     const items = rows.map(({ issue, ordinal, label, short }) => {
       let suffix = ''
       if (labels.get(label)! > 1) {
