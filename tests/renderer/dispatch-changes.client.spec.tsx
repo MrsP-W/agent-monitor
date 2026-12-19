@@ -826,3 +826,45 @@ it('这个文件夹列出的提交里已有同名标题时，提交说明不预�
   // 别的文件夹没有同名的提交，照旧预填。
   expect((place('分支 coupon-ui coupon').getByRole('textbox', { name: t('dispatch.changes.commit.label') }) as HTMLTextAreaElement).value).toBe('结算页支持优惠券')
 })
+
+it('存密码的文件上写到一半的意见：文件离开清单再从提示回来记下，也不带那一行原文', async () => {
+  const api = bridge()
+  api.texts.set(fileKey(main, '.env'), { hunks: [[added(1, 'DB_PASSWORD=hunter2')]] })
+  await open(api)
+  fireEvent.click(fileButton('.env')); await settle()
+  fireEvent.click(lineButton('DB_PASSWORD=hunter2'))
+  fireEvent.change(editor(), { target: { value: '删掉这一行' } })
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  api.snap = snapshot(places().map(item => item.main ? { ...item, files: item.files.filter(one => one.path !== '.env') } : item))
+  api.texts.set(fileKey(main, '.env'), null)
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  fireEvent.click(within(document.getElementById(sendButton().getAttribute('aria-describedby')!)!).getByRole('button', { name: '.env' })); await settle()
+  fireEvent.click(body().getByRole('button', { name: t('dispatch.changes.note.save') })); await settle()
+  expect(pendingNotes('网店')[0]!.secret).toBe(true)
+  fireEvent.click(sendButton()); await settle()
+  expect(api.say.mock.calls[0]![1]).toContain('删掉这一行')
+  expect(api.say.mock.calls[0]![1]).not.toContain('hunter2')
+})
+
+it('写到一半时文件夹换了分支：写明按原来那个分支算，记下和发出去的都是原来的分支并标出来，换回来就恢复', async () => {
+  const api = bridge()
+  const refresh = async () => { fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle() }
+  const branch = (name: string) => { api.snap = snapshot(places().map(item => item.main ? { ...item, branch: name, stamp: name } : item)) }
+  await open(api)
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  fireEvent.click(lineButton('return cart.total - cart.coupon'))
+  fireEvent.change(editor(), { target: { value: '先判空' } })
+  branch('other'); await refresh()
+  expect(body().getByText(t('dispatch.changes.draft.branch'))).toBeTruthy()
+  fireEvent.click(body().getByRole('button', { name: t('dispatch.changes.note.save') })); await settle()
+  expect(pendingNotes('网店').map(note => [note.branch, note.stale])).toEqual([['main', 'branch']])
+  // 那一行在新分支上一模一样，也不能当成没变。
+  await refresh()
+  expect(pendingNotes('网店')[0]!.stale).toBe('branch')
+  branch('main'); await refresh()
+  expect(pendingNotes('网店')[0]!.stale).toBeUndefined()
+  branch('other'); await refresh()
+  fireEvent.click(sendButton()); await settle()
+  expect(api.say.mock.calls[0]![1]).toContain('（分支 main）')
+  expect(api.say.mock.calls[0]![1]).toContain(t('dispatch.changes.say.stale.branch'))
+})

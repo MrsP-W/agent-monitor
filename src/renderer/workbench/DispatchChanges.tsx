@@ -26,6 +26,10 @@ type Picked = { place: string; path: string; commit?: string | undefined; title?
  */
 interface Draft {
   readonly file: string; readonly place: string; readonly path: string; readonly commit?: string | undefined
+  /** 打开时的提交标题和分支：记下时按这个算，不跟着文件夹换到别的分支上。 */
+  readonly title?: string | undefined; readonly main?: true | undefined; readonly branch?: string | undefined
+  /** 像存密码的文件：记上了就不去掉，文件离开清单再回来也不带原文。 */
+  secret?: true | undefined
   /** 在改一条已经记下的意见：它的编号和打开时的样子。 */
   readonly note?: ChangeNote | undefined
   /** 新写在某一行上；note 和 line 都没有就是对整个文件说的。 */
@@ -195,6 +199,7 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
       now.snapshot = next
       if (!next) return
       now.notes = settleFiles(now.notes, next)
+      for (const draft of now.drafts.values()) if (located(next, draft).secret) draft.secret = true
       // 宽窗口里右边不空着：还没选过就先看第一个文件。
       const picked = now.picked ?? firstFile(next)
       now.picked = picked && located(next, picked)
@@ -248,8 +253,8 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
   const pick = useCallback((place: string, path: string, commit?: string) => {
     const id = fileKey(place, path, commit)
     // 清单里已经找不到它时，沿用之前记下的：上一次选中时的，或写在它上面的意见里的。
-    const prior = kept.picked && keyOf(kept.picked) === id ? kept.picked : undefined, note = kept.notes.find(item => noteFileKey(item) === id)
-    const target = located(kept.snapshot, { place, path, commit, title: prior?.title ?? note?.commit?.title, main: prior?.main ?? note?.main, branch: prior?.branch ?? note?.branch, secret: prior?.secret ?? note?.secret })
+    const prior = kept.picked && keyOf(kept.picked) === id ? kept.picked : undefined, note = kept.notes.find(item => noteFileKey(item) === id), draft = kept.drafts.get(id)
+    const target = located(kept.snapshot, { place, path, commit, title: prior?.title ?? note?.commit?.title ?? draft?.title, main: prior?.main ?? note?.main ?? draft?.main, branch: prior?.branch ?? note?.branch ?? draft?.branch, secret: prior?.secret ?? note?.secret ?? draft?.secret })
     update(now => {
       now.picked = target; now.view = 'file'; now.notesOpen = false
       // 写了字的草稿留着，回到那个文件还在；只打开没写的收掉。
@@ -279,7 +284,7 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
     // 这个文件上还有写了一半的，不换到别的行去，免得把它冲掉。
     if (kept.drafts.get(file)?.dirty) return
     returnTo.current = from
-    update(now => { now.drafts = new Map(now.drafts).set(file, { file, place: at.place, path: at.path, commit: at.commit, note: target.note, line: target.note ? target.note.line : target.line, text: target.note?.text ?? '', dirty: false }) })
+    update(now => { now.drafts = new Map(now.drafts).set(file, { file, place: at.place, path: at.path, commit: at.commit, title: at.title, main: at.main, branch: at.branch, secret: at.secret ?? target.note?.secret, note: target.note, line: target.note ? target.note.line : target.line, text: target.note?.text ?? '', dirty: false }) })
   }, [kept, update])
   /** 框里的字变了：只在「和记下的一不一样」翻转时重画，底下的「发回去改」跟着能点或不能点。 */
   const typeDraft = useCallback((draft: Draft, text: string) => {
@@ -287,6 +292,8 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
     const dirty = text.trim() !== (draft.note?.text ?? '').trim()
     if (dirty !== draft.dirty) update(() => { draft.dirty = dirty })
   }, [update])
+  /** 新记下的意见马上按清单核对一遍：写的时候文件夹可能已经换了分支。 */
+  const settled = (now: Kept, note: ChangeNote) => now.snapshot ? settleFiles([...now.notes, note], now.snapshot) : [...now.notes, note]
   const saveNote = useCallback((draft: Draft, raw: string) => {
     const text = raw.trim()
     update(now => {
@@ -294,13 +301,13 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
       if (old) { now.notes = text ? now.notes.map(note => note === old ? { ...note, text } : note) : now.notes.filter(note => note !== old); return }
       if (!text) return
       // 改到一半时原来那条已经发出去了：新写的算一条新意见，不丢。
-      if (draft.note) { now.notes = [...now.notes, { ...draft.note, id: `n${++serial}`, text }]; return }
+      if (draft.note) { now.notes = settled(now, { ...draft.note, id: `n${++serial}`, secret: draft.secret, text }); return }
       const at = now.picked
       if (!at || keyOf(at) !== draft.file) return
       const read = now.texts.get(draft.file)?.text, line = draft.line
       // 打开编辑框以后这一行变了：按打开时那一行的原文记下，并标明。
       const stale = read === null ? 'file' as const : line && !read?.hunks.some(hunk => hunk.some(item => sameLine(item, line))) ? 'line' as const : undefined
-      now.notes = [...now.notes, { id: `n${++serial}`, place: at.place, main: at.main, branch: at.branch, commit: at.commit === undefined ? undefined : { sha: at.commit, title: at.title ?? '' }, path: at.path, secret: at.secret, line, text, stale }]
+      now.notes = settled(now, { id: `n${++serial}`, place: draft.place, main: draft.main, branch: draft.branch, commit: draft.commit === undefined ? undefined : { sha: draft.commit, title: draft.title ?? '' }, path: draft.path, secret: draft.secret ?? at.secret, line, text, stale })
       // 写了意见的文件默认不勾：之前的勾选不算数，他自己再勾上才提交。
       if (at.commit === undefined && now.picks.get(at.place)?.has(at.path)) { const mine = new Map(now.picks.get(at.place)); mine.delete(at.path); now.picks = new Map(now.picks).set(at.place, mine) }
     })
@@ -412,7 +419,7 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
                 onClick={event => openEditor({}, event.currentTarget)}>{t('dispatch.changes.note.file')}</button>}
             </header>
             <div ref={fileBox} className={css.fBody} role="region" aria-label={t('dispatch.changes.text')} tabIndex={-1} onScroll={event => { kept.fileTop = event.currentTarget.scrollTop }}>
-              <Diff key={pickedKey} path={picked.path} text={cached ? text : undefined} failed={failed} notes={fileNotes} draft={draft} t={t}
+              <Diff key={pickedKey} path={picked.path} text={cached ? text : undefined} failed={failed} notes={fileNotes} draft={draft} moved={draft !== undefined && draft.commit === undefined && pickedPlace !== undefined && pickedPlace.branch !== draft.branch} t={t}
                 onEdit={openEditor} onType={typeDraft} onSave={saveNote} onRemove={removeNote} onCancel={closeEditor} onRetry={retry} />
             </div>
           </> : <p className={css.state}>{t('dispatch.changes.pickFile')}</p>}
@@ -604,14 +611,14 @@ const Line = memo(function Line({ line, index, spans, tab, noted, t, onPickLine,
 })
 
 /** 一个文件的具体改动，连同写在上面的意见。 */
-const Diff = memo(function Diff({ path, text, failed, notes, draft, t, onEdit, onType, onSave, onRemove, onCancel, onRetry }: {
+const Diff = memo(function Diff({ path, text, failed, notes, draft, moved, t, onEdit, onType, onSave, onRemove, onCancel, onRetry }: {
   path: string
   /** undefined 还没读到，null 后台说文件已经不在改动里。 */
   text: ChangeText | null | undefined
   /** 最近一次没读出来。 */
   failed: boolean; notes: readonly ChangeNote[]
   /** 这个文件上正在写的那条意见。 */
-  draft: Draft | undefined; t: WorkbenchText
+  draft: Draft | undefined; moved: boolean; t: WorkbenchText
   onEdit: (target: { note?: ChangeNote | undefined; line?: ChangeLine | undefined }, from: HTMLElement | null) => void
   onType: (draft: Draft, text: string) => void; onSave: (draft: Draft, text: string) => void; onRemove: (id: string) => void; onCancel: (file: string) => void; onRetry: () => void
 }) {
@@ -656,7 +663,7 @@ const Diff = memo(function Diff({ path, text, failed, notes, draft, t, onEdit, o
   const editNote = draft?.note && notes.find(note => note.id === draft.note!.id)
   const editRow = draft && !draft.note && draft.line && rows.some(line => sameLine(line, draft.line!)) ? lineKey(draft.line) : undefined
   const editLoose = draft !== undefined && !editNote && editRow === undefined
-  const editor = draft && <div className={css.under}><NoteEditor initial={draft.text} saved={draft.note?.text ?? ''} label={t('dispatch.changes.note.label')} t={t}
+  const editor = draft && <div className={css.under}>{moved && <p className={css.dStale} role="status"><span>{t('dispatch.changes.draft.branch')}</span></p>}<NoteEditor initial={draft.text} saved={draft.note?.text ?? ''} label={t('dispatch.changes.note.label')} t={t}
     onType={value => onType(draft, value)} onSave={value => onSave(draft, value)} onCancel={() => onCancel(draft.file)} /></div>
   const retry = failed && <p className={css.state} role="alert">{t('dispatch.changes.text.failed')}<button type="button" className={page.more} onClick={onRetry}>{t('dispatch.changes.retry')}</button></p>
 

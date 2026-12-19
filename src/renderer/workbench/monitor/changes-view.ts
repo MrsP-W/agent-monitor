@@ -19,8 +19,8 @@ export interface ChangeNote {
   /** 不带就是对整个文件说的。 */
   readonly line?: ChangeLine | undefined
   readonly text: string
-  /** 写完以后那一行变了（line），或文件已经不在改动里（file）；意见仍留着。 */
-  readonly stale?: 'line' | 'file' | undefined
+  /** 写完以后那一行变了（line）、文件已经不在改动里（file），或文件夹换了分支（branch）；意见仍留着。 */
+  readonly stale?: 'line' | 'file' | 'branch' | undefined
 }
 
 /** 一个文件在这一页里的身份：哪个文件夹、哪次提交（没有就是还没提交）、哪个路径。 */
@@ -66,7 +66,8 @@ export const sameLine = (a: ChangeLine, b: ChangeLine) => a.kind === b.kind && a
  */
 export function settleNotes(notes: readonly ChangeNote[], key: string, text: ChangeText | null, before?: ChangeText | null): readonly ChangeNote[] {
   const lines = text?.hunks.flat() ?? [], old = before?.hunks.flat() ?? []
-  const mine = notes.filter(note => noteFileKey(note) === key)
+  // 文件夹换了分支的，读到的是另一个分支的内容，不拿来核对。
+  const mine = notes.filter(note => noteFileKey(note) === key && note.stale !== 'branch')
   const alike = (list: readonly ChangeLine[], line: ChangeLine) => list.filter(item => item.kind === line.kind && item.text === line.text)
   /** 原地对得上的意见占着的行，和每条想挪的意见想去的行：两条意见不落到同一行上。 */
   const taken = new Map<string, number>()
@@ -82,7 +83,7 @@ export function settleNotes(notes: readonly ChangeNote[], key: string, text: Cha
   }
   let touched = false
   const next = notes.map(note => {
-    if (noteFileKey(note) !== key) return note
+    if (noteFileKey(note) !== key || note.stale === 'branch') return note
     let settled: ChangeNote = note
     if (text === null) settled = { ...note, stale: 'file' }
     else if (!note.line) settled = note.stale ? { ...note, stale: undefined } : note
@@ -99,6 +100,7 @@ export function settleNotes(notes: readonly ChangeNote[], key: string, text: Cha
 
 /**
  * 清单重新读回来以后，核对每条意见的文件还在不在改动里，顺便记下它是不是像存密码的文件（记上了就不再去掉）。
+ * 还没提交的意见说的是写的时候那个分支上的内容：文件夹换了分支就标出来，换回来再照常核对。
  * 清单没列全（total 超出）的文件夹判断不了，原样留着。已经提交的内容不会变，那次提交只是没列在清单里时也原样留着。
  */
 export function settleFiles(notes: readonly ChangeNote[], snapshot: ChangesSnapshot): readonly ChangeNote[] {
@@ -110,7 +112,8 @@ export function settleFiles(notes: readonly ChangeNote[], snapshot: ChangesSnaps
     const file = (note.commit ? commit?.files : place?.files)?.find(item => item.path === note.path)
     let settled = note
     if (file?.secret && !note.secret) settled = { ...settled, secret: true }
-    if (file && note.stale === 'file') settled = { ...settled, stale: undefined }
+    if (place && !note.commit && place.branch !== note.branch) { if (note.stale !== 'branch') settled = { ...settled, stale: 'branch' } }
+    else if (file && (note.stale === 'file' || note.stale === 'branch')) settled = { ...settled, stale: undefined }
     else if (!file && !unsure && note.stale !== 'file') settled = { ...settled, stale: 'file' }
     if (settled !== note) touched = true
     return settled
