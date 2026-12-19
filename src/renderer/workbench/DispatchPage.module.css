@@ -56,8 +56,8 @@
 .tag:is([data-s='failed'], [data-s='error']) { border-color: var(--s-err); background: var(--s-err); color: var(--s-bg); }
 .tag[data-s='stopped'] { border-color: var(--s-dim); color: var(--s-ink); }
 .tag[data-s='live'] { border-style: dashed; border-color: var(--s-ink); color: var(--s-ink); }
-.tag:is([data-s='summary'], [data-s='asked'], [data-s='done']) { font-weight: 400; }
-:global([data-dsh-workbench][data-theme='night']) .dispatch .tag:is([data-s='summary'], [data-s='asked'], [data-s='done']) { border-color: color-mix(in srgb, var(--s-ink) 50%, transparent); }
+.tag:is([data-s='summary'], [data-s='asked'], [data-s='done'], [data-s='look']) { font-weight: 400; }
+:global([data-dsh-workbench][data-theme='night']) .dispatch .tag:is([data-s='summary'], [data-s='asked'], [data-s='done'], [data-s='look']) { border-color: color-mix(in srgb, var(--s-ink) 50%, transparent); }
 .dispatch .stall { flex: none; padding: 0 5px; border: 1px dashed var(--s-run); background: transparent; color: var(--s-run); font: 600 10.5px/16px var(--mono); white-space: nowrap; }
 .src { display: inline-flex; align-items: center; gap: 6px; font: 11.5px/16px var(--mono); white-space: nowrap; color: var(--s-dim); }
 .src::before { content: ''; width: 8px; height: 8px; background: var(--c); }
@@ -302,6 +302,8 @@
 .choices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 9px 0 3px; }
 .dispatch .choices .btn { height: auto; min-height: 28px; padding: 3px 14px; text-align: start; white-space: normal; }
 .choices span { margin-left: 6px; color: var(--s-dim); font-size: 12px; }
+/* 点选项会按哪个来，和输入框旁选的不一样时才有的一小行。 */
+.asLook { margin: 0 0 3px; color: var(--s-dim); font-size: 12px; line-height: 18px; }
 .bubble[data-live] { border-style: dashed; border-color: var(--s-rule); background: transparent; }
 :global([data-dsh-workbench][data-theme='night']) .dispatch .bubble[data-live] { border-color: color-mix(in srgb, var(--s-ink) 45%, transparent); }
 .liveFoot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 3px; color: var(--s-dim); font: 11.5px/18px var(--mono); }
@@ -377,6 +379,14 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
 .tool svg { width: 16px; height: 16px; }
 .dispatch .tool[data-on] { padding: 0 10px; border-color: var(--s-err); background: var(--s-err); color: var(--s-bg); font: 600 12px/18px var(--mono); }
 .tool[data-on] svg { width: 10px; height: 10px; }
+/* 动手做｜只看不改：两段连在一起，选中的一段涂实。只看时输入框换成虚线框。 */
+.look { display: inline-flex; flex: none; height: 30px; border: 1px solid var(--s-rule); }
+.dispatch .look button { padding: 0 9px; border: 0; background: transparent; color: var(--s-dim); font: 12px/18px var(--mono); white-space: nowrap; }
+.dispatch .look button[aria-checked='true'] { background: var(--s-ink); color: var(--s-bg); font-weight: 600; }
+.look:has([aria-checked='true'][data-look='true']) { border-color: var(--s-ink); }
+:global([data-dsh-workbench][data-theme='night']) .dispatch .look { border-color: color-mix(in srgb, var(--s-ink) 55%, transparent); }
+:global([data-dsh-workbench][data-theme='night']) .dispatch .look button:not([aria-checked='true']) { color: var(--s-ink); }
+.composer[data-look] { border-style: dashed; }
 /* 拖着文件经过：输入框换成虚线框和浅底，正中写松手做什么。 */
 .composer[data-drop] { outline: 2px dashed var(--s-ink); outline-offset: 2px; }
 .dropHint { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; margin: 0; background: color-mix(in srgb, var(--s-ink) 10%, var(--ws)); color: var(--s-ink); font: 600 12.5px/18px var(--mono); pointer-events: none; }
@@ -400,6 +410,8 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
 .dispatch .card { display: inline-flex; align-items: center; gap: 9px; max-width: min(260px, 100%); padding: 6px 12px 6px 10px; border: 1px solid var(--edge); background: var(--raised); color: var(--s-dim); text-align: start; }
 .card > span { display: grid; min-width: 0; }
 @container (max-width: 520px) { .composer .btn kbd { display: none; } .dispatch .composer .btn { padding: 0 10px; } }
+/* 窄了：输入框自己占一行，回形针留在左下，话筒、切换和发送靠右。 */
+@container (max-width: 520px) { .dispatch .composer textarea { flex-basis: 100%; order: -1; } .composer > .tool:first-of-type { margin-right: auto; } }
 /* 打「@」时弹在输入框上方的三家清单。 */
 .composer { position: relative; }
 .at { position: absolute; left: -1px; bottom: calc(100% + 6px); z-index: 2; min-width: 190px; padding: 4px; border: 1px solid var(--s-ink); background: var(--raised); box-shadow: 0 8px 22px rgb(0 0 0 / 18%); }

@@ -89,7 +89,7 @@ const session = args.at(-1)
 const project = process.env.FAKE_PROJECT
 let buffer = ''
 const receive = msg => {
-  const text = msg.message.content[0].text
+  const text = msg.message.content[0].text.replace(/^（这句选的是[^\\n]*\\n\\n/, '')
   const paused = fs.existsSync('暂停记录')
   if (!paused && text !== '/compact') {
     fs.mkdirSync(project, { recursive: true })
@@ -97,6 +97,7 @@ const receive = msg => {
   }
   if (paused) return
   if (text === '/compact') return compact('manual')
+  if (!fs.existsSync('没读到')) out({ type: 'control_request', request_id: 'ask', request: { subtype: 'hook_callback', callback_id: 'look', input: { hook_event_name: 'UserPromptSubmit', prompt: msg.message.content[0].text } } })
   out({ type: 'system', subtype: 'init' })
   if (text === '自动压缩') return compact('auto')
   if (text === '开工') { out({ type: 'assistant', message: { role: 'assistant', model: 'x', content: [{ type: 'tool_use', name: 'Bash', input: { description: '派给 Codex' } }] } })
@@ -111,6 +112,7 @@ const receive = msg => {
   else if (text === '上下文') out({ type: 'result', subtype: 'success', is_error: true, result: 'You have hit your context limit' })
   else if (text === '崩了') process.exit(3)
   else if (text === '一直干') {}
+  else if (text.startsWith('动手：')) out({ type: 'control_request', request_id: 'r', request: { subtype: 'hook_callback', callback_id: 'look', input: JSON.parse(text.slice(3)) } })
   else if (text === '启动后台脚本') {
     require('node:child_process').spawn(process.execPath, ['-e', \`
       const fs = require('node:fs')
@@ -130,6 +132,8 @@ process.stdin.on('data', chunk => {
   while ((i = buffer.indexOf('\\n')) >= 0) {
     const msg = JSON.parse(buffer.slice(0, i))
     buffer = buffer.slice(i + 1)
+    if (msg.type === 'control_request') { if (fs.existsSync('慢答应')) continue; if (!fs.existsSync('不先问')) out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } }); else setTimeout(() => process.exit(0), 50); continue }
+    if (msg.type === 'control_response') { if (msg.response.request_id === 'ask') continue; say('答：' + JSON.stringify(msg.response.response)); done(); continue }
     fs.appendFileSync(process.env.FAKE_INPUT, JSON.stringify(msg) + '\\n')
     if (compacting) pending.push(msg)
     else receive(msg)
@@ -1365,7 +1369,7 @@ it('单独等派活交回时压缩，退出只接回派活', async () => {
   await until(async () => expect((await at.texts()).at(-1)).toBe('/compact'))
   await groups.shutdown()
   expect(await result).toBe('failed')
-  expect((await at.entry()).interrupted).toEqual({ at: expect.any(Number), runs: ['codex-worker/1'] })
+  expect((await at.entry()).interrupted).toEqual({ at: expect.any(Number), look: false, runs: ['codex-worker/1'] })
 })
 
 it.each(['都停下', '退出监控台', '压缩时退出'])('手动压缩遇到%s返回失败，单独压缩不留中断记录', async action => {
@@ -1972,4 +1976,146 @@ it('监控台关着时做完的活，重启后不打开聊天页也会检查用�
   const groups = at.open(() => now, undefined, 2000, 60, reader)
   await groups.groups()
   await until(() => expect(scan).toHaveBeenCalledOnce())
+})
+
+const lookTag = '（这句选的是「只看不改」：只查只答，什么都不改。）\n\n', doTag = '（这句选的是「动手做」：可以改了。）\n\n'
+const mine = async (groups: Groups) => (await groups.chat('cg-1'))!.messages.filter(m => m.from === 'me')
+const use = (tool_name: string, tool_input: object) => '动手：' + JSON.stringify({ tool_name, tool_input })
+
+it('只看时 Claude 和子 Agent 动手前先问：改文件拦下，命令进沙箱；干到一半换选择立刻按新的来', async () => {
+  const at = await setup(), groups = at.open()
+  const answered = async () => (await at.said(groups)).filter(([from]) => from === 'claude').map(item => JSON.parse(item[2]!.slice(2)).hookSpecificOutput)
+  await groups.say('cg-1', use('Write', { file_path: 'a' }), undefined, undefined, true)
+  await until(async () => expect((await answered()).at(-1)).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('只看不改') }))
+  await groups.say('cg-1', use('Bash', { command: 'touch a' }), undefined, undefined, true)
+  await until(async () => expect((await answered()).at(-1)).toEqual({ hookEventName: 'PreToolUse', updatedInput: { command: 'touch a\n# agent-monitor-look' } }))
+  await groups.say('cg-1', use('Write', { file_path: 'a' }), undefined, undefined, false)
+  await until(async () => expect(await answered()).toHaveLength(3))
+  expect((await answered()).at(-1)).toBeUndefined()
+  expect((await mine(groups)).map(m => m.look)).toEqual([true, true, undefined])
+  expect((await at.texts()).map(text => text.split('动手：')[0])).toEqual([lookTag, lookTag, doTag])
+})
+
+it('记住上次自己选的；问进度不算，点拍板选项照问那一题时的来，也不改输入框旁的选择', async () => {
+  const at = await setup(), groups = at.open()
+  const info = async () => (await groups.groups())!.groups[0]!
+  await groups.say('cg-1', '问我', undefined, undefined, true)
+  await until(async () => expect(await info()).toMatchObject({ waiting: true, look: true }))
+  const ask = (await info()).last!
+  expect((await groups.board())!.items.find(item => item.kind === 'ask')!.look).toBe(true)
+  await groups.say('cg-1', '现在什么进度', undefined, undefined, false)
+  expect((await mine(groups)).at(-1)).toMatchObject({ query: true })
+  expect((await info()).look).toBe(true)
+  await groups.say('cg-1', '两个问题', ask.id, undefined, false)
+  expect((await mine(groups)).at(-1)).toMatchObject({ answer: ask.id, look: true })
+  await groups.say('cg-1', '改吧', undefined, undefined, false)
+  expect(await info()).not.toHaveProperty('look')
+  await groups.say('cg-1', '再改', undefined, undefined, false)
+  await until(async () => expect((await at.texts()).slice(-2)).toEqual([doTag + '改吧', '再改']))
+})
+
+it('Claude 没答应先问就不把只看的话交给它，群里不留这一句；动手做照常', async () => {
+  const at = await setup(), groups = at.open()
+  await writeFile(join(at.dir, '不先问'), '')
+  expect(await groups.say('cg-1', '查一下', undefined, undefined, true)).toBe('failed')
+  expect(await mine(groups)).toEqual([])
+})
+
+it('只看的话重启补发不丢选择；补发前换成动手做也说清', async () => {
+  const at = await setup(), groups = at.open(), marker = join(at.dir, '暂停记录')
+  await writeFile(marker, '')
+  await groups.say('cg-1', use('Edit', {}), undefined, undefined, true)
+  await until(async () => expect(await at.texts()).toHaveLength(1))
+  await groups.shutdown()
+  expect((await at.entry()).interrupted.delivery.inputs[0].message.look).toBe(true)
+  await rm(marker)
+  const again = at.open()
+  await again.resume()
+  await until(async () => expect((await at.said(again)).at(-1)![2]).toContain('"deny"'))
+  expect((await at.texts())[1]).toBe((await at.texts())[0])
+  expect((await mine(again)).map(m => m.look)).toEqual([true])
+  await again.say('cg-1', '改吧', undefined, undefined, false)
+  await until(async () => expect((await at.texts()).at(-1)).toBe(doTag + '改吧'))
+})
+
+it('换新对话时交接写明哪句是只看，旧记录没有这一项照样打开、当作动手做', async () => {
+  const at = await setup()
+  await history(at, [{ ...opening, look: true }, plan], Date.now())
+  const groups = at.open()
+  expect(await groups.say('cg-1', '接着查', undefined, undefined, true)).toBe('ok')
+  await until(async () => expect((await at.texts())[0]).toContain('总指挥（只看不改）：改首页'))
+  expect((await at.texts())[0]).toContain('总指挥现在说：\n' + lookTag + '接着查')
+  const old = await setup()
+  await history(old, [opening, plan], Date.now(), 100)
+  const before = old.open()
+  expect((await before.groups())!.groups[0]).not.toHaveProperty('look')
+  await before.say('cg-1', '继续')
+  await until(async () => expect(await old.texts()).toEqual(['继续']))
+})
+
+it('只看时派的子 Agent 换成动手做以后仍然只看，新派的照新的来', async () => {
+  const at = await setup(), groups = at.open()
+  const edit = (agent_id: string) => '动手：' + JSON.stringify({ tool_name: 'Edit', tool_input: {}, agent_id })
+  const last = async (n: number) => { await until(async () => expect((await at.said(groups)).filter(([from]) => from === 'claude')).toHaveLength(n)); return (await at.said(groups)).at(-1)![2] }
+  await groups.say('cg-1', edit('旧'), undefined, undefined, true)
+  expect(await last(1)).toContain('deny')
+  await groups.say('cg-1', '动手：' + JSON.stringify({ hook_event_name: 'SubagentStart', agent_id: '没动过' }), undefined, undefined, true)
+  expect(await last(2)).toBe('答：{}')
+  await groups.say('cg-1', edit('旧'))
+  expect(await last(3)).toContain('deny')
+  await groups.say('cg-1', edit('没动过'))
+  expect(await last(4)).toContain('deny')
+  await groups.say('cg-1', '动手：' + JSON.stringify({ tool_name: 'Agent', tool_input: {}, agent_id: '旧' }))
+  expect(await last(5)).toContain('deny')
+  await groups.say('cg-1', edit('新'))
+  expect(await last(6)).toBe('答：{}')
+})
+
+it('干到一半换成动手做，Claude 读到这句之前仍然只看', async () => {
+  const at = await setup(), groups = at.open(), unread = join(at.dir, '没读到')
+  const last = async (n: number) => { await until(async () => expect((await at.said(groups)).filter(([from]) => from === 'claude')).toHaveLength(n)); return (await at.said(groups)).at(-1)![2] }
+  await groups.say('cg-1', '一直干', undefined, undefined, true)
+  await writeFile(unread, '')
+  await groups.say('cg-1', use('Edit', {}))
+  expect(await last(1)).toContain('deny')
+  await groups.say('cg-1', '一直干', undefined, undefined, true)
+  await rm(unread)
+  await groups.say('cg-1', use('Edit', {}))
+  expect(await last(2)).toBe('答：{}')
+})
+
+it('等 Claude 答应时就退出，只看的话留着重启补发；没补成又退出也不丢', async () => {
+  const at = await setup(), slow = join(at.dir, '慢答应')
+  await writeFile(slow, '')
+  const groups = at.open(Date.now, undefined, 300)
+  void groups.say('cg-1', '查一下', undefined, undefined, true)
+  await until(async () => expect((await groups.groups())!.groups[0]!.busy).toBe(true))
+  await until(async () => expect(await at.calls()).toHaveLength(1))
+  await groups.shutdown()
+  const kept = async () => (await at.entry()).interrupted
+  expect(await kept()).toMatchObject({ look: true, delivery: { inputs: [{ message: { text: '查一下', look: true } }] } })
+  const session = await at.session()
+  at.runs.push(run('codex-worker/1', session))
+  const again = at.open(Date.now, undefined, 300)
+  void again.resume()
+  await until(async () => expect(await at.calls()).toHaveLength(2))
+  await again.shutdown()
+  expect((await kept()).delivery.inputs.map((input: { message: GroupMessage }) => input.message.text)).toEqual(['查一下'])
+  await rm(slow)
+  const last = at.open()
+  await last.resume()
+  await until(async () => expect(await at.texts()).toEqual([lookTag + '查一下']))
+  expect((await mine(last)).map(m => m.look)).toEqual([true])
+})
+
+it('群记录没存上时，重启仍按中断记录里的只看来', async () => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', '一直干', undefined, undefined, true)
+  await until(async () => expect(await at.texts()).toHaveLength(1))
+  await groups.shutdown()
+  await rm(join(at.store, createHash('sha256').update('cg-1').digest('hex').slice(0, 24) + '.jsonl'))
+  expect((await at.entry()).interrupted.look).toBe(true)
+  const again = at.open()
+  await again.resume()
+  expect((again as unknown as { live: Map<string, { look: boolean }> }).live.get('cg-1')!.look).toBe(true)
 })
