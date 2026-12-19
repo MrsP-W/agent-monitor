@@ -6,7 +6,7 @@ import { maxGroupText, type DispatchBridge, type DispatchRun, type GroupChat, ty
 import { pendingNotes } from '../../src/renderer/workbench/DispatchChanges.tsx'
 import { DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { defaultSay, fileKey, notesText, notesTooLong, refusedText, settleFiles, settleNotes, type ChangeNote } from '../../src/renderer/workbench/monitor/changes-view.ts'
+import { defaultSay, saidGoal, fileKey, notesText, notesTooLong, refusedText, settleFiles, settleNotes, type ChangeNote } from '../../src/renderer/workbench/monitor/changes-view.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
@@ -867,4 +867,14 @@ it('写到一半时文件夹换了分支：写明按原来那个分支算，记�
   fireEvent.click(sendButton()); await settle()
   expect(api.say.mock.calls[0]![1]).toContain('（分支 main）')
   expect(api.say.mock.calls[0]![1]).toContain(t('dispatch.changes.say.stale.branch'))
+})
+
+it('把意见或检查报错发回群里以后，提交说明仍默认填原来那件事，不填发回去的那段话', async () => {
+  const note: ChangeNote = { id: 'n', place: main, path: 'a.ts', text: '改' }
+  const sent = notesText([note], t), refused = refusedText({ id: main, main: true }, '没过', t)
+  expect(saidGoal([{ goal: refused }, { goal: sent }, { goal: '结算页支持优惠券' }], t)).toBe('结算页支持优惠券')
+  expect(saidGoal([{ goal: refused.split('\n')[0]! }, { goal: sent.split('\n')[0]! }], t)).toBe('')
+  const task = (id: string, goal: string) => ({ id, goal, state: 'done' as const, steps: [], results: [], startedAt: now, lastAt: now })
+  await open(bridge({ chat: { tasks: [task('t2', sent), task('t1', '结算页支持优惠券')] } }))
+  expect((place('主文件夹 main').getByRole('textbox', { name: t('dispatch.changes.commit.label') }) as HTMLTextAreaElement).value).toBe('结算页支持优惠券')
 })

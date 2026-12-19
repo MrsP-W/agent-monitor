@@ -50,6 +50,11 @@ export function notedPaths(place: string, notes: readonly ChangeNote[]): Readonl
 export function pickedPaths(place: Pick<ChangePlace, 'files'>, picks: ReadonlyMap<string, boolean> | undefined, noted?: ReadonlySet<string>): string[] {
   return place.files.filter(file => picks?.get(file.path) ?? pickedByDefault(file, noted?.has(file.path))).map(file => file.path)
 }
+/** 填提交说明用的目标：「发回去改」「让他们修」自己拼的话不算一件事，往前找总指挥原来说的那件。tasks 按新到旧排。 */
+export function saidGoal(tasks: readonly { readonly goal: string }[], t: Text): string {
+  const ours = [t('dispatch.changes.say.head', { n: '\n' }), t('dispatch.changes.say.refused', { place: '', detail: '' })].map(text => text.split('\n')[0]!)
+  return tasks.find(task => !ours.some(head => task.goal.trim().startsWith(head.trim())))?.goal ?? ''
+}
 /** 提交说明默认填现在这件事的目标；这个文件夹列出的提交里已经有同名的，就留空让他自己写，免得连着几次提交重名。 */
 export function defaultSay(place: Pick<ChangePlace, 'commits'>, goal: string): string {
   const text = goal.trim(), first = text.split('\n')[0]!.trim()

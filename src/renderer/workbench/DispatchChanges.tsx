@@ -5,7 +5,7 @@ import { languageForPath, useCodeHighlighter, type HighlightSpan } from '../prim
 import { IconBranchOutlineMedium, IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconFolderCloseMedium, IconRefreshOutlineMedium } from '../primitives/icons/index.tsx'
 import { useForeground } from './foreground.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
-import { defaultSay, fileKey, lineKey, notedPaths, noteFileKey, notesText, notesTooLong, pickedByDefault, pickedPaths, placeTitle, refusedText, sameLine, settleFiles, settleNotes, splitPath, type ChangeNote } from './monitor/changes-view.ts'
+import { defaultSay, saidGoal, fileKey, lineKey, notedPaths, noteFileKey, notesText, notesTooLong, pickedByDefault, pickedPaths, placeTitle, refusedText, sameLine, settleFiles, settleNotes, splitPath, type ChangeNote } from './monitor/changes-view.ts'
 import { clockText, dayText } from './monitor/dispatch-view.ts'
 import page from './DispatchPage.module.css'
 import css from './DispatchChanges.module.css'
@@ -339,7 +339,7 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
   }
 
   // 提交。
-  const goal = chat?.tasks[0]?.goal ?? ''
+  const goal = saidGoal(chat?.tasks ?? [], t)
   const sayOf = (place: ChangePlace) => kept.says.get(place.id) ?? defaultSay(place, goal)
   const notedOf = (place: ChangePlace) => notedPaths(place.id, kept.notes)
   /** 清单正在重读，或者正在看的这个文件夹里的文件还没读到清单这一版：他看到的不是要提交的内容，先不让提交。 */
