@@ -5,23 +5,46 @@ import { languageForPath, useCodeHighlighter, type HighlightSpan } from '../prim
 import { IconBranchOutlineMedium, IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconFolderCloseMedium, IconRefreshOutlineMedium } from '../primitives/icons/index.tsx'
 import { useForeground } from './foreground.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
-import { fileKey, lineKey, noteFileKey, notesText, notesTooLong, pickedByDefault, pickedPaths, placeTitle, refusedText, settleFiles, settleNotes, splitPath, type ChangeNote } from './monitor/changes-view.ts'
+import { defaultSay, fileKey, lineKey, notedPaths, noteFileKey, notesText, notesTooLong, pickedByDefault, pickedPaths, placeTitle, refusedText, sameLine, settleFiles, settleNotes, splitPath, type ChangeNote } from './monitor/changes-view.ts'
 import { clockText, dayText } from './monitor/dispatch-view.ts'
 import page from './DispatchPage.module.css'
 import css from './DispatchChanges.module.css'
 
 /** 行数超过这么多的文件不上色：一次给几千行分词会让页面顿一下。 */
 const HIGHLIGHT_LINES = 1500
+/** 一个群最多记住这么多个文件的内容；正在看的、写了意见或草稿的不算在内。 */
+const TEXT_CACHE = 30
 
-/** 正在看的那个文件：commit 不带就是还没提交的。 */
-type Picked = { place: string; path: string; commit?: string | undefined }
-/** 正在写的那条意见落在哪：file 是整个文件，「note:编号」是已经对不上行的旧意见，其余是 lineKey。 */
-type Editing = { file: string; slot: string }
+/**
+ * 正在看的那个文件：commit 不带就是还没提交的。
+ * 选中时就把提交的标题、文件夹是不是主文件夹和分支、像不像存密码的文件记下来：之后它离开了清单（比如那次提交排到 30 次以外），写意见时仍按原来的说。
+ */
+type Picked = { place: string; path: string; commit?: string | undefined; title?: string | undefined; main?: true | undefined; branch?: string | undefined; secret?: true | undefined }
+/**
+ * 正在写、还没点「先记下」的一条意见，一个文件最多一条。切文件、切群、离开这一页都留着，只有取消才丢。
+ * 打开时就记住是哪一行（原文和行号）：刷新后同一个行号上可能已经是别的代码，不能跟着换。
+ */
+interface Draft {
+  readonly file: string; readonly place: string; readonly path: string; readonly commit?: string | undefined
+  /** 在改一条已经记下的意见：它的编号和打开时的样子。 */
+  readonly note?: ChangeNote | undefined
+  /** 新写在某一行上；note 和 line 都没有就是对整个文件说的。 */
+  readonly line?: ChangeLine | undefined
+  /** 框里现在的字。打字时直接改这里，不让整页跟着重画。 */
+  text: string
+  /** 框里的字和记下的不一样：这时不能「发回去改」。 */
+  dirty: boolean
+}
+/** 读到的一个文件的内容。stamp 是读它时清单上那个文件夹的版本，对不上就说明右边看的不是清单这一版。 */
+type Cached = { text: ChangeText | null; stamp?: string | undefined }
+/** 一次提交的结果，连同提交那一刻文件夹在哪个分支上：分支换了，这个结果就不作数了。 */
+type Outcome = { result: CommitResult; main?: true | undefined; branch?: string | undefined; seen?: string | undefined }
 
-/** 一个群在这一页里记住的东西：换页、切群再回来还停在原处，没发出去的意见不丢。 */
+/** 一个群在这一页里记住的东西：换页、切群再回来还停在原处，没发出去的意见不丢；正在发、正在提交也记在这里，退出再进来不能重复点。 */
 interface Kept {
   /** undefined 还没读到过，null 读不出来。 */
   snapshot: ChangesSnapshot | null | undefined
+  reading: boolean
   picked?: Picked | undefined
   /** 窄窗口里现在看的是清单还是文件。 */
   view: 'list' | 'file'
@@ -31,24 +54,34 @@ interface Kept {
   says: ReadonlyMap<string, string>
   /** 展开的提交。 */
   opened: ReadonlySet<string>
-  texts: ReadonlyMap<string, ChangeText | null>
+  texts: ReadonlyMap<string, Cached>
+  /** 最近一次没读出来的文件：和「后台说文件不在了」是两回事，不记成内容，可以再试。 */
+  failed: ReadonlySet<string>
   /** 每个文件夹最近一次点提交的结果。 */
-  outcomes: ReadonlyMap<string, CommitResult>
+  outcomes: ReadonlyMap<string, Outcome>
   notes: readonly ChangeNote[]
   notesOpen: boolean
-  /** 正在提交的文件夹：离开这一页再回来，提交完之前也不能再点。 */
+  drafts: ReadonlyMap<string, Draft>
+  /** 正在提交的文件夹。 */
   committing?: string | undefined
+  sending: boolean
+  sendError?: string | undefined
+  /** 正在把哪个文件夹的检查结果发回群里。 */
+  fixing?: string | undefined
+  fixError?: { place: string; text: string } | undefined
   listTop: number
   fileTop: number
   /** 清单和每个文件各自读到第几次：晚到的旧结果不盖掉新的。 */
   turn: number
   turns: Map<string, number>
+  /** 现在开着的这一页：发送、提交是在页面外等结果的，回来时要叫它重画。 */
+  listeners: Set<() => void>
 }
 const memory = new Map<string, Kept>()
 let serial = 0
 function keptOf(key: string): Kept {
   let kept = memory.get(key)
-  if (!kept) memory.set(key, kept = { snapshot: undefined, view: 'list', picks: new Map(), says: new Map(), opened: new Set(), texts: new Map(), outcomes: new Map(), notes: [], notesOpen: false, listTop: 0, fileTop: 0, turn: 0, turns: new Map() })
+  if (!kept) memory.set(key, kept = { snapshot: undefined, reading: false, view: 'list', picks: new Map(), says: new Map(), opened: new Set(), texts: new Map(), failed: new Set(), outcomes: new Map(), notes: [], notesOpen: false, drafts: new Map(), sending: false, listTop: 0, fileTop: 0, turn: 0, turns: new Map(), listeners: new Set() })
   return kept
 }
 /** 测试之间清掉记住的看法和意见。 */
@@ -58,11 +91,47 @@ export const pendingNotes = (key: string): readonly ChangeNote[] => memory.get(k
 
 const stampText = (at: number, now: number, t: WorkbenchText) => { const day = dayText(at, now, t), clock = clockText(at); return day === clock ? clock : `${day} ${clock}` }
 const withKey = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V | undefined) => { const next = new Map(map); if (value === undefined) next.delete(key); else next.set(key, value); return next }
+const keyOf = (target: Pick<Picked, 'place' | 'path' | 'commit'>) => fileKey(target.place, target.path, target.commit)
+/** 按清单补全选中文件的说明；清单里已经找不到的部分沿用之前记下的。像存密码的标记记上了就不去掉。 */
+function located(snapshot: ChangesSnapshot | null | undefined, target: Picked): Picked {
+  const place = snapshot?.places.find(item => item.id === target.place)
+  const commit = target.commit === undefined ? undefined : place?.commits.find(item => item.sha === target.commit)
+  const file = (target.commit === undefined ? place?.files : commit?.files)?.find(item => item.path === target.path)
+  return { place: target.place, path: target.path, commit: target.commit, title: commit?.title ?? target.title, main: place ? place.main : target.main, branch: place ? place.branch : target.branch, secret: file?.secret || target.secret ? true : undefined }
+}
 const firstFile = (snapshot: ChangesSnapshot): Picked | undefined => {
   // 像存密码的文件不自动打开，免得旁边有人或正在录屏时露出来。
   for (const place of snapshot.places) { const file = place.files.find(item => !item.secret); if (file) return { place: place.id, path: file.path } }
   for (const place of snapshot.places) for (const commit of place.commits) { const file = commit.files.find(item => !item.secret); if (file) return { place: place.id, path: file.path, commit: commit.sha } }
   return undefined
+}
+/** 记住的文件内容不无限攒：离开了清单的丢掉，再多就从最早读的丢起。正在看的、写了意见或草稿的一直留着（核对意见要用上一次的内容）。 */
+function trimTexts(kept: Kept) {
+  const keep = new Set<string>([...kept.notes.map(noteFileKey), ...kept.drafts.keys()])
+  if (kept.picked) keep.add(keyOf(kept.picked))
+  const listed = new Set<string>()
+  for (const place of kept.snapshot?.places ?? []) {
+    for (const file of place.files) listed.add(fileKey(place.id, file.path))
+    for (const commit of place.commits) for (const file of commit.files) listed.add(fileKey(place.id, file.path, commit.sha))
+  }
+  const stay = (id: string) => keep.has(id) || listed.has(id)
+  let extra = [...kept.texts.keys()].filter(id => stay(id) && !keep.has(id)).length - TEXT_CACHE
+  const texts = new Map([...kept.texts].filter(([id]) => keep.has(id) || (stay(id) && extra-- <= 0)))
+  if (texts.size !== kept.texts.size) kept.texts = texts
+  if ([...kept.failed].some(id => !stay(id))) kept.failed = new Set([...kept.failed].filter(stay))
+  for (const id of [...kept.turns.keys()]) if (!texts.has(id) && !stay(id)) kept.turns.delete(id)
+}
+/** 清单读回来以后核对提交结果：文件夹不在了或换了分支的清掉；「提交好了」留到这个文件夹下一次有变化。 */
+function settleOutcomes(outcomes: ReadonlyMap<string, Outcome>, snapshot: ChangesSnapshot): ReadonlyMap<string, Outcome> {
+  const next = new Map<string, Outcome>()
+  for (const [id, outcome] of outcomes) {
+    const place = snapshot.places.find(item => item.id === id)
+    if (!place || place.branch !== outcome.branch) continue
+    if (outcome.result.state !== 'ok') next.set(id, outcome)
+    else if (outcome.seen === undefined) next.set(id, { ...outcome, seen: place.stamp })
+    else if (outcome.seen === place.stamp) next.set(id, outcome)
+  }
+  return next
 }
 
 export interface DispatchChangesProps {
@@ -83,42 +152,64 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
   const kept = keptOf(key)
   const [, redraw] = useReducer((count: number) => count + 1, 0)
   const alive = useRef(true)
-  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
-  const update = useCallback((change: (kept: Kept) => void) => { change(kept); redraw() }, [kept])
+  useEffect(() => {
+    alive.current = true
+    kept.listeners.add(redraw)
+    return () => {
+      alive.current = false
+      kept.listeners.delete(redraw)
+      // 只打开没写字的编辑框不用留。
+      if ([...kept.drafts.values()].some(draft => !draft.dirty)) kept.drafts = new Map([...kept.drafts].filter(([, draft]) => draft.dirty))
+    }
+  }, [kept])
+  /** 改记住的东西，再叫现在开着的这一页重画：等结果的可能是上一次打开的页面，所以不能只重画自己。 */
+  const update = useCallback((change: (kept: Kept) => void) => { change(kept); for (const listener of kept.listeners) listener() }, [kept])
 
   const readText = useCallback(async (target: Picked) => {
-    const id = fileKey(target.place, target.path, target.commit), mine = (kept.turns.get(id) ?? 0) + 1
+    const id = keyOf(target), mine = (kept.turns.get(id) ?? 0) + 1
     kept.turns.set(id, mine)
+    const stamp = target.commit === undefined ? kept.snapshot?.places.find(place => place.id === target.place)?.stamp : undefined
+    if (kept.failed.has(id)) update(now => { const next = new Set(now.failed); next.delete(id); now.failed = next })
     let text: ChangeText | null
     try { text = await bridge.changeText(key, target.place, target.path, target.commit) }
-    // 这一次没读成不等于文件不在了：读到过的留着，意见也不标。
-    catch { if (kept.turns.get(id) === mine && !kept.texts.has(id)) update(now => { now.texts = withKey(now.texts, id, null) }); return }
+    // 这一次没读成不等于文件不在了：不记成内容，读到过的留着，意见也不标，可以再试。
+    catch { if (kept.turns.get(id) === mine) update(now => { now.failed = new Set(now.failed).add(id) }); return }
     if (kept.turns.get(id) !== mine) return
-    update(now => { now.texts = new Map(now.texts).set(id, text); now.notes = settleNotes(now.notes, id, text) })
+    update(now => {
+      const before = now.texts.get(id)?.text
+      const texts = new Map(now.texts)
+      texts.delete(id)
+      now.texts = texts.set(id, { text, stamp })
+      now.notes = settleNotes(now.notes, id, text, before)
+      trimTexts(now)
+    })
   }, [bridge, key, kept, update])
 
-  const [reading, setReading] = useState(false)
   const read = useCallback(async () => {
     const mine = ++kept.turn
-    setReading(true)
+    update(now => { now.reading = true })
     const next = await bridge.changes(key).catch(() => null)
     if (mine !== kept.turn) return
-    if (alive.current) setReading(false)
     update(now => {
+      now.reading = false
       now.snapshot = next
       if (!next) return
       now.notes = settleFiles(now.notes, next)
       // 宽窗口里右边不空着：还没选过就先看第一个文件。
-      now.picked ??= firstFile(next)
+      const picked = now.picked ?? firstFile(next)
+      now.picked = picked && located(next, picked)
+      now.outcomes = settleOutcomes(now.outcomes, next)
+      trimTexts(now)
     })
     if (!next) return
     // 还没提交的内容可能又变了：正在看的和写了意见的重读一遍。提交过的内容不会变，读过就不再读。
     const again = new Map<string, Picked>()
-    const want = (target: Picked) => { const id = fileKey(target.place, target.path, target.commit); if (!target.commit || !kept.texts.has(id)) again.set(id, target) }
+    const want = (target: Picked) => { const id = keyOf(target); if (!target.commit || !kept.texts.has(id)) again.set(id, target) }
     if (kept.picked) want(kept.picked)
     for (const note of kept.notes) if (note.stale !== 'file') want({ place: note.place, path: note.path, commit: note.commit?.sha })
     for (const target of again.values()) void readText(target)
   }, [bridge, key, kept, readText, update])
+  const reading = kept.reading
 
   // 打开时读一次，窗口回到前面再读；不定时读。
   const foreground = useForeground()
@@ -135,10 +226,13 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
 
   const snapshot = kept.snapshot
   const picked = kept.picked
-  const pickedKey = picked && fileKey(picked.place, picked.path, picked.commit)
+  const pickedKey = picked && keyOf(picked)
   const pickedPlace = picked && snapshot?.places.find(place => place.id === picked.place)
-  const pickedCommit = picked?.commit === undefined ? undefined : pickedPlace?.commits.find(commit => commit.sha === picked.commit)
-  const pickedFile = picked && (picked.commit === undefined ? pickedPlace?.files : pickedCommit?.files)?.find(file => file.path === picked.path)
+  const pickedFile = picked && (picked.commit === undefined ? pickedPlace?.files : pickedPlace?.commits.find(commit => commit.sha === picked.commit)?.files)?.find(file => file.path === picked.path)
+  const cached = pickedKey === undefined ? undefined : kept.texts.get(pickedKey)
+  const failed = pickedKey !== undefined && kept.failed.has(pickedKey)
+  /** 右边看的还是清单上一版的内容，新的正在读。 */
+  const behind = picked !== undefined && picked.commit === undefined && pickedPlace !== undefined && pickedFile !== undefined && cached?.stamp !== pickedPlace.stamp
 
   const listBox = useRef<HTMLDivElement>(null), fileBox = useRef<HTMLDivElement>(null)
   // 再回来时滚回原处。
@@ -151,11 +245,16 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
     if (fileBox.current) fileBox.current.scrollTop = 0
   }, [pickedKey])
 
-  const [editing, setEditing] = useState<Editing>()
   const pick = useCallback((place: string, path: string, commit?: string) => {
-    const target: Picked = { place, path, commit }, id = fileKey(place, path, commit)
-    setEditing(undefined)
-    update(now => { now.picked = target; now.view = 'file'; now.notesOpen = false })
+    const id = fileKey(place, path, commit)
+    // 清单里已经找不到它时，沿用之前记下的：上一次选中时的，或写在它上面的意见里的。
+    const prior = kept.picked && keyOf(kept.picked) === id ? kept.picked : undefined, note = kept.notes.find(item => noteFileKey(item) === id)
+    const target = located(kept.snapshot, { place, path, commit, title: prior?.title ?? note?.commit?.title, main: prior?.main ?? note?.main, branch: prior?.branch ?? note?.branch, secret: prior?.secret ?? note?.secret })
+    update(now => {
+      now.picked = target; now.view = 'file'; now.notesOpen = false
+      // 写了字的草稿留着，回到那个文件还在；只打开没写的收掉。
+      if ([...now.drafts.values()].some(draft => !draft.dirty)) now.drafts = new Map([...now.drafts].filter(([, draft]) => draft.dirty))
+    })
     if (!commit || !kept.texts.has(id)) void readText(target)
   }, [kept, readText, update])
   const check = useCallback((place: string, path: string, on: boolean) => update(now => { now.picks = new Map(now.picks).set(place, new Map(now.picks.get(place)).set(path, on)) }), [update])
@@ -166,78 +265,116 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
 
   // 意见：写、改、删。
   const returnTo = useRef<HTMLElement | null>(null)
-  const closeEditor = useCallback(() => {
-    setEditing(undefined)
+  const closeEditor = useCallback((file: string) => {
+    update(now => { now.drafts = withKey(now.drafts, file, undefined) })
     const target = returnTo.current
     returnTo.current = null
     // 等编辑框收起后再把键盘放回原来那一行。
     queueMicrotask(() => { (target?.isConnected ? target : fileBox.current?.querySelector<HTMLElement>('[data-ln][tabindex="0"]'))?.focus({ preventScroll: true }) })
-  }, [])
-  const openEditor = useCallback((next: Editing, from: HTMLElement | null) => { returnTo.current = from; setEditing(next) }, [])
-  const saveNote = useCallback((target: Editing, line: ChangeLine | undefined, raw: string) => {
+  }, [update])
+  const openEditor = useCallback((target: { note?: ChangeNote | undefined; line?: ChangeLine | undefined }, from: HTMLElement | null) => {
+    const at = kept.picked
+    if (!at) return
+    const file = keyOf(at)
+    // 这个文件上还有写了一半的，不换到别的行去，免得把它冲掉。
+    if (kept.drafts.get(file)?.dirty) return
+    returnTo.current = from
+    update(now => { now.drafts = new Map(now.drafts).set(file, { file, place: at.place, path: at.path, commit: at.commit, note: target.note, line: target.note ? target.note.line : target.line, text: target.note?.text ?? '', dirty: false }) })
+  }, [kept, update])
+  /** 框里的字变了：只在「和记下的一不一样」翻转时重画，底下的「发回去改」跟着能点或不能点。 */
+  const typeDraft = useCallback((draft: Draft, text: string) => {
+    draft.text = text
+    const dirty = text.trim() !== (draft.note?.text ?? '').trim()
+    if (dirty !== draft.dirty) update(() => { draft.dirty = dirty })
+  }, [update])
+  const saveNote = useCallback((draft: Draft, raw: string) => {
     const text = raw.trim()
     update(now => {
-      const mine = now.notes.filter(note => noteFileKey(note) === target.file)
-      const old = target.slot === 'file' ? mine.find(note => !note.line) : target.slot.startsWith('note:') ? mine.find(note => `note:${note.id}` === target.slot) : mine.find(note => note.line && !note.stale && lineKey(note.line) === target.slot)
+      const old = draft.note && now.notes.find(note => note.id === draft.note!.id)
       if (old) { now.notes = text ? now.notes.map(note => note === old ? { ...note, text } : note) : now.notes.filter(note => note !== old); return }
-      const at = now.picked, place = at && now.snapshot?.places.find(item => item.id === at.place)
-      if (!text || target.slot.startsWith('note:') || !at || !place || fileKey(at.place, at.path, at.commit) !== target.file) return
-      const commit = at.commit === undefined ? undefined : place.commits.find(item => item.sha === at.commit)
-      now.notes = [...now.notes, { id: `n${++serial}`, place: place.id, main: place.main, branch: place.branch, commit: commit && { sha: commit.sha, title: commit.title }, path: at.path, line, text }]
+      if (!text) return
+      // 改到一半时原来那条已经发出去了：新写的算一条新意见，不丢。
+      if (draft.note) { now.notes = [...now.notes, { ...draft.note, id: `n${++serial}`, text }]; return }
+      const at = now.picked
+      if (!at || keyOf(at) !== draft.file) return
+      const read = now.texts.get(draft.file)?.text, line = draft.line
+      // 打开编辑框以后这一行变了：按打开时那一行的原文记下，并标明。
+      const stale = read === null ? 'file' as const : line && !read?.hunks.some(hunk => hunk.some(item => sameLine(item, line))) ? 'line' as const : undefined
+      now.notes = [...now.notes, { id: `n${++serial}`, place: at.place, main: at.main, branch: at.branch, commit: at.commit === undefined ? undefined : { sha: at.commit, title: at.title ?? '' }, path: at.path, secret: at.secret, line, text, stale }]
+      // 写了意见的文件默认不勾：之前的勾选不算数，他自己再勾上才提交。
+      if (at.commit === undefined && now.picks.get(at.place)?.has(at.path)) { const mine = new Map(now.picks.get(at.place)); mine.delete(at.path); now.picks = new Map(now.picks).set(at.place, mine) }
     })
-    closeEditor()
+    closeEditor(draft.file)
   }, [closeEditor, update])
-  const removeNote = useCallback((id: string) => { setEditing(undefined); update(now => { now.notes = now.notes.filter(note => note.id !== id) }) }, [update])
+  const removeNote = useCallback((id: string) => update(now => {
+    now.notes = now.notes.filter(note => note.id !== id)
+    now.drafts = new Map([...now.drafts].filter(([, draft]) => draft.note?.id !== id))
+  }), [update])
 
   // 发回去改。
   const message = useMemo(() => notesText(kept.notes, t), [kept.notes, t])
   const tooLong = kept.notes.length > 0 && notesTooLong(message)
-  const [sending, setSending] = useState(false)
-  const [sendError, setSendError] = useState<string>()
+  const unsaved = [...kept.drafts.values()].filter(draft => draft.dirty)
+  const sending = kept.sending
   const sendNotes = async () => {
-    if (sending || kept.notes.length === 0 || tooLong) return
-    const sent = kept.notes
-    setSending(true); setSendError(undefined)
+    if (kept.sending || kept.notes.length === 0 || tooLong || unsaved.length > 0) return
+    // 按编号和当时的原话记下发的是哪些：等结果期间意见可能被核对换了新的一份，也可能又写了新的。
+    const sent = new Map(kept.notes.map(note => [note.id, note.text]))
+    update(now => { now.sending = true; now.sendError = undefined })
     const result = await onSend(message).catch(() => 'failed' as const)
-    if (alive.current) setSending(false)
-    if (result === 'ok') { update(now => { now.notes = now.notes.filter(note => !sent.includes(note)); now.notesOpen = false }); if (alive.current) onBack(); return }
-    if (alive.current) setSendError(t('dispatch.changes.sendKept', { reason: t(`dispatch.say.${result ?? 'failed'}`) }))
+    update(now => {
+      now.sending = false
+      if (result === 'ok') { now.notes = now.notes.filter(note => sent.get(note.id) !== note.text); now.notesOpen = false }
+      else now.sendError = t('dispatch.changes.sendKept', { reason: t(`dispatch.say.${result ?? 'failed'}`) })
+    })
+    // 等结果期间又写了一半的，留在这一页让他写完。
+    if (result === 'ok' && alive.current && ![...kept.drafts.values()].some(draft => draft.dirty)) onBack()
   }
 
   // 提交。
   const goal = chat?.tasks[0]?.goal ?? ''
-  const sayOf = (place: ChangePlace) => kept.says.get(place.id) ?? goal
+  const sayOf = (place: ChangePlace) => kept.says.get(place.id) ?? defaultSay(place, goal)
+  const notedOf = (place: ChangePlace) => notedPaths(place.id, kept.notes)
+  /** 清单正在重读，或者正在看的这个文件夹里的文件还没读到清单这一版：他看到的不是要提交的内容，先不让提交。 */
+  const syncing = (place: ChangePlace) => kept.reading || (behind && picked?.place === place.id)
   const commit = async (place: ChangePlace) => {
-    const paths = pickedPaths(place, kept.picks.get(place.id)), text = sayOf(place).trim()
-    if (kept.committing !== undefined || working || paths.length === 0 || !text) return
+    const paths = pickedPaths(place, kept.picks.get(place.id), notedOf(place)), text = sayOf(place).trim()
+    if (kept.committing !== undefined || working || syncing(place) || paths.length === 0 || !text) return
     update(now => { now.committing = place.id; now.outcomes = withKey(now.outcomes, place.id, undefined) })
     const result = await bridge.commitChanges(key, place.id, paths, place.stamp, text).catch((): CommitResult => ({ state: 'failed' }))
     update(now => {
       now.committing = undefined
-      now.outcomes = withKey(now.outcomes, place.id, result)
+      now.outcomes = withKey(now.outcomes, place.id, { result, main: place.main, branch: place.branch })
       // 提交好了：这个文件夹的勾选和说明回到默认，下一批从头来。
       if (result.state === 'ok') { now.picks = withKey(now.picks, place.id, undefined); now.says = withKey(now.says, place.id, undefined) }
     })
     // 提交好了清单要马上少掉这些文件；中间变过的也马上读回新的，请他再看一眼。
     if (result.state === 'ok' || result.state === 'changed') await read()
   }
-  const [fixing, setFixing] = useState<string>()
-  const [fixError, setFixError] = useState<{ place: string; text: string }>()
-  const fix = async (place: ChangePlace, detail: string) => {
-    if (fixing !== undefined) return
-    setFixing(place.id); setFixError(undefined)
-    const result = await onSend(refusedText(place, detail, t)).catch(() => 'failed' as const)
-    if (alive.current) setFixing(undefined)
-    if (result === 'ok') { update(now => { now.outcomes = withKey(now.outcomes, place.id, undefined) }); if (alive.current) onBack(); return }
-    if (alive.current) setFixError({ place: place.id, text: t(`dispatch.say.${result ?? 'failed'}`) })
+  const fix = async (place: string) => {
+    const outcome = kept.outcomes.get(place)
+    if (kept.fixing !== undefined || outcome?.result.state !== 'refused') return
+    update(now => { now.fixing = place; now.fixError = undefined })
+    // 位置和分支按提交那一刻的说，不按现在清单上的。
+    const result = await onSend(refusedText({ id: place, main: outcome.main, branch: outcome.branch }, outcome.result.detail, t)).catch(() => 'failed' as const)
+    update(now => {
+      now.fixing = undefined
+      if (result === 'ok') { if (now.outcomes.get(place) === outcome) now.outcomes = withKey(now.outcomes, place, undefined) }
+      else now.fixError = { place, text: t(`dispatch.say.${result ?? 'failed'}`) }
+    })
+    if (result === 'ok' && alive.current) onBack()
   }
 
   const blank = snapshot ? snapshot.places.every(place => place.files.length === 0 && place.commits.length === 0) : false
   const notes = kept.notes
-  const text = pickedKey === undefined ? undefined : kept.texts.get(pickedKey)
+  const text = cached?.text
   const fileNotes = useMemo(() => pickedKey === undefined ? [] : notes.filter(note => noteFileKey(note) === pickedKey), [notes, pickedKey])
   const whole = fileNotes.find(note => !note.line)
-  const wholeButton = useRef<HTMLButtonElement>(null)
+  const draft = pickedKey === undefined ? undefined : kept.drafts.get(pickedKey)
+  const retry = useCallback(() => { if (kept.picked) void readText(kept.picked) }, [kept, readText])
+  /** 别的文件里还有写了一半的，或者这里有意见等着发：都要让他知道为什么发不了。 */
+  const draftAlert = unsaved.length > 0 && (notes.length > 0 || unsaved.some(item => item.file !== pickedKey))
+  const draftWhy = useId()
 
   return <section className={`${page.chat} ${css.changes}`} aria-label={t('dispatch.changes')}>
     <header className={page.cHead}>
@@ -252,27 +389,31 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
       : blank ? <div className={css.fill}><div className={page.hint}><h3>{t('dispatch.changes.empty.title')}</h3><p>{t('dispatch.changes.empty.body')}</p></div></div>
       : <div className={css.body} data-view={kept.view}>
         <div ref={listBox} className={css.list} role="region" aria-label={t('dispatch.changes.list')} onScroll={event => { kept.listTop = event.currentTarget.scrollTop }}>
-          {snapshot.places.map(place => <Place key={place.id} place={place} picks={kept.picks.get(place.id)} opened={kept.opened} current={picked?.place === place.id ? picked : undefined} counts={noteCounts} now={now} t={t}
-            onPick={pick} onCheck={check} onToggle={toggleCommit}
-            onCheckAll={on => update(state => { state.picks = new Map(state.picks).set(place.id, new Map(place.files.map(file => [file.path, on ? pickedByDefault(file) || state.picks.get(place.id)?.get(file.path) === true : false]))) })}>
-            {place.files.length > 0 && <CommitBox place={place} count={pickedPaths(place, kept.picks.get(place.id)).length} say={sayOf(place)} working={working} committing={kept.committing} outcome={kept.outcomes.get(place.id)}
-              fixing={fixing === place.id} fixError={fixError?.place === place.id ? fixError.text : undefined} t={t}
-              onSay={value => update(state => { state.says = new Map(state.says).set(place.id, value) })} onCommit={() => void commit(place)} onFix={detail => void fix(place, detail)} />}
-          </Place>)}
+          {snapshot.places.map(place => { const noted = notedOf(place), outcome = kept.outcomes.get(place.id)?.result, mine = kept.committing === place.id
+            const result = outcome && !mine && <Result outcome={outcome} fixing={kept.fixing === place.id} fixError={kept.fixError?.place === place.id ? kept.fixError.text : undefined} t={t} onFix={() => void fix(place.id)} />
+            return <Place key={place.id} place={place} picks={kept.picks.get(place.id)} noted={noted} opened={kept.opened} current={picked?.place === place.id ? picked : undefined} counts={noteCounts} now={now} t={t}
+              onPick={pick} onCheck={check} onToggle={toggleCommit}
+              onCheckAll={on => update(state => { state.picks = new Map(state.picks).set(place.id, new Map(place.files.map(file => [file.path, on ? pickedByDefault(file, noted.has(file.path)) || state.picks.get(place.id)?.get(file.path) === true : false]))) })}>
+              {place.files.length > 0 ? <CommitBox place={place} count={pickedPaths(place, kept.picks.get(place.id), noted).length} say={sayOf(place)} working={working} syncing={syncing(place)} committing={kept.committing} t={t}
+                onSay={value => update(state => { state.says = new Map(state.says).set(place.id, value) })} onCommit={() => void commit(place)}>{result}</CommitBox>
+                // 全部提交完，提交框跟着没了，结果还要看得见。
+                : result && <div className={css.commit} data-bare="">{result}</div>}
+            </Place> })}
         </div>
         <div className={css.file}>
           {picked && pickedKey !== undefined ? <>
             <header className={css.fHead}>
               <button type="button" className={`${page.more} ${css.toList}`} onClick={() => update(state => { state.view = 'list' })}><IconChevronLeftOutlineMedium size={10} />{t('dispatch.changes.toList')}</button>
-              <div className={css.fTitle}><h3>{pickedFile && <Kind kind={pickedFile.kind} t={t} />}<span>{splitPath(picked.path).name}</span>{pickedFile && <Counts file={pickedFile} t={t} />}</h3>
-                <p>{[splitPath(picked.path).dir, pickedPlace && placeTitle(pickedPlace, t).title, pickedCommit ? t('dispatch.changes.in.commit', { title: pickedCommit.title }) : t('dispatch.changes.in.open')].filter(Boolean).join(' · ')}</p>
+              <div className={css.fTitle}><h3>{pickedFile && <Kind kind={pickedFile.kind} t={t} />}<span>{splitPath(picked.path).name}</span>{pickedFile && <Counts file={pickedFile} t={t} />}
+                {behind && cached && !failed && <span className={page.tag} role="status">{t('dispatch.changes.text.updating')}</span>}</h3>
+                <p>{[splitPath(picked.path).dir, placeTitle({ id: picked.place, main: picked.main, branch: picked.branch }, t).title, picked.commit !== undefined ? t('dispatch.changes.in.commit', { title: picked.title || picked.commit.slice(0, 12) }) : t('dispatch.changes.in.open')].filter(Boolean).join(' · ')}</p>
                 {pickedFile?.from && <p>{t('dispatch.changes.from', { from: pickedFile.from })}</p>}</div>
-              {text !== null && pickedPlace && <button ref={wholeButton} type="button" className={`${page.btn} ${css.hBtn}`} data-quiet="" disabled={whole !== undefined || (editing?.file === pickedKey && editing.slot === 'file')}
-                onClick={event => openEditor({ file: pickedKey, slot: 'file' }, event.currentTarget)}>{t('dispatch.changes.note.file')}</button>}
+              {cached && text !== null && <button type="button" className={`${page.btn} ${css.hBtn}`} data-quiet="" disabled={whole !== undefined || draft !== undefined}
+                onClick={event => openEditor({}, event.currentTarget)}>{t('dispatch.changes.note.file')}</button>}
             </header>
             <div ref={fileBox} className={css.fBody} role="region" aria-label={t('dispatch.changes.text')} tabIndex={-1} onScroll={event => { kept.fileTop = event.currentTarget.scrollTop }}>
-              <Diff key={pickedKey} id={pickedKey} path={picked.path} text={text} notes={fileNotes} editing={editing?.file === pickedKey ? editing.slot : undefined} t={t}
-                onEdit={openEditor} onSave={saveNote} onRemove={removeNote} onCancel={closeEditor} />
+              <Diff key={pickedKey} path={picked.path} text={cached ? text : undefined} failed={failed} notes={fileNotes} draft={draft} t={t}
+                onEdit={openEditor} onType={typeDraft} onSave={saveNote} onRemove={removeNote} onCancel={closeEditor} onRetry={retry} />
             </div>
           </> : <p className={css.state}>{t('dispatch.changes.pickFile')}</p>}
         </div>
@@ -283,11 +424,13 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
       <p>{note.text}</p>
       <button type="button" className={page.more} aria-label={t('dispatch.changes.note.removeLabel', { text: note.text })} onClick={() => removeNote(note.id)}>{t('dispatch.changes.note.remove')}</button>
     </li>)}</ul>}
-    {(tooLong || sendError) && <p className={css.sendAlert} role="alert">{tooLong ? t('dispatch.changes.tooLong', { n: message.length, max: maxGroupText }) : sendError}</p>}
+    {draftAlert && <p id={draftWhy} className={css.sendAlert} data-s="wait">{t('dispatch.changes.draft')}
+      {unsaved.map(item => <button key={item.file} type="button" className={page.more} onClick={() => pick(item.place, item.path, item.commit)}>{splitPath(item.path).name}</button>)}</p>}
+    {(tooLong || kept.sendError) && <p className={css.sendAlert} role="alert">{tooLong ? t('dispatch.changes.tooLong', { n: message.length, max: maxGroupText }) : kept.sendError}</p>}
     {(notes.length > 0 || (snapshot && !blank)) && <footer className={css.foot}>
       {notes.length > 0 ? <button type="button" className={`${page.btn} ${css.hBtn}`} data-quiet="" aria-expanded={kept.notesOpen} onClick={() => update(state => { state.notesOpen = !state.notesOpen })}>{t('dispatch.changes.notes', { n: notes.length })}</button>
         : <span className={css.fHint}>{t('dispatch.changes.note.none')}</span>}
-      <button type="button" className={`${page.btn} ${css.send}`} data-solid="" disabled={notes.length === 0 || tooLong || sending} onClick={() => void sendNotes()}>{t(sending ? 'dispatch.changes.sending' : 'dispatch.changes.send')}</button>
+      <button type="button" className={`${page.btn} ${css.send}`} data-solid="" disabled={notes.length === 0 || tooLong || sending || unsaved.length > 0} aria-describedby={draftAlert ? draftWhy : undefined} onClick={() => void sendNotes()}>{t(sending ? 'dispatch.changes.sending' : 'dispatch.changes.send')}</button>
     </footer>}
   </section>
 }
@@ -328,16 +471,18 @@ const FileRow = memo(function FileRow({ place, file, commit, current, checked, n
 })
 
 /** 一个文件夹：先是还没提交的文件和提交框，再是已经提交的各次提交。 */
-function Place({ place, picks, opened, current, counts, now, t, children, onPick, onCheck, onCheckAll, onToggle }: {
-  place: ChangePlace; picks: ReadonlyMap<string, boolean> | undefined; opened: ReadonlySet<string>
+function Place({ place, picks, noted, opened, current, counts, now, t, children, onPick, onCheck, onCheckAll, onToggle }: {
+  place: ChangePlace; picks: ReadonlyMap<string, boolean> | undefined
+  /** 写了意见还没发出去的文件：默认不勾，全选也不带上。 */
+  noted: ReadonlySet<string>; opened: ReadonlySet<string>
   /** 正在看的文件在这个文件夹里时才有。 */
   current: Picked | undefined; counts: ReadonlyMap<string, number>; now: number; t: WorkbenchText
-  /** 提交框。 */
+  /** 提交框；文件都提交完了就只剩最近一次的结果。 */
   children: ReactNode
   onCheckAll: (on: boolean) => void; onToggle: (id: string) => void
 } & RowActions) {
   const name = placeTitle(place, t), why = useId()
-  const plain = place.files.filter(file => !file.secret), on = plain.filter(file => picks?.get(file.path) ?? true).length
+  const plain = place.files.filter(file => pickedByDefault(file, noted.has(file.path))), on = plain.filter(file => picks?.get(file.path) ?? true).length
   const secret = place.files.some(file => file.secret)
   const all = useRef<HTMLInputElement>(null)
   const full = plain.length > 0 && on === plain.length
@@ -346,10 +491,10 @@ function Place({ place, picks, opened, current, counts, now, t, children, onPick
     <h3 className={css.pHead} title={place.id}>{place.main ? <IconFolderCloseMedium size={14} /> : <IconBranchOutlineMedium size={14} />}{name.title}{name.side && <span>{name.side}</span>}</h3>
     <h4 className={css.sub}>{t('dispatch.changes.open')}<b>{place.total ?? place.files.length}</b>
       {place.files.length > 0 && <label className={css.all}><input ref={all} type="checkbox" checked={full} onChange={event => onCheckAll(event.target.checked)} />{t('dispatch.changes.commit.all')}</label>}</h4>
-    {place.files.length === 0 ? <p className={css.none}>{t('dispatch.changes.open.none')}</p> : <>
+    {place.files.length === 0 ? <><p className={css.none}>{t('dispatch.changes.open.none')}</p>{children}</> : <>
       {secret && <p id={why} className={css.secretWhy}>{t('dispatch.changes.commit.secretWhy')}</p>}
       <ul className={css.files}>{place.files.map(file => <FileRow key={file.path} place={place.id} file={file} current={current !== undefined && current.commit === undefined && current.path === file.path}
-        checked={picks?.get(file.path) ?? pickedByDefault(file)} notes={counts.get(fileKey(place.id, file.path)) ?? 0} why={why} t={t} onPick={onPick} onCheck={onCheck} />)}</ul>
+        checked={picks?.get(file.path) ?? pickedByDefault(file, noted.has(file.path))} notes={counts.get(fileKey(place.id, file.path)) ?? 0} why={why} t={t} onPick={onPick} onCheck={onCheck} />)}</ul>
       {place.total !== undefined && place.total > place.files.length && <p className={css.more} role="note">{t('dispatch.changes.more', { total: place.total, n: place.files.length })}{t('dispatch.changes.commit.partial')}</p>}
       {children}
     </>}
@@ -373,34 +518,47 @@ function Commit({ place, commit, shown, current, counts, now, t, onPick, onCheck
   </li>
 }
 
-/** 提交框：一句说明和「提交」。点了直接提交，不再确认；每种结果一句大白话。 */
-function CommitBox({ place, count, say, working, committing, outcome, fixing, fixError, t, onSay, onCommit, onFix }: {
+/** 提交框：一句说明和「提交」。点了直接提交，不再确认。 */
+function CommitBox({ place, count, say, working, syncing, committing, t, children, onSay, onCommit }: {
   place: ChangePlace; count: number; say: string; working: boolean
+  /** 清单或正在看的文件还没读到最新的。 */
+  syncing: boolean
   /** 正在提交的文件夹；别的文件夹这时也先不能点。 */
-  committing: string | undefined; outcome: CommitResult | undefined; fixing: boolean; fixError: string | undefined; t: WorkbenchText
-  onSay: (text: string) => void; onCommit: () => void; onFix: (detail: string) => void
+  committing: string | undefined; t: WorkbenchText
+  /** 最近一次提交的结果。 */
+  children: ReactNode
+  onSay: (text: string) => void; onCommit: () => void
 }) {
   const why = useId()
   const mine = committing === place.id
-  const reason = working ? t('dispatch.changes.commit.working') : count === 0 ? t('dispatch.changes.commit.noFiles') : !say.trim() ? t('dispatch.changes.commit.noText') : undefined
+  const reason = working ? t('dispatch.changes.commit.working') : syncing ? t('dispatch.changes.commit.syncing') : count === 0 ? t('dispatch.changes.commit.noFiles') : !say.trim() ? t('dispatch.changes.commit.noText') : undefined
   return <div className={css.commit}>
     <textarea rows={2} maxLength={maxCommitText} aria-label={t('dispatch.changes.commit.label')} placeholder={t('dispatch.changes.commit.placeholder')} value={say} disabled={mine} onChange={event => onSay(event.target.value)} />
     <div className={css.cRow}>
       <button type="button" className={page.btn} data-solid="" disabled={committing !== undefined || reason !== undefined} aria-describedby={why} onClick={onCommit}>{mine ? t('dispatch.changes.commit.going') : t('dispatch.changes.commit.go', { n: count })}</button>
-      <span id={why} className={css.cWhy} data-s={working ? 'wait' : undefined}>{reason ?? t('dispatch.changes.commit.local')}</span>
+      <span id={why} className={css.cWhy} data-s={working || syncing ? 'wait' : undefined}>{reason ?? t('dispatch.changes.commit.local')}</span>
     </div>
-    {outcome && !mine && <div className={css.cOut} data-s={outcome.state} role={outcome.state === 'ok' ? 'status' : 'alert'}>
-      <p>{t(`dispatch.changes.commit.${outcome.state}`)}</p>
-      {outcome.state === 'refused' && <>
-        <pre tabIndex={0}>{outcome.detail}</pre>
-        <div className={css.cRow}><button type="button" className={page.btn} disabled={fixing} onClick={() => onFix(outcome.detail)}>{t(fixing ? 'dispatch.changes.sending' : 'dispatch.changes.commit.fix')}</button>{fixError && <span className={css.cWhy} data-s="bad">{fixError}</span>}</div>
-      </>}
-    </div>}
+    {children}
   </div>
 }
 
-/** 写意见的小框：回车记下，Shift 加回车换行，Esc 取消。 */
-function NoteEditor({ initial, label, t, onSave, onCancel }: { initial: string; label: string; t: WorkbenchText; onSave: (text: string) => void; onCancel: () => void }) {
+/** 一次提交的结果：每种一句大白话；检查没过时带上它的报错和「让他们修」。 */
+function Result({ outcome, fixing, fixError, t, onFix }: { outcome: CommitResult; fixing: boolean; fixError: string | undefined; t: WorkbenchText; onFix: () => void }) {
+  return <div className={css.cOut} data-s={outcome.state} role={outcome.state === 'ok' ? 'status' : 'alert'}>
+    <p>{t(`dispatch.changes.commit.${outcome.state}`)}</p>
+    {outcome.state === 'refused' && <>
+      <pre tabIndex={0}>{outcome.detail}</pre>
+      <div className={css.cRow}><button type="button" className={page.btn} disabled={fixing} onClick={onFix}>{t(fixing ? 'dispatch.changes.sending' : 'dispatch.changes.commit.fix')}</button>{fixError && <span className={css.cWhy} data-s="bad">{fixError}</span>}</div>
+    </>}
+  </div>
+}
+
+/** 写意见的小框：回车记下，Shift 加回车换行，Esc 取消。框里的字每次变都交给外面记着，这个框被挪走重画时从那里接着写。 */
+function NoteEditor({ initial, saved, label, t, onType, onSave, onCancel }: {
+  initial: string
+  /** 已经记下的那句（新写的是空的）：清空再记下就是删掉它。 */
+  saved: string; label: string; t: WorkbenchText; onType: (text: string) => void; onSave: (text: string) => void; onCancel: () => void
+}) {
   const [text, setText] = useState(initial)
   const box = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { const input = box.current; if (!input) return; input.focus({ preventScroll: true }); input.setSelectionRange(input.value.length, input.value.length) }, [])
@@ -409,11 +567,11 @@ function NoteEditor({ initial, label, t, onSave, onCancel }: { initial: string; 
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     // 这一下 Esc 只收起编辑框，不让外面跟着退回群聊。
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCancel() }
-    else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (text.trim() || initial) onSave(text) }
+    else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (text.trim() || saved) onSave(text) }
   }
-  return <form className={css.editor} onSubmit={event => { event.preventDefault(); if (text.trim() || initial) onSave(text) }}>
-    <textarea ref={box} rows={2} aria-label={label} placeholder={t('dispatch.changes.note.placeholder')} value={text} onChange={event => setText(event.target.value)} onKeyDown={keydown} />
-    <div><button type="submit" className={page.btn} data-solid="" disabled={!text.trim() && !initial}>{t('dispatch.changes.note.save')}</button>
+  return <form className={css.editor} onSubmit={event => { event.preventDefault(); if (text.trim() || saved) onSave(text) }}>
+    <textarea ref={box} rows={2} aria-label={label} placeholder={t('dispatch.changes.note.placeholder')} value={text} onChange={event => { setText(event.target.value); onType(event.target.value) }} onKeyDown={keydown} />
+    <div><button type="submit" className={page.btn} data-solid="" disabled={!text.trim() && !saved}>{t('dispatch.changes.note.save')}</button>
       <button type="button" className={page.btn} data-quiet="" onClick={onCancel}>{t('dispatch.changes.note.cancel')}</button></div>
   </form>
 }
@@ -446,13 +604,16 @@ const Line = memo(function Line({ line, index, spans, tab, noted, t, onPickLine,
 })
 
 /** 一个文件的具体改动，连同写在上面的意见。 */
-const Diff = memo(function Diff({ id, path, text, notes, editing, t, onEdit, onSave, onRemove, onCancel }: {
-  id: string; path: string
-  /** undefined 还在读，null 文件已经不在改动里。 */
-  text: ChangeText | null | undefined; notes: readonly ChangeNote[]
-  /** 正在写的那条意见落在哪。 */
-  editing: string | undefined; t: WorkbenchText
-  onEdit: (editing: Editing, from: HTMLElement | null) => void; onSave: (editing: Editing, line: ChangeLine | undefined, text: string) => void; onRemove: (id: string) => void; onCancel: () => void
+const Diff = memo(function Diff({ path, text, failed, notes, draft, t, onEdit, onType, onSave, onRemove, onCancel, onRetry }: {
+  path: string
+  /** undefined 还没读到，null 后台说文件已经不在改动里。 */
+  text: ChangeText | null | undefined
+  /** 最近一次没读出来。 */
+  failed: boolean; notes: readonly ChangeNote[]
+  /** 这个文件上正在写的那条意见。 */
+  draft: Draft | undefined; t: WorkbenchText
+  onEdit: (target: { note?: ChangeNote | undefined; line?: ChangeLine | undefined }, from: HTMLElement | null) => void
+  onType: (draft: Draft, text: string) => void; onSave: (draft: Draft, text: string) => void; onRemove: (id: string) => void; onCancel: (file: string) => void; onRetry: () => void
 }) {
   const highlight = useCodeHighlighter(languageForPath(path))
   const rows = useMemo(() => text?.hunks.flat() ?? [], [text])
@@ -471,9 +632,18 @@ const Diff = memo(function Diff({ id, path, text, notes, editing, t, onEdit, onS
   /** 对得上行的意见按行找；对不上的和对整个文件说的排在最上面。 */
   const byLine = useMemo(() => new Map(notes.filter(note => note.line && !note.stale).map(note => [lineKey(note.line!), note])), [notes])
   const loose = useMemo(() => notes.filter(note => !note.line || note.stale), [notes])
-  // 整段改动只占一个 Tab 位，上下键换行。
+  // 整段改动只占一个 Tab 位，上下键换行。刷新后行数少了，这个位子收回到最后一行，不然键盘就进不来了。
   const [cursor, setCursor] = useState(0)
-  const pickLine = useCallback((index: number, from: HTMLElement | null) => { const line = rows[index]; if (line) onEdit({ file: id, slot: lineKey(line) }, from) }, [rows, id, onEdit])
+  const tabAt = Math.min(cursor, rows.length - 1)
+  // 点一行：上面已经有意见就改它，没有就新写。意见变了不用让几千行跟着重画，所以从这里取最新的。
+  const latest = useRef({ rows, byLine })
+  latest.current = { rows, byLine }
+  const pickLine = useCallback((index: number, from: HTMLElement | null) => {
+    const line = latest.current.rows[index]
+    if (!line) return
+    const note = latest.current.byLine.get(lineKey(line))
+    onEdit(note ? { note } : { line }, from)
+  }, [onEdit])
   const keydown = (event: KeyboardEvent<HTMLDivElement>) => {
     const from = (event.target as HTMLElement).dataset.ln
     if (from === undefined || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return
@@ -482,17 +652,25 @@ const Diff = memo(function Diff({ id, path, text, notes, editing, t, onEdit, onS
     event.preventDefault()
     next.focus()
   }
-  const editor = (slot: string, line: ChangeLine | undefined, old: ChangeNote | undefined) => <div className={css.under}><NoteEditor initial={old?.text ?? ''} label={t('dispatch.changes.note.label')} t={t}
-    onSave={value => onSave({ file: id, slot }, line, value)} onCancel={onCancel} /></div>
+  /** 编辑框现在该放在哪：改已有意见的跟着那条意见；新写在某一行上的，要打开时那一行原样还在才放在它下面，不在了就放到最上面并标明。 */
+  const editNote = draft?.note && notes.find(note => note.id === draft.note!.id)
+  const editRow = draft && !draft.note && draft.line && rows.some(line => sameLine(line, draft.line!)) ? lineKey(draft.line) : undefined
+  const editLoose = draft !== undefined && !editNote && editRow === undefined
+  const editor = draft && <div className={css.under}><NoteEditor initial={draft.text} saved={draft.note?.text ?? ''} label={t('dispatch.changes.note.label')} t={t}
+    onType={value => onType(draft, value)} onSave={value => onSave(draft, value)} onCancel={() => onCancel(draft.file)} /></div>
+  const retry = failed && <p className={css.state} role="alert">{t('dispatch.changes.text.failed')}<button type="button" className={page.more} onClick={onRetry}>{t('dispatch.changes.retry')}</button></p>
 
-  if (text === undefined) return <p className={css.state} role="status">{t('dispatch.changes.text.loading')}</p>
-  const whole = loose.find(note => !note.line)
+  if (text === undefined) return failed ? retry : <p className={css.state} role="status">{t('dispatch.changes.text.loading')}</p>
   let index = 0
   return <>
-    {(loose.length > 0 || editing === 'file') && <div className={css.loose}>
-      {editing === 'file' && !whole && editor('file', undefined, undefined)}
-      {loose.map(note => { const slot = note.line ? `note:${note.id}` : 'file'; return editing === slot ? <div key={note.id}>{editor(slot, note.line, note)}</div>
-        : <NoteCard key={note.id} note={note} quote t={t} onEdit={from => onEdit({ file: id, slot }, from)} onRemove={() => onRemove(note.id)} /> })}
+    {retry}
+    {(loose.length > 0 || editLoose) && <div className={css.loose}>
+      {editLoose && <div data-draft="">
+        {draft.line && text !== null && <p className={css.dStale}><span>{t('dispatch.changes.draft.stale')}</span><code title={draft.line.text}>{draft.line.text.trim()}</code></p>}
+        {editor}
+      </div>}
+      {loose.map(note => editNote === note ? <div key={note.id}>{editor}</div>
+        : <NoteCard key={note.id} note={note} quote t={t} onEdit={from => onEdit({ note }, from)} onRemove={() => onRemove(note.id)} />)}
     </div>}
     {text === null ? <p className={css.state}>{t('dispatch.changes.text.gone')}</p>
       : text.state === 'binary' || text.state === 'large' ? <p className={css.state}>{t(`dispatch.changes.text.${text.state}`)}</p>
@@ -503,8 +681,8 @@ const Diff = memo(function Diff({ id, path, text, notes, editing, t, onEdit, onS
           {hunk.map(line => {
             const mine = index++, slot = lineKey(line), note = byLine.get(slot)
             return <div key={mine}>
-              <Line line={line} index={mine} spans={colors?.[mine]} tab={mine === cursor} noted={note !== undefined} t={t} onPickLine={pickLine} onFocusLine={setCursor} />
-              {editing === slot ? editor(slot, line, note) : note && <div className={css.under}><NoteCard note={note} t={t} onEdit={from => onEdit({ file: id, slot }, from)} onRemove={() => onRemove(note.id)} /></div>}
+              <Line line={line} index={mine} spans={colors?.[mine]} tab={mine === tabAt} noted={note !== undefined} t={t} onPickLine={pickLine} onFocusLine={setCursor} />
+              {(note ? editNote === note : editRow === slot) ? editor : note && <div className={css.under}><NoteCard note={note} t={t} onEdit={from => onEdit({ note }, from)} onRemove={() => onRemove(note.id)} /></div>}
             </div>
           })}
         </div>)}

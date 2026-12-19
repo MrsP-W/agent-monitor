@@ -6,7 +6,7 @@ import { maxGroupText, type DispatchBridge, type DispatchRun, type GroupChat, ty
 import { pendingNotes } from '../../src/renderer/workbench/DispatchChanges.tsx'
 import { DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { fileKey, notesText, notesTooLong, refusedText, settleFiles, settleNotes, type ChangeNote } from '../../src/renderer/workbench/monitor/changes-view.ts'
+import { defaultSay, fileKey, notesText, notesTooLong, refusedText, settleFiles, settleNotes, type ChangeNote } from '../../src/renderer/workbench/monitor/changes-view.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
@@ -122,7 +122,8 @@ it('换页再回来还停在看改动，选中的文件、勾选和意见都在'
   await settle()
   expect(fileButton('src/cart/price.ts').getAttribute('aria-current')).toBe('true')
   expect(body().getByText('优惠券不能减成负数')).toBeTruthy()
-  expect(picks().map(box => box.checked)).toEqual([false, true, false, true, true])
+  // 写了意见的 price.ts 默认不勾。
+  expect(picks().map(box => box.checked)).toEqual([false, false, false, true, true])
 })
 
 it('清单按文件夹分组：主文件夹和各分支；每组先还没提交的文件，再已提交的各次提交，点开看文件', async () => {
@@ -271,8 +272,8 @@ it('发回去改：全部意见拼成一段话，以「动手做」发到这个�
   expect([key, ask, files, look]).toEqual(['网店', undefined, undefined, false])
   expect(text).toBe([
     '我看了改动，有 2 条意见，请照着改：',
-    `1. 主文件夹 ${main}（分支 main），还没提交的改动，src/cart/price.ts，第 2 行\n   这一行：return cart.total - cart.coupon\n   意见：优惠券不能减成负数`,
-    `2. 主文件夹 ${main}（分支 main），提交 aaa111bbb222「结算页加优惠券」，src/pay/page.tsx，整个文件\n   意见：按钮文字太长`,
+    `1. 主文件夹 ${main}（分支 main），还没提交的改动，src/cart/price.ts，第 2 行\n   原文：return cart.total - cart.coupon\n   意见：优惠券不能减成负数`,
+    `2. 主文件夹 ${main}（分支 main），已提交「结算页加优惠券」（aaa111bbb222），src/pay/page.tsx，整个文件\n   意见：按钮文字太长`,
   ].join('\n\n'))
   expect(screen.queryByRole('region', { name: t('dispatch.changes') })).toBeNull()
   expect((screen.getByRole('textbox', { name: t('dispatch.say.label') }) as HTMLTextAreaElement).value).toBe('草稿')
@@ -306,8 +307,8 @@ it('拼意见的话：文件夹和分支、哪次提交或还没提交、文件�
     note({ place: '/x/detached', branch: undefined, line: added(3, 'y'.repeat(400)), stale: 'line' }),
     note({ main: true, place: main, branch: 'main', stale: 'file' }),
   ], t)
-  expect(text).toContain(`1. 工作树 ${tree}（分支 coupon-ui），还没提交的改动，a.ts，改之前的第 8 行（这一行已删掉）\n   这一行：旧的一行\n   意见：改一下`)
-  expect(text).toContain(`2. 工作树 /x/detached，还没提交的改动，a.ts，第 3 行（写意见之后这一行又变过）\n   这一行：${'y'.repeat(300)}…\n`)
+  expect(text).toContain(`1. 另一份文件夹 ${tree}（分支 coupon-ui），还没提交的改动，a.ts，原第 8 行（已删掉）\n   原文：旧的一行\n   意见：改一下`)
+  expect(text).toContain(`2. 另一份文件夹 /x/detached，还没提交的改动，a.ts，第 3 行（写意见之后这一行又变过）\n   原文：${'y'.repeat(300)}…\n`)
   expect(text).toContain(`3. 主文件夹 ${main}（分支 main），还没提交的改动，a.ts，整个文件（写意见之后这个文件已经不在改动里）\n   意见：改一下`)
   expect(notesTooLong(text)).toBe(false)
   expect(notesTooLong(notesText([note({ text: '长'.repeat(maxGroupText) })], t))).toBe(true)
@@ -327,9 +328,10 @@ it('核对意见：行没变的照旧，整行只是挪了位置就跟过去，�
     { id: '4', place: main, path: 'b.ts', line: added(1, 'other'), text: '丁' },
   ]
   const text: ChangeText = { hunks: [[added(2, 'keep'), added(7, 'moved'), added(9, 'new')]] }
-  const next = settleNotes(notes, id, text)
+  const before: ChangeText = { hunks: [[added(2, 'keep'), added(5, 'moved'), added(9, 'gone')]] }
+  const next = settleNotes(notes, id, text, before)
   expect(next.map(note => [note.line?.now, note.stale])).toEqual([[2, undefined], [7, undefined], [9, 'line'], [1, undefined]])
-  expect(settleNotes(next, id, text)).toBe(next)
+  expect(settleNotes(next, id, text, text)).toBe(next)
   // 那一行又回来了，标记去掉。
   expect(settleNotes(next, id, { hunks: [[added(2, 'keep'), added(7, 'moved'), added(9, 'gone')]] })[2]!.stale).toBeUndefined()
   expect(settleNotes(notes, id, null).map(note => note.stale)).toEqual(['file', 'file', 'file', undefined])
@@ -426,7 +428,7 @@ it('项目自己的检查没通过：显示它说的话，「让他们修」把�
   fireEvent.click(within(place('主文件夹 main').getByRole('alert')).getByRole('button', { name: t('dispatch.changes.commit.fix') })); await settle()
   const [key, text, , , look] = api.say.mock.calls.at(-1)!
   expect([key, look]).toEqual(['网店', false])
-  expect(text).toBe(`我点了提交，项目自己的检查没通过，请修好，修完告诉我。\n位置：主文件夹 ${main}（分支 main）\n检查最后说的是：\nerror TS2322: 类型不对\n检查没通过`)
+  expect(text).toBe(`我点了提交，自动检查没通过，请修好后告诉我。\n位置：主文件夹 ${main}（分支 main）\n最后一段报错：\nerror TS2322: 类型不对\n检查没通过`)
   expect(screen.queryByRole('region', { name: t('dispatch.changes') })).toBeNull()
 })
 
@@ -464,7 +466,7 @@ it('只在打开、窗口回到前面、点刷新时读，不定时读；刷新�
   await foreground(true); await settle()
   expect(api.changes).toHaveBeenCalledTimes(2)
   expect(fileButton('src/cart/price.ts').getAttribute('aria-current')).toBe('true')
-  expect(picks().map(box => box.checked)).toEqual([false, true, false, true, true])
+  expect(picks().map(box => box.checked)).toEqual([false, false, false, true, true])
   expect(pendingNotes('网店').map(note => [note.text, note.line?.was ?? note.line?.now, note.stale])).toEqual([['优惠券不能减成负数', 2, 'line'], ['这行为什么删', 3, undefined]])
   const stale = body().getByText('优惠券不能减成负数').closest('[data-note]')!
   expect(stale.textContent).toContain('这行已经变了'); expect(stale.textContent).toContain('return cart.total - cart.coupon')
@@ -479,7 +481,7 @@ it('只在打开、窗口回到前面、点刷新时读，不定时读；刷新�
   fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
   expect(pendingNotes('网店').map(note => note.stale)).toEqual(['file', 'file'])
   fireEvent.click(within(card()).getByRole('button', { name: '2 条意见' }))
-  expect(within(card()).getByRole('list', { name: '2 条意见' }).textContent).toContain('文件已经不在改动里')
+  expect(within(card()).getByRole('list', { name: '2 条意见' }).textContent).toContain('已不在改动里')
 })
 
 it('读取中、没有任何改动、读不出来，三种样子；读不出来可以再读一次', async () => {
@@ -500,4 +502,327 @@ it('读取中、没有任何改动、读不出来，三种样子；读不出来�
   api.changes.mockRejectedValueOnce(new Error('ipc'))
   fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
   expect(within(card()).getByRole('alert').textContent).toContain(t('dispatch.changes.failed.title'))
+})
+
+// ——— 审查退回的几条：每条一个改之前会失败的测试 ———
+
+it('像存密码的文件上的意见只发路径、行号和意见，不发那一行原文；文件后来离开清单也不漏', async () => {
+  const api = bridge()
+  api.texts.set(fileKey(main, '.env'), { hunks: [[added(1, 'DB_PASSWORD=hunter2')]] })
+  await open(api)
+  fireEvent.click(fileButton('.env')); await settle()
+  await writeNote('DB_PASSWORD=hunter2', '删掉这一行')
+  expect(pendingNotes('网店')[0]!.secret).toBe(true)
+  // 文件离开清单以后，标记还在。
+  api.snap = snapshot(places().map(item => item.main ? { ...item, files: item.files.filter(one => one.path !== '.env') } : item))
+  api.texts.set(fileKey(main, '.env'), null)
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  expect(pendingNotes('网店').map(note => [note.secret, note.stale])).toEqual([[true, 'file']])
+  fireEvent.click(sendButton()); await settle()
+  const text = api.say.mock.calls[0]![1]
+  expect(text).not.toContain('hunter2')
+  expect(text).toContain('.env，第 1 行（写意见之后这个文件已经不在改动里）\n   意见：删掉这一行')
+  // 清单后来才标出它像存密码的，意见也跟着记上。
+  const note: ChangeNote = { id: 'n', place: main, path: 'k.pem', line: added(1, 'KEY'), text: '改' }
+  const marked = settleFiles([note], snapshot([{ id: main, main: true, stamp: 's', files: [file('k.pem', 'added', 1, 0, { secret: true })], commits: [] }]))
+  expect(marked[0]!.secret).toBe(true)
+  expect(notesText(marked, t)).not.toContain('KEY')
+})
+
+it('改到一半还没记下的意见：「发回去改」不能点并写明原因，记下以后发的是新写的', async () => {
+  const api = bridge()
+  await open(api)
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  await writeNote('return cart.total - cart.coupon', '改成 2')
+  fireEvent.click(body().getByRole('button', { name: '改这条意见：改成 2' }))
+  fireEvent.change(editor(), { target: { value: '改成 3' } })
+  expect(sendButton().disabled).toBe(true)
+  const why = document.getElementById(sendButton().getAttribute('aria-describedby')!)!
+  expect(why.textContent).toContain(t('dispatch.changes.draft')); expect(why.textContent).toContain('price.ts')
+  fireEvent.click(sendButton()); await settle()
+  expect(api.say).not.toHaveBeenCalled()
+  // 改回原样就不算没记下的。
+  fireEvent.change(editor(), { target: { value: '改成 2' } })
+  expect(sendButton().disabled).toBe(false)
+  fireEvent.change(editor(), { target: { value: '改成 3' } })
+  fireEvent.keyDown(editor(), { key: 'Enter' }); await settle()
+  fireEvent.click(sendButton()); await settle()
+  expect(api.say.mock.calls[0]![1]).toContain('意见：改成 3')
+})
+
+it('写意见写到一半时刷新，那一行换成了别的代码：草稿留着并标明这行已经变了，记下时按原来那一行', async () => {
+  const api = bridge()
+  await open(api)
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  fireEvent.click(lineButton('return cart.total - cart.coupon'))
+  fireEvent.change(editor(), { target: { value: '不能减成负数' } })
+  // 同一个行号上换成了另一段代码。
+  api.texts.set(fileKey(main, 'src/cart/price.ts'), { hunks: [[same(1, 'export function price(cart) {'), added(2, '  return applyAll(cart)'), same(3, '}')]] })
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  expect(editor().value).toBe('不能减成负数')
+  const draft = editor().closest('[data-draft]')!
+  expect(draft.textContent).toContain(t('dispatch.changes.draft.stale')); expect(draft.textContent).toContain('return cart.total - cart.coupon')
+  // 不在新那一行下面。
+  expect(lineButton('return applyAll(cart)').closest('div')!.parentElement!.querySelector('textarea')).toBeNull()
+  fireEvent.keyDown(editor(), { key: 'Enter' }); await settle()
+  expect(pendingNotes('网店').map(note => [note.line?.text, note.stale, note.text])).toEqual([['  return cart.total - cart.coupon', 'line', '不能减成负数']])
+  expect(notesText(pendingNotes('网店'), t)).not.toContain('applyAll')
+})
+
+it('有重复代码时意见不乱挪：旧内容和新内容里都只有一处、目标行没有别的意见才跟过去，拿不准就标「这行已经变了」', () => {
+  const id = fileKey(main, 'a.ts')
+  const note = (id: string, line: ChangeLine, text: string): ChangeNote => ({ id, place: main, path: 'a.ts', line, text })
+  // 第 2、8 行都是 return false，各有一条相反的意见；第 2 行被改掉后，新内容里只剩第 8 行。
+  const before: ChangeText = { hunks: [[added(2, '  return false'), added(8, '  return false')]] }
+  const after: ChangeText = { hunks: [[added(2, '  return true'), added(8, '  return false')]] }
+  const settled = settleNotes([note('1', added(2, '  return false'), '这里应该是 true'), note('2', added(8, '  return false'), '这里保持 false')], id, after, before)
+  expect(settled.map(item => [item.line!.now, item.stale])).toEqual([[2, 'line'], [8, undefined]])
+  // 旧内容里只有一处，但新内容里目标行已经有别的意见。
+  const moved: ChangeText = { hunks: [[added(5, 'x'), added(6, 'y')]] }
+  expect(settleNotes([note('1', added(2, 'x'), '甲'), note('2', added(3, 'x'), '乙')], id, moved, { hunks: [[added(2, 'x'), added(3, 'x')]] }).map(item => item.stale)).toEqual(['line', 'line'])
+  // 不知道上一次的内容，也不挪。
+  expect(settleNotes([note('1', added(2, 'x'), '甲')], id, moved)[0]!.stale).toBe('line')
+  // 两边都只有一处：跟过去。
+  expect(settleNotes([note('1', added(2, 'x'), '甲')], id, moved, { hunks: [[added(2, 'x')]] }).map(item => [item.line!.now, item.stale])).toEqual([[5, undefined]])
+})
+
+it('正在看的历史提交离开了清单：仍按那次提交的编号和标题写意见、发出去，不变成「还没提交」', async () => {
+  const api = bridge()
+  await open(api)
+  fireEvent.click(place('主文件夹 main').getByRole('button', { name: /结算页加优惠券/u }))
+  fireEvent.click(fileButton('src/pay/page.tsx')); await settle()
+  // 那次提交排到清单外面去了。
+  api.snap = snapshot(places().map(item => item.main ? { ...item, commits: [] } : item))
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  expect(within(card()).getByText(/已提交「结算页加优惠券」/u)).toBeTruthy()
+  await writeNote('// src/pay/page.tsx', '按钮文字太长')
+  expect(pendingNotes('网店').map(note => [note.commit, note.stale])).toEqual([[{ sha: 'aaa111bbb222ccc3', title: '结算页加优惠券' }, undefined]])
+  // 再刷新一次，意见也不会被标成文件不在了。
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  fireEvent.click(sendButton()); await settle()
+  expect(api.say.mock.calls[0]![1]).toContain('已提交「结算页加优惠券」（aaa111bbb222），src/pay/page.tsx，第 1 行')
+  expect(api.say.mock.calls[0]![1]).not.toContain('还没提交的改动')
+})
+
+it('提交结果只算在提交时的分支上：文件夹换了分支就清掉，不会把旧分支的报错发给新分支', async () => {
+  const api = bridge()
+  api.result = { state: 'refused', detail: '分支 main 上的检查没过' }
+  await open(api)
+  fireEvent.click(commitButton()); await settle()
+  expect(place('主文件夹 main').getByRole('alert').textContent).toContain('分支 main 上的检查没过')
+  // 同一个文件夹换到了另一个分支。
+  api.snap = snapshot(places().map(item => item.main ? { ...item, branch: 'other', stamp: 's9' } : item))
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  expect(place('主文件夹 other').queryByRole('alert')).toBeNull()
+  expect(place('主文件夹 other').queryByRole('button', { name: t('dispatch.changes.commit.fix') })).toBeNull()
+  expect(api.say).not.toHaveBeenCalled()
+})
+
+it('正在发的时候退出再进来仍是发送中，不能再发一次；发成功后按编号清掉发出去的，期间新写的留着', async () => {
+  const api = bridge()
+  let done: (value: GroupSay) => void = () => {}
+  api.say.mockImplementationOnce(() => new Promise(resolve => { done = resolve }))
+  await open(api)
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  await writeNote('return cart.total - cart.coupon', '第一条')
+  fireEvent.click(sendButton()); await settle()
+  // 退回群聊再进来。
+  fireEvent.keyDown(document, { key: 'Escape' }); await settle()
+  fireEvent.click(entry()!); await settle()
+  expect(sendButton().disabled).toBe(true)
+  expect(sendButton().textContent).toBe(t('dispatch.changes.sending'))
+  fireEvent.click(sendButton()); await settle()
+  expect(api.say).toHaveBeenCalledTimes(1)
+  // 等结果期间刷新（意见被核对过一遍），又写了一条新的。
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  await writeNote('return cart.total', '第二条')
+  await act(async () => { done('ok') }); await settle()
+  expect(pendingNotes('网店').map(note => note.text)).toEqual(['第二条'])
+  expect(sendButton().disabled).toBe(false)
+  expect(sendButton().textContent).toBe(t('dispatch.changes.send'))
+})
+
+it('正在提交的时候退出再进来仍是提交中，不能再点一次；结果回来以后这一页照样更新', async () => {
+  const api = bridge()
+  let done: (value: CommitResult) => void = () => {}
+  api.commitChanges.mockImplementationOnce(() => new Promise(resolve => { done = resolve }))
+  await open(api)
+  fireEvent.click(commitButton()); await settle()
+  fireEvent.keyDown(document, { key: 'Escape' }); await settle()
+  fireEvent.click(entry()!); await settle()
+  expect(commitButton().disabled).toBe(true)
+  expect(commitButton().textContent).toBe(t('dispatch.changes.commit.going'))
+  fireEvent.click(commitButton()); await settle()
+  expect(api.commitChanges).toHaveBeenCalledTimes(1)
+  await act(async () => { done({ state: 'failed' }) }); await settle()
+  expect(place('主文件夹 main').getByRole('alert').textContent).toBe(t('dispatch.changes.commit.failed'))
+  expect(commitButton().disabled).toBe(false)
+})
+
+it('清单更新了、正在看的文件还没读到新的：标明正在更新，这个文件夹先不能提交', async () => {
+  const api = bridge()
+  await open(api)
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  let done: (value: ChangeText) => void = () => {}
+  api.changeText.mockImplementationOnce(() => new Promise(resolve => { done = resolve }))
+  api.snap = snapshot(places().map(item => item.main ? { ...item, stamp: 's2' } : item))
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  expect(within(card()).getByText(t('dispatch.changes.text.updating'))).toBeTruthy()
+  expect(commitButton().disabled).toBe(true)
+  expect(place('主文件夹 main').getByText(t('dispatch.changes.commit.syncing'))).toBeTruthy()
+  fireEvent.click(commitButton())
+  expect(api.commitChanges).not.toHaveBeenCalled()
+  // 别的文件夹不受影响。
+  expect(commitButton(place('分支 coupon-ui coupon')).disabled).toBe(false)
+  await act(async () => { done(priceText()) }); await settle()
+  expect(within(card()).queryByText(t('dispatch.changes.text.updating'))).toBeNull()
+  expect(commitButton().disabled).toBe(false)
+  fireEvent.click(commitButton()); await settle()
+  expect(api.commitChanges.mock.calls[0]![3]).toBe('s2')
+})
+
+it('文件没读出来和「已经不在改动里」是两回事：没读出来不记住，可以再试', async () => {
+  const api = bridge()
+  await open(api)
+  fireEvent.click(place('主文件夹 main').getByRole('button', { name: /结算页加优惠券/u }))
+  api.changeText.mockRejectedValueOnce(new Error('ipc'))
+  fireEvent.click(fileButton('src/pay/page.tsx')); await settle()
+  const failed = body().getByRole('alert')
+  expect(failed.textContent).toContain(t('dispatch.changes.text.failed'))
+  expect(body().queryByText(t('dispatch.changes.text.gone'))).toBeNull()
+  const calls = api.changeText.mock.calls.length
+  fireEvent.click(within(failed).getByRole('button', { name: t('dispatch.changes.retry') })); await settle()
+  expect(api.changeText.mock.calls.length).toBe(calls + 1)
+  expect(body().queryByRole('alert')).toBeNull()
+  expect(lineButton('// src/pay/page.tsx')).toBeTruthy()
+})
+
+it('一个文件夹的文件全部提交完以后，「提交好了」仍然看得见', async () => {
+  const api = bridge()
+  await open(api)
+  const tree = () => place('分支 coupon-ui coupon')
+  fireEvent.click(commitButton(tree())); await settle()
+  expect(tree().getByText(t('dispatch.changes.open.none'))).toBeTruthy()
+  expect(tree().getByRole('status').textContent).toBe(t('dispatch.changes.commit.ok'))
+  expect(tree().queryByRole('textbox')).toBeNull()
+})
+
+it('记住的文件内容不无限攒：离开清单又没有意见的丢掉，回来要重新读', async () => {
+  const api = bridge()
+  await open(api)
+  fireEvent.click(place('主文件夹 main').getByRole('button', { name: /结算页加优惠券/u }))
+  fireEvent.click(fileButton('src/pay/page.tsx')); await settle()
+  const reads = () => api.changeText.mock.calls.filter(call => call[2] === 'src/pay/page.tsx').length
+  // 已提交的内容读过就不再读。
+  fireEvent.click(fileButton('src/cart/coupon.ts')); await settle()
+  fireEvent.click(fileButton('src/pay/page.tsx')); await settle()
+  expect(reads()).toBe(1)
+  fireEvent.click(fileButton('src/cart/coupon.ts')); await settle()
+  // 那次提交离开清单再回来：内容已经丢掉，重新读。
+  const full = api.snap
+  api.snap = snapshot(places().map(item => item.main ? { ...item, commits: [] } : item))
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  api.snap = full
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  fireEvent.click(fileButton('src/pay/page.tsx')); await settle()
+  expect(reads()).toBe(2)
+})
+
+it('刷新后行数变少，键盘的落脚点收回到还在的行上', async () => {
+  const api = bridge()
+  await open(api)
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  const stops = () => body().getAllByRole('button').filter(button => button.dataset.ln !== undefined && button.tabIndex === 0)
+  fireEvent.focus(lineButton('// 结尾'))
+  expect(stops()).toEqual([lineButton('// 结尾')])
+  api.texts.set(fileKey(main, 'src/cart/price.ts'), { hunks: [[same(1, 'export function price(cart) {'), same(3, '}')]] })
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  expect(stops()).toEqual([lineButton('}')])
+})
+
+// ——— 文案顾问提的三处交互 ———
+
+it('有没发出去的意见时群聊顶部的入口标出条数；写了意见的文件默认不勾，自己再勾上就按他的，意见删掉后恢复默认', async () => {
+  const api = bridge()
+  await open(api)
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  expect(picks()[1]!.checked).toBe(true)
+  await writeNote('return cart.total - cart.coupon', '优惠券不能减成负数')
+  expect(picks().map(box => box.checked)).toEqual([false, false, true, true, true])
+  expect(commitButton().textContent).toBe('提交 3 个文件')
+  // 全选也不带上它。
+  const all = place('主文件夹 main').getByRole('checkbox', { name: t('dispatch.changes.commit.all') }) as HTMLInputElement
+  expect(all.checked).toBe(true)
+  // 回群聊：入口上有条数，读屏读得到。
+  fireEvent.keyDown(document, { key: 'Escape' }); await settle()
+  const badge = within(entry()!).getByRole('img', { name: '1 条意见还没发' })
+  expect(badge.textContent).toBe('1'); expect(entry()!.getAttribute('aria-describedby')).toBe(badge.id)
+  fireEvent.click(entry()!); await settle()
+  // 自己勾上就按他的。
+  fireEvent.click(picks()[1]!)
+  expect(picks()[1]!.checked).toBe(true)
+  fireEvent.click(commitButton()); await settle()
+  expect(api.commitChanges.mock.calls[0]![2]).toContain('src/cart/price.ts')
+})
+
+it('意见删掉以后勾选恢复默认，入口上的条数也没了', async () => {
+  const api = bridge()
+  await open(api)
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  await writeNote('return cart.total - cart.coupon', '优惠券不能减成负数')
+  expect(picks()[1]!.checked).toBe(false)
+  fireEvent.click(body().getByRole('button', { name: '删掉这条意见：优惠券不能减成负数' })); await settle()
+  expect(picks()[1]!.checked).toBe(true)
+  fireEvent.keyDown(document, { key: 'Escape' }); await settle()
+  expect(within(entry()!).queryByRole('img')).toBeNull()
+})
+
+it('写到一半没点「先记下」的意见，切文件、切群、离开页面都不丢；别的文件有草稿时不能发并指出是哪个文件，点一下过去；取消才丢', async () => {
+  const api = bridge()
+  await open(api)
+  fireEvent.click(fileButton('src/cart/coupon.ts')); await settle()
+  await writeNote('// src/cart/coupon.ts', '补上测试')
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  fireEvent.click(lineButton('return cart.total - cart.coupon'))
+  fireEvent.change(editor(), { target: { value: '写到一半' } })
+  // 点别的行不会把它冲掉。
+  fireEvent.click(lineButton('return cart.total'))
+  expect(editor().value).toBe('写到一半')
+  // 切到别的文件：发不了，写明是哪个文件。
+  fireEvent.click(fileButton('src/cart/coupon.ts')); await settle()
+  expect(body().queryByRole('textbox')).toBeNull()
+  expect(sendButton().disabled).toBe(true)
+  const why = document.getElementById(sendButton().getAttribute('aria-describedby')!)!
+  expect(why.textContent).toContain(t('dispatch.changes.draft'))
+  // 切群、回群聊再回来。
+  fireEvent.click(groupButton('知识库')); await settle()
+  fireEvent.click(groupButton('网店')); await settle()
+  fireEvent.click(entry()!); await settle()
+  // 点文件名过去，草稿还在原来那一行下面。
+  fireEvent.click(within(document.getElementById(sendButton().getAttribute('aria-describedby')!)!).getByRole('button', { name: 'price.ts' })); await settle()
+  expect(fileButton('src/cart/price.ts').getAttribute('aria-current')).toBe('true')
+  expect(editor().value).toBe('写到一半')
+  expect(lineButton('return cart.total - cart.coupon').closest('div')!.parentElement!.querySelector('textarea')).toBe(editor())
+  // 取消才丢。
+  fireEvent.click(body().getByRole('button', { name: t('dispatch.changes.note.cancel') })); await settle()
+  expect(sendButton().disabled).toBe(false)
+  fireEvent.click(fileButton('src/cart/coupon.ts')); await settle()
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  expect(body().queryByRole('textbox')).toBeNull()
+})
+
+it('这个文件夹列出的提交里已有同名标题时，提交说明不预填', async () => {
+  expect(defaultSay({ commits: [{ sha: 'a', title: '结算页支持优惠券', at: 0, files: [] }] }, '结算页支持优惠券')).toBe('')
+  expect(defaultSay({ commits: [{ sha: 'a', title: '别的', at: 0, files: [] }] }, '结算页支持优惠券')).toBe('结算页支持优惠券')
+  const api = bridge()
+  await open(api)
+  // 用默认说明提交一批，剩下的那批说明留空让他写。
+  fireEvent.click(picks()[3]!)
+  fireEvent.click(commitButton()); await settle()
+  const say = place('主文件夹 main').getByRole('textbox', { name: t('dispatch.changes.commit.label') }) as HTMLTextAreaElement
+  expect(say.value).toBe('')
+  expect(commitButton().disabled).toBe(true)
+  expect(place('主文件夹 main').getByText(t('dispatch.changes.commit.noText'))).toBeTruthy()
+  // 别的文件夹没有同名的提交，照旧预填。
+  expect((place('分支 coupon-ui coupon').getByRole('textbox', { name: t('dispatch.changes.commit.label') }) as HTMLTextAreaElement).value).toBe('结算页支持优惠券')
 })

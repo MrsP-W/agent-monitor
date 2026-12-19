@@ -4,7 +4,7 @@ import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconCloseO
 import { MarkdownDelegateProvider } from '../primitives/markdown/MarkdownDelegate.tsx'
 import { MarkdownText, type MarkdownLabels } from '../primitives/markdown/MarkdownText.tsx'
 import { useForeground } from './foreground.ts'
-import { DispatchChanges, resetChangesMemory } from './DispatchChanges.tsx'
+import { DispatchChanges, pendingNotes, resetChangesMemory } from './DispatchChanges.tsx'
 import { DispatchRoles } from './DispatchRoles.tsx'
 import { PaneSplit } from './PaneSplit.tsx'
 import { fitGroups, GROUPS_INSET, readGroupsWidth, writeGroupsWidth } from './monitor/layout.ts'
@@ -712,6 +712,8 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
   /** 从总看板点过来的那条消息：滚到它、上一层颜色，找到后告诉外面一声。 */
   reveal: string | undefined; onRevealed: () => void
 }) {
+  /** 这个群在「看改动」里写了还没发出去的意见有几条。 */
+  const unsent = pendingNotes(info.key).length, unsentId = useId()
   const messages = useMemo<readonly GroupMessage[]>(() => [...chat?.messages ?? [], ...pending.map(item => ({ id: item.id, at: item.at, from: 'me' as const, kind: 'say' as const, text: item.text, ...(item.answer !== undefined && { answer: item.answer }), ...(item.files && { files: [...item.files] }), ...(item.look && { look: item.look }) }))], [chat, pending])
   const turns = useMemo(() => groupTurns(messages), [messages])
   /** 还没回的拍板问题才给按钮。 */
@@ -947,7 +949,9 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
     <header className={css.cHead}>
       <button type="button" className={css.back} aria-label={t('dispatch.back')} onClick={onBack}><IconChevronLeftOutlineMedium size={14} /></button>
       <h2 title={info.dir}>{info.name}</h2>{folderName(info.dir) !== info.name && <span className={css.cDir} title={info.dir}>{folderName(info.dir)}</span>}
-      {chat?.repo && <button type="button" className={css.btn} data-quiet="" data-changes="" aria-label={t('dispatch.changes')} title={t('dispatch.changes')} onClick={onChanges}><IconFilesDiffOutlineMedium size={12} /><span>{t('dispatch.changes')}</span></button>}
+      {chat?.repo && <button type="button" className={css.btn} data-quiet="" data-changes="" aria-label={t('dispatch.changes')} aria-describedby={unsent > 0 ? unsentId : undefined} title={t('dispatch.changes')} onClick={onChanges}><IconFilesDiffOutlineMedium size={12} /><span>{t('dispatch.changes')}</span>
+        {/* 写了意见还没发就回了群聊：在入口上留个数，免得忘了。 */}
+        {unsent > 0 && <b id={unsentId} className={css.count} role="img" aria-label={t('dispatch.changes.pending', { n: unsent })}>{unsent}</b>}</button>}
       <span className={css.members} role="group" aria-label={t('dispatch.members')}>
         {AGENTS.map(agent => <button type="button" key={agent} title={t('dispatch.mentionTip', { agent: t(agentKeys[agent]) })} disabled={locked}
           onClick={() => { const box = input.current; name(agent, box?.selectionStart ?? draft.length, box?.selectionEnd ?? draft.length, true) }}>
