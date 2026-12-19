@@ -18,6 +18,8 @@ import type { ChatCli } from './chat-cli.ts'
 import { classify } from './chat-output.ts'
 import { stopGroup } from './chat.ts'
 import { SNAPSHOT_STEPS, type Dispatch } from './dispatch.ts'
+import { changeText, commitChanges, hasRepository, readChanges, type Project } from './changes.ts'
+import type { ChangesSnapshot, ChangeText, CommitResult } from '../shared/changes.ts'
 import { RunProjects, type ProjectGroup } from './run-projects.ts'
 import type { RoleChoice } from './roles.ts'
 
@@ -563,6 +565,8 @@ export class Groups {
   private readonly attachments = new Map<string, StoredFile>()
   private sweeping: Promise<Sweep> | undefined
   private readonly projects = new RunProjects()
+  private readonly reading = new Map<string, Promise<ChangesSnapshot | null>>()
+  private readonly patches = new Map<string, Promise<ChangeText | null>>()
   private readonly conclusions = new Map<string, Promise<string>>()
   private readonly totals = new Map<string, { at: number; pending: boolean; value?: GroupUsage }>()
   private usageSince?: Promise<number>
@@ -1131,11 +1135,61 @@ export class Groups {
     const anchor = turn && speaking(messages)
     // 总看板上列着的，不管多久以前都要带上，点了才跳得过去；没答的问题在群里也才有选项可点。
     const oldest = messages.findIndex(message => open.has(message.id) || shown.has(message) || message === anchor), from = Math.max(0, messages.length - KEEP)
-    return { key, ...(context && { context }), messages: messages.slice(oldest < 0 ? from : Math.min(oldest, from)),
+    return { key, ...(await hasRepository(group.dir) && { repo: true }), ...(context && { context }), messages: messages.slice(oldest < 0 ? from : Math.min(oldest, from)),
       tasks, ...(cache?.value && new Date(cache.at).toDateString() === today && { today: cache.value.today }),
       runs: inside.filter(run => run.state === 'running').map(recentSteps),
       outside: runs.filter(run => !group.sessions?.includes(run.session) && (run.state === 'running' || new Date(endTime(run)).toDateString() === today))
         .sort((a, b) => b.startedAt - a.startedAt).map(recentSteps), ...(turn && { claude: { ...turn } }) }
+  }
+
+  private async changeProject(key: string): Promise<Project | null> {
+    if (this.options.disabled().includes('claude')) return null
+    const group = (await this.list()).find(item => item.key === key)
+    if (!group) return null
+    const messages = await this.sorted(key), task = taskParts(messages).at(-1)
+    return { dir: group.dir, home: this.options.home, now: this.now(),
+      ...(task && !taskClosed(task, openAsks(messages)) && { startedAt: task.startedAt }) }
+  }
+
+  changes(key: string) {
+    let result = this.reading.get(key)
+    if (!result) {
+      result = this.changeProject(key).then(project => project && readChanges(project)).catch(() => null).finally(() => this.reading.delete(key))
+      this.reading.set(key, result)
+    }
+    return result
+  }
+
+  changeText(key: string, place: string, path: string, commit?: string) {
+    const id = JSON.stringify([key, place, path, commit])
+    let result = this.patches.get(id)
+    if (!result) {
+      result = this.changeProject(key).then(project => project && changeText(project, place, path, commit))
+        .catch(() => null).finally(() => this.patches.delete(id))
+      this.patches.set(id, result)
+    }
+    return result
+  }
+
+  private async changing(key: string, place: string, nested: readonly string[]) {
+    const snapshot = await this.options.dispatch.state()
+    for (const run of snapshot?.runs ?? []) {
+      if (run.state !== 'running' || run.role !== 'write' || !isAbsolute(run.dir)) continue
+      const dir = await realpath(run.dir).catch(() => run.dir)
+      // 内置工作树的活只占用自己的目录，不拦住外层工作树提交。
+      const contains = (root: string) => dir === root || dir.startsWith(root + '/')
+      if (contains(place) && !nested.some(contains)) return true
+    }
+    const live = this.live.get(key)
+    return this.starting.has(key) || !!(live && !live.look && (live.turn || live.tasks))
+  }
+
+  async commitChanges(key: string, place: string, paths: string[], stamp: string, text: string): Promise<CommitResult> {
+    try {
+      const project = await this.changeProject(key)
+      if (project) return await commitChanges(project, place, paths, stamp, text, nested => this.changing(key, place, nested))
+    } catch {}
+    return { state: 'failed' }
   }
 
   private async byGroup(groups: ProjectGroup[]) {
