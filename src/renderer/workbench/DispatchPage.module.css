@@ -119,6 +119,9 @@
 /* 分工页在宽屏也要有地方退回聊天。 */
 .dispatch .back[data-always] { display: grid; }
 @container (max-width: 760px) { .members { display: none; } .cHead > .btn { margin-left: auto; } }
+/* 「看改动」跟在群名后面，不占右边那一排的位置；窄了只留图标，不挤掉用量和「都停下」。 */
+.dispatch .cHead > .btn[data-changes] { height: 24px; margin-left: 0; padding: 0 9px; }
+@container (max-width: 640px) { .dispatch .cHead > .btn[data-changes] { width: 26px; padding: 0; justify-content: center; } .cHead > .btn[data-changes] > span { display: none; } }
 /* 群头上 Claude Code 那段对话的上下文用量：一行等宽小字、一条细量条和「压缩」。平时是次要信息，快到上限换琥珀，超了换红。 */
 .ctx { position: relative; display: inline-flex; flex: none; align-items: center; gap: 8px; padding-left: 10px; border-left: 1px solid var(--s-rule); }
 .ctxUse { display: inline-flex; align-items: center; gap: 5px; padding: 3px 0; color: var(--s-dim); font: 11.5px/18px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
@@ -490,7 +493,7 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
 }
 @media (hover: hover) {
   .dispatch .group:not([aria-current]):hover, .dispatch .old > button:hover, .dispatch .outside > button:hover, .dispatch :is(.tGoal, .tOld:not(:disabled)):hover, .dispatch .oRun:not([aria-pressed='true']):hover, .dispatch .bMain:not(:disabled, [aria-pressed='true']):hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
-  .dispatch :is(.gHead, .ctx) .btn:not([aria-pressed='true'], [aria-disabled='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
+  .dispatch :is(.gHead, .ctx) .btn:not([aria-pressed='true'], [aria-disabled='true']):hover, .dispatch .cHead > .btn[data-changes]:hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .dispatch .rival button:hover { text-decoration-thickness: 2px; }
   .dispatch .more:hover { color: var(--s-ink); text-decoration: underline; text-underline-offset: 3px; }
   .dispatch .members > button:hover { color: var(--s-ink); background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
