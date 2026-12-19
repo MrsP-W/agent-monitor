@@ -59,8 +59,9 @@ export const pendingNotes = (key: string): readonly ChangeNote[] => memory.get(k
 const stampText = (at: number, now: number, t: WorkbenchText) => { const day = dayText(at, now, t), clock = clockText(at); return day === clock ? clock : `${day} ${clock}` }
 const withKey = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V | undefined) => { const next = new Map(map); if (value === undefined) next.delete(key); else next.set(key, value); return next }
 const firstFile = (snapshot: ChangesSnapshot): Picked | undefined => {
-  for (const place of snapshot.places) if (place.files[0]) return { place: place.id, path: place.files[0].path }
-  for (const place of snapshot.places) for (const commit of place.commits) if (commit.files[0]) return { place: place.id, path: commit.files[0].path, commit: commit.sha }
+  // 像存密码的文件不自动打开，免得旁边有人或正在录屏时露出来。
+  for (const place of snapshot.places) { const file = place.files.find(item => !item.secret); if (file) return { place: place.id, path: file.path } }
+  for (const place of snapshot.places) for (const commit of place.commits) { const file = commit.files.find(item => !item.secret); if (file) return { place: place.id, path: file.path, commit: commit.sha } }
   return undefined
 }
 
