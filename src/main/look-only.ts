@@ -1,0 +1,79 @@
+import { join } from 'node:path'
+
+/**
+ * 总指挥选「只看不改」时，Claude 和它的子 Agent 每次动手前监控台怎么答。
+ * 命令不逐条猜会不会写：末尾加一行记号，由 shell 外壳把它放进系统沙箱里跑，读得到、写不了、连不上网。
+ * 记号加在末尾、原命令不动，使用者自己设的禁用规则照样认得出来。
+ */
+const MARK = '# agent-monitor-look'
+/** 只会读、只会说、只管自己任务的工具。没列出来的（改文件、连接器、定时任务……）一律不放行。 */
+const READING = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebFetch', 'WebSearch', 'Agent', 'Task', 'TaskOutput', 'TaskStop', 'BashOutput', 'KillShell',
+  'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'Skill', 'ToolSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool'])
+const DENIED = '总指挥这句话选的是「只看不改」，这一步会改东西，已经拦下。只查清楚、说结论；要动手，请他在输入框旁切到「动手做」再说一句。'
+const DISPATCH = '总指挥这句话选的是「只看不改」，只能派只读的活：codex-worker --read <目录> "任务" 或 agy-ask --read <目录> "任务"。命令单独写，前面最多加「cd 目录 &&」，不接管道和重定向，任务里不放要执行的命令。'
+
+/** 一个参数：普通字、单引号、不会执行别的命令的双引号；双引号里只认读文件和整段原文这两种写法。 */
+const WORD = /(?:[\w@%+=:,./~-]|'[^']*'|"(?:[^"\\$`]|\\[\s\S]|\$HOME\b|\$\(cat <<'(\w+)'\n(?:(?!\1\n)[^\n]*\n)*\1\n\s*\)|\$\(cat [\w@%+=:,./~-]+\))*")+/y
+function words(command: string): string[] | undefined {
+  const found: string[] = []
+  let at = 0
+  while (at < command.length) {
+    const gap = /(?:[ \t]|\\\n)*/y
+    gap.lastIndex = at
+    at += gap.exec(command)![0].length
+    if (at === command.length) break
+    const joiner = /&&|2>&1(?=\s*$)/y
+    joiner.lastIndex = WORD.lastIndex = at
+    const word = (joiner.exec(command) ?? WORD.exec(command))?.[0]
+    if (!word) return
+    found.push(word)
+    at += word.length
+  }
+  return found
+}
+const SCRIPTS = /(?:^|[;&|(\n]|\b(?:do|then)\s|=\S*\s)\s*(?:[\w.~$/-]*\/)?(?:codex-worker|codex-review|agy-worker|agy-ask)(?:\s|$)/u
+
+/** 是只读派活就返回换成 ~/bin 完整路径的命令。派活脚本自带沙箱，系统沙箱不能套两层，所以认准写法和装在哪才放行。 */
+function readOnlyDispatch(command: string, home: string) {
+  const list = words(command.trim())
+  if (!list) return
+  const tail = list.at(-1) === '2>&1' ? [list.pop()!] : []
+  const lead = list[0] === 'cd' && list[2] === '&&' ? list.splice(0, 3) : []
+  if (list.includes('&&') || list.includes('2>&1')) return
+  const name = ['~/bin/', join(home, 'bin') + '/'].reduce((text, dir) => text.startsWith(dir) ? text.slice(dir.length) : text, list[0] ?? '')
+  if (name !== 'agy-ask' && !(name === 'codex-worker' && list[1] === '--read')) return
+  return [...lead, `'${join(home, 'bin', name).replaceAll("'", `'"'"'`)}'`, ...list.slice(1), ...tail].join(' ')
+}
+
+export type LookAnswer = { deny: string } | { input: Record<string, unknown> } | undefined
+/** undefined 是原样放行，input 是换成这份参数再跑。 */
+export function lookAnswer(tool: string, input: Record<string, unknown>, home: string): LookAnswer {
+  if (tool === 'Bash') {
+    const command = input.command
+    if (typeof command !== 'string') return { deny: DENIED }
+    const dispatch = readOnlyDispatch(command, home)
+    if (dispatch) return { input: { ...input, command: dispatch } }
+    if (SCRIPTS.test(command)) return { deny: DISPATCH }
+    return { input: { ...input, command: command + '\n' + MARK } }
+  }
+  // 子 Agent 要另开工作树或送到别处跑的，也是在改东西。
+  if (!READING.has(tool) || ((tool === 'Agent' || tool === 'Task') && input.isolation !== undefined)) return { deny: DENIED }
+}
+
+/** 替 Claude 起 shell 的外壳：带记号的命令进沙箱，其余照旧。 */
+export const lookShell = `#!/bin/sh
+case "$*" in *'${MARK}'*) 
+  # Claude 在末尾记当前文件夹，只放行这条命令自己的那个文件。
+  all="$*"; cwd="\${all##*>| }"
+  case "$cwd" in /tmp/*/*|*[!0-9a-z/-]*) cwd=/dev/null;; /tmp/claude-*-cwd) cwd="/private$cwd";; *) cwd=/dev/null;; esac
+  export TMPDIR="$AGENT_MONITOR_LOOK_TMP" TMPPREFIX="$AGENT_MONITOR_LOOK_TMP/zsh"
+  exec /usr/bin/sandbox-exec -D "CWD=$cwd" -p "$AGENT_MONITOR_LOOK_PROFILE" "$AGENT_MONITOR_SHELL" "$@";; esac
+exec "$AGENT_MONITOR_SHELL" "$@"
+`
+/** 只有这个群自己的临时目录能写，外加 Claude 给这条命令记当前文件夹的那个小文件（外壳传进来的 CWD）；不能联网、改系统设置、停别人的进程，也不能借系统服务绕出去。temp 要是真实路径。 */
+export function lookProfile(temp: string) {
+  const path = (text: string) => '"' + text.replace(/["\\]/gu, '\\$&') + '"'
+  return ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write* (subpath "/dev") (literal (param "CWD")))',
+    `(allow file-write* (subpath ${path(temp)}))`, '(deny network*)', '(deny user-preference-write)', '(deny signal)', '(allow signal (target same-sandbox))',
+    `(deny process-exec ${['/bin/launchctl', '/usr/bin/open', '/usr/bin/osascript', '/usr/bin/shortcuts', '/usr/bin/security'].map(item => `(literal ${path(item)})`).join(' ')})`].join('')
+}

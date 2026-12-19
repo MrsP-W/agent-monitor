@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { contextLimits, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, type BoardItem, type BoardSnapshot, type DispatchBridge, type DispatchRun, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupTask, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
+import { contextLimits, defaultContextLimit, lookOf, maxGroupFileBytes, maxGroupFiles, maxGroupText, type BoardItem, type BoardSnapshot, type DispatchBridge, type DispatchRun, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupTask, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
 import { groupTasks } from '../../src/shared/group-tasks.ts'
 import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { ROLE_SAVED_MS } from '../../src/renderer/workbench/DispatchRoles.tsx'
@@ -31,8 +31,10 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
     boardItems: [] as BoardItem[],
     board: vi.fn<DispatchBridge['board']>(async (): Promise<BoardSnapshot | null> => ({ at: Date.now(), items: [...api.boardItems] })),
     chat: vi.fn<DispatchBridge['chat']>(async key => { const chat = store.get(key); return chat ? { ...chat, messages: [...chat.messages], runs: [...chat.runs], outside: [...chat.outside], tasks: [...chat.tasks] } : null }),
-    say: vi.fn<DispatchBridge['say']>(async (key, text, answer, files) => {
-      store.get(key)!.messages.push(msg('me', 'say', text, 0, { ...answer !== undefined && { answer }, ...files && { files: files.map(id => api.saved.get(id)!) } })); return 'ok' }),
+    say: vi.fn<DispatchBridge['say']>(async (key, text, answer, files, look) => {
+      // 和后台一样：点选项的不看 look，照问那一题时的来。
+      const chat = store.get(key)!, ask = chat.messages.find(item => item.id === answer), only = ask ? lookOf(chat.messages, ask) : look === true
+      chat.messages.push(msg('me', 'say', text, 0, { ...answer !== undefined && { answer }, ...files && { files: files.map(id => api.saved.get(id)!) }, ...only && { look: true as const } })); return 'ok' }),
     /** 存下的附件；图片的缩略图就是它的 id。 */
     saved: new Map<string, GroupFile>(),
     attach: vi.fn<DispatchBridge['attach']>(async (_key, file) => {
@@ -181,7 +183,7 @@ it('回车发送、Shift 加回车换行、输入法选词的回车不发；发�
   let sent!: (value: 'ok') => void
   api.say.mockImplementationOnce(() => new Promise(resolve => { sent = resolve }))
   fireEvent.keyDown(input(), { key: 'Enter' })
-  expect(api.say).toHaveBeenCalledWith('网店', '做个优惠券', undefined)
+  expect(api.say).toHaveBeenCalledWith('网店', '做个优惠券', undefined, undefined, false)
   // 还没送到就已经显示出来，输入框也空了。
   expect(feedText()).toEqual(['总总指挥15:00做个优惠券'])
   expect(input().value).toBe('')
@@ -195,7 +197,7 @@ it('回车发送、Shift 加回车换行、输入法选词的回车不发；发�
     api.say.mockResolvedValueOnce(result)
     type('  再加个满减  ')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^发送/u })) })
-    expect(api.say).toHaveBeenLastCalledWith('网店', '再加个满减', undefined)
+    expect(api.say).toHaveBeenLastCalledWith('网店', '再加个满减', undefined, undefined, false)
     expect(screen.getByRole('alert').textContent).toBe(reason)
     expect(input().value).toBe('再加个满减')
     expect(feedText()).toHaveLength(1)
@@ -544,7 +546,7 @@ it('点名：点头部的三家把「@名字」写进光标处；打 @ 弹出清
   typeAt('@没这个人')
   expect(list()).toBeNull()
   await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }) })
-  expect(api.say).toHaveBeenCalledWith('网店', '@没这个人', undefined)
+  expect(api.say).toHaveBeenCalledWith('网店', '@没这个人', undefined, undefined, false)
   vi.unstubAllGlobals()
 })
 
@@ -797,7 +799,7 @@ it('附件：选了文件马上排在输入框上方，图片是缩略图、文�
   expect(api.discard).toHaveBeenCalledWith('网店', 'f2')
   expect(sendButton().disabled).toBe(false)
   await act(async () => { fireEvent.click(sendButton()) })
-  expect(api.say).toHaveBeenCalledWith('网店', '', undefined, ['f9', 'f1'])
+  expect(api.say).toHaveBeenCalledWith('网店', '', undefined, ['f9', 'f1'], false)
   expect(tray()).toBeNull()
   await settle()
   // 发出去的那条带着附件：图片显示缩略图，文件是卡片，点了用系统程序打开。
@@ -837,7 +839,7 @@ it('附件：太大的、没存上的、超过个数的都说清原因；切群�
   api.say.mockResolvedValueOnce('failed')
   type('看看这些')
   await act(async () => { fireEvent.click(sendButton()) })
-  expect(api.say).toHaveBeenLastCalledWith('网店', '看看这些', undefined, expect.any(Array))
+  expect(api.say).toHaveBeenLastCalledWith('网店', '看看这些', undefined, expect.any(Array), false)
   expect(screen.getByRole('alert').textContent).toBe('没发出去，再发一次。')
   expect(input().value).toBe('看看这些')
   expect(within(tray()!).getAllByRole('listitem')).toHaveLength(maxGroupFiles)
@@ -1014,7 +1016,7 @@ it('附件：发送中离开调度页、发送失败后回来，退回的附件�
   expect(input().value).toBe('看这张图')
   fireEvent.click(screen.getByRole('button', { name: t('dispatch.attach.remove', { name: '截图.png' }) }))
   await act(async () => { fireEvent.click(sendButton()) })
-  expect(api.say).toHaveBeenLastCalledWith('网店', '看这张图', undefined)
+  expect(api.say).toHaveBeenLastCalledWith('网店', '看这张图', undefined, undefined, false)
 })
 
 it('话筒：点了停止、最终文字回来前不能改也不能发；助手自己停下时界面收尾', async () => {
@@ -1121,7 +1123,7 @@ it('换页回来时打开页面带的群清单还没有刚选的群，先不换�
   await settle()
   type('继续改结算页')
   await act(async () => { fireEvent.click(sendButton()) })
-  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined)
+  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined, undefined, false)
 })
 
 it('换页回来时侧栏先刷新、调度页自己的清单还没到，也不切到同名的另一个群', async () => {
@@ -1140,7 +1142,7 @@ it('换页回来时侧栏先刷新、调度页自己的清单还没到，也不�
   await settle()
   type('继续改结算页')
   await act(async () => { fireEvent.click(sendButton()) })
-  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined)
+  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined, undefined, false)
 })
 
 const ctx = (used: number, limit = 150_000, more: Partial<GroupContext> = {}): GroupContext => ({ used, limit, ...more })
@@ -1206,7 +1208,7 @@ it('点「压缩」：压的时候按钮写正在压缩、不能再点，输入�
   expect(input().readOnly).toBe(false)
   type('顺便看下首页')
   await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }) })
-  expect(api.say).toHaveBeenLastCalledWith('网店', '顺便看下首页', undefined)
+  expect(api.say).toHaveBeenLastCalledWith('网店', '顺便看下首页', undefined, undefined, false)
 
   await act(async () => { finish() })
   await settle()
@@ -1516,6 +1518,15 @@ it('在总看板直接回答的问题写全原文，标识符一个字都不少'
   expect(document.getElementById(answer.getAttribute('aria-describedby')!)!.textContent).toContain('删除表 user_test 吗？')
 })
 
+it('总看板上问的时候是只看不改，选项下面说明点了也只看；动手做的不写', async () => {
+  const api = bridge([group('网店')])
+  api.boardItems = [item('ask', 'a', '接着查首页吗？', 5, { options: ['接着查'], look: true }), item('ask', 'b', '要上线吗？', 9, { options: ['上线'] })]
+  await open(api, null)
+  const looking = screen.getByRole('button', { name: '回答「网店」：接着查' })
+  expect(looking.getAttribute('aria-describedby')!.split(' ').map(id => document.getElementById(id)!.textContent).join()).toContain(zh['dispatch.look.askOn'])
+  expect(screen.getAllByText(zh['dispatch.look.askOn'])).toHaveLength(1)
+})
+
 it('群外的活：有在跑的就展开，只剩今天结束的先收起；点一件看细节', async () => {
   const api = bridge([group('网店')], { 网店: { outside: [run('codex-worker/x'), run('agy-worker/y', 'failed', { agent: 'antigravity', title: '查日志', reason: 'quota', endedAt: now - 20 * min })] } })
   await open(api)
@@ -1798,4 +1809,140 @@ it('交回得晚的汇报归旧的那件事，但在消息里照时间显示，�
   // 它算在旧的那件事里：那件事有没补救的失败，但已经总结过，卡片上仍是做完了。
   fireEvent.click(within(card()!).getByRole('button', { name: t('dispatch.task.past') }))
   expect(within(within(card()!).getByRole('list', { name: t('dispatch.task.past') })).getAllByRole('button').map(row => row.textContent!.slice(0, 7))).toEqual(['改个错别字做完', '首页提速做完了'])
+})
+
+const lookGroup = () => screen.getByRole('radiogroup', { name: t('dispatch.look.label') })
+const lookRadio = (look: boolean) => within(lookGroup()).getByRole('radio', { name: t(look ? 'dispatch.look.on' : 'dispatch.look.off') })
+const lookNow = () => within(lookGroup()).getAllByRole('radio').map(radio => radio.getAttribute('aria-checked'))
+
+it('只看不改：默认动手做；切了就保持，发话带上当时选的，草稿不动，输入框和发出去的那句都看得出来', async () => {
+  const api = bridge()
+  await open(api)
+  expect(lookNow()).toEqual(['true', 'false'])
+  expect(input().placeholder).toBe(t('dispatch.say.placeholder'))
+  expect(input().closest('form')!.hasAttribute('data-look')).toBe(false)
+  type('结算页为什么慢')
+  input().focus()
+  // 鼠标点切换不抢输入框的焦点。
+  expect(fireEvent.mouseDown(lookRadio(true))).toBe(false)
+  fireEvent.click(lookRadio(true))
+  expect(lookNow()).toEqual(['false', 'true'])
+  expect(document.activeElement).toBe(input())
+  expect(input().value).toBe('结算页为什么慢')
+  expect(input().placeholder).toBe(t('dispatch.look.placeholder'))
+  expect(input().closest('form')!.hasAttribute('data-look')).toBe(true)
+  let sent!: (value: 'ok') => void
+  api.say.mockImplementationOnce(() => new Promise(resolve => { sent = resolve }))
+  fireEvent.keyDown(input(), { key: 'Enter' })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '结算页为什么慢', undefined, undefined, true)
+  // 还没读回来的那句也带标记。
+  expect(feedText()).toEqual(['总总指挥只看不改15:00结算页为什么慢'])
+  api.store.get('网店')!.messages.push(msg('me', 'say', '结算页为什么慢', 0, { look: true }))
+  await act(async () => { sent('ok') })
+  await settle()
+  expect(feedText()).toEqual(['总总指挥只看不改15:00结算页为什么慢'])
+  // 发完还是只看；下一句点按钮发也一样。
+  expect(lookNow()).toEqual(['false', 'true'])
+  type('再看看首页')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^发送/u })) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '再看看首页', undefined, undefined, true)
+  // 键盘：左右键换，焦点跟到选中的那一段；只有选中的那段在 Tab 顺序里。
+  lookRadio(true).focus()
+  fireEvent.keyDown(lookRadio(true), { key: 'ArrowLeft' })
+  expect(lookNow()).toEqual(['true', 'false'])
+  expect(document.activeElement).toBe(lookRadio(false))
+  expect([lookRadio(false).tabIndex, lookRadio(true).tabIndex]).toEqual([0, -1])
+  type('改成只算一次')
+  fireEvent.keyDown(input(), { key: 'Enter' })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '改成只算一次', undefined, undefined, false)
+  await settle()
+  // 动手做的不标；只问进度的就算记了 look 也不标。
+  api.store.get('网店')!.messages.push(msg('me', 'say', '到哪了', 0, { query: true, look: true }))
+  await tick(CHAT_REFRESH_MS)
+  expect(feedText().slice(-2)).toEqual(['总总指挥15:00改成只算一次', '总总指挥15:00到哪了'])
+})
+
+it('只看不改：按群各记各的，没切过的照群里上一次的，页面里切过的优先，换页回来还在', async () => {
+  const api = bridge([group('网店'), group('官网', { look: true })])
+  const page = await open(api)
+  const pick = async (name: string) => { fireEvent.click(groupButton(name)); await settle() }
+  expect(lookNow()).toEqual(['true', 'false'])
+  fireEvent.click(lookRadio(true))
+  await pick('官网')
+  // 官网上一次打字选的是只看。
+  expect(lookNow()).toEqual(['false', 'true'])
+  fireEvent.click(lookRadio(false))
+  type('改首页')
+  fireEvent.keyDown(input(), { key: 'Enter' })
+  expect(api.say).toHaveBeenLastCalledWith('官网', '改首页', undefined, undefined, false)
+  await settle()
+  await pick('网店')
+  expect(lookNow()).toEqual(['false', 'true'])
+  page.unmount()
+  await open(api)
+  expect(lookNow()).toEqual(['false', 'true'])
+  await pick('官网')
+  expect(lookNow()).toEqual(['true', 'false'])
+  // 清掉记忆后回到群里记的。
+  cleanup(); resetDispatchMemory(); entered = false
+  await open(api, '官网')
+  expect(lookNow()).toEqual(['false', 'true'])
+})
+
+it('只看不改：带附件发也带上选择；发送失败草稿和附件还回来，选择不变；录音中也能切', async () => {
+  const api = bridge()
+  await open(api)
+  fireEvent.click(lookRadio(true))
+  await pickFiles(new File(['x'], '报错.txt', { type: 'text/plain' }))
+  await settle()
+  type('看看这个报错')
+  api.say.mockResolvedValueOnce('failed')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^发送/u })) })
+  await settle()
+  expect(api.say).toHaveBeenLastCalledWith('网店', '看看这个报错', undefined, ['f1'], true)
+  expect(screen.getByRole('alert').textContent).toBe(t('dispatch.say.failed'))
+  expect(input().value).toBe('看看这个报错')
+  expect(within(screen.getByRole('list', { name: t('dispatch.attach.list') })).getAllByRole('listitem')).toHaveLength(1)
+  expect(lookNow()).toEqual(['false', 'true'])
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^发送/u })) })
+  await settle()
+  expect(api.say).toHaveBeenLastCalledWith('网店', '看看这个报错', undefined, ['f1'], true)
+  expect(feedText().at(-1)).toContain('只看不改')
+  // 录音中输入框锁着，切换照常能点，听到的字不受影响。
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
+  await settle()
+  await act(async () => { api.hearing!('再查一下首页') })
+  expect((lookRadio(false) as HTMLButtonElement).disabled).toBe(false)
+  fireEvent.click(lookRadio(false))
+  expect(lookNow()).toEqual(['true', 'false'])
+  expect(input().value).toBe('再查一下首页')
+  expect(screen.getByRole('button', { name: t('dispatch.mic.stop') })).toBeTruthy()
+})
+
+it('只看不改：点拍板选项照问那一题时的来，不改输入框旁的切换；和现在选的不一样才在选项旁说明', async () => {
+  const api = bridge([group('网店', { waiting: true })], { 网店: { messages: [
+    msg('me', 'say', '查查为什么慢', 10, { look: true }), msg('claude', 'ask', '接着查首页吗？', 8, { options: ['接着查'] }),
+    msg('me', 'say', '到哪了', 7, { query: true }), msg('claude', 'ask', '要不要顺手清缓存？', 6, { options: ['清'] })] } })
+  await open(api)
+  const asks = () => screen.getAllByRole('article').filter(item => item.getAttribute('data-kind') === 'ask')
+  // 现在选的是动手做，两道题都是只看时问的（中间那句只是问进度）。
+  expect(asks().map(ask => ask.textContent!.includes(t('dispatch.look.askOn')))).toEqual([true, true])
+  const option = within(asks()[0]!).getByRole('button', { name: '接着查' })
+  expect(document.getElementById(option.getAttribute('aria-describedby')!)!.textContent).toBe(t('dispatch.look.askOn'))
+  // 切到只看，就一样了，不用说明。
+  fireEvent.click(lookRadio(true))
+  expect(screen.queryByText(t('dispatch.look.askOn'))).toBeNull()
+  expect(within(asks()[0]!).getByRole('button', { name: '接着查' }).hasAttribute('aria-describedby')).toBe(false)
+  fireEvent.click(lookRadio(false))
+  await act(async () => { fireEvent.click(within(asks()[0]!).getByRole('button', { name: '接着查' })) })
+  await settle()
+  expect(api.say).toHaveBeenLastCalledWith('网店', '接着查', api.store.get('网店')!.messages[1]!.id)
+  expect(lookNow()).toEqual(['true', 'false'])
+  expect(feedText().at(-1)).toBe('总总指挥只看不改15:00接着查')
+  // 问的时候是动手做、现在选了只看：说明点了会动手（自己打字那句把先前剩的那道关了）。
+  api.store.get('网店')!.messages.push(msg('me', 'say', '那就改吧', 0), msg('claude', 'ask', '改完直接上线吗？', 0, { options: ['上线'] }))
+  await tick(CHAT_REFRESH_MS)
+  expect(screen.queryByText(t('dispatch.look.askOff'))).toBeNull()
+  fireEvent.click(lookRadio(true))
+  expect(asks().map(ask => [ask.textContent!.includes(t('dispatch.look.askOff')), ask.textContent!.includes(t('dispatch.look.askOn'))])).toEqual([[true, false]])
 })

@@ -40,7 +40,7 @@ export function handoff(messages: readonly GroupMessage[], { historyPath, dir }:
     for (const m of me) {
       const latest = m === me.at(-1)
       const text = m.text || m.files?.map(f => f.name).join('、') || ''
-      add(latest ? 9 : 5, '总指挥：' + (latest ? clip(text, 1500) : text))
+      add(latest ? 9 : 5, (m.look ? '总指挥（只看不改）：' : '总指挥：') + (latest ? clip(text, 1500) : text))
     }
     const plan = current.messages.findLast(m => m.kind === 'plan')
     if (plan) add(4, '分工：' + [plan.text, ...plan.tasks?.map(t => t.from + '：' + t.text) ?? []].join(' '))

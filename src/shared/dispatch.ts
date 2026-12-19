@@ -150,7 +150,14 @@ export interface GroupMessage {
   run?: string
   /** 总指挥点了某个问题的选项时，是哪一条 ask 的 id。 */
   answer?: string
+  /** 只有总指挥的话可能有：这句选了「只看不改」。没有就是「动手做」，旧记录也是。 */
+  look?: true
 }
+/** 总指挥最近一句选的是不是「只看不改」；问进度的不算。before 只看这个时间之前说的。 */
+export const lookAt = (messages: readonly GroupMessage[], before = Infinity) =>
+  messages.findLast(message => message.from === 'me' && !message.query && message.at <= before)?.look === true
+/** 点拍板选项时不看输入框旁选的是什么，照问这一题时的来：派出去的活问的，看派它出去的时候。 */
+export const lookOf = (messages: readonly GroupMessage[], ask: GroupMessage) => lookAt(messages, ask.began ?? ask.at)
 /** 还没回的拍板问题。点选项只关那一题；自己打字只关最近还没回的那一题，其余的留着。 */
 export function openAsks(messages: readonly GroupMessage[]): ReadonlySet<string> {
   const open = new Set<string>()
@@ -179,6 +186,8 @@ export interface GroupInfo {
   busy: boolean
   /** 有拍板的问题还没回。 */
   waiting: boolean
+  /** 总指挥最近一次自己打字时选的是「只看不改」，输入框旁默认接着用它；点拍板选项的不算。 */
+  look?: true
 }
 export interface GroupsSnapshot {
   at: number
@@ -255,6 +264,8 @@ export interface BoardItem {
   source: { type: 'message'; id: string } | { type: 'run'; id: string }
   /** 只有 ask 有：可以直接点的回答，第一个是推荐的。 */
   options?: string[]
+  /** 只有 ask 可能有：点选项会按「只看不改」来（lookOf）。 */
+  look?: true
   /** 不是从项目群派的。 */
   outside?: true
 }
@@ -296,8 +307,8 @@ export interface DispatchBridge {
   /** 跨项目总看板；和 groups 一样，没装派活脚本或关掉 Claude Code 时为 null。 */
   board(): Promise<BoardSnapshot | null>
   chat(key: string): Promise<GroupChat | null>
-  /** 点拍板选项时带上那条 ask 的 id。files 是 attach 拿到的附件 id；带附件时 text 可以是空串。 */
-  say(key: string, text: string, ask?: string, files?: string[]): Promise<GroupSay>
+  /** 点拍板选项时带上那条 ask 的 id。files 是 attach 拿到的附件 id；带附件时 text 可以是空串。look 是「只看不改」，带 ask 时不看它，照问那一题时的来（lookOf）。 */
+  say(key: string, text: string, ask?: string, files?: string[], look?: boolean): Promise<GroupSay>
   /** 加一个附件（拖进来、粘贴、点按钮选的都走这里），发之前先存好。 */
   attach(key: string, file: File): Promise<GroupAttach>
   /** 图片附件的缩略图（data: 地址，长边不超过 480 像素）；不是图片或找不到时为 null。 */

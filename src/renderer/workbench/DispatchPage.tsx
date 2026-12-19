@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { dayTokenLine, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, openAsks, taskTokenLine, type BoardItem, type BoardSnapshot, type ContextUse, type DispatchBridge, type DispatchDetail, type DispatchRun, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSpeaker, type GroupsSnapshot, type GroupTask, type GroupTokens, type RoleId, type RoleSetting, type RolesSnapshot } from '../../shared/dispatch.ts'
+import { dayTokenLine, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, lookOf, openAsks, taskTokenLine, type BoardItem, type BoardSnapshot, type ContextUse, type DispatchBridge, type DispatchDetail, type DispatchRun, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSpeaker, type GroupsSnapshot, type GroupTask, type GroupTokens, type RoleId, type RoleSetting, type RolesSnapshot } from '../../shared/dispatch.ts'
 import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconLinkOutlineMedium, IconMicrophoneOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
 import { MarkdownDelegateProvider } from '../primitives/markdown/MarkdownDelegate.tsx'
 import { MarkdownText, type MarkdownLabels } from '../primitives/markdown/MarkdownText.tsx'
@@ -27,7 +27,7 @@ type Agent = Exclude<GroupSpeaker, 'me'>
 /** 点开看细节的那件活；细节还没取到时先用消息里的名字。 */
 type Opened = { id: string; agent: Agent; title: string }
 /** 已经显示出来、还没在群里读回来的那句话。 */
-type Pending = { id: string; key: string; text: string; at: number; sent: boolean; answer?: string | undefined; files?: readonly GroupFile[] | undefined }
+type Pending = { id: string; key: string; text: string; at: number; sent: boolean; answer?: string | undefined; files?: readonly GroupFile[] | undefined; look?: true | undefined }
 /** 输入框上方待发的一个附件；还在存的没有 file。 */
 type Attached = { local: string; name: string; size: number; image: boolean; file?: GroupFile }
 /** 过了显示时间的压缩结果不再画：离开页面期间到点的，回来时不闪一下。 */
@@ -35,8 +35,8 @@ const freshNote = (note: Compacted | undefined, now: number) => note && now - no
 /** 手动压缩刚出的结果，过几秒收起；prior 是点之前那次压缩的时间，用来认出新的那次读回来了没有。 */
 type Compacted = { kind: GroupCompact; at: number; prior?: number | undefined }
 
-/** 换页再回来还停在原处：选中的群（没有就是「全部项目」）、是不是开着分工页、点开的活、每个群没发出去的草稿和附件、哪些群正在压缩和刚压缩的结果、每个群的任务卡是展开还是收起、上次看到的聊天、总看板和分工、哪些角色还在存。 */
-const memory: { key?: string | undefined; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; compacting: ReadonlySet<string>; compacted: ReadonlyMap<string, Compacted>; cards: Map<string, CardChoice>; chats: Map<string, GroupChat>; board?: BoardSnapshot | null | undefined; roles?: RolesSnapshot | null | undefined; savingRoles: ReadonlySet<RoleId> } = { savingRoles: new Set(), view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), compacting: new Set(), compacted: new Map(), cards: new Map(), chats: new Map() }
+/** 换页再回来还停在原处：选中的群（没有就是「全部项目」）、是不是开着分工页、点开的活、每个群没发出去的草稿和附件、在页面里切过的「只看不改」还是「动手做」、哪些群正在压缩和刚压缩的结果、每个群的任务卡是展开还是收起、上次看到的聊天、总看板和分工、哪些角色还在存。 */
+const memory: { key?: string | undefined; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; looks: ReadonlyMap<string, boolean>; compacting: ReadonlySet<string>; compacted: ReadonlyMap<string, Compacted>; cards: Map<string, CardChoice>; chats: Map<string, GroupChat>; board?: BoardSnapshot | null | undefined; roles?: RolesSnapshot | null | undefined; savingRoles: ReadonlySet<RoleId> } = { savingRoles: new Set(), view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), looks: new Map(), compacting: new Set(), compacted: new Map(), cards: new Map(), chats: new Map() }
 /** 取到的缩略图，换页、重画都不再取。 */
 const thumbs = new Map<string, Promise<string | null>>()
 /** 缩略图最多记这么多张，多了先丢最久没看的。 */
@@ -45,7 +45,7 @@ const THUMB_LIMIT = 200
 const watchers = new Set<() => void>()
 const changed = () => { for (const sync of watchers) sync() }
 /** 测试之间清掉记住的看法。 */
-export function resetDispatchMemory() { memory.key = undefined; memory.focused = undefined; memory.view = 'chat'; memory.panel = 'chat'; memory.roles = undefined; memory.savingRoles = new Set(); roleQueue = undefined; memory.opened = undefined; memory.drafts = new Map(); memory.speaking = new Set(); memory.files = new Map(); memory.compacting = new Set(); memory.compacted = new Map(); memory.cards = new Map(); memory.chats = new Map(); memory.board = undefined; thumbs.clear() }
+export function resetDispatchMemory() { memory.key = undefined; memory.focused = undefined; memory.view = 'chat'; memory.panel = 'chat'; memory.roles = undefined; memory.savingRoles = new Set(); roleQueue = undefined; memory.opened = undefined; memory.drafts = new Map(); memory.speaking = new Set(); memory.files = new Map(); memory.looks = new Map(); memory.compacting = new Set(); memory.compacted = new Map(); memory.cards = new Map(); memory.chats = new Map(); memory.board = undefined; thumbs.clear() }
 let serial = 0
 /** 保存分工排着队来，换页也不断。 */
 let roleQueue: Promise<RolesSnapshot | null> | undefined
@@ -160,12 +160,13 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   const [drafts, setDrafts] = useState(memory.drafts)
   const [speaking, setSpeakingNow] = useState(memory.speaking)
   const [attached, setAttached] = useState(memory.files)
+  const [looks, setLooks] = useState(memory.looks)
   const [compacting, setCompacting] = useState(memory.compacting)
   const [compacted, setCompacted] = useState(memory.compacted)
   const [savingRoles, setSavingRoles] = useState(memory.savingRoles)
   // 页面离开后才回来的结果（存好的附件、发送失败放回的草稿和附件）也要显示出来，发送只取看得见的那份。
   useEffect(() => {
-    const sync = () => { setDrafts(memory.drafts); setSpeakingNow(memory.speaking); setAttached(memory.files); setCompacting(memory.compacting); setCompacted(memory.compacted); setSavingRoles(memory.savingRoles) }
+    const sync = () => { setDrafts(memory.drafts); setSpeakingNow(memory.speaking); setAttached(memory.files); setLooks(memory.looks); setCompacting(memory.compacting); setCompacted(memory.compacted); setSavingRoles(memory.savingRoles) }
     watchers.add(sync); sync()
     return () => { watchers.delete(sync) }
   }, [])
@@ -309,6 +310,11 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     memory.files = next
     changed()
   }, [])
+  /** 这个群接下来说的话是只看不改还是动手做：在页面里切过就照切的，没切过照群里上一次的。 */
+  const setLook = useCallback((group: string, look: boolean) => {
+    memory.looks = new Map(memory.looks).set(group, look)
+    changed()
+  }, [])
   const alert = useCallback((group: string, text: string) => setSayError({ key: group, text }), [])
   /** 拖进来、粘贴、点回形针选的文件都走这里：先排进待发，存好了换成正式的附件。 */
   const attach = useCallback((group: string, list: readonly File[]) => {
@@ -334,7 +340,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     }
   }, [alert, bridge, setFiles, t])
 
-  const send = useCallback(async (group: string, raw: string, answer?: string) => {
+  const send = useCallback(async (group: string, raw: string, look: boolean, answer?: string) => {
     const text = raw.trim(), typed = answer === undefined
     // 点拍板选项只回那一句，不带待发的附件。
     const waiting = typed ? memory.files.get(group) ?? [] : []
@@ -342,10 +348,11 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     const files = waiting.map(item => item.file!)
     if ((!text && files.length === 0) || text.length > maxGroupText) return
     const id = `pending:${++serial}`
-    setPending(list => [...list, { id, key: group, text, at: Date.now(), sent: false, answer, ...(files.length > 0 && { files }) }])
+    setPending(list => [...list, { id, key: group, text, at: Date.now(), sent: false, answer, ...(files.length > 0 && { files }), ...(typed && look && { look }) }])
     setSayError(undefined)
     if (typed) { setDraft(group, () => ''); setFiles(group, () => []) }
-    const said = files.length > 0 ? bridge.say(group, text, answer, files.map(file => file.id)) : bridge.say(group, text, answer)
+    // 点拍板选项时后台照问那一题时的来，不用带这边选的。
+    const said = typed ? bridge.say(group, text, undefined, files.length > 0 ? files.map(file => file.id) : undefined, look) : bridge.say(group, text, answer)
     const result = await said.catch(() => 'failed' as const)
     if (result === 'ok') { setPending(list => list.map(item => item.id === id ? { ...item, sent: true } : item)); refreshChat(); refreshGroups(); refreshBoard(); return }
     setPending(list => list.filter(item => item.id !== id))
@@ -497,7 +504,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
         openId={opened?.id} haltAsk={haltAsk} halting={halting} now={now} t={t} bridge={bridge}
         rivals={sessions ? rivalSessions(sessions, info, now) : []} titleOf={titleOf ?? (session => session.title)} onOpenSession={onOpenSession}
         onDraft={text => { setDraft(info.key, () => text); setSayError(undefined) }}
-        speaking={speaking.has(info.key)} onSpeaking={on => setSpeaking(info.key, on)} onSpeech={(tail, next) => setSpeech(info.key, tail, next)} onSend={(text, answer) => void send(info.key, text, answer)} onOpen={open} onOpenFile={openFile} onOpenResult={(message, index) => openResult(info.key, message, index)}
+        speaking={speaking.has(info.key)} onSpeaking={on => setSpeaking(info.key, on)} onSpeech={(tail, next) => setSpeech(info.key, tail, next)} look={looks.get(info.key) ?? info.look === true} onLook={look => setLook(info.key, look)} onSend={(text, answer) => void send(info.key, text, looks.get(info.key) ?? info.look === true, answer)} onOpen={open} onOpenFile={openFile} onOpenResult={(message, index) => openResult(info.key, message, index)}
         onAttach={list => attach(info.key, list)} onUnattach={local => unattach(info.key, local)} onAlert={text => alert(info.key, text)}
         compacting={compacting.has(info.key)} compacted={freshNote(compacted.get(info.key), now)} onCompact={() => void compact(info.key)}
         onHaltAsk={setHaltAsk} onHalt={() => void halt()} onBack={() => setView('list')}
@@ -586,7 +593,8 @@ function Board({ sections, loading, noGroups, addButton, groupName, titleOf, now
       {item.kind === 'ask' && <div id={asked} className={css.bAsk}><Markdown text={item.text} /></div>}
       {item.kind === 'ask' && item.options && item.options.length > 0 && <p className={css.choices}>
         {item.options.map((option, index) => <button type="button" key={index} className={css.btn} data-solid={index === 0 ? '' : undefined} disabled={answering !== undefined}
-          aria-label={t('dispatch.board.answer', { project: item.projectName, option })} aria-describedby={asked} onClick={() => onAnswer(item, option)}>{option}</button>)}</p>}
+          aria-label={t('dispatch.board.answer', { project: item.projectName, option })} aria-describedby={item.look ? `${asked} look-${asked}` : asked} onClick={() => onAnswer(item, option)}>{option}</button>)}</p>}
+      {item.look && item.options && item.options.length > 0 && <p className={css.asLook} id={`look-${asked}`}>{t('dispatch.look.askOn')}</p>}
     </article>
   }
   return <section className={css.chat} data-board="" aria-label={t('dispatch.board')}>
@@ -673,11 +681,15 @@ function Markdown({ text }: { text: string }) {
 }
 
 type ChatParts = { t: WorkbenchText; now: number; openId: string | undefined; bridge: DispatchBridge; onOpen: (opened: Opened, event: { currentTarget: HTMLElement }) => void; onSend: (text: string, answer?: string) => void; onOpenFile: (id: string) => void
+  /** 点这道拍板题的选项会按哪个来，和输入框旁现在选的不一样时才有：true 只看不改，false 动手做。 */
+  askLook: (ask: GroupMessage) => boolean | undefined
   /** 打开某条消息的第几个成果。 */
   onOpenResult: (message: string, index: number) => void }
 
-function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halting, now, t, bridge, rivals, titleOf, onOpenSession, speaking, compacting, compacted, onDraft, onSpeaking, onSpeech, onSend, onOpen, onOpenFile, onOpenResult, onAttach, onUnattach, onAlert, onCompact, onHaltAsk, onHalt, onBack, reveal, onRevealed }: {
+function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, haltAsk, halting, now, t, bridge, rivals, titleOf, onOpenSession, speaking, compacting, compacted, onDraft, onSpeaking, onSpeech, onSend, onOpen, onOpenFile, onOpenResult, onAttach, onUnattach, onAlert, onCompact, onHaltAsk, onHalt, onBack, reveal, onRevealed }: {
   info: GroupInfo; chat: GroupChat | undefined; pending: readonly Pending[]; draft: string; files: readonly Attached[]; error: string | undefined
+  /** 接下来说的话是不是只看不改。 */
+  look: boolean; onLook: (look: boolean) => void
   /** 另外在改这个项目的对话，最近有动静的在前。 */
   rivals: readonly MonitorSession[]; titleOf: (session: MonitorSession) => string; onOpenSession: ((session: MonitorSession) => void) | undefined
   openId: string | undefined; haltAsk: boolean; halting: boolean; now: number; t: WorkbenchText; bridge: DispatchBridge
@@ -691,7 +703,7 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
   /** 从总看板点过来的那条消息：滚到它、上一层颜色，找到后告诉外面一声。 */
   reveal: string | undefined; onRevealed: () => void
 }) {
-  const messages = useMemo<readonly GroupMessage[]>(() => [...chat?.messages ?? [], ...pending.map(item => ({ id: item.id, at: item.at, from: 'me' as const, kind: 'say' as const, text: item.text, ...(item.answer !== undefined && { answer: item.answer }), ...(item.files && { files: [...item.files] }) }))], [chat, pending])
+  const messages = useMemo<readonly GroupMessage[]>(() => [...chat?.messages ?? [], ...pending.map(item => ({ id: item.id, at: item.at, from: 'me' as const, kind: 'say' as const, text: item.text, ...(item.answer !== undefined && { answer: item.answer }), ...(item.files && { files: [...item.files] }), ...(item.look && { look: item.look }) }))], [chat, pending])
   const turns = useMemo(() => groupTurns(messages), [messages])
   /** 还没回的拍板问题才给按钮。 */
   const open = useMemo(() => openAsks(messages), [messages])
@@ -699,7 +711,10 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
   const runs = chat?.runs ?? [], claude = chat?.claude
   const busy = info.busy || runs.length > 0 || !!claude
   const empty = messages.length === 0 && !busy && (chat !== undefined || !info.last)
-  const parts: ChatParts = { t, now, openId, bridge, onOpen, onSend, onOpenFile, onOpenResult }
+  // 点选项照问那一题时的来：只在和输入框旁现在选的不一样时说一声。
+  const said = chat?.messages
+  const askLook = useCallback((ask: GroupMessage) => { const asked = lookOf(said ?? [], ask); return asked === look ? undefined : asked }, [said, look])
+  const parts: ChatParts = { t, now, openId, bridge, onOpen, onSend, onOpenFile, onOpenResult, askLook }
 
   const feed = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -964,7 +979,7 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
       {fresh && <button type="button" className={css.fresh} onClick={toBottom}>{t('dispatch.fresh')}<IconChevronRightOutlineMedium size={10} /></button>}
     </div>
     {(tooLong || error) && <p className={css.sayAlert} role="alert">{tooLong ? t('dispatch.say.tooLong', { max: maxGroupText, n: length }) : error}</p>}
-    <form className={css.composer} data-drop={drop ? '' : undefined} onSubmit={event => { event.preventDefault(); submit() }}>
+    <form className={css.composer} data-look={look ? '' : undefined} data-drop={drop ? '' : undefined} onSubmit={event => { event.preventDefault(); submit() }}>
       {options.length > 0 && mention && <ul className={css.at} role="listbox" aria-label={t('dispatch.mention')}>{options.map((agent, index) =>
         // 按下时不让输入框失去焦点。
         <li key={agent} role="option" aria-selected={index === mention.pick} data-agent={agent} onMouseDown={event => { event.preventDefault(); name(agent, mention.start, mention.end) }}>
@@ -974,14 +989,28 @@ function Chat({ info, chat, pending, draft, files, error, openId, haltAsk, halti
         <Waiting key={item.local} item={item} bridge={bridge} t={t} onRemove={() => { onUnattach(item.local); input.current?.focus({ preventScroll: true }) }} />)}</ul>}
       <input ref={picker} type="file" multiple hidden tabIndex={-1} onChange={event => { onAttach(Array.from(event.target.files ?? [])); event.target.value = '' }} />
       <button type="button" className={css.tool} aria-label={t('dispatch.attach')} title={t('dispatch.attach')} disabled={files.length >= maxGroupFiles} onClick={() => picker.current?.click()}><IconPaperclipOutlineMedium size={16} /></button>
-      <textarea ref={input} rows={1} aria-label={t('dispatch.say.label')} aria-autocomplete="list" placeholder={t(hearing !== undefined ? 'dispatch.mic.placeholder' : 'dispatch.say.placeholder')} value={draft} readOnly={locked}
+      <textarea ref={input} rows={1} aria-label={t('dispatch.say.label')} aria-autocomplete="list" placeholder={t(hearing !== undefined ? 'dispatch.mic.placeholder' : look ? 'dispatch.look.placeholder' : 'dispatch.say.placeholder')} value={draft} readOnly={locked}
         onChange={event => typed(event.target.value, event.target.selectionStart)} onKeyDown={keydown} onPaste={pasted} onBlur={() => setMention(undefined)} />
       {hearing !== undefined
         ? <button type="button" className={css.tool} data-on="" aria-label={t('dispatch.mic.stop')} title={t('dispatch.mic.stop')} onClick={() => void finish()}><IconStopFillMedium size={12} /><time>{clipTime(Date.now() - hearing)}</time></button>
         : <button type="button" className={css.tool} aria-label={t('dispatch.mic.start')} title={t('dispatch.mic.start')} disabled={locked} onClick={() => void listen()}><IconMicrophoneOutlineMedium size={16} /></button>}
+      <LookPick look={look} t={t} onLook={onLook} />
       <button type="submit" className={css.btn} data-solid="" disabled={!canSend} title={saving ? t('dispatch.attach.saving') : undefined}>{t('dispatch.say.send')}<kbd aria-hidden="true">↵</kbd></button>
     </form>
   </section>
+}
+
+/** 输入框旁的两段切换：这句话是动手做还是只看不改。按下时不抢输入框的焦点；用键盘时左右键换。 */
+function LookPick({ look, t, onLook }: { look: boolean; t: WorkbenchText; onLook: (look: boolean) => void }) {
+  const keydown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
+    event.preventDefault()
+    onLook(!look)
+    event.currentTarget.querySelector<HTMLElement>(`[data-look="${!look}"]`)?.focus({ preventScroll: true })
+  }
+  return <div className={css.look} role="radiogroup" aria-label={t('dispatch.look.label')} onKeyDown={keydown}>{[false, true].map(value =>
+    <button type="button" key={String(value)} role="radio" aria-checked={look === value} tabIndex={look === value ? 0 : -1} data-look={value} title={t(value ? 'dispatch.look.onTip' : 'dispatch.look.offTip')}
+      onMouseDown={event => event.preventDefault()} onClick={() => onLook(value)}>{t(value ? 'dispatch.look.on' : 'dispatch.look.off')}</button>)}</div>
 }
 
 function Message({ message, asking, marked, parts }: { message: GroupMessage; asking: boolean; marked: boolean; parts: ChatParts }) {
@@ -993,10 +1022,12 @@ function Message({ message, asking, marked, parts }: { message: GroupMessage; as
   // 记下的长期要求：居中的一行小字，不算谁说的话。
   if (message.kind === 'note') return <p className={css.note} {...anchor} role="note">{t('dispatch.note', { text: message.text })}</p>
   if (who === 'me') return <article className={css.msg} {...anchor} data-mine="" data-agent="me" data-wait={message.id.startsWith('pending:') ? '' : undefined}>
-    <Ava who="me" t={t} /><div className={css.mBody}><p className={css.mWho}><span className={css.hidden}>{t('dispatch.me')}</span>{time}</p><div ref={bubble} className={css.bubble}>
+    <Ava who="me" t={t} /><div className={css.mBody}><p className={css.mWho}><span className={css.hidden}>{t('dispatch.me')}</span>{message.look && !message.query && <Tag s="look">{t('dispatch.look.on')}</Tag>}{time}</p><div ref={bubble} className={css.bubble}>
       {message.files && message.files.length > 0 && <ul className={css.sent} aria-label={t('dispatch.attach.sent')}>{message.files.map(file => <li key={file.id}><Sent file={file} parts={parts} /></li>)}</ul>}
       {message.text}</div></div></article>
   const kind = message.kind === 'ask' && !asking ? 'asked' : message.kind
+  const choosing = asking && message.options !== undefined && message.options.length > 0
+  const asLook = choosing ? parts.askLook(message) : undefined, lookNote = `look-${message.id}`
   const run = message.run
   // 监控台自己算出来的话（答进度、用量超线）没有调模型，不用 Claude Code 的头像和名字。
   const monitor = kind === 'status'
@@ -1009,9 +1040,10 @@ function Message({ message, asking, marked, parts }: { message: GroupMessage; as
           <Markdown text={hardBreaks(message.text)} />
           {message.tasks && message.tasks.length > 0 && <dl className={css.plan}>{message.tasks.map((task, index) =>
             <div key={index} data-agent={task.from}><dt>{task.from === 'claude' ? t('dispatch.self') : t(agentKeys[task.from])}</dt><dd>{task.text}</dd></div>)}</dl>}
-          {asking && message.options && message.options.length > 0 && <p className={css.choices}>
-            {message.options.map((option, index) => <button type="button" key={index} className={css.btn} data-solid={index === 0 ? '' : undefined} onClick={() => parts.onSend(option, message.id)}>{option}</button>)}
+          {choosing && <p className={css.choices}>
+            {message.options!.map((option, index) => <button type="button" key={index} className={css.btn} data-solid={index === 0 ? '' : undefined} aria-describedby={asLook === undefined ? undefined : lookNote} onClick={() => parts.onSend(option, message.id)}>{option}</button>)}
             <span>{t('dispatch.orReply')}</span></p>}
+          {asLook !== undefined && <p id={lookNote} className={css.asLook}>{t(asLook ? 'dispatch.look.askOn' : 'dispatch.look.askOff')}</p>}
         </div>
         {run && <button type="button" className={css.more} aria-pressed={parts.openId === run} onClick={event => parts.onOpen({ id: run, agent: who, title: firstSentence(message.text) }, event)}>{t('dispatch.detail')}<IconChevronRightOutlineMedium size={10} /></button>}
       </div>

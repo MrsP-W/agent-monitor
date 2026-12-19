@@ -92,7 +92,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       groups: () => ipcRenderer.invoke(dispatch, 'groups'),
       board: () => ipcRenderer.invoke(dispatch, 'board'),
       chat: key => ipcRenderer.invoke(dispatch, 'chat', key),
-      say: (key, text, ask, files) => ipcRenderer.invoke(dispatch, 'say', key, text, ask, files),
+      say: (key, text, ask, files, look) => ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look),
       async attach(key, file) {
         if (!file || typeof file !== 'object' || typeof file.name !== 'string' || typeof file.size !== 'number' || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size) || file.size < 0) return 'failed' as const
         if (file.size > maxGroupFileBytes) return 'too-big' as const
