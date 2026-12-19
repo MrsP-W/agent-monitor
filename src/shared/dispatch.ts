@@ -1,3 +1,5 @@
+import type { ChangesSnapshot, ChangeText, CommitResult } from './changes.ts'
+
 /** 派活脚本留下的一条运行记录。脚本是使用者本机的工具，没装时整页不出现。 */
 export interface DispatchStep {
   at: number
@@ -246,6 +248,8 @@ export interface GroupChat {
   today?: GroupTokens
   /** 群外（Claude 桌面普通对话、终端等）派到这个项目的活：在跑的全部，加今天结束的；按开始时间倒序，只带最近 6 步。 */
   outside: DispatchRun[]
+  /** 群的文件夹是 Git 仓库，可以看改动。 */
+  repo?: true
 }
 
 /** 总看板上的一件事。project 是它归到的群的 key，群外派的活也按项目归到对应的群。 */
@@ -335,6 +339,12 @@ export interface DispatchBridge {
   roles(): Promise<RolesSnapshot | null>
   /** 改一个角色；不带 choice 是恢复默认，上限也一起恢复；choice 不带 context 时上限不动。下一件派出去的活就按新的来。没存上时为 null。 */
   setRole(id: RoleId, choice?: { model: string; effort: string; context?: number }): Promise<RolesSnapshot | null>
+  /** 这个项目改了什么；文件夹不在了、不是 Git 仓库或读不出来时为 null。只读，不动仓库。 */
+  changes(key: string): Promise<ChangesSnapshot | null>
+  /** 一个文件具体改了哪些行。place 是 ChangePlace.id，commit 不带就是还没提交的。文件已经不在改动里时为 null。 */
+  changeText(key: string, place: string, path: string, commit?: string): Promise<ChangeText | null>
+  /** 把勾选的文件提交到那个文件夹现在的分支，只在本机，不推送。paths 是 ChangeFile.path。 */
+  commitChanges(key: string, place: string, paths: string[], stamp: string, text: string): Promise<CommitResult>
   detail(id: string): Promise<DispatchDetail | null>
   stop(id: string): Promise<DispatchStop>
 }

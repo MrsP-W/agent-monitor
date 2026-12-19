@@ -59,6 +59,9 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
     detail: vi.fn<DispatchBridge['detail']>(async id => ({ run: [...store.values()].flatMap(chat => chat.runs).find(item => item.id === id) ?? run(id, 'done', { endedAt: now - 5 * min }),
       task: '按优惠券减钱，见 [说明](https://example.com/a) ![图](https://example.com/b.png)', report: '都改好了。' })),
     stop: vi.fn<DispatchBridge['stop']>(async () => 'stopped'),
+    changes: vi.fn<DispatchBridge['changes']>(async () => null),
+    changeText: vi.fn<DispatchBridge['changeText']>(async () => null),
+    commitChanges: vi.fn<DispatchBridge['commitChanges']>(async () => ({ state: 'failed' })),
     /** 分工配置；null 表示派活脚本还不会读，入口不出现。 */
     roleSnap: null as RolesSnapshot | null,
     roles: vi.fn<DispatchBridge['roles']>(async () => api.roleSnap),

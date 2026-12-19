@@ -21,6 +21,7 @@ import { sampleProcesses } from './generation-processes.ts'
 import { ChatSessions } from './chat-sessions.ts'
 import { AutoloopMonitor } from './autoloop.ts'
 import { createListingEncoder } from './listing-delta.ts'
+import { maxChangeFiles } from '../shared/changes.ts'
 import { maxGroupFiles } from '../shared/dispatch.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import { Dispatch } from './dispatch.ts'
@@ -133,11 +134,22 @@ async function parseAttachInput(input: unknown): Promise<GroupAttachInput | null
 
 ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   const [action, id, text, ask, files, look] = args
-  const refused = action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'open-file' || action === 'open-result' ? false : null
+  const refused = action === 'commit-changes' ? { state: 'failed' } : action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'open-file' || action === 'open-result' ? false : null
   if (!allowed(event)) return refused
   if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
   if (action === 'set-role') return args.length === 5 ? roles.set(id, text, ask, args[4]) : refused
   if (typeof id !== 'string') return refused
+  if (action === 'change-text') {
+    const [, , place, path, commit] = args
+    return (args.length === 4 || args.length === 5) && typeof place === 'string' && typeof path === 'string' &&
+      (commit === undefined || typeof commit === 'string') ? groups.changeText(id, place, path, commit) : refused
+  }
+  if (action === 'commit-changes') {
+    const [, , place, paths, stamp, message] = args
+    return !quitting && args.length === 6 && typeof place === 'string' && Array.isArray(paths) && paths.length > 0 &&
+      paths.length <= maxChangeFiles && [...paths].every(path => typeof path === 'string') && typeof stamp === 'string' &&
+      typeof message === 'string' ? groups.commitChanges(id, place, paths, stamp, message) : refused
+  }
   if (action === 'say') {
     const validFiles = files === undefined || (Array.isArray(files) && files.length <= maxGroupFiles && files.every(item => typeof item === 'string'))
     return args.length <= 6 && typeof text === 'string' && (ask === undefined || typeof ask === 'string') && validFiles && (look === undefined || typeof look === 'boolean') && !quitting ? groups.say(id, text, ask, files, look) : refused
@@ -151,6 +163,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   if (action === 'discard') return args.length === 3 && typeof text === 'string' ? groups.discard(id, text) : false
   if (args.length !== 2) return refused
   if (action === 'chat') return groups.chat(id)
+  if (action === 'changes') return groups.changes(id)
   if (action === 'compact') return quitting ? 'failed' : groups.compact(id)
   if (action === 'halt') return groups.halt(id)
   if (action === 'preview') return groups.preview(id)
