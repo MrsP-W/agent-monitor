@@ -372,7 +372,8 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack }:
     if (result === 'ok' && alive.current) onBack()
   }
 
-  const blank = snapshot ? snapshot.places.every(place => place.files.length === 0 && place.commits.length === 0) : false
+  // 还有没发的意见或写到一半的草稿时，文件那一栏要留着，不然没法记下、取消或修改。
+  const blank = snapshot ? kept.notes.length === 0 && unsaved.length === 0 && snapshot.places.every(place => place.files.length === 0 && place.commits.length === 0) : false
   const notes = kept.notes
   const text = cached?.text
   const fileNotes = useMemo(() => pickedKey === undefined ? [] : notes.filter(note => noteFileKey(note) === pickedKey), [notes, pickedKey])

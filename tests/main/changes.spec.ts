@@ -525,3 +525,68 @@ it('某个工作树读到一半被删掉时只少那一份，其余照常列出'
     actual.spawn(options.cwd === gone && args.includes('diff') ? '/usr/bin/false' : command, args, options))
   expect((await group().places()).map(place => place.id)).toEqual([root, kept])
 })
+
+it('改名后原来的名字又有了新文件：只勾改名的那个，不把没勾的新内容带进提交', async () => {
+  const { main, commit } = group()
+  await put('旧名字', '第一行\n第二行\n第三行\n'); save()
+  git('mv', '旧名字', '新名字')
+  await put('旧名字', '没勾选的新内容\n')
+  const view = await main()
+  expect(view.files).toContainEqual(expect.objectContaining({ path: '新名字', from: '旧名字', kind: 'renamed' }))
+  expect((await commit(view.stamp, ['新名字'])).state).toBe('ok')
+  expect(git('ls-tree', '-rz', '--name-only', 'HEAD')).toBe('新名字\0')
+  expect(await readFile(join(root, '旧名字'), 'utf8')).toBe('没勾选的新内容\n')
+  const after = await main()
+  expect(after.files.map(item => [item.path, item.kind])).toEqual([['旧名字', 'added']])
+  // 两个都勾时，新内容照常提交。
+  expect((await commit(after.stamp, ['旧名字'])).state).toBe('ok')
+  expect(git('show', 'HEAD:旧名字')).toBe('没勾选的新内容\n')
+})
+
+it('别的群用同一个文件夹正在改时也不能提交；上层只是放项目的文件夹不拦', async () => {
+  await put('a')
+  const { groups, main, commit } = group()
+  const all = Reflect.get(groups, 'options') as { projects: { read: () => Promise<unknown> } }
+  const chat = (name: string, dir: string) => ({ key: name, name, chats: [{ dir, hidden: false }] })
+  all.projects.read = async () => [chat(key, root), chat('别的群', root), chat('上层', home)]
+  const live = Reflect.get(groups, 'live'), starting = Reflect.get(groups, 'starting')
+  const { stamp } = await main()
+  live.set('别的群', { turn: {}, look: false })
+  expect(await commit(stamp, ['a'])).toEqual({ state: 'busy' })
+  live.delete('别的群'); starting.add('别的群')
+  expect(await commit(stamp, ['a'])).toEqual({ state: 'busy' })
+  starting.delete('别的群'); live.set('上层', { turn: {}, look: false })
+  expect((await commit(stamp, ['a'])).state).toBe('ok')
+})
+
+it('刷新以后再读同一个文件，不沿用刷新前还没读完的那次', async () => {
+  await put('a', '旧\n'); save(); await put('a', '第一版\n')
+  const { detail } = group()
+  const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+  let first = true, reached = () => {}
+  const stuck = new Promise<void>(resolve => { reached = resolve }), hold = join(home, '放行')
+  vi.mocked(spawn).mockImplementation((command, args, options) => {
+    if (!first || !args.includes('--patch')) return actual.spawn(command, args, options)
+    first = false
+    // 第一次先读出旧内容，再等放行才交回。
+    const child = actual.spawn('/bin/sh', ['-c', 'out=$(git "$@"); : > "$READ"; while [ ! -e "$HOLD" ]; do sleep 0.02; done; printf "%s\\n" "$out"', 'sh', ...args],
+      { ...options, env: { ...options.env, HOLD: hold, READ: hold + '-已读' } })
+    reached()
+    return child
+  })
+  const before = detail('a')
+  await stuck
+  await vi.waitFor(() => readFile(hold + '-已读'), 5000)
+  await put('a', '第二版\n')
+  const after = await detail('a')
+  await writeFile(hold, '')
+  expect(after?.hunks[0]?.at(-1)?.text).toBe('第二版')
+  expect((await before)?.hunks[0]?.at(-1)?.text).toBe('第一版')
+})
+
+it('使用者让 Git 省掉空白行前的空格时，行号也不错位', async () => {
+  git('config', 'diff.suppressBlankEmpty', 'true')
+  await put('a', '甲\n\n旧\n'); save(); await put('a', '甲\n\n新\n')
+  expect((await group().detail('a'))?.hunks[0]).toEqual([{ kind: 'same', text: '甲', was: 1, now: 1 }, { kind: 'same', text: '', was: 2, now: 2 },
+    { kind: 'removed', text: '旧', was: 3 }, { kind: 'added', text: '新', now: 3 }])
+})

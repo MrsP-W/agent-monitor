@@ -566,7 +566,6 @@ export class Groups {
   private sweeping: Promise<Sweep> | undefined
   private readonly projects = new RunProjects()
   private readonly reading = new Map<string, Promise<ChangesSnapshot | null>>()
-  private readonly patches = new Map<string, Promise<ChangeText | null>>()
   private readonly conclusions = new Map<string, Promise<string>>()
   private readonly totals = new Map<string, { at: number; pending: boolean; value?: GroupUsage }>()
   private usageSince?: Promise<number>
@@ -1161,18 +1160,12 @@ export class Groups {
   }
 
   changeText(key: string, place: string, path: string, commit?: string) {
-    const id = JSON.stringify([key, place, path, commit])
-    let result = this.patches.get(id)
-    if (!result) {
-      result = this.changeProject(key).then(project => project && changeText(project, place, path, commit))
-        .catch(() => null).finally(() => this.patches.delete(id))
-      this.patches.set(id, result)
-    }
-    return result
+    // 每次都重新读：沿用刷新前还没读完的那次，会把旧内容当成新清单这一版。
+    return this.changeProject(key).then(project => project && changeText(project, place, path, commit)).catch(() => null)
   }
 
   private async changing(key: string, place: string, nested: readonly string[]) {
-    const snapshot = await this.options.dispatch.state()
+    const groups = await this.list(), snapshot = await this.options.dispatch.state()
     for (const run of snapshot?.runs ?? []) {
       if (run.state !== 'running' || run.role !== 'write' || !isAbsolute(run.dir)) continue
       const dir = await realpath(run.dir).catch(() => run.dir)
@@ -1180,8 +1173,17 @@ export class Groups {
       const contains = (root: string) => dir === root || dir.startsWith(root + '/')
       if (contains(place) && !nested.some(contains)) return true
     }
-    const live = this.live.get(key)
-    return this.starting.has(key) || !!(live && !live.look && (live.turn || live.tasks))
+    const working = (key: string) => { const live = this.live.get(key); return this.starting.has(key) || !!(live && !live.look && (live.turn || live.tasks)) }
+    // 几个群可以用同一个文件夹，别的群正在改也不能提交。
+    for (const group of groups) {
+      if (group.key === key || !working(group.key)) continue
+      const dir = await realpath(group.dir).catch(() => group.dir)
+      const contains = (root: string) => dir === root || dir.startsWith(root + '/')
+      if (contains(place) && !nested.some(contains)) return true
+      // 只是放着许多项目的上层文件夹，不算在改这个项目。
+      if (place.startsWith(dir + '/') && await hasRepository(dir)) return true
+    }
+    return working(key)
   }
 
   async commitChanges(key: string, place: string, paths: string[], stamp: string, text: string): Promise<CommitResult> {

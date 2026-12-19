@@ -33,7 +33,8 @@ function commands(dir: string, env: NodeJS.ProcessEnv): Git {
   const literal = { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', GIT_NO_LAZY_FETCH: '1' }
   return (args, { input, index, limit = 16 * MAX_TEXT } = {}) => new Promise((resolve, reject) => {
     const committing = args[0] === 'commit', base = committing ? env : literal
-    const child = spawn('git', committing ? args : ['-c', 'core.fsmonitor=false', ...args], {
+    // 使用者若让 Git 省掉空白行前的空格，逐行解析会少算行号，读取时统一关掉。
+    const child = spawn('git', committing ? args : ['-c', 'core.fsmonitor=false', '-c', 'diff.suppressBlankEmpty=false', ...args], {
       cwd: dir, env: index ? { ...base, GIT_INDEX_FILE: index } : base, detached: true,
     })
     let bytes = 0, stopped: 'timeout' | 'overflow' | undefined
@@ -317,7 +318,8 @@ async function commit(tree: Tree, paths: string[], stamp: string, text: string, 
   const gitDir = line(await git(['rev-parse', '--absolute-git-dir']))
   if (await interrupted(tree, gitDir)) return failed
   const index = join(gitDir, 'index'), lock = index + '.lock', temporary = join(gitDir, 'monitor-' + randomUUID())
-  const names = selected.flatMap(item => item.from ? [item.from, item.path] : [item.path])
+  const list = (names: string[]) => names.map(name => name + '\0').join('')
+  const sources = selected.flatMap(item => item.from ? [item.from] : [])
   // 独占 Git 自己认可的锁。取得之前绝不清理它，发布之后也不能再删同名文件。
   let published = false
   const handle = await open(lock, 'wx', 0o600)
@@ -332,8 +334,9 @@ async function commit(tree: Tree, paths: string[], stamp: string, text: string, 
     }
     // 从 HEAD 构造检查脚本和提交共用的快照，检查期间即使工作区再变也不会被重新读取。
     await git(['read-tree', current.base], { index: temporary })
-    const input = names.join('\0') + '\0'
-    await git(['update-index', '--add', '--remove', '-z', '--stdin'], { index: temporary, input })
+    // 改名前的名字可能又有了新文件。它没被勾上，只记删除，不能把新内容一起带进去。
+    await git(['update-index', '--force-remove', '-z', '--stdin'], { index: temporary, input: list(sources) })
+    await git(['update-index', '--add', '--remove', '-z', '--stdin'], { index: temporary, input: list(paths) })
     try { await copyFile(index, lock) } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       await git(['read-tree', '--empty'], { index: lock })
@@ -361,7 +364,7 @@ async function commit(tree: Tree, paths: string[], stamp: string, text: string, 
     }
     // 检查脚本可能格式化后重新暂存。只用最终提交同步勾选路径，免得下一次提交把它们退回去。
     try {
-      await git(['reset', '-q', sha || 'HEAD', '--pathspec-from-file=-', '--pathspec-file-nul'], { index: lock, input })
+      await git(['reset', '-q', sha || 'HEAD', '--pathspec-from-file=-', '--pathspec-file-nul'], { index: lock, input: list([...sources, ...paths]) })
       await rename(lock, index)
       published = true
     } catch {
