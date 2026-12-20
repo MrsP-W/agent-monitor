@@ -1,4 +1,4 @@
-import { openAsks, type BoardItem, type ContextUse, type DispatchRun, type DispatchStep, type GroupInfo, type GroupMessage, type GroupTask, type GroupTokens } from '../../../shared/dispatch.ts'
+import { openAsks, type BoardItem, type ContextUse, type DispatchRun, type DispatchStep, type GroupInfo, type GroupMessage, type GroupTask, type GroupThing, type GroupTokens, type ThingRef } from '../../../shared/dispatch.ts'
 import { taskClosed, taskParts } from '../../../shared/group-tasks.ts'
 import type { WorkbenchKey } from '../locales/workbench.ts'
 import type { MonitorSession } from './model.ts'
@@ -268,3 +268,48 @@ export function contextLevel(use: Pick<ContextUse, 'used' | 'limit'>): 'near' | 
   if (!use.limit) return undefined
   return use.used > use.limit ? 'over' : use.used >= use.limit * 0.8 ? 'near' : undefined
 }
+
+/** 另开的事还没收尾：没合回，也没说不要。 */
+export const thingLive = (thing: Pick<GroupThing, 'state'>) => thing.state !== 'merged' && thing.state !== 'dropped'
+export interface GroupFamily {
+  /** 只有群，不含另开的事；busy、waiting 把它各件没收尾的事也算上。顺序照接口给的。 */
+  readonly roots: readonly GroupInfo[]
+  /** 每个群没收尾的事，先开的在前。 */
+  readonly live: ReadonlyMap<string, readonly GroupInfo[]>
+  /** 每个群已合回和不要了的事，后收尾的在前。 */
+  readonly closed: ReadonlyMap<string, readonly GroupInfo[]>
+}
+/** 接口把群和另开的事放在同一个列表里：这里分开，另开的事归到它的群下面。找不到群的事不列。 */
+export function groupFamily(groups: readonly GroupInfo[]): GroupFamily {
+  const live = new Map<string, GroupInfo[]>(), closed = new Map<string, GroupInfo[]>()
+  const keys = new Set(groups.filter(group => !group.thing).map(group => group.key))
+  for (const group of groups) {
+    const thing = group.thing
+    if (!thing || !keys.has(thing.parent)) continue
+    const into = thingLive(thing) ? live : closed
+    into.set(thing.parent, [...into.get(thing.parent) ?? [], group])
+  }
+  for (const list of live.values()) list.sort((a, b) => a.thing!.openedAt - b.thing!.openedAt)
+  for (const list of closed.values()) list.sort((a, b) => (b.thing!.closedAt ?? b.thing!.openedAt) - (a.thing!.closedAt ?? a.thing!.openedAt))
+  const roots = groups.filter(group => !group.thing).map(group => {
+    const mine = live.get(group.key) ?? []
+    const busy = group.busy || mine.some(item => item.busy), waiting = group.waiting || mine.some(item => item.waiting)
+    return busy === group.busy && waiting === group.waiting ? group : { ...group, busy, waiting }
+  })
+  return { roots, live, closed }
+}
+/**
+ * 另开的一件事现在的样子：preparing 正在准备；failed 没建成；ask 等你拍板；busy 在干活；done 做完了，可以看改动；idle 没在干；
+ * merged、dropped 已经收尾。做完是按最后一条是不是收尾的总结认的。
+ */
+export type ThingLook = 'preparing' | 'failed' | 'ask' | 'busy' | 'done' | 'idle' | 'merged' | 'dropped'
+export function thingLook(info: Pick<GroupInfo, 'busy' | 'waiting' | 'last'> & { readonly thing: Pick<GroupThing, 'state'> }): ThingLook {
+  if (info.thing.state !== 'open') return info.thing.state
+  return info.waiting ? 'ask' : info.busy ? 'busy' : info.last?.kind === 'summary' ? 'done' : 'idle'
+}
+/** 一个群现在同时在干几件：群自己那段对话在干算一件，正在准备的也算。 */
+export const busyThings = (root: Pick<GroupInfo, 'busy'>, live: readonly GroupInfo[]) => (root.busy ? 1 : 0) + live.filter(item => item.thing?.state === 'preparing' || (item.thing?.state === 'open' && item.busy)).length
+/** 总看板、决定记录、每日小结里一条是哪来的：另开的事写成「群名 · 事名」。 */
+export const projectLabel = (item: { readonly projectName: string; readonly thing?: ThingRef | undefined }) => item.thing ? `${item.projectName} · ${item.thing.title}` : item.projectName
+/** 点开一条要去的那段对话：另开的事去它自己的，其余去群里。 */
+export const targetKey = (item: { readonly project: string; readonly thing?: ThingRef | undefined }) => item.thing?.key ?? item.project

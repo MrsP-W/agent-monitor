@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { maxChangeLines, type ChangeFile, type ChangeLine, type ChangePlace, type ChangesSnapshot, type ChangeText, type CommitResult } from '../../src/shared/changes.ts'
+import { maxChangeLines, type ChangeFile, type ChangeLine, type ChangePlace, type ChangesSnapshot, type ChangeText, type CommitResult, type MergeResult } from '../../src/shared/changes.ts'
 import { maxGroupText, type DispatchBridge, type DispatchRun, type GroupChat, type GroupInfo, type GroupSay } from '../../src/shared/dispatch.ts'
 import { pendingNotes } from '../../src/renderer/workbench/DispatchChanges.tsx'
 import { DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { defaultSay, saidGoal, fileKey, notesText, notesTooLong, refusedText, settleFiles, settleNotes, type ChangeNote } from '../../src/renderer/workbench/monitor/changes-view.ts'
+import { conflictText, mergeRefusedText, defaultSay, saidGoal, fileKey, notesText, notesTooLong, refusedText, settleFiles, settleNotes, type ChangeNote } from '../../src/renderer/workbench/monitor/changes-view.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
@@ -33,8 +33,12 @@ function bridge(more: { chat?: Partial<GroupChat>; groups?: GroupInfo[] } = {}) 
   const chats = new Map<string, GroupChat>(groups.map(item => [item.key, { key: item.key, messages: [], runs: [], outside: [], repo: true as const, tasks: [{ id: 't1', goal: '结算页支持优惠券', state: 'done' as const, steps: [], results: [], startedAt: now - 60 * min, lastAt: now - min }], ...item.key === '网店' && more.chat }]))
   const api = {
     chats, snap: snapshot() as ChangesSnapshot | null, texts: new Map<string, ChangeText | null>([[fileKey(main, 'src/cart/price.ts'), priceText()]]),
-    result: undefined as CommitResult | undefined, said: 'ok' as GroupSay,
-    groups: vi.fn<DispatchBridge['groups']>(async () => ({ at: Date.now(), groups })),
+    result: undefined as CommitResult | undefined, said: 'ok' as GroupSay, list: groups,
+    groups: vi.fn<DispatchBridge['groups']>(async () => ({ at: Date.now(), groups: api.list })),
+    openThing: vi.fn<DispatchBridge['openThing']>(async () => ({ state: 'failed' })), dropThing: vi.fn<DispatchBridge['dropThing']>(async () => true),
+    /** 另开的事合回项目的结果，按顺序用，用完了算合回成功。 */
+    merges: [] as MergeResult[],
+    mergeThing: vi.fn<DispatchBridge['mergeThing']>(async () => api.merges.shift() ?? { state: 'ok', sha: 'mmm000' }),
     board: vi.fn<DispatchBridge['board']>(async () => ({ at: Date.now(), items: [] })),
     decisions: vi.fn<DispatchBridge['decisions']>(async () => ({ at: Date.now(), items: [] })),
     recap: vi.fn<DispatchBridge['recap']>(async () => null),
@@ -898,4 +902,190 @@ it('改动全没了、又没有提交时，写到一半的意见仍能记下或�
   expect(api.say).toHaveBeenCalledTimes(1)
   fireEvent.click(entry()!); await settle()
   expect(screen.getByText(t('dispatch.changes.empty.title'))).toBeTruthy()
+})
+
+/** 另开的一件事：副本只有一处，改动是和项目比出来的，没有提交记录。 */
+const copy = '/Users/me/.things/shop-web/1'
+const thingGroups = (more: Partial<GroupInfo> = {}) => [group('网店'), group('网店#1', { name: '网店', dir: copy, thing: { parent: '网店', title: '改结算页', state: 'open' as const, openedAt: now - 20 * min }, ...more })]
+const thingPlace = (stamp = 't1', files = [file('src/cart/price.ts', 'edited', 1, 1), file('.env', 'added', 2, 0, { secret: true })]): ChangePlace => ({ id: copy, branch: 'thing-1', stamp, files, commits: [] })
+/** 另开的事和群各有各的改动：按 key 给。 */
+function thingBridge(more: Partial<GroupInfo> = {}) {
+  const api = bridge({ groups: thingGroups(more) })
+  const byKey: Record<string, ChangesSnapshot> = { 网店: snapshot(), '网店#1': snapshot([thingPlace()]) }
+  api.changes.mockImplementation(async key => byKey[key] ?? null)
+  api.texts.set(fileKey(copy, 'src/cart/price.ts'), priceText())
+  return Object.assign(api, { byKey })
+}
+/** 打开调度页，进「网店」群，切到「改结算页」这件事，点「看改动」。 */
+async function openThing(api: Api) {
+  const page = render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} />)
+  await settle()
+  fireEvent.click(groupButton('网店')); await settle()
+  fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.things') })).getByRole('button', { name: /^改结算页/u })); await settle()
+  fireEvent.click(entry()!); await settle()
+  return page
+}
+const mergeButton = () => within(card()).getByRole('button', { name: /^(合回项目|正在合回…)$/u }) as HTMLButtonElement
+const mergeSay = () => within(card()).getByRole('textbox', { name: t('dispatch.thing.merge.label') }) as HTMLTextAreaElement
+const outcome = () => card().querySelector('[data-s]:is([role=alert], [role=status])')
+const mergePaths = () => within(within(card()).getByRole('list', { name: t('dispatch.thing.merge.paths') })).getAllByRole('listitem').map(item => item.textContent)
+
+it('一件事的「看改动」：一张清单是它和项目相比的全部改动，不勾选不提交，换成写一句说明再「合回项目」；意见发回这件事', async () => {
+  const api = thingBridge()
+  await openThing(api)
+  expect(api.changes).toHaveBeenLastCalledWith('网店#1')
+  const one = place('改结算页')
+  expect(list().getAllByRole('region')).toHaveLength(1)
+  expect(one.getByRole('heading', { level: 4 }).textContent).toBe('全部改动2')
+  expect(one.queryAllByRole('checkbox')).toEqual([])
+  expect(one.queryByRole('button', { name: /^提交/u })).toBeNull()
+  expect(card().textContent).not.toMatch(/thing-1|分支|工作树/u)
+  // 说明默认用事名；点了才合，不会自己合。
+  expect(mergeSay().value).toBe('改结算页')
+  expect(mergeButton().disabled).toBe(false)
+  expect(card().textContent).toContain(t('dispatch.thing.merge.local'))
+  expect(api.mergeThing).not.toHaveBeenCalled()
+  fireEvent.change(mergeSay(), { target: { value: '  ' } })
+  expect(mergeButton().disabled).toBe(true)
+  expect(document.getElementById(mergeButton().getAttribute('aria-describedby')!)!.textContent).toBe(t('dispatch.thing.merge.noText'))
+  // 照旧看每一行、写意见，发回的是这件事。
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  expect(api.changeText).toHaveBeenLastCalledWith('网店#1', copy, 'src/cart/price.ts', undefined)
+  expect(card().textContent).toContain('「改结算页」的改动')
+  await writeNote('return cart.total - cart.coupon', '优惠券不能减成负数')
+  fireEvent.click(sendButton()); await settle()
+  expect(api.say).toHaveBeenCalledTimes(1)
+  expect(api.say.mock.calls[0]![0]).toBe('网店#1')
+  expect(api.say.mock.calls[0]![1]).toContain(`这件事的副本 ${copy}，src/cart/price.ts，第 2 行`)
+  expect(api.say.mock.calls[0]![1]).not.toMatch(/主文件夹|分支|还没提交/u)
+  expect(api.chats.get('网店')!.messages).toEqual([])
+})
+
+it('这件事还在干时不能合回，说明为什么；群的看改动照旧能勾选提交，两边的清单和意见不串', async () => {
+  const api = thingBridge({ busy: true })
+  await openThing(api)
+  expect(mergeButton().disabled).toBe(true)
+  expect(document.getElementById(mergeButton().getAttribute('aria-describedby')!)!.textContent).toBe(t('dispatch.thing.merge.working'))
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  await writeNote('return cart.total - cart.coupon', '这件事的意见')
+  expect(pendingNotes('网店#1')).toHaveLength(1)
+  expect(pendingNotes('网店')).toHaveLength(0)
+  // 回到群聊再看群的改动：是群自己的两处，能勾选提交，没有合回。
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.thing.changes.back') })); await settle()
+  fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.things') })).getByRole('button', { name: /^群聊/u })); await settle()
+  fireEvent.click(entry()!); await settle()
+  expect(api.changes).toHaveBeenLastCalledWith('网店')
+  expect(list().getAllByRole('region')).toHaveLength(2)
+  expect(picks().length).toBeGreaterThan(0)
+  expect(within(card()).queryByRole('button', { name: /^合回项目/u })).toBeNull()
+  expect(card().textContent).not.toContain('这件事的意见')
+})
+
+it('合回成了：说清已经合回、只在这台电脑上，这件事只留记录，没有输入框', async () => {
+  const api = thingBridge()
+  await openThing(api)
+  fireEvent.change(mergeSay(), { target: { value: '结算页改成一步' } })
+  fireEvent.click(mergeButton()); await settle()
+  expect(api.mergeThing).toHaveBeenCalledTimes(1)
+  expect(api.mergeThing).toHaveBeenCalledWith('网店#1', 't1', '结算页改成一步')
+  // 清单还没读回来就已经按收尾了算：回到它的记录。
+  expect(screen.queryByRole('region', { name: t('dispatch.changes') })).toBeNull()
+  expect(screen.getByRole('status').textContent).toBe('「改结算页」已经合回项目，只合在这台电脑上，还没传到网上')
+  expect(screen.getByRole('note').textContent).toContain(t('dispatch.thing.merged'))
+  expect(screen.queryByRole('textbox', { name: t('dispatch.say.label') })).toBeNull()
+  expect(entry()).toBeNull()
+  expect(within(screen.getByRole('navigation', { name: t('dispatch.things') })).getByRole('button', { name: '已收尾 1' })).toBeTruthy()
+})
+
+it('合回的每种结果都有明白的话和下一步', async () => {
+  const api = thingBridge()
+  await openThing(api)
+  const go = async (result: MergeResult) => { api.merges.push(result); fireEvent.click(mergeButton()); await settle() }
+  // 没成的几种：只说话。
+  for (const state of ['empty', 'busy', 'no-branch', 'identity', 'failed'] as const) {
+    await go({ state })
+    expect(outcome()!.textContent).toBe(t(`dispatch.thing.merge.${state}`))
+    expect(outcome()!.textContent).not.toMatch(/工作树|分支|冲突/u)
+    expect(mergeButton().disabled).toBe(false)
+  }
+  expect(outcome()!.getAttribute('role')).toBe('alert')
+  // 后台抛错也当没合成。
+  api.mergeThing.mockRejectedValueOnce(new Error('断了'))
+  fireEvent.click(mergeButton()); await settle()
+  expect(outcome()!.textContent).toBe(t('dispatch.thing.merge.failed'))
+  // 中间变过：自动重新读一遍，请他再看。
+  const reads = api.changes.mock.calls.length
+  api.byKey['网店#1'] = snapshot([thingPlace('t2', [file('src/cart/price.ts', 'edited', 3, 1)])])
+  await go({ state: 'changed' })
+  expect(api.changes.mock.calls.length).toBe(reads + 1)
+  expect(outcome()!.textContent).toBe(t('dispatch.thing.merge.changed'))
+  expect(place('改结算页').getByRole('heading', { level: 4 }).textContent).toBe('全部改动1')
+  // 再点用的是新读到的那一版。
+  await go({ state: 'overlap', paths: ['src/cart/price.ts', 'README.md'] })
+  expect(api.mergeThing).toHaveBeenLastCalledWith('网店#1', 't2', '改结算页')
+  expect(outcome()!.textContent).toContain(t('dispatch.thing.merge.overlap'))
+  expect(mergePaths()).toEqual(['src/cart/price.ts', 'README.md'])
+  // 像存密码的文件：列出来，确认后带上再合一次。
+  await go({ state: 'secret', paths: ['.env'] })
+  expect(mergePaths()).toEqual(['.env'])
+  api.merges.push({ state: 'busy' })
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.thing.merge.secretGo') })); await settle()
+  expect(api.mergeThing).toHaveBeenLastCalledWith('网店#1', 't2', '改结算页', true)
+  expect(outcome()!.textContent).toBe(t('dispatch.thing.merge.busy'))
+  // 文件太多只列前 20 个。
+  await go({ state: 'conflict', paths: Array.from({ length: 23 }, (_, index) => `src/f${index}.ts`) })
+  expect(mergePaths()).toHaveLength(21)
+  expect(mergePaths().at(-1)).toBe('还有 3 个文件没列出来')
+  // 这件事的文件又变了，旧结果不再留着。
+  api.byKey['网店#1'] = snapshot([thingPlace('t3')])
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle()
+  expect(outcome()).toBeNull()
+})
+
+it('改到同一处：列出文件，点一下向这件事发一句话让它对好；没送到留在原处说原因', async () => {
+  const api = thingBridge()
+  await openThing(api)
+  api.merges.push({ state: 'conflict', paths: ['src/cart/price.ts'] })
+  fireEvent.click(mergeButton()); await settle()
+  expect(outcome()!.textContent).toContain(t('dispatch.thing.merge.conflict'))
+  expect(mergePaths()).toEqual(['src/cart/price.ts'])
+  const fix = () => within(card()).getByRole('button', { name: t('dispatch.thing.merge.conflictFix') })
+  api.said = 'failed'
+  fireEvent.click(fix()); await settle()
+  expect(card().textContent).toContain(t('dispatch.say.failed'))
+  api.said = 'ok'
+  fireEvent.click(fix()); await settle()
+  const text = conflictText(['src/cart/price.ts'], t)
+  expect(api.say).toHaveBeenLastCalledWith('网店#1', text, undefined, undefined, false)
+  expect(text).toContain('合上项目最新的代码')
+  expect(text).toContain('两边的意思都要保留')
+  expect(text).toContain('src/cart/price.ts')
+  // 发出去就回到这件事的对话。
+  expect(screen.queryByRole('region', { name: t('dispatch.changes') })).toBeNull()
+  expect(screen.getByRole('region', { name: '网店 · 改结算页' })).toBeTruthy()
+})
+
+it('项目里这些文件有没提交的改动：给个按钮直接去群的「看改动」', async () => {
+  const api = thingBridge()
+  await openThing(api)
+  api.merges.push({ state: 'overlap', paths: ['src/cart/price.ts'] })
+  fireEvent.click(mergeButton()); await settle()
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.thing.merge.overlapGo') })); await settle()
+  expect(api.changes).toHaveBeenLastCalledWith('网店')
+  expect(list().getAllByRole('region')).toHaveLength(2)
+  expect(commitButton()).toBeTruthy()
+  expect(within(card()).queryByRole('button', { name: /^合回项目/u })).toBeNull()
+})
+
+it('项目自己的检查没过：原样给出检查的话，能一键发回这件事去修', async () => {
+  const api = thingBridge()
+  await openThing(api)
+  const detail = 'lint 没过：\nsrc/cart/price.ts:2 少了分号'
+  api.merges.push({ state: 'refused', detail })
+  fireEvent.click(mergeButton()); await settle()
+  expect(outcome()!.querySelector('pre')!.textContent).toBe(detail)
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.thing.merge.refusedFix') })); await settle()
+  expect(api.say).toHaveBeenLastCalledWith('网店#1', mergeRefusedText(detail, t), undefined, undefined, false)
+  expect(mergeRefusedText('x'.repeat(maxGroupText * 2), t).length).toBeLessThanOrEqual(maxGroupText)
+  expect(screen.queryByRole('region', { name: t('dispatch.changes') })).toBeNull()
 })
