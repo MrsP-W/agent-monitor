@@ -9,13 +9,13 @@ import { probeLoginShell } from './login-shell-environment.ts'
 const MAX_TEXT = 1024 * 1024
 const comparison = ['--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--submodule=short', '--ignore-submodules=none', '-M']
 const summary = [...comparison, '--raw', '--numstat', '--no-abbrev', '-z']
-const writing = new Set<string>()
+export const writing = new Set<string>()
 
-class GitError extends Error {
-  constructor(readonly code: number | null, message: string, readonly stopped?: 'timeout' | 'overflow') { super(message) }
+export class GitError extends Error {
+  constructor(readonly code: number | null, message: string, readonly stopped?: 'timeout' | 'overflow', readonly output = '') { super(message) }
 }
 
-async function environment(home: string) {
+export async function environment(home: string) {
   const shell = await probeLoginShell(home)
   const dirs = [shell.inspected ? shell.values.PATH : '', process.env.PATH ?? '', '/usr/bin:/bin']
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, PATH: [...new Set(dirs.join(':').split(':').filter(isAbsolute))].join(':'),
@@ -26,12 +26,13 @@ async function environment(home: string) {
   return env
 }
 
-type Git = (args: string[], options?: { input?: string; index?: string; limit?: number }) => Promise<string>
+/** slow：要成批写文件的操作。半路掐断会留下只更新了一半的文件夹，多等一会儿。 */
+type Git = (args: string[], options?: { input?: string; index?: string; limit?: number; slow?: boolean }) => Promise<string>
 
-function commands(dir: string, env: NodeJS.ProcessEnv): Git {
+export function commands(dir: string, env: NodeJS.ProcessEnv): Git {
   // 项目检查脚本也会调用 Git，不能让它们把通配符当成文件名。
   const literal = { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', GIT_NO_LAZY_FETCH: '1' }
-  return (args, { input, index, limit = 16 * MAX_TEXT } = {}) => new Promise((resolve, reject) => {
+  return (args, { input, index, limit = 16 * MAX_TEXT, slow = false } = {}) => new Promise((resolve, reject) => {
     const committing = args[0] === 'commit', base = committing ? env : literal
     // 使用者若让 Git 省掉空白行前的空格，逐行解析会少算行号，读取时统一关掉。
     const child = spawn('git', committing ? args : ['-c', 'core.fsmonitor=false', '-c', 'diff.suppressBlankEmpty=false', ...args], {
@@ -45,7 +46,7 @@ function commands(dir: string, env: NodeJS.ProcessEnv): Git {
       stopped = reason
       try { process.kill(-child.pid, 'SIGKILL') } catch {}
     }
-    const timer = setTimeout(() => stop('timeout'), committing ? 5 * 60_000 : 10_000)
+    const timer = setTimeout(() => stop('timeout'), committing || slow ? 5 * 60_000 : 10_000)
     const collect = (chunks: Buffer[]) => (data: Buffer) => {
       bytes += data.length
       if (bytes > limit) stop('overflow')
@@ -58,7 +59,7 @@ function commands(dir: string, env: NodeJS.ProcessEnv): Git {
     child.on('error', reject)
     child.on('close', code => {
       clearTimeout(timer)
-      if (stopped || code !== 0) reject(new GitError(code, Buffer.concat(errors).toString().trim(), stopped))
+      if (stopped || code !== 0) reject(new GitError(code, Buffer.concat(errors).toString().trim(), stopped, Buffer.concat(output).toString()))
       else resolve(Buffer.concat(output).toString())
     })
   })
@@ -80,11 +81,11 @@ export async function worktreeRoot(folder: string) {
   }
 }
 
-type Tree = { id: string; record: string; git: Git; branch?: string; head?: string; scope: string[]; common: string; main: boolean }
-const line = (text: string) => text.replace(/\n$/u, '')
+export type Tree = { id: string; record: string; git: Git; branch?: string; head?: string; scope: string[]; common: string; main: boolean }
+export const line = (text: string) => text.replace(/\n$/u, '')
 const commonDir = async (git: Git) => realpath(line(await git(['rev-parse', '--path-format=absolute', '--git-common-dir'])))
 
-async function trees(folder: string, home: string) {
+export async function trees(folder: string, home: string) {
   const dir = await realpath(folder), env = await environment(home), git = commands(dir, env)
   const root = line(await git(['rev-parse', '--show-toplevel']))
   const prefix = relative(root, dir)
@@ -105,7 +106,7 @@ async function trees(folder: string, home: string) {
 }
 
 // 登记还在，原路径可能已被另一个仓库或符号链接占用。
-async function validTree({ main, id, git, common }: Tree) {
+export async function validTree({ main, id, git, common }: Tree) {
   return main || (await realpath(id).catch(() => '') === id && await commonDir(git).catch(() => '') === common &&
     line(await git(['rev-parse', '--show-toplevel'])) === id)
 }
@@ -187,9 +188,9 @@ function newText(data: Buffer | undefined): ChangeText {
     ...(lines.length > maxChangeLines && { state: 'cut' }) }
 }
 
-async function workingFiles({ git, head, scope }: Tree) {
+async function workingFiles({ git, head, scope }: Tree, ancestor?: string) {
   // 没有首个提交时，用空树作基准，hash-object 不带 -w 不写对象库。
-  const base = head ?? line(await git(['hash-object', '-t', 'tree', '--stdin']))
+  const base = ancestor ?? head ?? line(await git(['hash-object', '-t', 'tree', '--stdin']))
   const raw = await git(['diff', ...summary, base, '--', ...scope])
   const others = await git(['ls-files', '--others', '--exclude-standard', '-z', '--', ...scope])
   const untracked = new Set(others.split('\0').filter(name => name && !name.endsWith('/')))
@@ -199,11 +200,11 @@ async function workingFiles({ git, head, scope }: Tree) {
   return { raw, others, base, untracked, all }
 }
 
-async function pending(tree: Tree, count = true) {
+export async function pending(tree: Tree, count = true, ancestor?: string) {
   const { git, scope, id } = tree
-  const { raw, others, base, untracked, all } = await workingFiles(tree)
+  const { raw, others, base, untracked, all } = await workingFiles(tree, ancestor)
   const staged = await git(['diff', ...comparison, '--cached', '--raw', '--no-renames', '--no-abbrev', '-z', base, '--', ...scope])
-  const hash = createHash('sha256').update(JSON.stringify([id, scope, tree.branch, base])).update(raw).update(staged).update(others)
+  const hash = createHash('sha256').update(JSON.stringify([id, scope, tree.branch, tree.head, base])).update(raw).update(staged).update(others)
   let last = 0
   // 目录里可能有数千个新文件。只给会显示的数行，同时限制打开的文件数。
   for (let i = 0; i < all.length; i += 16) {
@@ -227,10 +228,10 @@ async function pending(tree: Tree, count = true) {
     hash.update(versions.join('\0') + '\0')
   }
   const changes = { files: all.slice(0, maxChangeFiles), ...(all.length > maxChangeFiles && { total: all.length }), stamp: hash.digest('hex') }
-  return { changes, last, base }
+  return { changes, last, base, all }
 }
 
-export type Project = { dir: string; home: string; now: number; startedAt?: number }
+export type Project = { dir: string; home: string; now: number; startedAt?: number; copies?: ReadonlySet<string> }
 
 export async function readChanges(project: Project): Promise<ChangesSnapshot> {
   const { main, all } = await trees(project.dir, project.home)
@@ -240,7 +241,7 @@ export async function readChanges(project: Project): Promise<ChangesSnapshot> {
   const read = async () => {
     for (const tree of queue) {
       try {
-        if (!await validTree(tree)) continue
+        if (project.copies?.has(tree.id) || !await validTree(tree)) continue
         const { last, changes } = await pending(tree)
         const commits = await recent(tree, main, project)
         if (!tree.main && !changes.files.length && !commits.length) continue
@@ -282,10 +283,15 @@ function patch(text: string): ChangeText {
 export async function changeText(project: Project, id: string, path: string, commit?: string): Promise<ChangeText | null> {
   const { main, all } = await trees(project.dir, project.home)
   const tree = all.find(item => item.id === id)
-  if (!tree || !await validTree(tree)) return null
+  if (!tree || project.copies?.has(id) || !await validTree(tree)) return null
+  return treeText(tree, main, project, path, commit)
+}
+
+export async function treeText(tree: Tree, main: Tree, project: Project, path: string, commit?: string, ancestor?: string): Promise<ChangeText | null> {
+  const { id } = tree
   let item: ChangeFile | undefined, args: string[]
   if (commit === undefined) {
-    const { all, untracked, base } = await workingFiles(tree)
+    const { all, untracked, base } = await workingFiles(tree, ancestor)
     item = all.slice(0, maxChangeFiles).find(file => file.path === path)
     if (!item) return null
     if (untracked.has(path)) return newText(await newData(id, path))
@@ -303,7 +309,7 @@ export async function changeText(project: Project, id: string, path: string, com
   }
 }
 
-async function interrupted(tree: Tree, gitDir: string) {
+export async function interrupted(tree: Tree, gitDir: string) {
   const markers = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer']
   for (const marker of markers) if (await lstat(join(gitDir, marker)).catch(() => undefined)) return true
   return !!await tree.git(['ls-files', '--unmerged', '-z'])
@@ -311,12 +317,25 @@ async function interrupted(tree: Tree, gitDir: string) {
 
 const failed = { state: 'failed' } as const
 
-async function commit(tree: Tree, paths: string[], stamp: string, text: string, busy: () => Promise<boolean>): Promise<CommitResult> {
+export async function hasIdentity(git: Git) {
+  // 有些机器会拿系统账号和主机名推测身份，不能代替用户设置的姓名和邮箱。
+  for (const role of ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT']) {
+    try { await git(['-c', 'user.useConfigOnly=true', 'var', role]) } catch (error) {
+      if (error instanceof GitError && error.code === 128) return false
+      throw error
+    }
+  }
+  return true
+}
+
+export async function commit(tree: Tree, selection: string[] | { ancestor: string }, stamp: string, text: string, busy: () => Promise<boolean>): Promise<CommitResult> {
   const { git } = tree
-  const current = await pending(tree, false)
+  const paths = Array.isArray(selection) ? selection : undefined
+  const ancestor = Array.isArray(selection) ? undefined : selection.ancestor
+  const current = await pending(tree, false, ancestor)
   if (current.changes.stamp !== stamp) return { state: 'changed' }
-  const selected = current.changes.files.filter(item => paths.includes(item.path))
-  if (selected.length !== paths.length) return failed
+  const selected = paths ? current.changes.files.filter(item => paths.includes(item.path)) : []
+  if (paths && selected.length !== paths.length) return failed
   if (await busy()) return { state: 'busy' }
   const gitDir = line(await git(['rev-parse', '--absolute-git-dir']))
   if (await interrupted(tree, gitDir)) return failed
@@ -328,23 +347,23 @@ async function commit(tree: Tree, paths: string[], stamp: string, text: string, 
   const handle = await open(lock, 'wx', 0o600)
   try {
     await handle.close()
-    // 有些机器会拿系统账号和主机名推测身份，不能代替用户设置的姓名和邮箱。
-    for (const role of ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT']) {
-      try { await git(['-c', 'user.useConfigOnly=true', 'var', role]) } catch (error) {
-        if (error instanceof GitError && error.code === 128) return { state: 'identity' }
-        throw error
-      }
+    if (!await hasIdentity(git)) return { state: 'identity' }
+    if (paths) {
+      // 从 HEAD 构造检查脚本和提交共用的快照，检查期间即使工作区再变也不会被重新读取。
+      await git(['read-tree', current.base], { index: temporary })
+      // 改名前的名字可能又有了新文件。它没被勾上，只记删除，不能把新内容一起带进去。
+      await git(['update-index', '--force-remove', '-z', '--stdin'], { index: temporary, input: list(sources) })
+      await git(['update-index', '--add', '--remove', '-z', '--stdin'], { index: temporary, input: list(paths) })
+    } else {
+      // 整份副本都要提交。保留手动加入暂存区的忽略文件，检查没过也不动原暂存区。
+      await copyFile(index, temporary)
+      await git(['add', '-A'], { index: temporary, slow: true })
     }
-    // 从 HEAD 构造检查脚本和提交共用的快照，检查期间即使工作区再变也不会被重新读取。
-    await git(['read-tree', current.base], { index: temporary })
-    // 改名前的名字可能又有了新文件。它没被勾上，只记删除，不能把新内容一起带进去。
-    await git(['update-index', '--force-remove', '-z', '--stdin'], { index: temporary, input: list(sources) })
-    await git(['update-index', '--add', '--remove', '-z', '--stdin'], { index: temporary, input: list(paths) })
     try { await copyFile(index, lock) } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       await git(['read-tree', '--empty'], { index: lock })
     }
-    if ((await pending(tree, false)).changes.stamp !== stamp) return { state: 'changed' }
+    if ((await pending(tree, false, ancestor)).changes.stamp !== stamp) return { state: 'changed' }
     const records = await git(['worktree', 'list', '--porcelain', '-z'])
     const active = records.split('\0\0').find(record => record.startsWith('worktree ' + tree.id + '\0'))
     if (active !== tree.record) return { state: 'changed' }
@@ -367,7 +386,8 @@ async function commit(tree: Tree, paths: string[], stamp: string, text: string, 
     }
     // 检查脚本可能格式化后重新暂存。只用最终提交同步勾选路径，免得下一次提交把它们退回去。
     try {
-      await git(['reset', '-q', sha || 'HEAD', '--pathspec-from-file=-', '--pathspec-file-nul'], { index: lock, input: list([...sources, ...paths]) })
+      if (!paths) await git(['read-tree', sha], { index: lock })
+      else await git(['reset', '-q', sha || 'HEAD', '--pathspec-from-file=-', '--pathspec-file-nul'], { index: lock, input: list([...sources, ...paths]) })
       await rename(lock, index)
       published = true
     } catch {
@@ -386,7 +406,7 @@ export async function commitChanges(project: Project, id: string, paths: string[
   if (!text.trim() || text.length > maxCommitText || !paths.length || paths.length > maxChangeFiles) return failed
   const { all } = await trees(project.dir, project.home)
   const tree = all.find(item => item.id === id)
-  if (!tree || !await validTree(tree) || writing.has(tree.common)) return failed
+  if (!tree || project.copies?.has(id) || !await validTree(tree) || writing.has(tree.common)) return failed
   writing.add(tree.common)
   try {
     const nested: string[] = []

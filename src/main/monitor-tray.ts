@@ -911,9 +911,12 @@ export class MonitorTray {
     this.pending = next
     this.render()
   }
-  /** 一个群可能有好几题，每题在菜单里占一行。 */
-  setGroupAsks(asks: readonly Pick<BoardItem, 'project' | 'projectName' | 'text'>[]): void {
-    const next = asks.map(({ project, projectName, text }) => ({ key: project, label: truncate(`${truncate(projectName, 24)}：${text}`, 40) }))
+  /** 一个群可能有好几题，每题在菜单里占一行；另开的事显示「群名 · 事名」并跳去那件事。 */
+  setGroupAsks(asks: readonly Pick<BoardItem, 'project' | 'projectName' | 'thing' | 'text'>[]): void {
+    const next = asks.map(({ project, projectName, thing, text }) => {
+      const name = thing ? `${projectName} · ${thing.title}` : projectName
+      return { key: thing?.key ?? project, label: truncate(`${truncate(name, 24)}：${text}`, 40) }
+    })
     if (JSON.stringify(next) === JSON.stringify(this.groupAsks)) return
     this.groupAsks = next
     this.render()

@@ -35,6 +35,8 @@
 .files { margin-top: 2px; }
 .fItem { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: center; }
 .files[data-plain] .fItem { grid-template-columns: minmax(0, 1fr); padding-left: 18px; }
+/* 另开的事那张清单不勾选，也不缩进。 */
+.files[data-plain='thing'] .fItem { padding-left: 0; }
 .changes .fRow { display: grid; grid-template-columns: 34px minmax(0, 1fr) max-content; gap: 0 8px; align-items: center; width: 100%; min-height: 36px; padding: 3px 8px 3px 6px; border: 0; border-left: 2px solid transparent; background: transparent; text-align: start; }
 .changes .fRow:focus-visible { outline-offset: -2px; }
 .changes .fRow[aria-current] { border-left-color: var(--s-ink); background: color-mix(in srgb, var(--s-ink) 8%, transparent); }
@@ -166,3 +168,8 @@ li[data-open] > .cmt svg { transform: rotate(90deg); }
   .ln:hover { box-shadow: inset 3px 0 0 var(--s-ink); }
   .changes .hBtn:not(:disabled, [aria-expanded='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
 }
+
+/* 另开的事：清单标题是事名，长了省略；合回结果里涉及的文件一行一个。 */
+.pHead .pThing { color: inherit; font-weight: 600; }
+.mPaths { display: grid; gap: 1px; max-height: 132px; margin: 0; padding: 6px 8px; border: 1px dashed var(--s-rule); background: var(--raised); color: var(--ink); font: 11.5px/17px var(--mono); list-style: none; overflow: auto; overflow-wrap: anywhere; }
+.mPaths li[data-more] { color: var(--s-dim); }

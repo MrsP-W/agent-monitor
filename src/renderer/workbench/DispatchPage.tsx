@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { dayTokenLine, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, lookOf, openAsks, permitOptions, taskTokenLine, type BoardItem, type BoardSnapshot, type ContextUse, type DispatchBridge, type DispatchDetail, type DispatchRun, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupPermit, type GroupResult, type GroupSpeaker, type GroupSay, type GroupsSnapshot, type GroupTask, type GroupTokens, type RoleId, type RoleSetting, type RolesSnapshot } from '../../shared/dispatch.ts'
+import { dayTokenLine, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, maxThings, lookOf, openAsks, permitOptions, taskTokenLine, type BoardItem, type BoardSnapshot, type ContextUse, type DispatchBridge, type DispatchDetail, type DispatchRun, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupPermit, type GroupResult, type GroupSpeaker, type GroupSay, type GroupsSnapshot, type GroupTask, type GroupTokens, type RoleId, type RoleSetting, type RolesSnapshot } from '../../shared/dispatch.ts'
 import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconFilesDiffOutlineMedium, IconMicrophoneOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
 import { useForeground } from './foreground.ts'
 import { DispatchChanges, pendingNotes, resetChangesMemory } from './DispatchChanges.tsx'
@@ -9,7 +9,7 @@ import { DispatchRoles } from './DispatchRoles.tsx'
 import { PaneSplit } from './PaneSplit.tsx'
 import { fitGroups, GROUPS_INSET, readGroupsWidth, writeGroupsWidth } from './monitor/layout.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
-import { agentKeys, agoText, askCounts, boardSections, cardOpen, clockText, contextLevel, countText, dayText, dispatchAgents, firstSentence, folderName, groupTurns, lastMoveAt, modelName, nativeAsks, nowText, outsideOpen, plainSteps, rivalSessions, spanText, stalledMinutes, taskTag, tokenSum, tokensText, type BoardRow, type BoardSection, type CardChoice, type GroupTurn } from './monitor/dispatch-view.ts'
+import { agentKeys, agoText, askCounts, askKey, boardSections, busyThings, cardOpen, clockText, contextLevel, countText, dayText, dispatchAgents, firstSentence, folderName, groupFamily, groupTurns, lastMoveAt, modelName, nativeAsks, nowText, outsideOpen, plainSteps, projectLabel, rivalSessions, spanText, stalledMinutes, targetKey, taskTag, thingLive, thingLook, tokenSum, tokensText, type BoardRow, type BoardSection, type CardChoice, type GroupTurn, type ThingLook } from './monitor/dispatch-view.ts'
 import type { BoardMode } from './monitor/days-view.ts'
 import type { MonitorSession } from './monitor/model.ts'
 import { dismissedSnapshot, subscribeDismissed } from './monitor/dismissed.ts'
@@ -27,7 +27,13 @@ type Agent = Exclude<GroupSpeaker, 'me'>
 /** 点开看细节的那件活；细节还没取到时先用消息里的名字。 */
 type Opened = { id: string; agent: Agent; title: string }
 /** 已经显示出来、还没在群里读回来的那句话。 */
-type Pending = { id: string; key: string; text: string; at: number; sent: boolean; answer?: string | undefined; files?: readonly GroupFile[] | undefined; look?: true | undefined }
+type Pending = { id: string; key: string; text: string; at: number; sent: boolean; answer?: string | undefined; files?: readonly GroupFile[] | undefined; look?: true | undefined
+  /** 另开一件事的第一句：切到那件事之前，先留在写它的那一页上。 */
+  from?: string | undefined }
+/** 「另开一件事」还没发出去时，草稿、附件、录音记在这个名下，不和群聊的混在一起。真实的 key 是 cg-、dir:、thing: 开头的，不会和它重名。 */
+const newThingKey = (parent: string) => `new:${parent}`
+/** 页面底部的一句话提示；ok 是做成了的，不用报错的颜色。 */
+type Toast = { text: string; id: number; ok?: true }
 /** 输入框上方待发的一个附件；还在存的没有 file。 */
 type Attached = { local: string; name: string; size: number; image: boolean; file?: GroupFile }
 /** 过了显示时间的压缩结果不再画：离开页面期间到点的，回来时不闪一下。 */
@@ -49,8 +55,8 @@ function permitEnds(messages: readonly GroupMessage[]): ReadonlyMap<string, Perm
   return ends
 }
 
-/** 换页再回来还停在原处（「全部项目」停在哪个视图、小结的日子和决定记录的搜索词记在 DispatchDays 的 daysMemory）：选中的群（没有就是「全部项目」）、是不是开着分工页或看改动、点开的活、每个群没发出去的草稿和附件、在页面里切过的「只看不改」还是「动手做」、哪些群正在压缩和刚压缩的结果、每个群的任务卡是展开还是收起、每个群关掉了哪些顶部提示、上次看到的聊天、总看板和分工、哪些角色还在存。 */
-const memory: { key?: string | undefined; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles' | 'changes'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; looks: ReadonlyMap<string, boolean>; compacting: ReadonlySet<string>; compacted: ReadonlyMap<string, Compacted>; cards: Map<string, CardChoice>; closed: Map<string, Closed>; chats: Map<string, GroupChat>; board?: BoardSnapshot | null | undefined; roles?: RolesSnapshot | null | undefined; savingRoles: ReadonlySet<RoleId> } = { savingRoles: new Set(), view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), looks: new Map(), compacting: new Set(), compacted: new Map(), cards: new Map(), closed: new Map(), chats: new Map() }
+/** 换页再回来还停在原处（是不是正在写「另开一件事」的第一句、哪些群正在开、刚合回或不要了还没在清单里读回来的事；「全部项目」停在哪个视图、小结的日子和决定记录的搜索词记在 DispatchDays 的 daysMemory）：选中的群（没有就是「全部项目」）、是不是开着分工页或看改动、点开的活、每个群没发出去的草稿和附件、在页面里切过的「只看不改」还是「动手做」、哪些群正在压缩和刚压缩的结果、每个群的任务卡是展开还是收起、每个群关掉了哪些顶部提示、上次看到的聊天、总看板和分工、哪些角色还在存。 */
+const memory: { key?: string | undefined; composing?: string | undefined; opening: ReadonlySet<string>; ended: ReadonlyMap<string, 'merged' | 'dropped'>; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles' | 'changes'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; looks: ReadonlyMap<string, boolean>; compacting: ReadonlySet<string>; compacted: ReadonlyMap<string, Compacted>; cards: Map<string, CardChoice>; closed: Map<string, Closed>; chats: Map<string, GroupChat>; board?: BoardSnapshot | null | undefined; roles?: RolesSnapshot | null | undefined; savingRoles: ReadonlySet<RoleId> } = { opening: new Set(), ended: new Map(), savingRoles: new Set(), view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), looks: new Map(), compacting: new Set(), compacted: new Map(), cards: new Map(), closed: new Map(), chats: new Map() }
 /** 取到的缩略图，换页、重画都不再取。 */
 const thumbs = new Map<string, Promise<string | null>>()
 /** 缩略图最多记这么多张，多了先丢最久没看的。 */
@@ -59,7 +65,7 @@ const THUMB_LIMIT = 200
 const watchers = new Set<() => void>()
 const changed = () => { for (const sync of watchers) sync() }
 /** 测试之间清掉记住的看法。 */
-export function resetDispatchMemory() { memory.key = undefined; memory.focused = undefined; memory.view = 'chat'; memory.panel = 'chat'; memory.roles = undefined; memory.savingRoles = new Set(); roleQueue = undefined; memory.opened = undefined; memory.drafts = new Map(); memory.speaking = new Set(); memory.files = new Map(); memory.looks = new Map(); memory.compacting = new Set(); memory.compacted = new Map(); memory.cards = new Map(); memory.closed = new Map(); memory.chats = new Map(); memory.board = undefined; thumbs.clear(); resetChangesMemory(); resetDaysMemory() }
+export function resetDispatchMemory() { memory.key = undefined; memory.composing = undefined; memory.opening = new Set(); memory.ended = new Map(); memory.focused = undefined; memory.view = 'chat'; memory.panel = 'chat'; memory.roles = undefined; memory.savingRoles = new Set(); roleQueue = undefined; memory.opened = undefined; memory.drafts = new Map(); memory.speaking = new Set(); memory.files = new Map(); memory.looks = new Map(); memory.compacting = new Set(); memory.compacted = new Map(); memory.cards = new Map(); memory.closed = new Map(); memory.chats = new Map(); memory.board = undefined; thumbs.clear(); resetChangesMemory(); resetDaysMemory() }
 let serial = 0
 /** 保存分工排着队来，换页也不断。 */
 let roleQueue: Promise<RolesSnapshot | null> | undefined
@@ -148,8 +154,15 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   const [loaded, setLoaded] = useState(false)
   const readGroups = useCallback(() => bridge.groups().then(value => { setLoaded(true); return value }), [bridge])
   const [snapshot, refreshGroups] = usePolled(readGroups, DISPATCH_REFRESH_MS, initial)
-  const groups = useMemo(() => snapshot?.groups ?? [], [snapshot]), focus = snapshot?.focus
+  const [ended, setEnded] = useState(memory.ended)
+  // 刚合回、刚说不要的事：清单读回来之前先按收尾了算，输入框和「看改动」马上收起。
+  const groups = useMemo(() => (snapshot?.groups ?? []).map(group => { const end = group.thing && thingLive(group.thing) ? ended.get(group.key) : undefined; return end ? { ...group, busy: false, waiting: false, thing: { ...group.thing!, state: end } } : group }), [snapshot, ended]), focus = snapshot?.focus
+  /** 左栏只列群；另开的事归在各自的群下面。 */
+  const family = useMemo(() => groupFamily(groups), [groups])
   const [picked, setPicked] = useState(memory.key)
+  /** 正在写「另开一件事」第一句的那个群。 */
+  const [composing, setComposing] = useState(memory.composing)
+  const [opening, setOpening] = useState(memory.opening)
   const [view, setView] = useState(memory.view)
   const [panel, setPanel] = useState(memory.panel)
   const [opened, setOpened] = useState(memory.opened)
@@ -162,7 +175,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   const [savingRoles, setSavingRoles] = useState(memory.savingRoles)
   // 页面离开后才回来的结果（存好的附件、发送失败放回的草稿和附件）也要显示出来，发送只取看得见的那份。
   useEffect(() => {
-    const sync = () => { setDrafts(memory.drafts); setSpeakingNow(memory.speaking); setAttached(memory.files); setLooks(memory.looks); setCompacting(memory.compacting); setCompacted(memory.compacted); setSavingRoles(memory.savingRoles) }
+    const sync = () => { setEnded(memory.ended); setOpening(memory.opening); setDrafts(memory.drafts); setSpeakingNow(memory.speaking); setAttached(memory.files); setLooks(memory.looks); setCompacting(memory.compacting); setCompacted(memory.compacted); setSavingRoles(memory.savingRoles) }
     watchers.add(sync); sync()
     return () => { watchers.delete(sync) }
   }, [])
@@ -173,11 +186,15 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   const [haltAsk, setHaltAsk] = useState(false)
   const [halting, setHalting] = useState(false)
   const [adding, setAdding] = useState(false)
-  const [toast, setToast] = useState<{ text: string; id: number }>()
+  const [dropAsk, setDropAsk] = useState(false)
+  const [dropping, setDropping] = useState(false)
+  const [toast, setToast] = useState<Toast>()
   const opener = useRef<HTMLElement | null>(null)
   const drawer = useRef<HTMLElement>(null)
   /** 刚加的文件夹，等它出现在清单里就切过去。 */
   const wanted = useRef<string>()
+  /** wanted 是另开的事时，记下是从哪个群的「另开一件事」发出去的。 */
+  const wantedFrom = useRef<string>()
 
   // 没选过群就停在「全部项目」。选的群不在了也回到「全部项目」：
   // 清单还是打开页面时带进来的旧数据、里面没有选过的群时，先不换，等新清单确认它真不在了再换，免得话发到别的群。
@@ -185,12 +202,21 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   const all = picked === undefined
   const info = all ? undefined : groups.find(group => group.key === picked)
   const key = info?.key
+  /** 正在看的是另开的事时，它所在的群；看群聊时就是群自己。 */
+  const root = info && groups.find(group => !group.thing && group.key === (info.thing?.parent ?? info.key))
+  const live = root ? family.live.get(root.key) ?? [] : [], shut = root ? family.closed.get(root.key) ?? [] : []
   const lost = !all && !info && fresh
-  useEffect(() => { if (!lost) memory.key = picked; memory.view = view; memory.panel = panel; memory.opened = opened }, [picked, lost, view, panel, opened])
+  /** 正在写这个群另开一件事的第一句。 */
+  const fresher = composing !== undefined && root !== undefined && root.key === composing && panel === 'chat'
+  const composingNow = useRef<string>()
+  composingNow.current = fresher ? composing : undefined
+  const pickedNow = useRef(picked)
+  pickedNow.current = picked
+  useEffect(() => { if (!lost) memory.key = picked; memory.composing = composing; memory.view = view; memory.panel = panel; memory.opened = opened }, [picked, composing, lost, view, panel, opened])
   const [reveal, setReveal] = useState<Reveal>()
   /** 从看板、小结、决定记录跳到群里某条消息后，停在这个群期间取聊天一直带着它，再早的那条才不会在下一次取回来时又没了；换群或重新点进来就不带。 */
   const [upto, setUpto] = useState<Reveal>()
-  const choose = useCallback((next: string | undefined) => { setPicked(next); setView('chat'); setPanel('chat'); setOpened(undefined); setConfirm(false); setHaltAsk(false); setReveal(undefined); setUpto(undefined) }, [])
+  const choose = useCallback((next: string | undefined) => { setPicked(next); setComposing(undefined); setView('chat'); setPanel('chat'); setOpened(undefined); setConfirm(false); setHaltAsk(false); setDropAsk(false); setReveal(undefined); setUpto(undefined) }, [])
   /** 「全部项目」停在哪个视图：换群、换页回来都还是它。 */
   const [mode, setModeNow] = useState(daysMemory.mode)
   const setMode = useCallback((next: BoardMode) => { daysMemory.mode = next; setModeNow(next) }, [])
@@ -198,9 +224,18 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     const target = wanted.current
     // 点了系统通知进来的，切到发通知的那个群。
     if (focus && focus.at !== memory.focused && groups.some(group => group.key === focus.key)) { memory.focused = focus.at; choose(focus.key) }
-    else if (target !== undefined && groups.some(group => group.key === target)) { wanted.current = undefined; choose(target) }
+    else if (target !== undefined && wantedFrom.current !== undefined && composingNow.current !== wantedFrom.current) {
+      // 另开的事建好了，但清单回来前他已经去看别的了：不拉回来，第一句也不再留在写它的那一页。
+      wanted.current = undefined; wantedFrom.current = undefined
+      setPending(list => list.some(item => item.key === target && item.from !== undefined) ? list.map(item => item.key === target ? { ...item, from: undefined } : item) : list)
+    }
+    else if (target !== undefined && groups.some(group => group.key === target)) {
+      wanted.current = undefined; wantedFrom.current = undefined; choose(target)
+      // 另开的事的第一句跟着过去，不再留在写它的那一页。
+      setPending(list => list.some(item => item.key === target && item.from !== undefined) ? list.map(item => item.key === target ? { ...item, from: undefined } : item) : list)
+    }
     else if (lost) setPicked(undefined)
-  }, [groups, choose, focus, lost])
+  }, [groups, choose, focus, lost, fresher, composing])
 
   // 总看板：和群清单一样的节奏取；没装派活脚本或取不到时当作空的。点过选项的先藏起来，不等下一轮。
   const readBoard = useCallback(() => bridge.board(), [bridge])
@@ -209,13 +244,14 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   // 换页回来先显示上次看到的。
   const board = polled ?? memory.board
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set())
-  /** 刚点过选项的那几个问题的消息 id：今天的小结里也先藏起来。 */
+  /** 刚点过选项的那几个问题（按 askKey 记，连是哪段对话一起）：今天的小结里也先藏起来。 */
   const [answeredAsks, setAnsweredAsks] = useState<ReadonlySet<string>>(new Set())
   const [answering, setAnswering] = useState<string>()
   const items = useMemo(() => (board?.items ?? []).filter(item => !answered.has(item.id)), [board, answered])
   const dismissed = useSyncExternalStore(subscribeDismissed, dismissedSnapshot)
   // 和总览、左栏用同一套口径，数字才对得上。
-  const natives = useMemo(() => sessions ? nativeAsks(nativePoints(sessions, {}, Date.now()), groups) : [], [sessions, groups, dismissed])
+  // 原生待决定落在另开的事的副本里的，算到它所在的群名下。
+  const natives = useMemo(() => sessions ? nativeAsks(nativePoints(sessions, {}, Date.now()), groups).map(ask => { const parent = groups.find(group => group.key === ask.project)?.thing?.parent; return parent === undefined ? ask : { ...ask, project: parent } }) : [], [sessions, groups, dismissed])
   const sections = useMemo(() => boardSections(items, natives), [items, natives])
   const asks = useMemo(() => askCounts(items), [items])
 
@@ -286,9 +322,10 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   const showRoles = panel === 'roles' && roles !== null
   /** 模型清单要取几秒，先按群清单带来的标记显示入口。 */
   const hasRoles = roles !== undefined ? roles !== null : snapshot?.roles === true
-  const toggleRoles = () => { if (!showRoles && roles && Object.values(roles.models).some(list => list.length === 0)) setReread(count => count + 1); setPanel(showRoles ? 'chat' : 'roles'); setView('chat'); setOpened(undefined); setConfirm(false); setHaltAsk(false) }
-  /** 看改动占着聊天的位置：这个群的文件夹是 Git 仓库才有。 */
-  const showChanges = panel === 'changes' && !showRoles && info !== undefined && chat?.repo === true
+  const toggleRoles = () => { if (!showRoles && roles && Object.values(roles.models).some(list => list.length === 0)) setReread(count => count + 1); setPanel(showRoles ? 'chat' : 'roles'); setView('chat'); setOpened(undefined); setConfirm(false); setHaltAsk(false); setDropAsk(false) }
+  /** 看改动占着聊天的位置：这个群的文件夹是 Git 仓库才有；另开的事建好了、还没收尾时有。 */
+  const canChanges = info?.thing ? info.thing.state === 'open' : chat?.repo === true
+  const showChanges = panel === 'changes' && !showRoles && info !== undefined && canChanges
   /** 窄窗口里从分工页回到群清单，也就离开了分工页。 */
   const leaveRoles = () => { setPanel('chat'); setView('list') }
 
@@ -329,7 +366,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   }, [])
   const alert = useCallback((group: string, text: string) => setSayError({ key: group, text }), [])
   /** 拖进来、粘贴、点回形针选的文件都走这里：先排进待发，存好了换成正式的附件。 */
-  const attach = useCallback((group: string, list: readonly File[]) => {
+  const attach = useCallback((group: string, list: readonly File[], owner = group) => {
     if (list.length === 0) return
     const room = maxGroupFiles - (memory.files.get(group)?.length ?? 0), taken = list.slice(0, Math.max(0, room))
     if (taken.length < list.length) alert(group, t('dispatch.attach.tooMany', { max: maxGroupFiles }))
@@ -339,9 +376,9 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
       if (file.size > maxGroupFileBytes) { alert(group, t('dispatch.attach.tooBig', { name, max })); continue }
       const local = `local:${++serial}`
       setFiles(group, now => [...now, { local, name, size: file.size, image: file.type.startsWith('image/') }])
-      void bridge.attach(group, file).catch(() => 'failed' as const).then(result => {
+      void bridge.attach(owner, file).catch(() => 'failed' as const).then(result => {
         // 存的时候已经去掉了，就不再放回来，存下的那份也删掉。
-        if (!memory.files.get(group)?.some(item => item.local === local)) { if (typeof result !== 'string') void bridge.discard(group, result.id).catch(() => false); return }
+        if (!memory.files.get(group)?.some(item => item.local === local)) { if (typeof result !== 'string') void bridge.discard(owner, result.id).catch(() => false); return }
         if (typeof result === 'string') {
           setFiles(group, now => now.filter(item => item.local !== local))
           alert(group, t(result === 'too-big' ? 'dispatch.attach.tooBig' : 'dispatch.attach.failed', { name, max }))
@@ -379,6 +416,36 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     setSayError({ key: group, text: t(`dispatch.say.${result}`) })
     return result
   }, [bridge, refreshBoard, refreshChat, refreshGroups, setDraft, setFiles, t])
+  /** 另开一件事：把第一句话（连同附件）交出去，开成了就切到那件事；没开成，话和附件放回来并说原因。 */
+  const openThing = useCallback(async (parent: string, raw: string, look: boolean) => {
+    const slot = newThingKey(parent), text = raw.trim()
+    const waiting = memory.files.get(slot) ?? []
+    if (memory.opening.has(parent) || waiting.some(item => !item.file) || !text || text.length > maxGroupText) return
+    const files = waiting.map(item => item.file!)
+    const id = `pending:${++serial}`
+    setPending(list => [...list, { id, key: slot, text, at: Date.now(), sent: false, ...(files.length > 0 && { files }), ...(look && { look }) }])
+    setSayError(undefined)
+    setDraft(slot, () => ''); setFiles(slot, () => [])
+    memory.opening = new Set(memory.opening).add(parent)
+    changed()
+    const result = await bridge.openThing(parent, text, files.length > 0 ? files.map(file => file.id) : undefined, look).catch(() => ({ state: 'failed' as const }))
+    const still = new Set(memory.opening)
+    still.delete(parent)
+    memory.opening = still
+    changed()
+    if (result.state === 'ok') {
+      // 还停在写这一句的页面上才切过去；已经去看别的了就不拉回来。
+      const stay = composingNow.current === parent
+      setPending(list => list.map(item => item.id === id ? { ...item, key: result.key, from: stay ? slot : undefined, sent: true } : item))
+      if (stay) { wanted.current = result.key; wantedFrom.current = parent }
+      refreshGroups(); refreshBoard()
+      return
+    }
+    setPending(list => list.filter(item => item.id !== id))
+    setDraft(slot, now => now.trim() || memory.speaking.has(slot) ? `${text}\n${now}` : text)
+    if (waiting.length) setFiles(slot, now => [...waiting, ...now])
+    setSayError({ key: slot, text: t(`dispatch.thing.open.${result.state}`) })
+  }, [bridge, refreshBoard, refreshGroups, setDraft, setFiles, t])
   /** 手动压缩：压的时候和压完的那句话都按群记，切群、换页再回来不串。 */
   const compact = useCallback(async (group: string) => {
     if (memory.compacting.has(group)) return
@@ -405,10 +472,10 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     return () => clearTimeout(timer)
   }, [compacted])
   /** 去掉待发的附件，已经存下的那份一起删。 */
-  const unattach = useCallback((group: string, local: string) => {
+  const unattach = useCallback((group: string, local: string, owner = group) => {
     const saved = memory.files.get(group)?.find(item => item.local === local)?.file
     setFiles(group, now => now.filter(item => item.local !== local))
-    if (saved) void bridge.discard(group, saved.id).catch(() => false)
+    if (saved) void bridge.discard(owner, saved.id).catch(() => false)
   }, [bridge, setFiles])
   const openFile = useCallback((id: string) => {
     void bridge.openFile(id).catch(() => false).then(ok => { if (!ok) setToast({ text: t('dispatch.file.openFailed'), id: Date.now() }) })
@@ -425,12 +492,12 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     if (answering !== undefined || answerBusy.current) return
     answerBusy.current = true
     setAnswering(item.id)
-    const result = await bridge.say(item.project, option, item.source.id).catch(() => 'failed' as const)
+    const result = await bridge.say(targetKey(item), option, item.source.id).catch(() => 'failed' as const)
     answerBusy.current = false
     setAnswering(undefined)
     if (result !== 'ok') { setToast({ text: t(`dispatch.say.${result}`), id: Date.now() }); return }
     setAnswered(now => new Set(now).add(item.id))
-    setAnsweredAsks(now => new Set(now).add(item.source.id))
+    setAnsweredAsks(now => new Set(now).add(askKey(item)))
     refreshBoard(); refreshGroups(); refreshChat()
   }
 
@@ -449,9 +516,10 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   /** 总看板、每日小结、决定记录上点一条：派活看细节，群消息切到那个群并滚到那条。 */
   const openItem = (item: DaysTarget, event: { currentTarget: HTMLElement }) => {
     if (item.source.type === 'run') { open({ id: item.source.id, agent: item.from, title: item.text }, event); return }
-    choose(item.project)
-    setReveal({ key: item.project, id: item.source.id })
-    setUpto({ key: item.project, id: item.source.id })
+    const to = targetKey(item)
+    choose(to)
+    setReveal({ key: to, id: item.source.id })
+    setUpto({ key: to, id: item.source.id })
   }
   useEffect(() => { if (opened) drawer.current?.focus({ preventScroll: true }) }, [opened?.id])
   // Esc 一层一层关：先收起两种停下确认，再关滑出栏。
@@ -459,6 +527,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     const keydown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return
       if (haltAsk) setHaltAsk(false)
+      else if (dropAsk) setDropAsk(false)
       else if (confirm) setConfirm(false)
       else if (opened) closeDrawer()
       else if (showRoles || showChanges) setPanel('chat')
@@ -467,7 +536,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     }
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
-  }, [haltAsk, confirm, opened, closeDrawer, showRoles, showChanges])
+  }, [haltAsk, dropAsk, confirm, opened, closeDrawer, showRoles, showChanges])
 
   const stop = async () => {
     if (!opened || stopping) return
@@ -485,13 +554,36 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     if (!ok) { setToast({ text: t('dispatch.haltFailed'), id: Date.now() }); return }
     setHaltAsk(false); refreshChat(); refreshGroups(); refreshBoard()
   }
+  /** 记下一件事已经收尾，清单读回来之前页面先按这个画。 */
+  const markEnded = useCallback((thing: string, how: 'merged' | 'dropped') => { memory.ended = new Map(memory.ended).set(thing, how); changed() }, [])
+  /** 不要这件事了：确认过才到这里。删好了回到群聊。 */
+  const drop = async () => {
+    const thing = info?.thing
+    if (!info || !thing || dropping) return
+    setDropping(true)
+    const ok = await bridge.dropThing(info.key).catch(() => false)
+    setDropping(false)
+    if (!ok) { setToast({ text: t('dispatch.thing.dropFailed'), id: Date.now() }); return }
+    markEnded(info.key, 'dropped')
+    setDropAsk(false)
+    if (pickedNow.current === info.key) choose(thing.parent)
+    setToast({ text: t('dispatch.thing.dropDone', { title: thing.title }), id: Date.now(), ok: true })
+    refreshGroups(); refreshBoard()
+  }
+  /** 一件事合回了项目：它只剩记录可看，还停在它上面就回到它的对话，那里写着合到了哪。 */
+  const merged = useCallback((thing: string, title: string) => {
+    markEnded(thing, 'merged')
+    if (pickedNow.current === thing) setPanel('chat')
+    setToast({ text: t('dispatch.thing.mergeDone', { title }), id: Date.now(), ok: true })
+    refreshGroups(); refreshBoard(); refreshChat()
+  }, [markEnded, refreshBoard, refreshChat, refreshGroups, t])
   const add = async () => {
     if (adding) return
     setAdding(true)
     const added = await bridge.addFolder().catch(() => null)
     setAdding(false)
     if (added === null) return
-    wanted.current = added
+    wanted.current = added; wantedFrom.current = undefined
     refreshGroups()
   }
 
@@ -511,6 +603,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
 
   const now = Date.now()
   const hasGroup = (project: string) => groups.some(group => group.key === project)
+  const quiet = () => { setOpened(undefined); setConfirm(false); setHaltAsk(false); setDropAsk(false) }
   const addButton = <button type="button" className={css.btn} disabled={adding} onClick={() => void add()}><IconPlusOutlineMedium size={12} />{t('dispatch.addFolder')}</button>
   return <section className={css.dispatch} data-monitor-region="dispatch" data-view={(info || showRoles || all) && view === 'chat' ? 'chat' : 'list'} aria-label={t('dispatch.title')}>
     <div ref={page} className={css.page} style={pageWidth > 0 ? { '--groups': `${fit.value}px` } as CSSProperties : undefined}>
@@ -518,21 +611,38 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
         <div className={css.gHead}><h2>{t('dispatch.groups')}</h2><span>
           {hasRoles && <button type="button" className={css.btn} aria-pressed={showRoles} onClick={toggleRoles}>{t('dispatch.roles')}</button>}{addButton}</span></div>
         <ul><li><BoardRowButton sections={sections} loading={board === undefined} current={all && !showRoles} t={t} onClick={() => choose(undefined)} /></li>
-          {groups.map(group => <li key={group.key}><GroupRow group={group} asks={asks.get(group.key) ?? 0} current={group.key === key && !showRoles} now={now} t={t} onClick={() => choose(group.key)} /></li>)}</ul>
+          {family.roots.map(group => <li key={group.key}><GroupRow group={group} asks={asks.get(group.key) ?? 0} current={group.key === (root?.key ?? key) && !showRoles} now={now} t={t} onClick={() => choose(group.key)} /></li>)}</ul>
       </nav>
       {pageWidth > 0 && <PaneSplit pane="groups" axis="x" label={t('resize.groups')} fit={fit} style={{ left: GROUPS_INSET + fit.value }} onResize={resize} onReset={() => resize(undefined)} />}
       {showRoles ? <DispatchRoles snapshot={roles} saving={savingRoles} t={t} onSave={saveRole} onBack={leaveRoles} />
-        : info && showChanges ? <DispatchChanges key={info.key} group={info} chat={chat} bridge={bridge} t={t} now={now} onSend={text => send(info.key, text, false, undefined, true)} onBack={() => setPanel('chat')} />
+        : info && showChanges ? <DispatchChanges key={info.key} group={info} chat={chat} bridge={bridge} t={t} now={now} onSend={text => send(info.key, text, false, undefined, true)} onBack={() => setPanel('chat')}
+          thing={info.thing} onMerged={() => merged(info.key, info.thing?.title ?? '')} onParent={() => { if (info.thing) { choose(info.thing.parent); setPanel('changes') } }} />
+        : info && root && fresher ? (slot => <Chat key={slot} info={{ key: slot, name: root.name, dir: root.dir, busy: false, waiting: false }} chat={BLANK} pending={pending.filter(item => item.key === slot || item.from === slot)} draft={drafts.get(slot) ?? ''} files={attached.get(slot) ?? []} error={sayError?.key === slot ? sayError.text : undefined}
+        openId={opened?.id} haltAsk={false} halting={false} now={now} t={t} bridge={bridge} rivals={NONE} titleOf={titleOf ?? (session => session.title)} onOpenSession={onOpenSession}
+        newThing={{ opening: opening.has(root.key), blocked: busyThings(root, live) >= maxThings ? t('dispatch.thing.new.full', { n: maxThings }) : memory.chats.has(root.key) && memory.chats.get(root.key)!.repo !== true && live.length === 0 ? t('dispatch.thing.new.no-repo') : undefined }}
+        bar={<ThingsBar root={root} live={live} closed={shut} current={info.key} fresh now={now} t={t} onPick={choose} onDropAsk={undefined} />}
+        onNewThing={() => setComposing(undefined)}
+        sayTo={t('dispatch.thing.sayToNew')}
+        onDraft={text => { setDraft(slot, () => text); setSayError(undefined) }}
+        speaking={speaking.has(slot)} onSpeaking={on => setSpeaking(slot, on)} onSpeech={(tail, next) => setSpeech(slot, tail, next)} look={looks.get(slot) ?? false} onLook={look => setLook(slot, look)}
+        onSend={async text => { await openThing(root.key, text, looks.get(slot) ?? false); return undefined }} onOpen={open} onOpenFile={openFile} onOpenResult={() => {}}
+        onAttach={list => attach(slot, list, root.key)} onUnattach={local => unattach(slot, local, root.key)} onAlert={text => alert(slot, text)}
+        compacting={false} compacted={undefined} onCompact={() => {}} onHaltAsk={() => {}} onHalt={() => {}} onBack={() => setView('list')} onChanges={undefined}
+        reveal={undefined} onRevealed={() => {}} />)(newThingKey(root.key))
         : info ? <Chat key={info.key} info={info} chat={chat} pending={pending.filter(item => item.key === info.key)} draft={drafts.get(info.key) ?? ''} files={attached.get(info.key) ?? []} error={sayError?.key === info.key ? sayError.text : undefined}
         openId={opened?.id} haltAsk={haltAsk} halting={halting} now={now} t={t} bridge={bridge}
-        rivals={sessions ? rivalSessions(sessions, info, now) : []} titleOf={titleOf ?? (session => session.title)} onOpenSession={onOpenSession}
+        rivals={sessions ? rivalSessions(sessions, info.thing ? info : { dir: info.dir, sessions: [...info.sessions ?? [], ...live.flatMap(item => item.sessions ?? [])] }, now) : NONE} titleOf={titleOf ?? (session => session.title)} onOpenSession={onOpenSession}
+        bar={root && (live.length > 0 || shut.length > 0) ? <ThingsBar root={root} live={live} closed={shut} current={info.key} now={now} t={t} onPick={choose} onDropAsk={info.thing && thingLive(info.thing) ? () => { quiet(); setDropAsk(true) } : undefined} /> : undefined}
+        sayTo={info.thing ? t('dispatch.thing.sayTo', { title: info.thing.title }) : live.length > 0 ? t('dispatch.thing.sayToMain') : undefined}
+        onNewThing={root ? () => { quiet(); setComposing(root.key) } : undefined} onMain={info.thing ? () => choose(info.thing!.parent) : undefined}
+        dropAsk={dropAsk} dropping={dropping} onDropAsk={setDropAsk} onDrop={() => void drop()}
         onDraft={text => { setDraft(info.key, () => text); setSayError(undefined) }}
         speaking={speaking.has(info.key)} onSpeaking={on => setSpeaking(info.key, on)} onSpeech={(tail, next) => setSpeech(info.key, tail, next)} look={looks.get(info.key) ?? info.look === true} onLook={look => setLook(info.key, look)} onSend={(text, answer) => send(info.key, text, looks.get(info.key) ?? info.look === true, answer)} onOpen={open} onOpenFile={openFile} onOpenResult={(message, index) => openResult(info.key, message, index)}
         onAttach={list => attach(info.key, list)} onUnattach={local => unattach(info.key, local)} onAlert={text => alert(info.key, text)}
         compacting={compacting.has(info.key)} compacted={freshNote(compacted.get(info.key), now)} onCompact={() => void compact(info.key)}
-        onHaltAsk={setHaltAsk} onHalt={() => void halt()} onBack={() => setView('list')} onChanges={() => { setPanel('changes'); setOpened(undefined); setConfirm(false); setHaltAsk(false) }}
+        onHaltAsk={on => { if (on) setDropAsk(false); setHaltAsk(on) }} onHalt={() => void halt()} onBack={() => setView('list')} onChanges={canChanges ? () => { setPanel('changes'); quiet() } : undefined}
         reveal={reveal?.key === info.key ? reveal.id : undefined} onRevealed={() => setReveal(undefined)} />
-        : all ? <Board sections={sections} loading={board === undefined} noGroups={snapshot !== undefined && groups.length === 0} addButton={addButton}
+        : all ? <Board sections={sections} loading={board === undefined} noGroups={snapshot !== undefined && family.roots.length === 0} addButton={addButton}
           groupName={project => groups.find(group => group.key === project)?.name} titleOf={titleOf ?? (session => session.title)}
           now={now} t={t} openId={opened?.id} answering={answering} onAnswer={(item, option) => void answer(item, option)} onOpenItem={openItem}
           onOpenSession={onOpenSession} onBack={() => setView('list')} mode={mode} onMode={setMode}>
@@ -543,9 +653,13 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     </div>
     {opened && <Drawer key={opened.id} ref_={drawer} opened={opened} live={chat?.runs.find(run => run.id === opened.id) ?? chat?.outside?.find(run => run.id === opened.id)} bridge={bridge} t={t} now={now} confirm={confirm} stopping={stopping}
       onConfirm={setConfirm} onStop={() => void stop()} onClose={closeDrawer} />}
-    {toast && <p key={toast.id} className={css.toast} role="alert">{toast.text}</p>}
+    {toast && <p key={toast.id} className={css.toast} data-ok={toast.ok ? '' : undefined} role={toast.ok ? 'status' : 'alert'}>{toast.text}</p>}
   </section>
 }
+
+/** 「另开一件事」那一页没有聊天记录，也没有别的对话可提醒。 */
+const BLANK: GroupChat = { key: '', messages: [], runs: [], outside: [], tasks: [] }
+const NONE: readonly MonitorSession[] = []
 
 function Busy() { return <span className={css.busy} aria-hidden="true"><i /><i /><i /></span> }
 function Src({ agent, t }: { agent: Agent; t: WorkbenchText }) {
@@ -605,11 +719,12 @@ function Board({ sections, loading, noGroups, addButton, groupName, titleOf, now
     }
     const { item } = entry
     const asked = `board-${item.id}`
-    const label = item.source.type === 'run' ? t('dispatch.board.openRun', { text: item.text }) : t('dispatch.board.openMessage', { project: item.projectName, text: item.text })
+    const from = projectLabel(item)
+    const label = item.source.type === 'run' ? t('dispatch.board.openRun', { text: item.text }) : t('dispatch.board.openMessage', { project: from, text: item.text })
     return <article className={css.bItem} data-kind={item.kind} data-agent={item.from}>
       <button type="button" className={css.bMain} aria-label={label} aria-pressed={item.source.type === 'run' ? openId === item.source.id : undefined} onClick={event => onOpenItem(item, event)}>
         <Ava who={item.from} small t={t} />
-        <span className={css.bTop}><b className={css.bProj}>{item.projectName}</b><span className={css.bWho}>{t(agentKeys[item.from])}</span>
+        <span className={css.bTop}><b className={css.bProj}>{from}</b><span className={css.bWho}>{t(agentKeys[item.from])}</span>
           {item.outside && <span className={css.bOut}>{t('dispatch.board.outside')}</span>}<time>{agoText(item.at, now, t)}</time></span>
         {item.kind !== 'ask' && <span className={css.bText}>{item.text}</span>}
       </button>
@@ -617,10 +732,10 @@ function Board({ sections, loading, noGroups, addButton, groupName, titleOf, now
       {item.kind === 'ask' && <div id={asked} className={css.bAsk}>{item.permit ? <p className={css.pSay}>{item.text}</p> : <Markdown text={item.text} />}</div>}
       {/* 权限询问：要放行的那一步原文也要在这里看全，不能只给按钮。 */}
       {item.kind === 'ask' && item.permit && <div className={css.bPermit}><PermitAsk permit={item.permit} options={item.options?.length ? item.options : permitOptions} id={asked} disabled={answering !== undefined} t={t}
-        labelOf={option => t('dispatch.board.answer', { project: item.projectName, option })} note={t('dispatch.permit.onceBoard')} onPick={option => onAnswer(item, option)} /></div>}
+        labelOf={option => t('dispatch.board.answer', { project: from, option })} note={t('dispatch.permit.onceBoard')} onPick={option => onAnswer(item, option)} /></div>}
       {item.kind === 'ask' && !item.permit && item.options && item.options.length > 0 && <p className={css.choices}>
         {item.options.map((option, index) => <button type="button" key={index} className={css.btn} data-solid={index === 0 ? '' : undefined} disabled={answering !== undefined}
-          aria-label={t('dispatch.board.answer', { project: item.projectName, option })} aria-describedby={item.look ? `${asked} look-${asked}` : asked} onClick={() => onAnswer(item, option)}>{option}</button>)}</p>}
+          aria-label={t('dispatch.board.answer', { project: from, option })} aria-describedby={item.look ? `${asked} look-${asked}` : asked} onClick={() => onAnswer(item, option)}>{option}</button>)}</p>}
       {item.look && !item.permit && item.options && item.options.length > 0 && <p className={css.asLook} id={`look-${asked}`}>{t('dispatch.look.askOn')}</p>}
     </article>
   }
@@ -711,7 +826,19 @@ type ChatParts = { t: WorkbenchText; now: number; openId: string | undefined; br
   /** 打开某条消息的第几个成果。 */
   onOpenResult: (message: string, index: number) => void }
 
-function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, haltAsk, halting, now, t, bridge, rivals, titleOf, onOpenSession, speaking, compacting, compacted, onDraft, onSpeaking, onSpeech, onSend, onOpen, onOpenFile, onOpenResult, onAttach, onUnattach, onAlert, onCompact, onHaltAsk, onHalt, onBack, onChanges, reveal, onRevealed }: {
+function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, haltAsk, halting, now, t, bridge, rivals, titleOf, onOpenSession, speaking, compacting, compacted, onDraft, onSpeaking, onSpeech, onSend, onOpen, onOpenFile, onOpenResult, onAttach, onUnattach, onAlert, onCompact, onHaltAsk, onHalt, onBack, onChanges, reveal, onRevealed, bar, sayTo, newThing, onNewThing, onMain, dropAsk = false, dropping = false, onDropAsk, onDrop }: {
+  /** 群头下面那一排「同时在做的事」；没有另开的事时不带。 */
+  bar?: ReactNode
+  /** 输入框上写的「对哪件事说」；群里只有群聊一段时不带。 */
+  sayTo?: string | undefined
+  /** 这一页是在写「另开一件事」的第一句：opening 正在开；blocked 是现在不能开的原因。 */
+  newThing?: { opening: boolean; blocked: string | undefined } | undefined
+  /** 点「另开一件事」；正在写第一句时再点就是不开了。 */
+  onNewThing?: (() => void) | undefined
+  /** 从另开的事回到群聊。 */
+  onMain?: (() => void) | undefined
+  /** 「不要了」的确认。 */
+  dropAsk?: boolean; dropping?: boolean; onDropAsk?: (on: boolean) => void; onDrop?: () => void
   info: GroupInfo; chat: GroupChat | undefined; pending: readonly Pending[]; draft: string; files: readonly Attached[]; error: string | undefined
   /** 接下来说的话是不是只看不改。 */
   look: boolean; onLook: (look: boolean) => void
@@ -725,8 +852,8 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
   /** 这里点了压缩还没返回；压完的结果显示几秒。 */
   compacting: boolean; compacted: Compacted | undefined; onCompact: () => void
   onHaltAsk: (on: boolean) => void; onHalt: () => void; onBack: () => void
-  /** 打开「看改动」。 */
-  onChanges: () => void
+  /** 打开「看改动」；现在没有改动可看时不带。 */
+  onChanges: (() => void) | undefined
   /** 从总看板点过来的那条消息：滚到它、上一层颜色，找到后告诉外面一声。 */
   reveal: string | undefined; onRevealed: () => void
 }) {
@@ -740,6 +867,12 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
   const runs = chat?.runs ?? [], claude = chat?.claude
   const busy = info.busy || runs.length > 0 || !!claude
   const empty = messages.length === 0 && !busy && (chat !== undefined || !info.last)
+  /** 另开的事：已经合回或不要了的只看记录；没建成的也说不了话；正在准备的先不能发。 */
+  const thing = info.thing
+  const ended = thing?.state === 'merged' || thing?.state === 'dropped' ? thing.state : undefined
+  const silent = ended !== undefined || thing?.state === 'failed', preparing = thing?.state === 'preparing'
+  const fullName = thing ? `${info.name} · ${thing.title}` : info.name
+  const sayToId = useId(), sayNoteId = useId()
   // 点选项照问那一题时的来：只在和输入框旁现在选的不一样时说一声。
   const said = chat?.messages
   const askLook = useCallback((ask: GroupMessage) => { const asked = lookOf(said ?? [], ask); return asked === look ? undefined : asked }, [said, look])
@@ -839,6 +972,9 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
   const outsideIsOpen = outsideShown ?? outsideOpen(outside)
   const haltBox = useRef<HTMLDivElement>(null)
   useEffect(() => { if (haltAsk) haltBox.current?.querySelector<HTMLElement>('button:last-child')?.focus() }, [haltAsk])
+  // 「不要了」的确认：焦点先落在「先留着」上，免得一下回车就删了。
+  const dropBox = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (dropAsk) dropBox.current?.querySelector<HTMLElement>('button:last-child')?.focus() }, [dropAsk])
 
   /** 正在打的「@」：从哪到哪、清单里选中第几个。 */
   const [mention, setMention] = useState<{ start: number; end: number; pick: number }>()
@@ -947,7 +1083,8 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
   /** 附件：回形针、拖进来、粘贴截图。 */
   const picker = useRef<HTMLInputElement>(null)
   const [drop, setDrop] = useState(false)
-  const carries = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files')
+  // 收尾了、没建成的事不收附件。
+  const carries = (event: DragEvent) => !silent && Array.from(event.dataTransfer?.types ?? []).includes('Files')
   const dragOver = (event: DragEvent<HTMLElement>) => { if (!carries(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDrop(true) }
   const dragLeave = (event: DragEvent<HTMLElement>) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop(false) }
   const dropped = (event: DragEvent<HTMLElement>) => { if (!carries(event)) return; event.preventDefault(); setDrop(false); onAttach(Array.from(event.dataTransfer.files)); input.current?.focus({ preventScroll: true }) }
@@ -964,7 +1101,9 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
   const saving = files.some(item => !item.file)
   // 录音中、等最终文字（包括切走前没等完的那次）时都锁住，免得回来的字盖掉新写的。
   const locked = speaking || hearing !== undefined || starting || closing
-  const canSend = (length > 0 || files.length > 0) && !tooLong && !saving && !locked
+  /** 发不了的原因里要一直写着的那句：副本还在准备，或者现在不能另开。 */
+  const sayNote = preparing ? t('dispatch.thing.preparing') : newThing?.blocked
+  const canSend = (length > 0 || files.length > 0) && !tooLong && !saving && !locked && sayNote === undefined && !(newThing && (newThing.opening || length === 0))
   const submit = () => { if (!canSend) return; void onSend(draft); setMention(undefined); input.current?.focus({ preventScroll: true }) }
   const keydown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // 中文输入法选词时的回车只是上屏，不算发送，也不算选人。
@@ -983,30 +1122,37 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
     submit()
   }
   const toggle = (key: string) => setUnfolded(now => { const next = new Set(now); if (!next.delete(key)) next.add(key); return next })
-  const body = (turn: GroupTurn) => turn.messages.map(message => <Message key={message.id} message={message} asking={open.has(message.id)} ended={ends.get(message.id)} marked={marked === message.id} parts={parts} />)
+  const body = (turn: GroupTurn) => turn.messages.map(message => <Message key={message.id} message={message} asking={!silent && open.has(message.id)} ended={silent && open.has(message.id) ? 'void' : ends.get(message.id)} marked={marked === message.id} parts={parts} />)
 
-  return <section ref={whole} className={css.chat} aria-label={info.name} onDragEnter={dragOver} onDragOver={dragOver} onDragLeave={dragLeave} onDrop={dropped}>
+  return <section ref={whole} className={css.chat} aria-label={fullName} onDragEnter={dragOver} onDragOver={dragOver} onDragLeave={dragLeave} onDrop={dropped}>
     <header className={css.cHead}>
       <button type="button" className={css.back} aria-label={t('dispatch.back')} onClick={onBack}><IconChevronLeftOutlineMedium size={14} /></button>
-      <h2 title={info.dir}>{info.name}</h2>{folderName(info.dir) !== info.name && <span className={css.cDir} title={info.dir}>{folderName(info.dir)}</span>}
-      {chat?.repo && <button type="button" className={css.btn} data-quiet="" data-changes="" aria-label={t('dispatch.changes')} aria-describedby={unsent > 0 ? unsentId : undefined} title={t('dispatch.changes')} onClick={onChanges}><IconFilesDiffOutlineMedium size={12} /><span>{t('dispatch.changes')}</span>
+      <h2 title={info.dir}>{info.name}</h2>{!thing && folderName(info.dir) !== info.name && <span className={css.cDir} title={info.dir}>{folderName(info.dir)}</span>}
+      {onChanges && <button type="button" className={css.btn} data-quiet="" data-changes="" aria-label={t('dispatch.changes')} aria-describedby={unsent > 0 ? unsentId : undefined} title={t('dispatch.changes')} onClick={onChanges}><IconFilesDiffOutlineMedium size={12} /><span>{t('dispatch.changes')}</span>
         {/* 写了意见还没发就回了群聊：在入口上留个数，免得忘了。 */}
         {unsent > 0 && <b id={unsentId} className={css.count} role="img" aria-label={t('dispatch.changes.pending', { n: unsent })}>{unsent}</b>}</button>}
+      {onNewThing && <button type="button" className={css.btn} data-quiet="" data-thing="" aria-label={t('dispatch.thing.new')} aria-pressed={newThing !== undefined} title={t('dispatch.thing.new')} onClick={onNewThing}><IconPlusOutlineMedium size={12} /><span>{t('dispatch.thing.new')}</span></button>}
       {cardHidden && <button ref={chip} type="button" className={css.btn} data-quiet="" data-card="" data-state={cardAlarm} title={t('dispatch.task.showTip', { goal: task.goal })} onClick={() => close({ task: '' }, 'card')}>
         {cardAlarm && <i aria-hidden="true" />}{t('dispatch.task.show')}{cardAlarm && <span className={css.hidden}>{t('dispatch.task.showState', { state: t(`dispatch.task.state.${cardAlarm}`) })}</span>}</button>}
-      <span className={css.members} role="group" aria-label={t('dispatch.members')}>
+      {!silent && <span className={css.members} role="group" aria-label={t('dispatch.members')}>
         {AGENTS.map(agent => <button type="button" key={agent} title={t('dispatch.mentionTip', { agent: t(agentKeys[agent]) })} disabled={locked}
           onClick={() => { const box = input.current; name(agent, box?.selectionStart ?? draft.length, box?.selectionEnd ?? draft.length, true) }}>
           <Ava who={agent} small t={t} />{t(agentKeys[agent])}</button>)}
-        <span><Ava who="me" small t={t} />{t('dispatch.me')}</span></span>
+        <span><Ava who="me" small t={t} />{t('dispatch.me')}</span></span>}
       <Spent kind="day" tokens={chat?.today} line={dayTokenLine} t={t} />
-      {chat?.context && <GroupUse context={chat.context} compacting={compacting} compacted={compacted} working={!!claude} now={now} t={t} onCompact={onCompact} />}
+      {chat?.context && !silent && <GroupUse context={chat.context} compacting={compacting} compacted={compacted} working={!!claude} now={now} t={t} onCompact={onCompact} />}
       {busy && <button type="button" className={css.btn} data-quiet="" onClick={() => onHaltAsk(true)}>{t('dispatch.halt')}</button>}
     </header>
     {haltAsk && busy && <div ref={haltBox} className={css.confirm} role="alertdialog" aria-label={t('dispatch.halt')}>
-      <p><b>{t('dispatch.haltTitle', { name: info.name })}</b>{t('dispatch.haltBody')}</p>
+      <p><b>{t('dispatch.haltTitle', { name: fullName })}</b>{t('dispatch.haltBody')}</p>
       <div><button type="button" className={css.btn} data-danger="" disabled={halting} onClick={onHalt}>{t(halting ? 'dispatch.stopping' : 'dispatch.halt')}</button>
         <button type="button" className={css.btn} disabled={halting} onClick={() => onHaltAsk(false)}>{t('dispatch.stopNo')}</button></div>
+    </div>}
+    {bar}
+    {dropAsk && thing && ended === undefined && <div ref={dropBox} className={css.confirm} role="alertdialog" aria-label={t('dispatch.thing.dropLabel', { title: thing.title })}>
+      <p><b>{t('dispatch.thing.dropTitle', { title: thing.title })}</b>{t('dispatch.thing.dropBody')}</p>
+      <div><button type="button" className={css.btn} data-danger="" disabled={dropping} onClick={onDrop}>{t(dropping ? 'dispatch.thing.dropping' : 'dispatch.thing.dropYes')}</button>
+        <button type="button" className={css.btn} disabled={dropping} onClick={() => onDropAsk?.(false)}>{t('dispatch.thing.dropNo')}</button></div>
     </div>}
     {chat?.context && compacted && compacted.kind !== 'ok' && <p className={css.ctxNote} data-quiet={compacted.kind === 'small' ? '' : undefined} role={compacted.kind === 'small' ? 'status' : 'alert'}>{t(`dispatch.compact.${compacted.kind}`)}</p>}
     {newRivals.length > 0 && <Rivals rivals={newRivals} titleOf={titleOf} onOpen={onOpenSession} onClose={() => close({ rivals: new Set([...closed.rivals ?? [], ...rivals.map(session => session.id)]) }, 'input')} now={now} t={t} />}
@@ -1014,7 +1160,8 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
     {task && !cardHidden && <TaskCard key={task.id} tasks={tasks} shown={cardShown} known={known} onToggle={toggleCard} onHide={() => close({ task: task.id }, 'chip')} onReveal={setJump} parts={parts} />}
     <div className={css.feedWrap}>
       <div ref={feed} className={css.feed} onScroll={scrolled}>
-        {empty ? <div className={css.hint}><h3>{t('dispatch.empty.title')}</h3><p>{t('dispatch.empty.body')}</p></div> : <div className={css.flow}>
+        {empty && newThing ? <div className={css.hint}><h3>{t('dispatch.thing.new')}</h3><p>{t('dispatch.thing.new.body')}</p><p>{t('dispatch.thing.new.from')}</p></div>
+          : empty && !thing ? <div className={css.hint}><h3>{t('dispatch.empty.title')}</h3><p>{t('dispatch.empty.body')}</p></div> : <div className={css.flow}>
           {turns.map(turn => {
             if (!turn.fold) return body(turn)
             const { say, summary } = turn.fold, shown = unfolded.has(turn.key)
@@ -1035,25 +1182,72 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
       {fresh && <button type="button" className={css.fresh} onClick={toBottom}>{t('dispatch.fresh')}<IconChevronRightOutlineMedium size={10} /></button>}
     </div>
     {(tooLong || error) && <p className={css.sayAlert} role="alert">{tooLong ? t('dispatch.say.tooLong', { max: maxGroupText, n: length }) : error}</p>}
-    <form className={css.composer} data-look={look ? '' : undefined} data-drop={drop ? '' : undefined} onSubmit={event => { event.preventDefault(); submit() }}>
+    {sayNote !== undefined && <p id={sayNoteId} className={css.sayAlert} data-s="wait" role="status">{sayNote}</p>}
+    {silent ? <div className={css.endNote} role="note"><p>{t(ended ? `dispatch.thing.${ended}` : 'dispatch.thing.failed')}</p>{onMain && <button type="button" className={css.btn} onClick={onMain}>{t('dispatch.thing.toMain')}</button>}</div>
+    : <form className={css.composer} data-look={look ? '' : undefined} data-drop={drop ? '' : undefined} onSubmit={event => { event.preventDefault(); submit() }}>
       {options.length > 0 && mention && <ul className={css.at} role="listbox" aria-label={t('dispatch.mention')}>{options.map((agent, index) =>
         // 按下时不让输入框失去焦点。
         <li key={agent} role="option" aria-selected={index === mention.pick} data-agent={agent} onMouseDown={event => { event.preventDefault(); name(agent, mention.start, mention.end) }}>
           <Ava who={agent} small t={t} />@{t(agentKeys[agent])}</li>)}</ul>}
+      {sayTo !== undefined && <p id={sayToId} className={css.sayTo}>{sayTo}</p>}
       {drop && <p className={css.dropHint} aria-hidden="true">{t('dispatch.attach.drop')}</p>}
       {files.length > 0 && <ul className={css.tray} aria-label={t('dispatch.attach.list')}>{files.map(item =>
         <Waiting key={item.local} item={item} bridge={bridge} t={t} onRemove={() => { onUnattach(item.local); input.current?.focus({ preventScroll: true }) }} />)}</ul>}
       <input ref={picker} type="file" multiple hidden tabIndex={-1} onChange={event => { onAttach(Array.from(event.target.files ?? [])); event.target.value = '' }} />
       <button type="button" className={css.tool} aria-label={t('dispatch.attach')} title={t('dispatch.attach')} disabled={files.length >= maxGroupFiles} onClick={() => picker.current?.click()}><IconPaperclipOutlineMedium size={16} /></button>
-      <textarea ref={input} rows={1} aria-label={t('dispatch.say.label')} aria-autocomplete="list" placeholder={t(hearing !== undefined ? 'dispatch.mic.placeholder' : look ? 'dispatch.look.placeholder' : 'dispatch.say.placeholder')} value={draft} readOnly={locked}
+      <textarea ref={input} rows={1} aria-label={t('dispatch.say.label')} aria-describedby={sayTo !== undefined ? sayToId : undefined} aria-autocomplete="list" placeholder={t(hearing !== undefined ? 'dispatch.mic.placeholder' : look ? 'dispatch.look.placeholder' : newThing ? 'dispatch.thing.new.placeholder' : 'dispatch.say.placeholder')} value={draft} readOnly={locked}
         onChange={event => typed(event.target.value, event.target.selectionStart)} onKeyDown={keydown} onPaste={pasted} onBlur={() => setMention(undefined)} />
       {hearing !== undefined
         ? <button type="button" className={css.tool} data-on="" aria-label={t('dispatch.mic.stop')} title={t('dispatch.mic.stop')} onClick={() => void finish()}><IconStopFillMedium size={12} /><time>{clipTime(Date.now() - hearing)}</time></button>
         : <button type="button" className={css.tool} aria-label={t('dispatch.mic.start')} title={t('dispatch.mic.start')} disabled={locked} onClick={() => void listen()}><IconMicrophoneOutlineMedium size={16} /></button>}
       <LookPick look={look} t={t} onLook={onLook} />
-      <button type="submit" className={css.btn} data-solid="" disabled={!canSend} title={saving ? t('dispatch.attach.saving') : undefined}>{t('dispatch.say.send')}<kbd aria-hidden="true">↵</kbd></button>
-    </form>
+      <button type="submit" className={css.btn} data-solid="" disabled={!canSend} aria-describedby={sayNote !== undefined ? sayNoteId : undefined} title={saving ? t('dispatch.attach.saving') : newThing && length === 0 && files.length > 0 ? t('dispatch.thing.new.needText') : undefined}>{t(newThing?.opening ? 'dispatch.thing.opening' : 'dispatch.say.send')}<kbd aria-hidden="true">↵</kbd></button>
+    </form>}
   </section>
+}
+
+/** 状态牌沿用已有的几种样子，不另起颜色。 */
+const THING_TAG: Record<Exclude<ThingLook, 'busy'>, string> = { preparing: 'live', ask: 'ask', done: 'report', idle: 'stopped', failed: 'failed', merged: 'done', dropped: 'summary' }
+/** 另开的一件事的状态牌：靠文字和样式区分，不只靠颜色。 */
+function ThingState({ look, t }: { look: ThingLook; t: WorkbenchText }) {
+  const text = t(`dispatch.thing.state.${look}`)
+  return look === 'busy' ? <span className={css.gRun}><Busy />{text}</span> : <Tag s={THING_TAG[look]}>{text}</Tag>
+}
+
+/**
+ * 群头下面那一排：群聊一直在最前，后面是每件没收尾的事和它的状态，点一下切过去。已合回和不要了的收在「已收尾」里，点开只看记录。
+ * 正在看的是一件没收尾的事时，右边有「不要了」。
+ */
+function ThingsBar({ root, live, closed, current, fresh, now, t, onPick, onDropAsk }: {
+  /** 群自己（busy、waiting 只算群聊那一段）。 */
+  root: GroupInfo; live: readonly GroupInfo[]; closed: readonly GroupInfo[]
+  /** 正在看的那段对话的 key。 */
+  current: string
+  /** 正在写「另开一件事」的第一句：排在最后，前面的都不算选中。 */
+  fresh?: boolean; now: number; t: WorkbenchText; onPick: (key: string) => void; onDropAsk: (() => void) | undefined
+}) {
+  const viewing = closed.some(item => item.key === current)
+  const [open, setOpen] = useState(false)
+  // 正在看的就是一件收尾了的事：清单一直开着，看得到自己在哪。
+  const shown = open || viewing
+  const mine = (key: string) => !fresh && key === current ? 'true' as const : undefined
+  const chip = (item: GroupInfo, old = false) => {
+    const thing = item.thing!, look = thingLook({ ...item, thing })
+    return <li key={item.key}><button type="button" className={css.thing} data-old={old ? '' : undefined} aria-current={mine(item.key)} aria-label={t('dispatch.thing.pick', { title: thing.title, state: t(`dispatch.thing.state.${look}`) })} title={thing.title} onClick={() => onPick(item.key)}>
+      <b>{thing.title}</b><ThingState look={look} t={t} />{old && <time>{stampText(thing.closedAt ?? thing.openedAt, now, t)}</time>}</button></li>
+  }
+  const dropping = live.find(item => item.key === current)?.thing
+  return <nav className={css.things} aria-label={t('dispatch.things')}>
+    <ul>
+      <li><button type="button" className={css.thing} aria-current={mine(root.key)} onClick={() => onPick(root.key)}><b>{t('dispatch.thing.main')}</b>
+        {root.waiting ? <Tag s="ask">{t('dispatch.groupWaiting')}</Tag> : root.busy && <span className={css.gRun}><Busy />{t('dispatch.groupBusy')}</span>}</button></li>
+      {live.map(item => chip(item))}
+      {fresh && <li><span className={css.thing} data-new="" aria-current="true"><b>{t('dispatch.thing.new')}</b></span></li>}
+    </ul>
+    {closed.length > 0 && <button type="button" className={css.more} aria-expanded={shown} onClick={() => setOpen(!shown)}>{t('dispatch.thing.closed', { n: closed.length })}</button>}
+    {onDropAsk && dropping && <button type="button" className={css.btn} data-quiet="" aria-label={t('dispatch.thing.dropLabel', { title: dropping.title })} onClick={onDropAsk}>{t('dispatch.thing.drop')}</button>}
+    {shown && <ul className={css.thingsOld} aria-label={t('dispatch.thing.closedList')}>{closed.map(item => chip(item, true))}</ul>}
+  </nav>
 }
 
 /** 输入框旁的两段切换：这句话是动手做还是只看不改。按下时不抢输入框的焦点；用键盘时左右键换。 */

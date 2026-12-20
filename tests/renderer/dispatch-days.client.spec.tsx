@@ -50,6 +50,9 @@ function bridge(groups: GroupInfo[] = [group('网店'), group('知识库')], cha
     changes: vi.fn<DispatchBridge['changes']>(async () => null),
     changeText: vi.fn<DispatchBridge['changeText']>(async () => null),
     commitChanges: vi.fn<DispatchBridge['commitChanges']>(async () => ({ state: 'failed' })),
+    openThing: vi.fn<DispatchBridge['openThing']>(async () => ({ state: 'failed' })),
+    mergeThing: vi.fn<DispatchBridge['mergeThing']>(async () => ({ state: 'failed' })),
+    dropThing: vi.fn<DispatchBridge['dropThing']>(async () => true),
     detail: vi.fn<DispatchBridge['detail']>(async () => null),
     stop: vi.fn<DispatchBridge['stop']>(async () => 'stopped'),
   }
@@ -476,4 +479,76 @@ it('决定记录取得慢一点；切到这个视图时取一次新的，刚答�
   await show('决定记录')
   expect(api.decisions).toHaveBeenCalledTimes(3)
   expect(within(panel()).getAllByRole('article').map(node => node.textContent)).toEqual(['CC网店15:00要现在上线吗？你的回答上线'])
+})
+
+it('小结和决定记录里另开的事写「群名 · 事名」：点开去那件事的对话并带上那条的编号，成果也从那件事打开；决定记录的项目筛选只列群，搜事名搜得到', async () => {
+  const ref = { key: '网店#1', title: '改结算页' }
+  const api = bridge([group('网店'), group('网店#1', { name: '网店', thing: { parent: '网店', title: '改结算页', state: 'open', openedAt: now - 60 * min } }), group('知识库')],
+    { '网店#1': [msg('早', 'claude', 'summary', '结算页改好了。', 30)] })
+  api.days.set('2026-12-20', today({
+    done: [done('早', '结算页改成一步', 30, { thing: ref, results: [{ name: '结算页.png', kind: 'file', message: 'm9', index: 2 }] }), done('s2', '修首页轮播', 90)],
+    todo: [todo('ask', 'a1', '上线新结算页', 5, { text: '要现在上线吗？', thing: ref })],
+  }))
+  api.decisionItems = [decision('早', 20, { thing: ref }), decision('d2', 40, { project: '知识库', projectName: '知识库', question: '留哪一版？', choice: '新版' })]
+  await open(api)
+  // 左栏还是只有两个群。
+  expect(nav().getAllByRole('listitem').slice(1).map(node => node.querySelector('strong')!.textContent)).toEqual(['网店', '知识库'])
+  await show('每日小结')
+  expect(regionTexts('今日成果')[0]).toContain('网店 · 改结算页')
+  expect(regionTexts('今日成果')[1]).not.toContain(' · ')
+  expect(regionTexts('明日待办')[0]).toContain('网店 · 改结算页')
+  // 成果从那件事打开。
+  fireEvent.click(within(screen.getByRole('region', { name: '今日成果' })).getByRole('button', { name: /结算页\.png/u }))
+  expect(api.openResult).toHaveBeenCalledWith('网店#1', 'm9', 2)
+  fireEvent.click(screen.getByRole('button', { name: '到「网店 · 改结算页」群里看这条：结算页改成一步' }))
+  await settle()
+  expect(api.chat.mock.calls).toEqual([['网店#1', '早']])
+  expect(screen.getByRole('region', { name: '网店 · 改结算页' })).toBeTruthy()
+  expect(within(screen.getByRole('navigation', { name: t('dispatch.things') })).getByRole('button', { name: /^改结算页/u }).getAttribute('aria-current')).toBe('true')
+  expect(groupButton('网店').getAttribute('aria-current')).toBe('true')
+  expect((document.activeElement as HTMLElement).dataset.msg).toBe('早')
+  // 待办里的也去那件事。
+  fireEvent.click(within(boardRow()).getByRole('button'))
+  await settle()
+  api.chat.mockClear()
+  fireEvent.click(screen.getByRole('button', { name: '到「网店 · 改结算页」群里看这条：上线新结算页' }))
+  await settle()
+  expect(api.chat.mock.calls[0]).toEqual(['网店#1', 'a1'])
+  // 决定记录。
+  fireEvent.click(within(boardRow()).getByRole('button'))
+  await show('决定记录')
+  const shown = () => within(panel()).queryAllByRole('article').map(node => node.textContent)
+  expect(shown()[0]).toContain('网店 · 改结算页')
+  expect([...(screen.getByRole('combobox', { name: t('dispatch.decisions.project') }) as HTMLSelectElement).options].map(option => option.textContent)).toEqual(['全部项目', '网店', '知识库'])
+  fireEvent.change(screen.getByRole('searchbox', { name: '搜索决定' }), { target: { value: '改结算页' } })
+  expect(shown()).toHaveLength(1)
+  api.chat.mockClear()
+  fireEvent.click(screen.getByRole('button', { name: '到「网店 · 改结算页」群里看这条：要上线吗？' }))
+  await settle()
+  expect(api.chat.mock.calls).toEqual([['网店#1', '早']])
+})
+
+it('另开的事已经找不到了：小结和决定记录里那条还写着「群名 · 事名」，但点不了', async () => {
+  const ref = { key: '网店#9', title: '早就清掉的' }
+  const api = bridge()
+  api.days.set('2026-12-20', today({ done: [done('x', '试过的配色', 30, { thing: ref })] }))
+  api.decisionItems = [decision('y', 20, { thing: ref })]
+  await open(api)
+  await show('每日小结')
+  expect((screen.getByRole('button', { name: '到「网店 · 早就清掉的」群里看这条：试过的配色' }) as HTMLButtonElement).disabled).toBe(true)
+  await show('决定记录')
+  expect((screen.getByRole('button', { name: '到「网店 · 早就清掉的」群里看这条：要上线吗？' }) as HTMLButtonElement).disabled).toBe(true)
+})
+
+it('在「现在」里答了一件事的问题，小结里只藏那件事的那一条：别的对话里编号相同的问题还在', async () => {
+  const ref = { key: '网店#1', title: '改结算页' }
+  const api = bridge([group('网店'), group('网店#1', { name: '网店', thing: { parent: '网店', title: '改结算页', state: 'open', openedAt: now - 60 * min } })])
+  // 不同的事各有各的消息编号，会撞上。
+  api.boardItems = [item('ask', 'm1', '结算页留哪一版？', 5, { id: 'ask:thing', options: ['新版'], thing: ref }), item('ask', 'm1', '要上线吗？', 9, { id: 'ask:main', options: ['上线'] })]
+  api.days.set('2026-12-20', today({ todo: [todo('ask', 'm1', '改结算页', 5, { id: 'todo:thing', text: '结算页留哪一版？', thing: ref }), todo('ask', 'm1', '上线优惠券', 9, { id: 'todo:main', text: '要上线吗？' })] }))
+  await open(api)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '回答「网店 · 改结算页」：新版' })) })
+  expect(api.say).toHaveBeenLastCalledWith('网店#1', '新版', 'm1')
+  await show('每日小结')
+  expect(regionTexts('明日待办')).toEqual(['CC网店Claude Code14:51上线优惠券要上线吗？'])
 })

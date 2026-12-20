@@ -59,3 +59,14 @@ export type CommitResult =
   | { state: 'ok'; sha: string }
   | { state: 'changed' | 'busy' | 'identity' | 'failed' }
   | { state: 'refused'; detail: string }
+/**
+ * 把另开的一件事合回项目。ok 已经合回；empty 没有改动；changed 看过以后副本又变了；busy 这件事还在干，或有人正在改群的文件夹；
+ * conflict 两边改了同一处，paths 是这些文件；overlap 群的文件夹里这些文件有没提交的改动，合回会盖掉；
+ * secret 这些文件像存密码、密钥的，要总指挥确认；no-branch 群的文件夹现在不在分支上，或有合并、变基没做完；
+ * identity、refused、failed 同 CommitResult。
+ */
+export type MergeResult =
+  | { state: 'ok'; sha: string }
+  | { state: 'empty' | 'changed' | 'busy' | 'no-branch' | 'identity' | 'failed' }
+  | { state: 'conflict' | 'overlap' | 'secret'; paths: string[] }
+  | { state: 'refused'; detail: string }

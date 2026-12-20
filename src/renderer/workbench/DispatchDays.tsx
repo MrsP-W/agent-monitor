@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type UIEvent } from 'react'
-import type { BoardItem, DayRecap, Decision, DecisionsSnapshot, DispatchBridge, GroupSpeaker, RecapDone, RecapTodo } from '../../shared/dispatch.ts'
+import type { BoardItem, DayRecap, Decision, DecisionsSnapshot, DispatchBridge, GroupSpeaker, RecapDone, RecapTodo, ThingRef } from '../../shared/dispatch.ts'
 import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconSearchOutlineMedium } from '../primitives/icons/index.tsx'
 import { Ava, DISPATCH_REFRESH_MS, Markdown, Results, Tag, usePolled } from './DispatchParts.tsx'
 import { useForeground } from './foreground.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import { boardModes, dayKey, dayTitle, decisionDays, decisionProjects, doneGroups, filterDecisions, longQuestion, todoGroups, whenText, type BoardMode, type TodoRow } from './monitor/days-view.ts'
-import { agentKeys, clockText, firstSentence, type NativeAsk } from './monitor/dispatch-view.ts'
+import { agentKeys, askKey, clockText, firstSentence, projectLabel, targetKey, type NativeAsk } from './monitor/dispatch-view.ts'
 import type { MonitorSession } from './monitor/model.ts'
 import css from './DispatchPage.module.css'
 
@@ -21,7 +21,8 @@ const TODAY = 'today'
 
 type Agent = Exclude<GroupSpeaker, 'me'>
 /** 点一条要去的地方：派活看细节，群消息跳到群里那条。text 是细节栏先用的标题。 */
-export type DaysTarget = Pick<BoardItem, 'project' | 'source'> & { from: Agent; text: string }
+/** 点开一条去哪：带 thing 的去那件事的对话，不带的去群聊。 */
+export type DaysTarget = Pick<BoardItem, 'project' | 'source'> & { thing?: ThingRef | undefined; from: Agent; text: string }
 
 /**
  * 换页再回来还停在原处：看板停在哪个视图、小结看的是哪天（没有就是今天）、看过的每一天的小结（今天记在 today 下）、
@@ -66,6 +67,7 @@ export function DayRecapView({ bridge, t, now, natives, answered, hasGroup, grou
   /** 三家对话里原生的「等你决定」，只在看今天时并进待办。 */
   natives: readonly NativeAsk[]
   /** 在「现在」里刚点过选项的那几个问题（消息 id），今天先不列。 */
+  /** 刚点过选项的问题，按 askKey 记。 */
   answered: ReadonlySet<string>
   hasGroup: (project: string) => boolean; groupName: (project: string) => string | undefined; titleOf: (session: MonitorSession) => string
   openId: string | undefined; onOpen: (target: DaysTarget, event: { currentTarget: HTMLElement }) => void
@@ -113,22 +115,23 @@ export function DayRecapView({ bridge, t, now, natives, answered, hasGroup, grou
 
   const heads = useId()
   const done = recap?.done ?? []
-  const todo = useMemo(() => todoGroups((recap?.todo ?? []).filter(item => !(today && item.kind === 'ask' && item.source.type === 'message' && answered.has(item.source.id))), today ? natives : []), [recap, today, natives, answered])
+  const todo = useMemo(() => todoGroups((recap?.todo ?? []).filter(item => !(today && item.kind === 'ask' && item.source.type === 'message' && answered.has(askKey(item)))), today ? natives : []), [recap, today, natives, answered])
   const todoCount = todo.reduce((sum, group) => sum + group.rows.length, 0)
   const day = recap?.day ?? dayKey(now)
 
   const main = (target: DaysTarget, projectName: string, body: ReactNode) => {
     const run = target.source.type === 'run'
     const label = run ? t('dispatch.board.openRun', { text: target.text }) : t('dispatch.board.openMessage', { project: projectName, text: target.text })
-    return <button type="button" className={`${css.bMain} ${css.dMain}`} aria-label={label} aria-pressed={run ? openId === target.source.id : undefined} disabled={!run && !hasGroup(target.project)} onClick={event => onOpen(target, event)}>
+    return <button type="button" className={`${css.bMain} ${css.dMain}`} aria-label={label} aria-pressed={run ? openId === target.source.id : undefined} disabled={!run && !hasGroup(targetKey(target))} onClick={event => onOpen(target, event)}>
       <Ava who={target.from} small t={t} /><span className={css.dBody}>{body}</span></button>
   }
   const outside = (item: RecapDone | RecapTodo) => item.outside && <span className={css.bOut}>{t('dispatch.board.outside')}</span>
   const doneRow = (item: RecapDone) => <article className={css.bItem} data-kind="done" data-agent={item.from}>
-    {main({ project: item.project, from: item.from, source: item.source, text: item.goal }, item.projectName, <>
+    {main({ project: item.project, thing: item.thing, from: item.from, source: item.source, text: item.goal }, projectLabel(item), <>
+      {item.thing && <span className={css.bTop}><b className={css.bProj}>{projectLabel(item)}</b></span>}
       <span className={css.dTop}><b className={css.dGoal}>{item.goal}</b>{outside(item)}<time>{whenText(item.at, day, t)}</time></span>
       {item.text && <span className={css.bText}>{item.text}</span>}</>)}
-    {item.results.length > 0 && <div className={css.dRes}><Results results={item.results} onOpen={index => { const result = item.results[index]!; onOpenResult(item.project, result.message, result.index) }} t={t} /></div>}
+    {item.results.length > 0 && <div className={css.dRes}><Results results={item.results} onOpen={index => { const result = item.results[index]!; onOpenResult(targetKey(item), result.message, result.index) }} t={t} /></div>}
   </article>
   const todoRow = (row: TodoRow) => {
     if (row.type === 'native') {
@@ -145,8 +148,8 @@ export function DayRecapView({ bridge, t, now, natives, answered, hasGroup, grou
     }
     const { item } = row
     return <article className={css.bItem} data-kind={item.kind} data-agent={item.from} data-settled={item.settled ? '' : undefined}>
-      {main({ project: item.project, from: item.from, source: item.source, text: item.goal }, item.projectName, <>
-        <span className={css.bTop}><b className={css.bProj}>{item.projectName}</b><span className={css.bWho}>{t(agentKeys[item.from])}</span>{outside(item)}
+      {main({ project: item.project, thing: item.thing, from: item.from, source: item.source, text: item.goal }, projectLabel(item), <>
+        <span className={css.bTop}><b className={css.bProj}>{projectLabel(item)}</b><span className={css.bWho}>{t(agentKeys[item.from])}</span>{outside(item)}
           {item.settled && <Tag s="done">{t('dispatch.days.settled')}</Tag>}<time>{whenText(item.at, day, t)}</time></span>
         <span className={css.dGoal}>{item.goal}</span>
         {item.text && <span className={css.bText}>{item.text}</span>}</>)}
@@ -217,14 +220,14 @@ export function DecisionsView({ bridge, t, now, hasGroup, onOpen }: {
   const entry = (item: Decision) => {
     const id = `${item.id}:${item.at}`, question = item.question?.trim() ?? ''
     const long = longQuestion(question), open = unfolded.has(id)
-    const reachable = hasGroup(item.project)
-    const go = (event: { currentTarget: HTMLElement }) => onOpen({ project: item.project, from: item.from, source: { type: 'message', id: item.id }, text: question || item.choice }, event)
+    const reachable = hasGroup(targetKey(item))
+    const go = (event: { currentTarget: HTMLElement }) => onOpen({ project: item.project, thing: item.thing, from: item.from, source: { type: 'message', id: item.id }, text: question || item.choice }, event)
     // 点问题、回答也一样跳过去；按钮、链接、原文框和正在选字时不跳。键盘走最上面那个按钮。
     const anywhere = (event: MouseEvent<HTMLElement>) => { if (reachable && !(event.target as Element).closest('button, a, pre') && !window.getSelection()?.toString()) go(event) }
     return <article className={css.bItem} data-kind={item.kind} data-agent={item.from} data-go={reachable ? '' : undefined} onClick={anywhere}>
-      <button type="button" className={`${css.bMain} ${css.dMain}`} aria-label={t('dispatch.board.openMessage', { project: item.projectName, text: firstSentence(question || item.choice) })} disabled={!reachable} onClick={go}>
+      <button type="button" className={`${css.bMain} ${css.dMain}`} aria-label={t('dispatch.board.openMessage', { project: projectLabel(item), text: firstSentence(question || item.choice) })} disabled={!reachable} onClick={go}>
         <Ava who={item.from} small t={t} /><span className={css.dBody}>
-          <span className={css.bTop}><b className={css.bProj}>{item.projectName}</b>
+          <span className={css.bTop}><b className={css.bProj}>{projectLabel(item)}</b>
             {item.kind === 'permit' && <Tag s="plan">{t('dispatch.decisions.permit')}</Tag>}{item.kind === 'note' && <Tag s="summary">{t('dispatch.decisions.note')}</Tag>}<time>{clockText(item.at)}</time></span></span>
       </button>
       {question && <div className={css.dQ} data-fold={long && !open ? '' : undefined}>{item.kind === 'permit' ? <p className={css.pSay}>{question}</p> : <Markdown text={question} />}</div>}

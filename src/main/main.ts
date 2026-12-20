@@ -136,7 +136,7 @@ async function parseAttachInput(input: unknown): Promise<GroupAttachInput | null
 
 ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   const [action, id, text, ask, files, look] = args
-  const refused = action === 'commit-changes' ? { state: 'failed' } : action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'open-file' || action === 'open-result' ? false : null
+  const refused = action === 'commit-changes' || action === 'open-thing' || action === 'merge-thing' ? { state: 'failed' } : action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'drop-thing' || action === 'open-file' || action === 'open-result' ? false : null
   if (!allowed(event)) return refused
   if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'decisions' ? groups.decisions() : action === 'recap' ? groups.recap() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
   if (action === 'set-role') return args.length === 5 ? roles.set(id, text, ask, args[4]) : refused
@@ -151,6 +151,15 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
     return !quitting && args.length === 6 && typeof place === 'string' && Array.isArray(paths) && paths.length > 0 &&
       paths.length <= maxChangeFiles && [...paths].every(path => typeof path === 'string') && typeof stamp === 'string' &&
       typeof message === 'string' ? groups.commitChanges(id, place, paths, stamp, message) : refused
+  }
+  if (action === 'open-thing') {
+    const [, , words, files, look] = args
+    const validFiles = files === undefined || (Array.isArray(files) && files.length <= maxGroupFiles && files.every(item => typeof item === 'string'))
+    return !quitting && args.length <= 5 && typeof words === 'string' && validFiles && (look === undefined || typeof look === 'boolean') ? groups.openThing(id, words, files, look) : refused
+  }
+  if (action === 'merge-thing') {
+    const [, , stamp, message, secrets] = args
+    return !quitting && args.length <= 5 && typeof stamp === 'string' && typeof message === 'string' && (secrets === undefined || typeof secrets === 'boolean') ? groups.mergeThing(id, stamp, message, secrets) : refused
   }
   if (action === 'say') {
     const validFiles = files === undefined || (Array.isArray(files) && files.length <= maxGroupFiles && files.every(item => typeof item === 'string'))
@@ -172,6 +181,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   if (action === 'changes') return groups.changes(id)
   if (action === 'compact') return quitting ? 'failed' : groups.compact(id)
   if (action === 'halt') return groups.halt(id)
+  if (action === 'drop-thing') return quitting ? false : groups.dropThing(id)
   if (action === 'preview') return groups.preview(id)
   if (action === 'open-file') return groups.openFile(id)
   if (action === 'detail') return dispatch.detail(id)
@@ -311,8 +321,11 @@ ipcMain.handle('monitor:usage', async (event, ...args: unknown[]) => {
 /** 归档的会话也算用量，只读数字和工作目录，不进会话清单。 */
 function projectUsage() {
   return usage.projects(async () => {
-    const source = await monitor?.usageLogs((['codex', 'claude'] as const).filter(agent => !settings.disabled.includes(agent)))
-    return source && { ...source, antigravity: !settings.disabled.includes('antigravity') }
+    const [source, copies] = await Promise.all([
+      monitor?.usageLogs((['codex', 'claude'] as const).filter(agent => !settings.disabled.includes(agent))),
+      groups.copyOrigins(),
+    ])
+    return source && { ...source, ...(copies.length && { copies }), antigravity: !settings.disabled.includes('antigravity') }
   })
 }
 let refreshProcesses = true
