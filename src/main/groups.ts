@@ -1424,8 +1424,9 @@ export class Groups {
     const onDay = (at: number) => at >= start && at <= end
 
     const groups = await this.list()
-    const [sweep, dispatchDays, messagesByGroup] = await Promise.all([
-      isToday ? this.sweep() : Promise.resolve(undefined),
+    // 先核对派活再读群消息：核对时刚补上的汇报，这次就看得到。
+    const sweep = isToday ? await this.sweep() : undefined
+    const [dispatchDays, messagesByGroup] = await Promise.all([
       this.options.dispatch.days(),
       Promise.all(groups.map(async group => [group.key, await this.sorted(group.key)] as const)),
     ])
@@ -1527,7 +1528,9 @@ export class Groups {
       const lastTask = lastPart && taskById.get(lastPart.id)
       if (lastPart && lastTask && (lastTask.state === 'blocked' || lastTask.state === 'idle' || lastTask.state === 'running')) {
         const partNow = isToday ? undefined : partsNow.find(p => p.id === lastPart.id || p.messages.some(m => m.id === lastPart.id))
-        const settled = !isToday && !!partNow && taskClosed(partNow, openNow)
+        // 同时派给两家的，一家交了、另一家还在干，不算处理过。
+        const working = rawGroupRuns.some(run => run.state === 'running' && sessions?.includes(run.session) && partOf(partsAtEnd, run.startedAt) === lastPart)
+        const settled = !isToday && !working && !!partNow && taskClosed(partNow, openNow)
         if (lastTask.state === 'blocked') {
           const stuck = lastTask.blocked && lastPart.messages.find(m => m.id === lastTask.blocked!.message)
           if (stuck) {

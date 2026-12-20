@@ -2935,6 +2935,32 @@ it('recap 翻页 older/newer、历史日缓存与非法日期校验', async () =
   expect(await groups.recap('2026-04-13')).toBeNull()
 })
 
+it('同时派给两家、一家已经汇报另一家跨天还在干：回看那天是正在推进，不标后来已处理；都交了才标', async () => {
+  const at = await setup()
+  const day1 = localAt(2026, 4, 10, 23, 0), now = localAt(2026, 4, 11, 9, 0), session = 'sess-two'
+  await mkdir(at.store, { recursive: true })
+  await writeFile(join(at.store, 'groups.json'), JSON.stringify({ 'cg-1': { dir: at.dir, session } }))
+  await writeGroupLog(at.store, 'cg-1', [
+    { id: 't-me', from: 'me', kind: 'say', at: day1, text: '查一下为什么慢' },
+    { id: 't-rep', from: 'codex', kind: 'report', at: day1 + 60_000, began: day1 + 1000, run: 'codex-worker/two-1', direct: 't-me', text: '查询没走索引。' },
+  ])
+  const first = run('codex-worker/two-1', session, { dir: at.dir, state: 'done', startedAt: day1 + 1000, endedAt: day1 + 50_000, lastAt: day1 + 50_000 })
+  let second = run('agy-ask-read/two-2', session, { agent: 'antigravity', dir: at.dir, state: 'running', startedAt: day1 + 2000, lastAt: now })
+  const groups = new Groups({
+    now: () => now, store: at.store, home: at.home, disabled: () => [],
+    roles: async () => chosen, configurable: async () => true,
+    projects: { read: async () => at.source },
+    cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({}), root: async () => join(at.home, '.claude') },
+    notify: at.notify,
+    dispatch: { available: async () => true, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null, runsOn: async () => [first, second], days: async () => ['2026-04-10'] },
+  })
+  cleanups.push(() => groups.shutdown())
+  const shown = async () => (await groups.recap('2026-04-10'))!.todo.map(item => [item.kind, item.settled])
+  expect(await shown()).toEqual([['running', undefined]])
+  second = { ...second, state: 'done', endedAt: now - 1000, lastAt: now - 1000 }
+  expect(await shown()).toEqual([['running', true]])
+})
+
 it('做完的事第二天说「继续」又有新汇报：第二天的成果是新汇报，不被前一天的总结盖住', async () => {
   const at = await setup()
   const now = localAt(2026, 4, 12, 11, 0)
