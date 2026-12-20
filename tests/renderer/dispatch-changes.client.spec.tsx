@@ -36,6 +36,8 @@ function bridge(more: { chat?: Partial<GroupChat>; groups?: GroupInfo[] } = {}) 
     result: undefined as CommitResult | undefined, said: 'ok' as GroupSay,
     groups: vi.fn<DispatchBridge['groups']>(async () => ({ at: Date.now(), groups })),
     board: vi.fn<DispatchBridge['board']>(async () => ({ at: Date.now(), items: [] })),
+    decisions: vi.fn<DispatchBridge['decisions']>(async () => ({ at: Date.now(), items: [] })),
+    recap: vi.fn<DispatchBridge['recap']>(async () => null),
     chat: vi.fn<DispatchBridge['chat']>(async key => { const chat = chats.get(key); return chat ? { ...chat, messages: [...chat.messages] } : null }),
     say: vi.fn<DispatchBridge['say']>(async (key, text, _ask, _files, look) => { if (api.said === 'ok') chats.get(key)!.messages.push({ id: `m${chats.get(key)!.messages.length}`, at: Date.now(), from: 'me', kind: 'say', text, ...look && { look: true as const } }); return api.said }),
     attach: vi.fn<DispatchBridge['attach']>(async () => 'failed'), preview: vi.fn<DispatchBridge['preview']>(async () => null), openResult: vi.fn<DispatchBridge['openResult']>(async () => true),

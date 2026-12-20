@@ -859,7 +859,12 @@ describe('Dispatch 派活记录与原生步骤', () => {
       const key = (await bridge.addFolder())!
       expect((await bridge.groups())!.groups).toEqual([{ key, name: 'picked-repo', dir: await realpath(picked), waiting: false, busy: false }])
       expect(await bridge.chat(key)).toEqual({ key, messages: [], runs: [], outside: [], tasks: [] })
+      expect(await bridge.chat(key, 'msg-1')).toEqual({ key, messages: [], runs: [], outside: [], tasks: [] })
       expect((await bridge.board())!.items).toEqual([])
+      expect((await bridge.decisions())!.items).toEqual([])
+      expect((await bridge.recap())!).toMatchObject({ done: [], todo: [] })
+      expect((await bridge.recap('2020-01-01'))!).toMatchObject({ day: '2020-01-01', done: [], todo: [] })
+      expect(await bridge.recap('2026-02-30')).toBeNull()
       expect(await bridge.chat('dir:/没有的')).toBeNull()
       expect(await bridge.say('dir:/没有的', '你好')).toBe('failed')
 
@@ -883,11 +888,13 @@ describe('Dispatch 派活记录与原生步骤', () => {
 
       const handler = host.handlers.get('monitor:dispatch')!
       const forged = { ...host.event, sender: {} }
-      for (const [args, refused] of [[['groups'], null], [['chat', key], null], [['say', key, '你好'], 'failed'], [['halt', key], false], [['add-folder'], null],
+      for (const [args, refused] of [[['groups'], null], [['board'], null], [['decisions'], null], [['recap'], null], [['recap', '2026-04-10'], null],
+        [['chat', key], null], [['chat', key, 'msg-1'], null], [['say', key, '你好'], 'failed'], [['halt', key], false], [['add-folder'], null],
         [['attach', key, { path: localImg }], 'failed'], [['preview', fromDisk.id], null], [['open-file', fromDisk.id], false], [['open-result', key, '消息', 0], false],
         [['detail', 'codex-worker/20251009-000001-1'], null], [['stop', 'codex-worker/20251009-000001-1'], 'failed']] as const) expect(await handler(forged, ...args)).toBe(refused)
       for (const [args, refused] of [
         [['bad-action'], null], [['detail', 42], null], [['stop', 42], 'failed'],
+        [['decisions', 'extra'], null], [['recap', 42], null], [['recap', '2026-04-10', 'extra'], null],
         [['say', key], 'failed'], [['say', key, 42], 'failed'], [['say', key, 'hi', undefined, 'not-array'], 'failed'], [['say', key, 'hi', undefined, [42]], 'failed'],
         [['attach', key], 'failed'], [['attach', key, { path: 'relative.png' }], 'failed'], [['attach', key, { path: picked }], 'failed'],
         [['attach', key, { name: 'a.png', bytes: [1, 2, 3] }], 'failed'], [['attach', key, { path: localImg }, 'extra'], 'failed'],
@@ -895,10 +902,123 @@ describe('Dispatch 派活记录与原生步骤', () => {
         [['open-result', key, '消息', -1], false], [['open-result', key, '消息', 0.5], false],
         [['open-result', key, '消息', 1, localImg], false], [['open-result', key, 42, 0], false],
         [['open-file'], false], [['open-file', 42], false], [['open-file', fromDisk.id, 'extra'], false],
-        [['chat'], null],
+        [['chat'], null], [['chat', 42], null], [['chat', key, 42], null], [['chat', key, undefined], null], [['chat', key, 'a', 'b'], null],
       ] as const) expect(await handler(host.event, ...args)).toBe(refused)
     } finally {
       host.dispose()
     }
+  })
+
+  it('runsOn 与 days 按本机日期读取跨午夜记录、隐藏转派父记录，并拦截软链接与越界目录', async () => {
+    const home = await makeTempHome()
+    const sec = (year: number, month: number, day: number, hour: number, minute: number) =>
+      Math.floor(new Date(year, month - 1, day, hour, minute, 0).getTime() / 1000)
+
+    // 4 月 9 号开始并当天结束：看 10 号时不应包含。
+    await createRun(home, 'codex-worker', '20260409-100000-101', { startedAt: sec(2026, 4, 9, 10, 0), pid: 101 }, {
+      'task.md': '九号已结束',
+      'exit': `0 ${sec(2026, 4, 9, 10, 5)}`,
+    })
+    // 4 月 9 号 23:50 开始，跨午夜到 10 号 00:10 结束：9 号和 10 号都能看到。
+    await createRun(home, 'codex-worker', '20260409-235000-102', { startedAt: sec(2026, 4, 9, 23, 50), pid: 102 }, {
+      'task.md': '跨午夜结束',
+      'exit': `0 ${sec(2026, 4, 10, 0, 10)}`,
+    })
+    // 4 月 9 号 23:55 开始，没有 exit 但进程仍在跑：看 10 号也能看到。
+    const aliveStarted = sec(2026, 4, 9, 23, 55)
+    await createRun(home, 'codex-worker', '20260409-235500-103', { startedAt: aliveStarted, pid: 103 }, {
+      'task.md': '跨午夜仍在跑',
+    })
+    // 4 月 10 号转派父记录与子记录：父记录应被隐藏。
+    const parentDir = await createRun(home, 'agy-ask-plan', '20260410-120000-104', { startedAt: sec(2026, 4, 10, 12, 0), pid: 104 }, {
+      'task.md': '原方案任务',
+      'exit': `75 ${sec(2026, 4, 10, 12, 2)}`,
+    })
+    await createRun(home, 'codex-worker', '20260410-120200-105', {
+      startedAt: sec(2026, 4, 10, 12, 2),
+      pid: 105,
+      parent: join(parentDir, 'codex'),
+    }, {
+      'task.md': '转派后的方案任务',
+      'exit': `0 ${sec(2026, 4, 10, 12, 10)}`,
+    })
+    // 4 月 11 号开始的记录：看 10 号时不应包含。
+    await createRun(home, 'codex-worker', '20260411-080000-106', { startedAt: sec(2026, 4, 11, 8, 0), pid: 106 }, {
+      'task.md': '次日任务',
+      'exit': `0 ${sec(2026, 4, 11, 8, 10)}`,
+    })
+    // 4 月 11 号 23:50 开始、12 号交回，12 号没有别的记录：12 号也要翻得到。
+    await createRun(home, 'codex-worker', '20260411-235000-111', { startedAt: sec(2026, 4, 11, 23, 50), pid: 111 }, {
+      'task.md': '深夜任务',
+      'exit': `0 ${sec(2026, 4, 12, 0, 20)}`,
+    })
+    // 非法日期目录名：days() 必须忽略。
+    await createRun(home, 'codex-worker', '20260230-100000-107', { startedAt: sec(2026, 4, 10, 10, 0), pid: 107 }, {
+      'task.md': '非法日期目录',
+      'exit': `0 ${sec(2026, 4, 10, 10, 5)}`,
+    })
+
+    // 越界软链接记录目录（指向 runs 外部）：runsOn 和 days 都必须拦截。
+    const outsideRun = join(home, 'outside-run')
+    await mkdir(outsideRun, { recursive: true })
+    await writeFile(join(outsideRun, 'dispatch.json'), JSON.stringify({
+      script: 'codex-worker',
+      pid: 108,
+      startedAt: sec(2026, 4, 10, 14, 0),
+      session: 'sess-a',
+      dir: '/work/demo-app',
+      model: 'test-model',
+      parent: '',
+    }))
+    await writeFile(join(outsideRun, 'exit'), `0 ${sec(2026, 4, 10, 14, 5)}`)
+    await symlink(outsideRun, join(home, 'agent-tools', 'runs', 'codex-worker', '20260410-140000-108'))
+    await symlink(outsideRun, join(home, 'agent-tools', 'runs', 'codex-worker', '20260405-140000-109'))
+
+    // 软链接脚本目录（agy-worker 指向 runs 外部）：runsOn 和 days 都必须拦截。
+    const outsideScript = join(home, 'outside-script')
+    await mkdir(join(outsideScript, '20260406-100000-110'), { recursive: true })
+    await writeFile(join(outsideScript, '20260406-100000-110', 'dispatch.json'), JSON.stringify({
+      script: 'agy-worker',
+      pid: 110,
+      startedAt: sec(2026, 4, 10, 15, 0),
+      session: 'sess-a',
+      dir: '/work/demo-app',
+      model: 'test-model',
+      parent: '',
+    }))
+    await symlink(outsideScript, join(home, 'agent-tools', 'runs', 'agy-worker'))
+
+    const disabled: string[] = []
+    const inspectProcesses = async (pids: readonly number[]) => {
+      const map = new Map<number, DispatchProcessInfo>()
+      if (pids.includes(103)) map.set(103, { startedAt: aliveStarted * 1000, command: `/bin/bash ${join(home, 'bin', 'codex-worker')}` })
+      return map
+    }
+    const dispatch = new Dispatch({
+      home,
+      now: () => new Date(2026, 3, 12, 10, 0, 0).getTime(),
+      inspectProcesses,
+      disabled: () => disabled,
+    })
+
+    // 非法日期返回 null。
+    expect(await dispatch.runsOn('2026-02-30')).toBeNull()
+    expect(await dispatch.runsOn('bad-day')).toBeNull()
+
+    // 4 月 10 号：包含跨午夜结束、跨午夜仍在跑、转派后的子记录；不含 9 号已结束、父记录、11 号任务和软链目录。
+    const day10 = (await dispatch.runsOn('2026-04-10'))!
+    expect(day10.map(r => r.id)).toEqual([
+      'codex-worker/20260410-120200-105',
+      'codex-worker/20260409-235500-103',
+      'codex-worker/20260409-235000-102',
+    ])
+
+    // days() 只含合法非软链目录的日期并升序排列（忽略 2026-02-30、软链 2026-04-05 和软链脚本 2026-04-06）。
+    expect(await dispatch.days()).toEqual(['2026-04-09', '2026-04-10', '2026-04-11', '2026-04-12'])
+
+    // 禁用了 codex 时，codex 目录被跳过，只剩合法的 agy-ask-plan（4 月 10 号）。
+    disabled.push('codex')
+    expect(await dispatch.days()).toEqual(['2026-04-10'])
+    expect((await dispatch.runsOn('2026-04-10'))!.map(r => r.id)).toEqual(['agy-ask-plan/20260410-120000-104'])
   })
 })

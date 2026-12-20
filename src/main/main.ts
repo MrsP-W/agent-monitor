@@ -138,7 +138,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   const [action, id, text, ask, files, look] = args
   const refused = action === 'commit-changes' ? { state: 'failed' } : action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'open-file' || action === 'open-result' ? false : null
   if (!allowed(event)) return refused
-  if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
+  if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'decisions' ? groups.decisions() : action === 'recap' ? groups.recap() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
   if (action === 'set-role') return args.length === 5 ? roles.set(id, text, ask, args[4]) : refused
   if (typeof id !== 'string') return refused
   if (action === 'change-text') {
@@ -163,8 +163,12 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   }
   if (action === 'open-result') return args.length === 4 && typeof text === 'string' && typeof ask === 'number' && Number.isInteger(ask) && ask >= 0 && ask < 5 ? groups.openResult(id, text, ask) : false
   if (action === 'discard') return args.length === 3 && typeof text === 'string' ? groups.discard(id, text) : false
+  if (action === 'chat') {
+    if (args.length === 2) return groups.chat(id)
+    return args.length === 3 && typeof text === 'string' ? groups.chat(id, text) : refused
+  }
   if (args.length !== 2) return refused
-  if (action === 'chat') return groups.chat(id)
+  if (action === 'recap') return groups.recap(id)
   if (action === 'changes') return groups.changes(id)
   if (action === 'compact') return quitting ? 'failed' : groups.compact(id)
   if (action === 'halt') return groups.halt(id)

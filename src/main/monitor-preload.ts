@@ -91,7 +91,9 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
     ...(dispatch && { dispatch: {
       groups: () => ipcRenderer.invoke(dispatch, 'groups'),
       board: () => ipcRenderer.invoke(dispatch, 'board'),
-      chat: key => ipcRenderer.invoke(dispatch, 'chat', key),
+      decisions: () => ipcRenderer.invoke(dispatch, 'decisions'),
+      recap: day => day === undefined ? ipcRenderer.invoke(dispatch, 'recap') : ipcRenderer.invoke(dispatch, 'recap', day),
+      chat: (key, upto) => upto === undefined ? ipcRenderer.invoke(dispatch, 'chat', key) : ipcRenderer.invoke(dispatch, 'chat', key, upto),
       say: (key, text, ask, files, look) => ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look),
       async attach(key, file) {
         if (!file || typeof file !== 'object' || typeof file.name !== 'string' || typeof file.size !== 'number' || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size) || file.size < 0) return 'failed' as const

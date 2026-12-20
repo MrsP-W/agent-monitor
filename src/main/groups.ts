@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { types } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { type AgentQuota, dayTokenLine, taskTokenLine, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, lookAt, lookOf, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
-import { groupTasks, partOf, taskClosed, taskParts } from '../shared/group-tasks.ts'
+import { askOutcomes, type AgentQuota, type DayRecap, type Decision, type DecisionsSnapshot, dayTokenLine, taskTokenLine, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, lookAt, lookOf, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot, type RecapDone, type RecapTodo } from '../shared/dispatch.ts'
+import { groupTasks, partOf, sameText, taskClosed, taskParts } from '../shared/group-tasks.ts'
 import { dayKeyOf } from './monitor-usage.ts'
 import type { GroupLog, GroupUsage, GroupUsageRequest, UsageSource } from './log-usage.ts'
 import { handoff } from './handoff.ts'
@@ -19,7 +19,7 @@ import { expiredPermit, Permits } from './permit.ts'
 import { failure, GroupQuota, quotaPrefix, warnings } from './group-quota.ts'
 import { assignment, DirectDispatch, mentions, reportRule, type DirectJob } from './direct-dispatch.ts'
 import { stopGroup } from './chat.ts'
-import { SNAPSHOT_STEPS, type Dispatch } from './dispatch.ts'
+import { parseDay, SNAPSHOT_STEPS, type Dispatch } from './dispatch.ts'
 import { changeText, commitChanges, hasRepository, readChanges, type Project } from './changes.ts'
 import type { ChangesSnapshot, ChangeText, CommitResult } from '../shared/changes.ts'
 import { RunProjects, type ProjectGroup } from './run-projects.ts'
@@ -474,8 +474,52 @@ function finished(run: DispatchRun, report: string) {
 }
 
 const boardOrder = { ask: 0, blocked: 1, running: 2, done: 3 }
+const recapTodoOrder: Record<RecapTodo['kind'], number> = { ask: 0, blocked: 1, idle: 2, running: 3 }
 const endTime = (run: DispatchRun) => run.endedAt ?? run.lastAt
 const recentSteps = (run: DispatchRun) => run.steps.length > SNAPSHOT_STEPS ? { ...run, steps: run.steps.slice(-SNAPSHOT_STEPS) } : run
+const runSource = (run: DispatchRun): BoardItem['source'] =>
+  run.id.startsWith('direct:') ? { type: 'message', id: run.id.split(':')[1]! } : { type: 'run', id: run.id }
+const isRunSucceeded = (run: DispatchRun) => run.state === 'done' && !unresolved(run)
+
+function succeededByTitle(runs: readonly DispatchRun[]) {
+  const successes = new Map<string, number>()
+  for (const run of runs) {
+    if (run.title && isRunSucceeded(run)) successes.set(run.title, Math.max(successes.get(run.title) ?? 0, endTime(run)))
+  }
+  return successes
+}
+
+/** 看板和每日小结共用的卡住判断：失败、被停下或群外两轮没过的审查，且后来没有同标题做成。 */
+function blockedRunText(run: DispatchRun, successes: ReadonlyMap<string, number>, outside: boolean): string | undefined {
+  if (run.state === 'running') return undefined
+  if (run.state === 'done') {
+    if (run.exitCode === 3 && isReviewDone(run) && outside && (successes.get(run.title) ?? 0) <= endTime(run)) {
+      return formatReviewMessage(run, '')
+    }
+    return undefined
+  }
+  if ((successes.get(run.title) ?? 0) <= endTime(run)) {
+    const title = boardText(run.title, '')
+    return firstSentence(formatRunMessage({ ...run, title }).text)
+  }
+  return undefined
+}
+
+/** 按指定时刻回放一条派活记录：之后才开始的不算，之后才结束的当作当时还在跑。 */
+function runAtEnd(run: DispatchRun, end: number): DispatchRun | null {
+  if (run.startedAt > end) return null
+  if (run.state !== 'running' && endTime(run) > end) {
+    const { endedAt: _endedAt, exitCode: _exitCode, reason: _reason, ...rest } = run
+    const steps = run.steps.filter(step => step.at <= end)
+    return {
+      ...rest,
+      state: 'running',
+      lastAt: Math.max(run.startedAt, ...steps.map(step => step.at)),
+      steps,
+    }
+  }
+  return run
+}
 
 /** 不把命令行、文件路径等操作细节当作看板结论。 */
 function boardText(raw: string, fallback: string) {
@@ -535,7 +579,7 @@ export interface GroupsOptions {
   /** 群聊记录放哪里。 */
   store: string
   home: string
-  dispatch: Pick<Dispatch, 'available' | 'state' | 'detail' | 'stop' | 'pickFolder'> & Partial<Pick<Dispatch, 'usageLogs'>>
+  dispatch: Pick<Dispatch, 'available' | 'state' | 'runsOn' | 'days' | 'detail' | 'stop' | 'pickFolder'> & Partial<Pick<Dispatch, 'usageLogs'>>
   usage?: (request: GroupUsageRequest) => Promise<GroupUsage | undefined>
   /** 三家现在的额度；读数在别处缓存着，随时可以问。 */
   quotas?: () => Promise<AgentQuota[]>
@@ -577,6 +621,8 @@ export class Groups {
   private readonly projects = new RunProjects()
   private readonly reading = new Map<string, Promise<ChangesSnapshot | null>>()
   private readonly conclusions = new Map<string, Promise<string>>()
+  /** 已经过去且没有在跑任务的日子，缓存那天的派活记录，翻页时不重复扫盘。 */
+  private readonly dayRuns = new Map<string, DispatchRun[]>()
   private readonly totals = new Map<string, { at: number; pending: boolean; value?: GroupUsage }>()
   private usageSince?: Promise<number>
   private readonly startedAt: number
@@ -1155,7 +1201,7 @@ export class Groups {
     return { at: this.now(), groups, ...(this.focused && this.now() - this.focused.at < FOCUS_MS && { focus: this.focused }), ...(await this.options.configurable() && { roles: true as const }) }
   }
 
-  async chat(key: string): Promise<GroupChat | null> {
+  async chat(key: string, upto?: string): Promise<GroupChat | null> {
     if (this.options.disabled().includes('claude')) return null
     const groups = await this.list(), group = groups.find(item => item.key === key)
     if (!group) return null
@@ -1176,7 +1222,7 @@ export class Groups {
     }
     const anchor = turn && speaking(messages)
     // 总看板上列着的，不管多久以前都要带上，点了才跳得过去；没答的问题在群里也才有选项可点。
-    const oldest = messages.findIndex(message => open.has(message.id) || shown.has(message) || message === anchor), from = Math.max(0, messages.length - KEEP)
+    const oldest = messages.findIndex(message => open.has(message.id) || shown.has(message) || message === anchor || (upto !== undefined && message.id === upto)), from = Math.max(0, messages.length - KEEP)
     return { key, ...(await hasRepository(group.dir) && { repo: true }), ...(context && { context }), messages: messages.slice(oldest < 0 ? from : Math.min(oldest, from)),
       tasks, ...(cache?.value && new Date(cache.at).toDateString() === today && { today: cache.value.today }),
       runs: inside.filter(run => run.state === 'running').map(recentSteps),
@@ -1284,28 +1330,359 @@ export class Groups {
       if (turn && anchor) items.push({ id: `turn:${key}:${turn.startedAt}`, project: key, projectName: name, kind: 'running',
         text: boardText(turn.text, '正在处理这件事。'), from: 'claude', at: turn.startedAt, source: { type: 'message', id: anchor.id } })
 
-      const successes = new Map<string, number>()
+      const successes = succeededByTitle(runs)
       for (const run of runs) {
-        if (run.state === 'done' && run.title && !unresolved(run)) successes.set(run.title, Math.max(successes.get(run.title) ?? 0, endTime(run)))
-      }
-      for (const run of runs) {
+        const outside = !sessions?.includes(run.session)
         const base = { id: 'run:' + run.id, project: key, projectName: name, from: run.agent,
-          source: run.id.startsWith('direct:') ? { type: 'message' as const, id: run.id.split(':')[1]! } : { type: 'run' as const, id: run.id }, ...(!sessions?.includes(run.session) && { outside: true as const }) }
+          source: runSource(run), ...(outside && { outside: true as const }) }
         const title = boardText(run.title, '')
         if (run.state === 'running') {
           items.push({ ...base, kind: 'running', at: run.startedAt, text: title || '正在处理这件事。' })
-        } else if (run.state === 'done') {
-          // 审查给出了结论不算卡住；两轮没过的，群里派的已经是一条拍板，只有群外派的才在这里提醒。
-          if (run.exitCode === 3 && isReviewDone(run) && !sessions?.includes(run.session) && (successes.get(run.title) ?? 0) <= endTime(run)) items.push({ ...base, kind: 'blocked', at: endTime(run), text: formatReviewMessage(run, '') })
-          if (run.role === 'review' || new Date(endTime(run)).toDateString() !== today) continue
+        } else {
+          const blocked = blockedRunText(run, successes, outside)
+          if (blocked) items.push({ ...base, kind: 'blocked', at: endTime(run), text: blocked })
+          if (run.state !== 'done' || run.role === 'review' || new Date(endTime(run)).toDateString() !== today) continue
           const text = boardText(await this.conclusion(run, messages), formatRunMessage({ ...run, title }).text)
           items.push({ ...base, kind: 'done', at: endTime(run), text })
-        } else if ((successes.get(run.title) ?? 0) <= endTime(run)) {
-          items.push({ ...base, kind: 'blocked', at: endTime(run), text: firstSentence(formatRunMessage({ ...run, title }).text) })
         }
       }
     }
     return { at, items: items.sort((a, b) => boardOrder[a.kind] - boardOrder[b.kind] || b.at - a.at) }
+  }
+
+  /** 全部群里总指挥定过的事（已回的拍板、权限决定和长期要求），新的在前。 */
+  async decisions(): Promise<DecisionsSnapshot | null> {
+    if (this.options.disabled().includes('claude') || !await this.options.dispatch.available()) return null
+    const groups = await this.list()
+    const items: Decision[] = []
+    for (const { key, name } of groups) {
+      const messages = await this.sorted(key)
+      const { replies } = askOutcomes(messages)
+      for (const message of messages) {
+        if (message.kind === 'ask' && message.from !== 'me') {
+          const reply = replies.get(message.id)
+          if (!reply) continue
+          const choice = reply.text.trim() || (reply.files?.map(file => file.name).join('、') ?? '')
+          items.push({
+            id: message.id,
+            project: key,
+            projectName: name,
+            kind: message.permit ? 'permit' : 'choice',
+            question: message.text,
+            choice,
+            ...(message.permit && { permit: message.permit }),
+            from: message.from,
+            at: reply.at,
+          })
+        } else if (message.kind === 'note') {
+          items.push({
+            id: message.id,
+            project: key,
+            projectName: name,
+            kind: 'note',
+            choice: message.text,
+            from: 'claude',
+            at: message.at,
+          })
+        }
+      }
+    }
+    return { at: this.now(), items: items.sort((a, b) => b.at - a.at) }
+  }
+
+  private async runsForDay(day: string, today: string): Promise<DispatchRun[]> {
+    if (day === today) return (await this.sweep()).runs
+    const disabledKey = [...this.options.disabled()].sort().join(',')
+    const cacheKey = `${day}\0${disabledKey}`
+    const cached = this.dayRuns.get(cacheKey)
+    if (cached) return cached
+    const loaded = await this.options.dispatch.runsOn(day)
+    // 这次没读到不记住，下次再读。
+    if (!loaded) return []
+    if (!loaded.some(run => run.state === 'running')) {
+      this.dayRuns.set(cacheKey, loaded)
+      while (this.dayRuns.size > 64) {
+        const first = this.dayRuns.keys().next().value
+        if (first === undefined) break
+        this.dayRuns.delete(first)
+      }
+    }
+    return loaded
+  }
+
+  /** 某一天的小结；day 不带就是今天，日期不合法或晚于今天返回 null。 */
+  async recap(day?: string): Promise<DayRecap | null> {
+    if (this.options.disabled().includes('claude') || !await this.options.dispatch.available()) return null
+    const now = this.now()
+    const today = dayKeyOf(new Date(now))
+    const targetDay = day ?? today
+    const parsed = parseDay(targetDay)
+    if (!parsed || targetDay > today) return null
+    const isToday = targetDay === today
+    const start = parsed.start
+    const end = isToday ? now : parsed.end
+    const onDay = (at: number) => at >= start && at <= end
+
+    const groups = await this.list()
+    // 先核对派活再读群消息：核对时刚补上的汇报，这次就看得到。
+    const sweep = isToday ? await this.sweep() : undefined
+    const [dispatchDays, messagesByGroup] = await Promise.all([
+      this.options.dispatch.days(),
+      Promise.all(groups.map(async group => [group.key, await this.sorted(group.key)] as const)),
+    ])
+    const rawRuns = sweep ? sweep.runs : await this.runsForDay(targetDay, today)
+    const allMessagesMap = new Map(messagesByGroup)
+    const byGroup = sweep
+      ? await this.assigned(groups, sweep)
+      : await this.projects.assign(groups, rawRuns)
+
+    const recordedDays = new Set<string>()
+    for (const [, messages] of messagesByGroup) {
+      for (const message of messages) {
+        if (message.at <= now) recordedDays.add(dayKeyOf(new Date(message.at)))
+      }
+    }
+    for (const item of dispatchDays) if (item <= today) recordedDays.add(item)
+    const sortedDays = [...recordedDays].sort()
+    const older = sortedDays.findLast(d => d < targetDay)
+    let newer = isToday ? undefined : sortedDays.find(d => d > targetDay && d <= today)
+    if (!isToday && !newer) newer = today
+
+    const done: RecapDone[] = []
+    const todo: RecapTodo[] = []
+    /** 以前的日子里，需要查后续日子是否同标题做成的群外待办。 */
+    const unresolvedOutside: { item: RecapTodo; key: string; title: string }[] = []
+
+    for (const { key, name, sessions } of groups) {
+      const allMessages = allMessagesMap.get(key) ?? []
+      const messagesAtEnd = isToday ? allMessages : allMessages.filter(message => message.at <= end)
+      const openAtEnd = openAsks(messagesAtEnd)
+      const openNow = isToday ? openAtEnd : openAsks(allMessages)
+      const partsAtEnd = taskParts(messagesAtEnd)
+      const partsNow = isToday ? partsAtEnd : taskParts(allMessages)
+
+      const rawGroupRuns = byGroup.get(key) ?? []
+      const projectedPairs: { raw: DispatchRun; projected: DispatchRun }[] = []
+      for (const raw of rawGroupRuns) {
+        const projected = runAtEnd(raw, end)
+        if (projected) projectedPairs.push({ raw, projected })
+      }
+      const insideAtEnd = projectedPairs
+        .filter(({ projected }) => sessions?.includes(projected.session))
+        .map(({ projected }) => projected)
+      const outsidePairs = projectedPairs.filter(({ projected }) => !sessions?.includes(projected.session))
+
+      const live = this.live.get(key)
+      // 现在这一轮从那天就开始了，那天结束时也在干。
+      const claudeSpeaking = !!live?.turn && live.turn.startedAt <= end
+      const tasksAtEnd = groupTasks(messagesAtEnd, insideAtEnd, claudeSpeaking, Math.max(partsAtEnd.length, 1))
+      const taskById = new Map(tasksAtEnd.map(task => [task.id, task]))
+
+      // 群内 done：在那一刻已做完，且最后收尾的 summary / report 落在这一天；纯 say 闲聊不列。
+      for (const part of partsAtEnd) {
+        const task = taskById.get(part.id)
+        if (!task || task.state !== 'done') continue
+        const last = (messages: readonly GroupMessage[], kind: 'summary' | 'report') => messages.findLast((m): m is GroupMessage & { from: Exclude<GroupMessage['from'], 'me'> } => m.from !== 'me' && m.kind === kind)
+        // 做完后又说「继续」的，先找最后一句要求之后的收尾，免得旧总结盖住新汇报。
+        const after = part.messages.slice(part.messages.findLastIndex(m => m.from === 'me') + 1)
+        const closing = last(after, 'summary') ?? last(after, 'report') ?? last(part.messages, 'summary') ?? last(part.messages, 'report')
+        if (!closing || !onDay(closing.at)) continue
+        const goal = part.goal
+        const line = boardText(closing.text, '')
+        done.push({
+          id: 'done:' + closing.id,
+          project: key,
+          projectName: name,
+          goal,
+          ...(line && !sameText(line, goal) && { text: line }),
+          from: closing.from,
+          at: closing.at,
+          source: { type: 'message', id: closing.id },
+          results: task.results,
+        })
+      }
+
+      // 群内 todo：每条还没回的 ask 一行（多早以前留下的都列）。
+      for (const message of messagesAtEnd) {
+        if (message.from === 'me' || !openAtEnd.has(message.id)) continue
+        const owner = partsAtEnd.find(part => part.messages.some(m => m.id === message.id))
+        const goal = owner ? owner.goal : (firstSentence(message.text) || '等你拍板')
+        const line = firstSentence(message.text)
+        const settled = !isToday && !openNow.has(message.id)
+        todo.push({
+          id: 'ask:' + message.id,
+          project: key,
+          projectName: name,
+          kind: 'ask',
+          goal,
+          ...(line && !sameText(line, goal) && { text: line }),
+          from: message.from,
+          at: message.at,
+          source: { type: 'message', id: message.id },
+          ...(settled && { settled: true as const }),
+        })
+      }
+
+      // 群内 todo：每个群最近一件事，若为 blocked / idle / running 列一行（waiting 已有 ask 不重复列）。
+      const lastPart = partsAtEnd.at(-1)
+      const lastTask = lastPart && taskById.get(lastPart.id)
+      if (lastPart && lastTask && (lastTask.state === 'blocked' || lastTask.state === 'idle' || lastTask.state === 'running')) {
+        const partNow = isToday ? undefined : partsNow.find(p => p.id === lastPart.id || p.messages.some(m => m.id === lastPart.id))
+        // 同时派给两家的，一家交了、另一家还在干，不算处理过。
+        const working = rawGroupRuns.some(run => run.state === 'running' && sessions?.includes(run.session) && partOf(partsAtEnd, run.startedAt) === lastPart)
+        const settled = !isToday && !working && !!partNow && taskClosed(partNow, openNow)
+        if (lastTask.state === 'blocked') {
+          const stuck = lastTask.blocked && lastPart.messages.find(m => m.id === lastTask.blocked!.message)
+          if (stuck) {
+            const goal = lastPart.goal
+            const line = firstSentence(stuck.text)
+            todo.push({
+              id: 'task:' + key + ':' + lastPart.id,
+              project: key,
+              projectName: name,
+              kind: 'blocked',
+              goal,
+              ...(line && !sameText(line, goal) && { text: line }),
+              from: stuck.from !== 'me' ? stuck.from : 'claude',
+              at: stuck.at,
+              source: { type: 'message', id: stuck.id },
+              ...(settled && { settled: true as const }),
+            })
+          }
+        } else {
+          const permits = new Set(lastPart.messages.flatMap(m => m.permit ? [m.id] : []))
+          const latestMe = lastPart.messages.findLast(m => m.from === 'me' && !(m.answer && permits.has(m.answer)))
+            ?? lastPart.messages.findLast(m => m.from === 'me')
+          if (latestMe) {
+            let from: Exclude<GroupMessage['from'], 'me'>
+            let at: number
+            if (lastTask.state === 'running') {
+              const activeRuns = insideAtEnd.filter(run => run.state === 'running' && partOf(partsAtEnd, run.startedAt) === lastPart)
+              const latestRun = activeRuns.reduce<DispatchRun | undefined>((best, run) => !best || run.lastAt > best.lastAt ? run : best, undefined)
+              from = claudeSpeaking ? 'claude' : latestRun?.agent ?? 'claude'
+              at = Math.max(
+                lastTask.lastAt,
+                claudeSpeaking && live?.turn ? Math.min(live.turn.lastAt, end) : 0,
+                latestRun ? Math.min(latestRun.lastAt, end) : 0,
+              )
+            } else {
+              from = lastPart.messages.findLast((m): m is GroupMessage & { from: Exclude<GroupMessage['from'], 'me'> } => m.from !== 'me')?.from ?? 'claude'
+              at = lastTask.lastAt
+            }
+            todo.push({
+              id: 'task:' + key + ':' + lastPart.id,
+              project: key,
+              projectName: name,
+              kind: lastTask.state,
+              goal: lastPart.goal,
+              from,
+              at,
+              source: { type: 'message', id: latestMe.id },
+              ...(settled && { settled: true as const }),
+            })
+          }
+        }
+      }
+
+      // 群外 done 和 todo。
+      const successesAtEnd = succeededByTitle(projectedPairs.map(({ projected }) => projected))
+      const rawLaterSuccesses = succeededByTitle(rawGroupRuns.filter(run => endTime(run) > end))
+      for (const { raw, projected } of outsidePairs) {
+        const title = boardText(projected.title, '')
+        const source = runSource(projected)
+        if (projected.state === 'running') {
+          const settled = !isToday && (isRunSucceeded(raw) || (!!raw.title && (rawLaterSuccesses.get(raw.title) ?? 0) > end))
+          const item: RecapTodo = {
+            id: 'run:' + projected.id,
+            project: key,
+            projectName: name,
+            kind: 'running',
+            goal: title || '正在处理这件事。',
+            from: projected.agent,
+            at: projected.startedAt,
+            source,
+            outside: true,
+            ...(settled && { settled: true as const }),
+          }
+          todo.push(item)
+          if (!isToday && !settled && raw.title) unresolvedOutside.push({ item, key, title: raw.title })
+        } else {
+          // 看今天时和「现在」列一样的卡住的活，昨天卡住、还没做成的也要留着。
+          if (isToday || onDay(endTime(projected))) {
+            const blocked = blockedRunText(projected, successesAtEnd, true)
+            if (blocked) {
+              const goal = title || (projected.role === 'review' ? '代码审查' : '这件活')
+              const settled = !isToday && !!raw.title && (rawLaterSuccesses.get(raw.title) ?? 0) > end
+              const item: RecapTodo = {
+                id: 'run:' + projected.id,
+                project: key,
+                projectName: name,
+                kind: 'blocked',
+                goal,
+                ...(blocked && !sameText(blocked, goal) && { text: blocked }),
+                from: projected.agent,
+                at: endTime(projected),
+                source,
+                outside: true,
+                ...(settled && { settled: true as const }),
+              }
+              todo.push(item)
+              if (!isToday && !settled && raw.title) unresolvedOutside.push({ item, key, title: raw.title })
+            }
+          }
+          if (projected.state === 'done' && projected.role !== 'review' && onDay(endTime(projected))) {
+            const goal = title || formatRunMessage({ ...projected, title: '' }).text
+            const line = boardText(await this.conclusion(projected, messagesAtEnd), '')
+            done.push({
+              id: 'run:' + projected.id,
+              project: key,
+              projectName: name,
+              goal,
+              ...(line && !sameText(line, goal) && { text: line }),
+              from: projected.agent,
+              at: endTime(projected),
+              source,
+              results: [],
+              outside: true,
+            })
+          }
+        }
+      }
+    }
+
+    // 以前的日子里未确认是否后续同标题做成的群外待办，检查今天和中间有派活记录的日子。
+    if (!isToday && unresolvedOutside.length) {
+      const checkMap = (map: Map<string, DispatchRun[]>) => {
+        for (let i = unresolvedOutside.length - 1; i >= 0; i--) {
+          const entry = unresolvedOutside[i]!
+          const runs = map.get(entry.key) ?? []
+          if (runs.some(run => run.title === entry.title && isRunSucceeded(run) && endTime(run) > end)) {
+            entry.item.settled = true
+            unresolvedOutside.splice(i, 1)
+          }
+        }
+      }
+      checkMap(await this.byGroup(groups))
+      if (unresolvedOutside.length) {
+        for (const laterDay of dispatchDays) {
+          if (laterDay <= targetDay || laterDay >= today) continue
+          const laterRuns = await this.runsForDay(laterDay, today)
+          checkMap(await this.projects.assign(groups, laterRuns))
+          if (!unresolvedOutside.length) break
+        }
+      }
+    }
+
+    done.sort((a, b) => b.at - a.at)
+    todo.sort((a, b) => recapTodoOrder[a.kind] - recapTodoOrder[b.kind] || b.at - a.at)
+    return {
+      day: targetDay,
+      at: now,
+      ...(older && { older }),
+      ...(newer && { newer }),
+      done,
+      todo,
+    }
   }
 
   async addFolder(): Promise<string | null> {

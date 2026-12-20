@@ -8,7 +8,7 @@ import { handoff } from '../../src/main/handoff.ts'
 import { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
 import { Dispatch } from '../../src/main/dispatch.ts'
 import { formatRunMessage, Groups, parseSpeech, plainReport, renderPreviewImage, reviewBlockerCount, rulesWith, SHUTDOWN_WAIT_MS } from '../../src/main/groups.ts'
-import { defaultContextLimit, maxGroupFileBytes, maxGroupFiles, openAsks, type AgentQuota, type DispatchProjectSource, type DispatchRun, type GroupMessage } from '../../src/shared/dispatch.ts'
+import { askOutcomes, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, openAsks, type AgentQuota, type DispatchProjectSource, type DispatchRun, type GroupMessage } from '../../src/shared/dispatch.ts'
 
 /** 整套测试一起跑时起进程会慢，多等一会儿。 */
 const until = (check: () => unknown) => vi.waitFor(check, 8000)
@@ -2637,4 +2637,377 @@ it('多行内容里冒充别的项也看得出来：每行都缩进', async () =
   const at = await setup(), groups = at.open()
   await groups.say('cg-1', events(permission('甲', { command: 'ls\n不受沙箱限制：false', dangerouslyDisableSandbox: true })))
   expect((await permits(groups))[0]!.permit!.detail).toBe('命令：\n    ls\n    不受沙箱限制：false\n不受沙箱限制：true')
+})
+
+/** 按本机时间构造毫秒时间戳，保证测试在不同时区下结果一致。 */
+const localAt = (year: number, month: number, day: number, hour = 10, minute = 0, second = 0) =>
+  new Date(year, month - 1, day, hour, minute, second).getTime()
+
+/** 直接把群记录写入磁盘，方便测试 decisions、recap 与 chat(key, upto)。 */
+async function writeGroupLog(store: string, key: string, messages: readonly GroupMessage[]) {
+  await mkdir(store, { recursive: true })
+  const file = join(store, createHash('sha256').update(key).digest('hex').slice(0, 24) + '.jsonl')
+  await writeFile(file, messages.map(m => JSON.stringify(m) + '\n').join(''))
+}
+
+it('askOutcomes 准确配对点选项、打字、权限、作废和失效，decisions 汇总全部群决定与长期要求', async () => {
+  const t = (m: number) => localAt(2026, 4, 10, 10, m)
+  const permitA = { tool: 'Bash', detail: 'pnpm test' }
+  const permitB = { tool: 'Write', detail: 'config.json' }
+  const permitC = { tool: 'Bash', detail: 'deploy.sh' }
+  const sample: GroupMessage[] = [
+    { id: 'ask-opt', from: 'claude', kind: 'ask', at: t(1), text: '用方案甲还是方案乙？', options: ['方案甲', '方案乙'] },
+    { id: 'ask-type', from: 'codex', kind: 'ask', at: t(2), text: '接口超时设几秒？' },
+    // 问进度不算回答。
+    { id: 'me-query', from: 'me', kind: 'say', at: t(3), text: '现在什么进度？', query: true },
+    // 点选项回答第一题，随后重复点同一题不能覆盖原回答。
+    { id: 'me-opt', from: 'me', kind: 'say', at: t(4), text: '方案甲', answer: 'ask-opt' },
+    { id: 'me-opt-dup', from: 'me', kind: 'say', at: t(5), text: '方案乙', answer: 'ask-opt' },
+    // 权限询问 1：点允许，记录为 permit。
+    { id: 'perm-ok', from: 'claude', kind: 'ask', at: t(6), text: '允许执行吗？', options: ['允许这一次', '不允许'], permit: permitA },
+    { id: 'me-perm-ok', from: 'me', kind: 'say', at: t(7), text: '允许这一次', answer: 'perm-ok' },
+    // 权限询问 2：没点选项，总指挥直接打字，既作废该权限又回答最近未回的普通 ask（ask-type）。
+    { id: 'perm-void', from: 'claude', kind: 'ask', at: t(8), text: '允许改配置吗？', options: ['允许这一次', '不允许'], permit: permitB },
+    { id: 'me-type', from: 'me', kind: 'say', at: t(9), text: '10 秒就够' },
+    // 权限询问 3：过期失效，不进 replies 也不在 open。
+    { id: 'perm-exp', from: 'claude', kind: 'ask', at: t(10), text: '允许部署吗？', options: ['允许这一次', '不允许'], permit: permitC },
+    { id: 'sys-exp', from: 'claude', kind: 'status', at: t(11), text: '已失效', expired: 'perm-exp' },
+    // 只有附件没有文字的回答。
+    { id: 'ask-file', from: 'antigravity', kind: 'ask', at: t(12), text: '发一下参考图？' },
+    { id: 'me-file', from: 'me', kind: 'say', at: t(13), text: '', files: [
+      { id: 'f1', name: '草图一.png', kind: 'image', size: 10 },
+      { id: 'f2', name: '说明.txt', kind: 'file', size: 20 },
+    ] },
+    // 还没回的提问留在 open，不进 replies。
+    { id: 'ask-open', from: 'claude', kind: 'ask', at: t(14), text: '要不要发版？', options: ['发', '等等'] },
+    // 长期要求 note。
+    { id: 'note-1', from: 'claude', kind: 'note', at: t(15), text: '所有对外接口保持向后兼容。' },
+  ]
+
+  const out = askOutcomes(sample)
+  expect([...out.open]).toEqual(['ask-open'])
+  expect([...openAsks(sample)]).toEqual(['ask-open'])
+  expect([...out.replies.entries()].map(([id, msg]) => [id, msg.id])).toEqual([
+    ['ask-opt', 'me-opt'],
+    ['perm-ok', 'me-perm-ok'],
+    ['ask-type', 'me-type'],
+    ['ask-file', 'me-file'],
+  ])
+
+  const at = await setup([
+    { key: 'cg-1', name: '项目甲', chats: [{ dir: join(tmpdir(), 'p1'), hidden: false }] },
+    { key: 'cg-2', name: '项目乙', chats: [{ dir: join(tmpdir(), 'p2'), hidden: false }] },
+  ])
+  at.source[0]!.chats[0]!.dir = at.dir
+  at.source[1]!.chats[0]!.dir = at.dir
+  await writeGroupLog(at.store, 'cg-1', sample)
+  await writeGroupLog(at.store, 'cg-2', [
+    { id: 'note-2', from: 'me', kind: 'note', at: t(20), text: '发布前必须跑离线测试。' },
+  ])
+
+  const groups = at.open(() => t(30))
+  const snap = await groups.decisions()
+  expect(snap).toEqual({
+    at: t(30),
+    items: [
+      { id: 'note-2', project: 'cg-2', projectName: '项目乙', kind: 'note', choice: '发布前必须跑离线测试。', from: 'claude', at: t(20) },
+      { id: 'note-1', project: 'cg-1', projectName: '项目甲', kind: 'note', choice: '所有对外接口保持向后兼容。', from: 'claude', at: t(15) },
+      { id: 'ask-file', project: 'cg-1', projectName: '项目甲', kind: 'choice', question: '发一下参考图？', choice: '草图一.png、说明.txt', from: 'antigravity', at: t(13) },
+      { id: 'ask-type', project: 'cg-1', projectName: '项目甲', kind: 'choice', question: '接口超时设几秒？', choice: '10 秒就够', from: 'codex', at: t(9) },
+      { id: 'perm-ok', project: 'cg-1', projectName: '项目甲', kind: 'permit', question: '允许执行吗？', choice: '允许这一次', permit: permitA, from: 'claude', at: t(7) },
+      { id: 'ask-opt', project: 'cg-1', projectName: '项目甲', kind: 'choice', question: '用方案甲还是方案乙？', choice: '方案甲', from: 'claude', at: t(4) },
+    ],
+  })
+
+  // 禁用了 claude 或派活不可用时返回 null。
+  at.disabled.push('claude')
+  expect(await groups.decisions()).toBeNull()
+  at.disabled.length = 0
+  const unavailable = new Groups({
+    now: () => t(30), store: at.store, home: at.home, disabled: () => [],
+    roles: async () => chosen, configurable: async () => true,
+    projects: { read: async () => at.source },
+    cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({}), root: async () => join(at.home, '.claude') },
+    notify: at.notify,
+    dispatch: { available: async () => false, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null },
+  })
+  cleanups.push(() => unavailable.shutdown())
+  expect(await unavailable.decisions()).toBeNull()
+})
+
+it('recap 正确处理跨午夜的群内事情与群外派活、过滤闲聊与技术细节、按天返回 done 与 todo', async () => {
+  const at = await setup()
+  const day1Start = localAt(2026, 4, 10, 10, 0)
+  const day1Late = localAt(2026, 4, 10, 23, 50)
+  const day2Early = localAt(2026, 4, 11, 0, 10)
+  const day2Now = localAt(2026, 4, 11, 9, 0)
+  const session = 'sess-group-1'
+
+  await mkdir(at.store, { recursive: true })
+  await writeFile(join(at.store, 'groups.json'), JSON.stringify({ 'cg-1': { dir: at.dir, session } }))
+  await writeGroupLog(at.store, 'cg-1', [
+    // 10 号只用一句 say 答完的闲聊：不列进 done。
+    { id: 'chat-me', from: 'me', kind: 'say', at: day1Start, text: '这周几放假？' },
+    { id: 'chat-re', from: 'claude', kind: 'say', at: day1Start + 1000, text: '周五放假。' },
+    // 10 号做完的一件事，但总结是纯文件路径，过 boardText 后被过滤掉，不带 text。
+    { id: 'd1-me', from: 'me', kind: 'say', at: day1Start + 10_000, text: '整理构建产物' },
+    { id: 'd1-sum', from: 'claude', kind: 'summary', at: day1Start + 20_000, text: 'src/main/build.ts 已改完' },
+    // 10 号 23:50 开始的跨午夜事情：10 号结束时在跑，11 号 00:10 总结收尾并带成果。
+    { id: 'cross-me', from: 'me', kind: 'say', at: day1Late, text: '加快首页加载速度' },
+    { id: 'cross-plan', from: 'claude', kind: 'plan', at: day1Late + 1000, goal: '首页加载提速', text: '先查瓶颈再优化。', tasks: [{ from: 'codex', text: '优化查询' }] },
+    { id: 'cross-rep', from: 'codex', kind: 'report', at: day2Early - 2000, began: day1Late + 2000, run: 'codex-worker/in-1', text: '查询耗时降到一半。', results: [{ kind: 'link', name: '性能页', target: 'https://example.com/perf' }] },
+    { id: 'cross-sum', from: 'claude', kind: 'summary', at: day2Early, text: '首页打开快了一倍，测试全过。' },
+  ])
+
+  const insideRun = run('codex-worker/in-1', session, { title: '优化查询', dir: at.dir, state: 'done', startedAt: day1Late + 2000, endedAt: day2Early - 3000, lastAt: day2Early - 3000 })
+  const outsideCross = run('codex-worker/out-1', 'other-sess', { title: '清理旧缓存', dir: at.dir, state: 'done', startedAt: day1Late + 5000, endedAt: day2Early + 5000, lastAt: day2Early + 5000 })
+  const outsideDirect = run('direct:msg-direct:0', 'other-sess', { title: '', dir: at.dir, state: 'done', startedAt: day2Early + 10_000, endedAt: day2Early + 20_000, lastAt: day2Early + 20_000 })
+  const outsideReview = run('codex-review/rev-1', 'other-sess', { role: 'review', title: '审查 shop', dir: at.dir, state: 'done', exitCode: 0, startedAt: day2Early + 30_000, endedAt: day2Early + 40_000, lastAt: day2Early + 40_000 })
+  at.runs.push(insideRun, outsideCross, outsideDirect, outsideReview)
+  at.reports.set(outsideCross.id, '给总指挥：清掉了 2 GB 过期的缓存。\n\n细节')
+  at.reports.set(outsideDirect.id, '')
+
+  const runsOn = vi.fn(async (day: string) => day === '2026-04-10' ? [insideRun, outsideCross] : [])
+  const days = vi.fn(async () => ['2026-04-10', '2026-04-11'])
+  const groups = new Groups({
+    now: () => day2Now, store: at.store, home: at.home, disabled: () => [],
+    roles: async () => chosen, configurable: async () => true,
+    projects: { read: async () => at.source },
+    cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({}), root: async () => join(at.home, '.claude') },
+    notify: at.notify,
+    dispatch: { available: async () => true, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null, runsOn, days },
+  })
+  cleanups.push(() => groups.shutdown())
+
+  // 看 10 号：闲聊不进 done；构建产物进 done 且不带被过滤的 text；跨午夜群内事和群外活在 10 号末尾都是 running 且带 settled: true；群内活不单列。
+  const day1 = (await groups.recap('2026-04-10'))!
+  expect(day1.day).toBe('2026-04-10')
+  expect(day1.done).toEqual([
+    { id: 'done:d1-sum', project: 'cg-1', projectName: '网店', goal: '整理构建产物', from: 'claude', at: day1Start + 20_000, source: { type: 'message', id: 'd1-sum' }, results: [] },
+  ])
+  expect(day1.todo).toEqual([
+    { id: 'run:codex-worker/out-1', project: 'cg-1', projectName: '网店', kind: 'running', goal: '清理旧缓存', from: 'codex', at: day1Late + 5000, source: { type: 'run', id: 'codex-worker/out-1' }, outside: true, settled: true },
+    { id: 'task:cg-1:cross-me', project: 'cg-1', projectName: '网店', kind: 'running', goal: '首页加载提速', from: 'codex', at: day1Late + 2000, source: { type: 'message', id: 'cross-me' }, settled: true },
+  ])
+
+  // 看今天（11 号）：跨午夜群内事进 done 并带 results，群内活不单列；群外活进 done，无标题用兜底 goal，direct: 指向消息 id；审查不进 done；今天不带 settled。
+  const day2 = (await groups.recap())!
+  expect(day2.day).toBe('2026-04-11')
+  expect(day2.todo).toEqual([])
+  expect(day2.done).toEqual([
+    { id: 'run:direct:msg-direct:0', project: 'cg-1', projectName: '网店', goal: '这件活做完了。', from: 'codex', at: day2Early + 20_000, source: { type: 'message', id: 'msg-direct' }, results: [], outside: true },
+    { id: 'run:codex-worker/out-1', project: 'cg-1', projectName: '网店', goal: '清理旧缓存', text: '清掉了 2 GB 过期的缓存。', from: 'codex', at: day2Early + 5000, source: { type: 'run', id: 'codex-worker/out-1' }, results: [], outside: true },
+    { id: 'done:cross-sum', project: 'cg-1', projectName: '网店', goal: '首页加载提速', text: '首页打开快了一倍，测试全过。', from: 'claude', at: day2Early, source: { type: 'message', id: 'cross-sum' }, results: [{ kind: 'link', name: '性能页', message: 'cross-rep', index: 0 }] },
+  ])
+})
+
+it('recap 以前的日子标出 settled 且不把今天正在说话算进去，看今天永不带 settled', async () => {
+  const dirA = await realpath(await mkdtemp(join(tmpdir(), 'recap-a-')))
+  const dirB = await realpath(await mkdtemp(join(tmpdir(), 'recap-b-')))
+  const dirC = await realpath(await mkdtemp(join(tmpdir(), 'recap-c-')))
+  cleanups.push(() => rm(dirA, { recursive: true, force: true }), () => rm(dirB, { recursive: true, force: true }), () => rm(dirC, { recursive: true, force: true }))
+  const at = await setup([
+    { key: 'cg-a', name: '项目甲', chats: [{ dir: dirA, hidden: false }] },
+    { key: 'cg-b', name: '项目乙', chats: [{ dir: dirB, hidden: false }] },
+    { key: 'cg-c', name: '项目丙', chats: [{ dir: dirC, hidden: false }] },
+  ])
+  const d9 = localAt(2026, 4, 9, 15, 0)
+  const d10 = localAt(2026, 4, 10, 14, 0)
+  const d11 = localAt(2026, 4, 11, 10, 0)
+
+  await mkdir(at.store, { recursive: true })
+  await writeFile(join(at.store, 'groups.json'), JSON.stringify({
+    'cg-a': { dir: dirA, session: 's-a' },
+    'cg-b': { dir: dirB, session: 's-b' },
+    'cg-c': { dir: dirC, session: 's-c' },
+  }))
+  // 群甲：9 号留下的老 ask 在 11 号已回（10 号看为 settled）；10 号新 ask 一直没回（不带 settled）。
+  await writeGroupLog(at.store, 'cg-a', [
+    { id: 'a-me', from: 'me', kind: 'say', at: d9, text: '重构通知模块' },
+    { id: 'a-ask-old', from: 'claude', kind: 'ask', at: d9 + 1000, text: '旧方案保留吗？', options: ['保留', '删掉'] },
+    { id: 'a-ask-open', from: 'claude', kind: 'ask', at: d10 + 1000, text: '要同步推送吗？', options: ['要', '不要'] },
+    { id: 'a-ans', from: 'me', kind: 'say', at: d11 - 5000, text: '删掉', answer: 'a-ask-old' },
+  ])
+  // 群乙：10 号卡在 blocked，11 号总结收尾（10 号看为 settled）。
+  await writeGroupLog(at.store, 'cg-b', [
+    { id: 'b-me', from: 'me', kind: 'say', at: d10, text: '补全导出功能' },
+    { id: 'b-fail', from: 'codex', kind: 'failed', at: d10 + 2000, text: '导出接口超时。详细报错略。' },
+    { id: 'b-sum', from: 'claude', kind: 'summary', at: d11 - 3000, text: '导出功能已完成。' },
+  ])
+  // 群丙：10 号处于 idle（分过工但还没做完也没在跑），11 号 Claude 正在说话。
+  await writeGroupLog(at.store, 'cg-c', [
+    { id: 'c-me', from: 'me', kind: 'say', at: d10, text: '写接口文档' },
+    { id: 'c-plan', from: 'claude', kind: 'plan', at: d10 + 1000, goal: '补齐接口文档', text: '分工整理。', tasks: [{ from: 'claude', text: '写文档' }] },
+  ])
+
+  const failRun = run('codex-worker/fail-1', 'ext-1', { title: '同步报表', dir: dirA, state: 'failed', startedAt: d10 + 3000, endedAt: d10 + 4000, lastAt: d10 + 4000 })
+  const reviewStuck = run('codex-review/rev-2', 'ext-2', { role: 'review', title: '审查接口', dir: dirA, state: 'done', exitCode: 3, startedAt: d10 + 5000, endedAt: d10 + 6000, lastAt: d10 + 6000 })
+  const stoppedRun = run('codex-worker/stop-1', 'ext-3', { title: '压测脚本', dir: dirA, state: 'stopped', startedAt: d10 + 7000, endedAt: d10 + 8000, lastAt: d10 + 8000 })
+  const retryFailOk = run('codex-worker/ok-1', 'ext-4', { title: '同步报表', dir: dirA, state: 'done', startedAt: d11 - 4000, endedAt: d11 - 2000, lastAt: d11 - 2000 })
+  const retryRevOk = run('codex-review/rev-3', 'ext-5', { role: 'review', title: '审查接口', dir: dirA, state: 'done', exitCode: 0, startedAt: d11 - 3000, endedAt: d11 - 1000, lastAt: d11 - 1000 })
+  at.runs.push(retryFailOk, retryRevOk)
+
+  const runsOn = vi.fn(async (day: string) => day === '2026-04-10' ? [failRun, reviewStuck, stoppedRun] : [])
+  const days = vi.fn(async () => ['2026-04-10', '2026-04-11'])
+  const groups = new Groups({
+    now: () => d11, store: at.store, home: at.home, quotas: at.quotas, idleMs: 60, lostMs: 200, shutdownMs: 2_000, disabled: () => [],
+    roles: async () => chosen, configurable: async () => true,
+    projects: { read: async () => at.source },
+    cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({ HOME: at.home, PATH: at.home + ':' + process.env.PATH }), root: async () => join(at.home, '.claude') },
+    notify: at.notify,
+    dispatch: { available: async () => true, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null, runsOn, days },
+  })
+  cleanups.push(() => groups.shutdown())
+
+  // 让群丙的 Claude 在今天（11 号）正在说话。
+  await groups.say('cg-c', '一直干')
+  await until(async () => expect((await groups.chat('cg-c'))!.claude).toBeDefined())
+
+  const past = (await groups.recap('2026-04-10'))!
+  const byId = new Map(past.todo.map(item => [item.id, item]))
+  // 顺序：ask -> blocked -> idle -> running。
+  expect(past.todo.map(item => item.kind)).toEqual(['ask', 'ask', 'blocked', 'blocked', 'blocked', 'blocked', 'idle'])
+  expect(byId.get('ask:a-ask-old')).toMatchObject({ kind: 'ask', settled: true })
+  expect(byId.get('ask:a-ask-open')!.settled).toBeUndefined()
+  expect(byId.get('task:cg-b:b-me')).toMatchObject({ kind: 'blocked', text: '导出接口超时。', source: { type: 'message', id: 'b-fail' }, settled: true })
+  // 群丙今天在说话，看 10 号时仍是 idle 且不带 settled。
+  expect(byId.get('task:cg-c:c-me')).toMatchObject({ kind: 'idle', goal: '补齐接口文档', source: { type: 'message', id: 'c-me' } })
+  expect(byId.get('task:cg-c:c-me')!.settled).toBeUndefined()
+  // 群外失败与两轮审查后来同标题做成，标 settled；被停下没重做，不带 settled。
+  expect(byId.get('run:codex-worker/fail-1')).toMatchObject({ kind: 'blocked', outside: true, settled: true })
+  expect(byId.get('run:codex-review/rev-2')).toMatchObject({ kind: 'blocked', outside: true, settled: true })
+  expect(byId.get('run:codex-worker/stop-1')).toMatchObject({ kind: 'blocked', outside: true })
+  expect(byId.get('run:codex-worker/stop-1')!.settled).toBeUndefined()
+
+  // 看今天：群丙是 running，且今天所有 todo 永远不带 settled。
+  const today = (await groups.recap())!
+  expect(today.todo.every(item => item.settled === undefined)).toBe(true)
+  expect(today.todo.find(item => item.id === 'task:cg-c:c-me')).toMatchObject({ kind: 'running', from: 'claude' })
+  await groups.halt('cg-c')
+})
+
+it('recap 翻页 older/newer、历史日缓存与非法日期校验', async () => {
+  const at = await setup()
+  const now = localAt(2026, 4, 12, 11, 0)
+  await writeGroupLog(at.store, 'cg-1', [
+    { id: 'm-old', from: 'me', kind: 'say', at: localAt(2026, 4, 8, 9, 0), text: '讨论架构' },
+  ])
+  const runsOn = vi.fn(async (_day: string): Promise<DispatchRun[] | null> => [])
+  const days = vi.fn(async () => ['2026-04-10'])
+  const groups = new Groups({
+    now: () => now, store: at.store, home: at.home, disabled: () => [],
+    roles: async () => chosen, configurable: async () => true,
+    projects: { read: async () => at.source },
+    cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({}), root: async () => join(at.home, '.claude') },
+    notify: at.notify,
+    dispatch: { available: async () => true, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null, runsOn, days },
+  })
+  cleanups.push(() => groups.shutdown())
+
+  // 今天（12 号）没有任何记录：older 指到派活目录日期 10 号，newer 不带。
+  const d12 = (await groups.recap())!
+  expect([d12.day, d12.older, d12.newer]).toEqual(['2026-04-12', '2026-04-10', undefined])
+  expect(runsOn).not.toHaveBeenCalled()
+
+  // 翻到 10 号：older 是群消息日期 8 号，newer 能翻回没有记录的今天（12 号）。
+  const d10 = (await groups.recap('2026-04-10'))!
+  expect([d10.day, d10.older, d10.newer]).toEqual(['2026-04-10', '2026-04-08', '2026-04-12'])
+  expect(runsOn).toHaveBeenCalledTimes(1)
+
+  // 再看一次 10 号命中缓存，不重复调 runsOn。
+  await groups.recap('2026-04-10')
+  expect(runsOn).toHaveBeenCalledTimes(1)
+
+  // 最早一天（8 号）：没有 older，newer 指到 10 号。
+  const d8 = (await groups.recap('2026-04-08'))!
+  expect([d8.day, d8.older, d8.newer]).toEqual(['2026-04-08', undefined, '2026-04-10'])
+
+  // 没读到的那次不记住，下次再读。
+  runsOn.mockResolvedValueOnce(null)
+  await groups.recap('2026-04-09')
+  await groups.recap('2026-04-09')
+  expect(runsOn.mock.calls.filter(([day]) => day === '2026-04-09')).toHaveLength(2)
+
+  // 不存在的日期、格式不对、晚于今天一律返回 null。
+  expect(await groups.recap('2026-02-30')).toBeNull()
+  expect(await groups.recap('2026-4-10')).toBeNull()
+  expect(await groups.recap('not-a-day')).toBeNull()
+  expect(await groups.recap('2026-04-13')).toBeNull()
+})
+
+it('同时派给两家、一家已经汇报另一家跨天还在干：回看那天是正在推进，不标后来已处理；都交了才标', async () => {
+  const at = await setup()
+  const day1 = localAt(2026, 4, 10, 23, 0), now = localAt(2026, 4, 11, 9, 0), session = 'sess-two'
+  await mkdir(at.store, { recursive: true })
+  await writeFile(join(at.store, 'groups.json'), JSON.stringify({ 'cg-1': { dir: at.dir, session } }))
+  await writeGroupLog(at.store, 'cg-1', [
+    { id: 't-me', from: 'me', kind: 'say', at: day1, text: '查一下为什么慢' },
+    { id: 't-rep', from: 'codex', kind: 'report', at: day1 + 60_000, began: day1 + 1000, run: 'codex-worker/two-1', direct: 't-me', text: '查询没走索引。' },
+  ])
+  const first = run('codex-worker/two-1', session, { dir: at.dir, state: 'done', startedAt: day1 + 1000, endedAt: day1 + 50_000, lastAt: day1 + 50_000 })
+  let second = run('agy-ask-read/two-2', session, { agent: 'antigravity', dir: at.dir, state: 'running', startedAt: day1 + 2000, lastAt: now })
+  const groups = new Groups({
+    now: () => now, store: at.store, home: at.home, disabled: () => [],
+    roles: async () => chosen, configurable: async () => true,
+    projects: { read: async () => at.source },
+    cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({}), root: async () => join(at.home, '.claude') },
+    notify: at.notify,
+    dispatch: { available: async () => true, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null, runsOn: async () => [first, second], days: async () => ['2026-04-10'] },
+  })
+  cleanups.push(() => groups.shutdown())
+  const shown = async () => (await groups.recap('2026-04-10'))!.todo.map(item => [item.kind, item.settled])
+  expect(await shown()).toEqual([['running', undefined]])
+  second = { ...second, state: 'done', endedAt: now - 1000, lastAt: now - 1000 }
+  expect(await shown()).toEqual([['running', true]])
+})
+
+it('做完的事第二天说「继续」又有新汇报：第二天的成果是新汇报，不被前一天的总结盖住', async () => {
+  const at = await setup()
+  const now = localAt(2026, 4, 12, 11, 0)
+  await writeGroupLog(at.store, 'cg-1', [
+    { id: 'm1', from: 'me', kind: 'say', at: localAt(2026, 4, 11, 9, 0), text: '改登录页' },
+    { id: 'm2', from: 'claude', kind: 'summary', at: localAt(2026, 4, 11, 10, 0), text: '登录页改好了。' },
+    { id: 'm3', from: 'me', kind: 'say', at: localAt(2026, 4, 12, 9, 0), text: '继续' },
+    { id: 'm4', from: 'claude', kind: 'report', at: localAt(2026, 4, 12, 10, 0), text: '注册页也改好了。' },
+  ])
+  const groups = new Groups({
+    now: () => now, store: at.store, home: at.home, disabled: () => [],
+    roles: async () => chosen, configurable: async () => true,
+    projects: { read: async () => at.source },
+    cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({}), root: async () => join(at.home, '.claude') },
+    notify: at.notify,
+    dispatch: { available: async () => true, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null, runsOn: async () => [], days: async () => [] },
+  })
+  cleanups.push(() => groups.shutdown())
+  expect((await groups.recap())!.done.map(item => [item.goal, item.text])).toEqual([['改登录页', '注册页也改好了。']])
+  expect((await groups.recap('2026-04-11'))!.done.map(item => item.text)).toEqual(['登录页改好了。'])
+})
+
+it('chat 带 upto 时从那条起都带上，与 oldest 合并，找不到当没带', async () => {
+  const at = await setup()
+  const now = localAt(2026, 4, 12, 12, 0)
+  const all: GroupMessage[] = Array.from({ length: 450 }, (_, index) => ({
+    id: `m-${index}`,
+    from: 'claude',
+    kind: index === 10 ? 'ask' : 'say',
+    at: now - 500_000 + index * 1000,
+    text: `消息 ${index}`,
+  }))
+  await writeGroupLog(at.store, 'cg-1', all)
+  const groups = at.open(() => now)
+
+  // upto 比未答的 ask（第 10 条）更早：从第 3 条起全部带上。
+  const from3 = (await groups.chat('cg-1', 'm-3'))!.messages
+  expect([from3[0]!.id, from3.length]).toEqual(['m-3', 447])
+
+  // upto 比未答的 ask（第 10 条）晚：和 oldest 合并，仍从第 10 条起带上。
+  const from200 = (await groups.chat('cg-1', 'm-200'))!.messages
+  expect([from200[0]!.id, from200.length]).toEqual(['m-10', 440])
+
+  // 去掉未答的 ask 后再测：upto 找不到当没带，只留最近 400 条。
+  all[10] = { ...all[10]!, kind: 'say' }
+  await writeGroupLog(at.store, 'cg-1', all)
+  const fresh = at.open(() => now)
+  const missing = (await fresh.chat('cg-1', 'no-such-id'))!.messages
+  expect([missing[0]!.id, missing.length]).toEqual(['m-50', 400])
 })

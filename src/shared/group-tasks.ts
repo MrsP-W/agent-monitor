@@ -13,7 +13,8 @@ export interface TaskPart {
 
 /** 只忽略空白和句末标点；「1.23」和「12.3」是两回事。 */
 const plain = (text: string) => text.replace(/\s+/gu, '').replace(/[。．.！!？?；;，,、…]+$/u, '')
-const same = (a: string, b: string) => plain(a) === plain(b)
+export const sameText = (a: string, b: string) => plain(a) === plain(b)
+const same = sameText
 /** 派活时间只记到秒，分工的话也要排队才进群，差这么多以内算同一轮分工派的。 */
 const PLAN_SLACK_MS = 5_000
 function opening(message: GroupMessage): string {

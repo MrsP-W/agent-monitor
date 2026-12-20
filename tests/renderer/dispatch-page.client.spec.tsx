@@ -30,6 +30,8 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
     /** 总看板上的事。 */
     boardItems: [] as BoardItem[],
     board: vi.fn<DispatchBridge['board']>(async (): Promise<BoardSnapshot | null> => ({ at: Date.now(), items: [...api.boardItems] })),
+    decisions: vi.fn<DispatchBridge['decisions']>(async () => ({ at: Date.now(), items: [] })),
+    recap: vi.fn<DispatchBridge['recap']>(async () => null),
     chat: vi.fn<DispatchBridge['chat']>(async key => { const chat = store.get(key); return chat ? { ...chat, messages: [...chat.messages], runs: [...chat.runs], outside: [...chat.outside], tasks: [...chat.tasks] } : null }),
     say: vi.fn<DispatchBridge['say']>(async (key, text, answer, files, look) => {
       // 和后台一样：点选项的不看 look，照问那一题时的来。
