@@ -990,7 +990,7 @@ it('合回成了：说清已经合回、只在这台电脑上，这件事只留�
   expect(api.mergeThing).toHaveBeenCalledWith('网店#1', 't1', '结算页改成一步')
   // 清单还没读回来就已经按收尾了算：回到它的记录。
   expect(screen.queryByRole('region', { name: t('dispatch.changes') })).toBeNull()
-  expect(screen.getByRole('status').textContent).toBe('「改结算页」已经合回项目，只合在这台电脑上，还没传到网上')
+  expect(screen.getByRole('status').textContent).toBe('「改结算页」已合回这台电脑的项目里，不会自动传到网上')
   expect(screen.getByRole('note').textContent).toContain(t('dispatch.thing.merged'))
   expect(screen.queryByRole('textbox', { name: t('dispatch.say.label') })).toBeNull()
   expect(entry()).toBeNull()
@@ -1042,7 +1042,7 @@ it('合回的每种结果都有明白的话和下一步', async () => {
   expect(outcome()).toBeNull()
 })
 
-it('改到同一处：列出文件，点一下向这件事发一句话让它对好；没送到留在原处说原因', async () => {
+it('改到同一处：列出文件，点一下向这件事发一句话让它合好；没送到留在原处说原因', async () => {
   const api = thingBridge()
   await openThing(api)
   api.merges.push({ state: 'conflict', paths: ['src/cart/price.ts'] })
@@ -1057,7 +1057,7 @@ it('改到同一处：列出文件，点一下向这件事发一句话让它对�
   fireEvent.click(fix()); await settle()
   const text = conflictText(['src/cart/price.ts'], t)
   expect(api.say).toHaveBeenLastCalledWith('网店#1', text, undefined, undefined, false)
-  expect(text).toContain('合上项目最新的代码')
+  expect(text).toContain('先把项目最新的改动合进来')
   expect(text).toContain('两边的意思都要保留')
   expect(text).toContain('src/cart/price.ts')
   // 发出去就回到这件事的对话。
@@ -1065,7 +1065,7 @@ it('改到同一处：列出文件，点一下向这件事发一句话让它对�
   expect(screen.getByRole('region', { name: '网店 · 改结算页' })).toBeTruthy()
 })
 
-it('项目里这些文件有没提交的改动：给个按钮直接去群的「看改动」', async () => {
+it('项目里这些文件有没提交的改动：给个按钮直接去群聊看改动', async () => {
   const api = thingBridge()
   await openThing(api)
   api.merges.push({ state: 'overlap', paths: ['src/cart/price.ts'] })

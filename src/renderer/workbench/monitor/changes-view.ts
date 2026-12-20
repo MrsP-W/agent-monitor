@@ -168,7 +168,7 @@ export function refusedText(place: { readonly id: string; readonly main?: true |
 /** 清单里最多列这么多个文件，多的写「还有几个」。 */
 export const MERGE_PATHS = 20
 /**
- * 合回时两边改到了同一处：请这件事自己在副本里对好。文件多了只列前面的。
+ * 合回时两边改到了同一处：请这件事自己在副本里合好。文件多了只列前面的。
  * 整句不超过一句话的上限：路径只列完整的，放不下的和多出来的一起写成「还有几个」。
  */
 export function conflictText(paths: readonly string[], t: Text): string {

@@ -2292,7 +2292,7 @@ it('群里一眼看到同时在做的几件事和各自的状态，点一下切�
     thing('网店#3', '换图标', {}, { last: msg('claude', 'summary', '都做完了。', 2) }), thing('网店#4', '查日志', { openedAt: now - 5 * min }), thing('网店#5', '搬目录', { state: 'preparing', openedAt: now - min }), thing('网店#6', '试新版', { state: 'failed', openedAt: now })],
   { '网店#1': { messages: [msg('claude', 'ask', '结算页留哪一版？', 3, { options: ['新版', '旧版'] })] } })
   await open(api, '网店')
-  expect(thingTexts()).toEqual(['群聊在干活', '改结算页等你拍板', '补测试在干活', '换图标做完，可以看改动', '查日志没在干', '搬目录正在准备', '试新版没建成'])
+  expect(thingTexts()).toEqual(['群聊在干活', '改结算页等你拍板', '补测试在干活', '换图标做完，可以看改动', '查日志没在干', '搬目录正在准备', '试新版没开成'])
   expect(within(things()!).getAllByRole('button').filter(button => button.getAttribute('aria-current')).map(button => button.textContent)).toEqual(['群聊在干活'])
   expect(thingButton('改结算页').getAttribute('aria-label')).toBe('改结算页，等你拍板')
   expect(sayTo()).toBe('在群聊里说')

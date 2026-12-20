@@ -3179,3 +3179,38 @@ it('另开的事用量各自独立，父群今天合计并去重，单事超线�
   await new Promise(resolve => setTimeout(resolve, 100))
   expect(at.notify).toHaveBeenCalledTimes(2)
 })
+
+it('群日超线等同群的事都算完再提醒，不拿少算的数去说', async () => {
+  const at = await setup()
+  const start = new Date(2026, 11, 18, 12).getTime()
+  let now = start
+  const copy = join(at.home, '.agent-monitor/copies/1/shop')
+  await mkdir(at.store, { recursive: true })
+  await writeFile(join(at.store, 'groups.json'), JSON.stringify({
+    'cg-1': { dir: at.dir, session: 'sess-main' },
+    'thing:1': { dir: copy, session: 'sess-t1', thing: { parent: 'cg-1', title: '修登录', state: 'open', openedAt: start - 20_000, copy, branch: 't/1', base: 'a' } },
+  }))
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  const asked: string[] = []
+  const groups = new Groups({
+    now: () => now, store: at.store, home: at.home, disabled: () => [], roles: async () => chosen, configurable: async () => true,
+    projects: { read: async () => at.source }, cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({}), root: async () => join(at.home, '.claude') },
+    notify: at.notify, dispatch: { available: async () => true, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null },
+    usage: async request => {
+      asked.push(request.key)
+      if (request.key === 'thing:1') await held
+      return { today: { claude: request.key === 'cg-1' ? 51_000_000 : 10_000_000 }, tasks: new Map(), last: new Map(), lastAt: request.now, sources: new Map() }
+    },
+  })
+  cleanups.push(() => groups.shutdown())
+  // 第一次读会记下从什么时候起才提醒，之后的动静才算。
+  await groups.chat('cg-1')
+  now += 1000
+  await until(() => expect(new Set(asked)).toEqual(new Set(['cg-1', 'thing:1'])))
+  await new Promise(resolve => setTimeout(resolve, 200))
+  expect(at.notify).not.toHaveBeenCalled()
+  release()
+  await until(() => expect(at.notify).toHaveBeenCalledTimes(1))
+  expect(at.notify.mock.calls[0]![2]).toEqual(expect.objectContaining({ text: expect.stringContaining('6100 万'), over: 'day:2026-12-18' }))
+})
