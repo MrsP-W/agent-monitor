@@ -188,27 +188,37 @@ export const lookAt = (messages: readonly GroupMessage[], before = Infinity) =>
 /** 点拍板选项时不看输入框旁选的是什么，照问这一题时的来：派出去的活问的，看派它出去的时候。 */
 export const lookOf = (messages: readonly GroupMessage[], ask: GroupMessage) => !ask.permit && lookAt(messages, ask.began ?? ask.at)
 /**
- * 还没回的拍板问题。点选项只关那一题；自己打字只关最近还没回的那一题，其余的留着。
- * 权限询问不一样：自己打字就是没点允许，等着的全部作废，不顶掉别的问题。
+ * 拍板问题的现状与回答。点选项只关那一题，且只有当时还没关的才记回答；
+ * 自己打字只关最近还没回的那条普通问题；权限询问只有点了选项才算答过，被打字作废的、失效的都不记回答。
  */
-export function openAsks(messages: readonly GroupMessage[]): ReadonlySet<string> {
-  const open = new Set<string>(), permits = new Set<string>()
+export function askOutcomes(messages: readonly GroupMessage[]): { open: ReadonlySet<string>; replies: ReadonlyMap<string, GroupMessage> } {
+  const open = new Set<string>(), permits = new Set<string>(), replies = new Map<string, GroupMessage>()
   for (const message of messages) {
     if (message.expired !== undefined) open.delete(message.expired)
     if (message.kind === 'ask') {
       open.delete(message.id); open.add(message.id)
       if (message.permit) permits.add(message.id)
-    }
-    else if (message.from === 'me' && !message.query) {
-      if (message.answer !== undefined) open.delete(message.answer)
-      else {
+    } else if (message.from === 'me' && !message.query) {
+      if (message.answer !== undefined) {
+        if (open.delete(message.answer)) replies.set(message.answer, message)
+      } else {
         let latest: string | undefined
         for (const id of open) { if (permits.has(id)) open.delete(id); else latest = id }
-        if (latest !== undefined) open.delete(latest)
+        if (latest !== undefined) {
+          open.delete(latest)
+          replies.set(latest, message)
+        }
       }
     }
   }
-  return open
+  return { open, replies }
+}
+/**
+ * 还没回的拍板问题。点选项只关那一题；自己打字只关最近还没回的那一题，其余的留着。
+ * 权限询问不一样：自己打字就是没点允许，等着的全部作废，不顶掉别的问题。
+ */
+export function openAsks(messages: readonly GroupMessage[]): ReadonlySet<string> {
+  return askOutcomes(messages).open
 }
 export interface GroupInfo {
   key: string

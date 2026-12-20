@@ -143,6 +143,44 @@ export interface DispatchOptions {
   disabled?: () => readonly string[]
 }
 
+export interface ParsedDay {
+  day: string
+  start: number
+  end: number
+  stamp: string
+  prevStamp: string
+}
+
+function dayStamp(date: Date): string {
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map(part => String(part).padStart(2, '0'))
+    .join('')
+}
+
+/** 校验 YYYY-MM-DD 是否为真实存在的本机日期，返回起止毫秒和目录名日期前缀。 */
+export function parseDay(day: string): ParsedDay | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(day)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const date = Number(match[3])
+  const startDate = new Date(year, month - 1, date)
+  if (
+    startDate.getFullYear() !== year
+    || startDate.getMonth() !== month - 1
+    || startDate.getDate() !== date
+  ) return null
+  const nextDate = new Date(year, month - 1, date + 1)
+  const prevDate = new Date(year, month - 1, date - 1)
+  return {
+    day,
+    start: startDate.getTime(),
+    end: nextDate.getTime() - 1,
+    stamp: dayStamp(startDate),
+    prevStamp: dayStamp(prevDate),
+  }
+}
+
 interface ParsedDispatch {
   script: ScriptName
   pid: number
@@ -157,6 +195,20 @@ interface ParsedDispatch {
 interface ParsedExit {
   code: number
   endedAt: number
+}
+
+interface RunDirEntry {
+  id: string
+  script: ScriptName
+  runDir: string
+}
+
+interface RunCandidate {
+  id: string
+  runDir: string
+  meta: ParsedDispatch
+  exit: ParsedExit | null
+  recovering: boolean
 }
 
 interface RawStep {
@@ -1373,73 +1425,56 @@ export class Dispatch {
     }
   }
 
-  /** 恢复时按会话补查中断以来交回的活。转派只展示子任务，群里仍要能从父编号找到它。 */
-  async state(since: ReadonlyMap<string, number> = new Map()): Promise<(DispatchSnapshot & { transfers?: Map<string, string> }) | null> {
-    const runsReal = await this.resolvedRunsRoot()
-    if (!runsReal) return null
-    const now = this.now()
-    const cutoff = now - DAY_MS
-    const today = new Date(now).setHours(0, 0, 0, 0)
-    // 派活脚本最长跑 90 分钟，再早的记录只看目录名就能跳过；多留一天给时区差异。
-    const oldest = new Date(Math.min(cutoff, ...since.values()) - DAY_MS)
-    const oldestDay = [oldest.getFullYear(), oldest.getMonth() + 1, oldest.getDate()].map(part => String(part).padStart(2, '0')).join('')
+  private async verifyRunDir(runsReal: string, runDir: string): Promise<boolean> {
+    const dirInfo = await lstat(runDir).catch(() => null)
+    if (!dirInfo || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return false
+    const real = await realpath(runDir).catch(() => null)
+    return Boolean(real && real === runDir && isInsideRoot(real, runsReal))
+  }
 
-    const dirs: { id: string; script: ScriptName; runDir: string }[] = []
+  private async scanRunDirs(runsReal: string, accept: (name: string) => boolean): Promise<RunDirEntry[]> {
+    const dirs: RunDirEntry[] = []
     const disabled = this.disabled()
     for (const script of KNOWN_SCRIPTS) {
       if (disabled.includes(agentFor(script))) continue
       const scriptDir = join(runsReal, script)
       const sInfo = await lstat(scriptDir).catch(() => null)
       if (!sInfo || sInfo.isSymbolicLink() || !sInfo.isDirectory()) continue
-      const names = (await readdir(scriptDir).catch(() => [])).filter(name => RUN_DIR_PATTERN.test(name) && name.slice(0, 8) >= oldestDay)
+      const names = (await readdir(scriptDir).catch(() => [])).filter(name => RUN_DIR_PATTERN.test(name) && accept(name))
       for (const runName of names) {
         dirs.push({ id: `${script}/${runName}`, script, runDir: join(scriptDir, runName) })
       }
     }
+    return dirs
+  }
 
-    interface Candidate {
-      id: string
-      runDir: string
-      meta: ParsedDispatch
-      exit: ParsedExit | null
-      recovering: boolean
-    }
+  private async readCandidate(
+    runsReal: string,
+    entry: RunDirEntry,
+    filterMeta?: (meta: ParsedDispatch) => boolean,
+  ): Promise<{ id: string; runDir: string; meta: ParsedDispatch; exit: ParsedExit | null } | null> {
+    if (!await this.verifyRunDir(runsReal, entry.runDir)) return null
+    const meta = await this.readDispatch(entry.runDir, entry.script)
+    if (!meta || (filterMeta && !filterMeta(meta))) return null
+    const exit = await this.readExit(entry.runDir)
+    return { id: entry.id, runDir: entry.runDir, meta, exit }
+  }
 
-    const scanned = await mapLimited(dirs, IO_CONCURRENCY, async ({ id, script, runDir }): Promise<Candidate | null> => {
-      const dirInfo = await lstat(runDir).catch(() => null)
-      if (!dirInfo || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return null
-      const real = await realpath(runDir).catch(() => null)
-      if (!real || real !== runDir || !isInsideRoot(real, runsReal)) return null
-      const meta = await this.readDispatch(runDir, script)
-      if (!meta) return null
-      const interrupted = since.get(meta.session)
-      if (meta.startedAt < cutoff - DAY_MS && interrupted === undefined) return null
-      const exit = await this.readExit(runDir)
-      const recovering = interrupted !== undefined && (exit?.endedAt ?? meta.startedAt) >= interrupted
-      if (exit && meta.startedAt < cutoff && exit.endedAt < today && !recovering) return null
-      return { id, runDir, meta, exit, recovering }
-    })
-
-    const candidates = scanned.filter((item): item is Candidate => item !== null)
-    const activePids = candidates.filter(c => !c.exit).map(c => c.meta.pid)
-    const processMap = activePids.length ? await this.inspectProcesses(activePids) : new Map<number, DispatchProcessInfo>()
-
-    const running = (item: Candidate) => !item.exit && this.isProcessAliveForRun(processMap.get(item.meta.pid), item.meta)
-    const visible = candidates.filter(c => c.exit || c.recovering || c.meta.startedAt >= cutoff || running(c))
-
+  private async buildRuns(
+    runsReal: string,
+    visible: readonly RunCandidate[],
+    processMap: ReadonlyMap<number, DispatchProcessInfo>,
+    select?: (items: RunCandidate[]) => RunCandidate[],
+  ): Promise<{ runs: DispatchRun[]; transfers: Map<string, string> }> {
     const transfers = new Map<string, string>()
     for (const item of visible) {
       const parentId = this.parentRunId(item.meta.parent, runsReal)
       if (parentId) transfers.set(parentId, item.id)
     }
 
-    const newest = (a: Candidate, b: Candidate) => b.meta.startedAt - a.meta.startedAt || b.id.localeCompare(a.id)
-    // 还在跑和今天交回的要全部显示，不能让较早开工、跨午夜交回的活被挤掉。
-    const kept = visible
-      .filter(item => !transfers.has(item.id))
-      .sort((a, b) => Number(!!a.exit) - Number(!!b.exit) || newest(a, b))
-      .filter((item, i) => i < MAX_RUNS || item.recovering || (item.exit?.endedAt ?? item.meta.startedAt) >= today || running(item))
-      .sort(newest)
+    const newest = (a: RunCandidate, b: RunCandidate) => b.meta.startedAt - a.meta.startedAt || b.id.localeCompare(a.id)
+    const deduped = visible.filter(item => !transfers.has(item.id))
+    const kept = (select ? select(deduped) : deduped).sort(newest)
 
     const askRuns = kept.filter(item => item.meta.script.startsWith('agy-ask-'))
     const brainCandidates = askRuns.length
@@ -1451,7 +1486,100 @@ export class Dispatch {
       return this.buildRun(item.id, item.runDir, item.meta, item.exit, processMap, taskRaw, brainCandidates, SNAPSHOT_STEPS)
     })
 
+    return { runs, transfers }
+  }
+
+  /** 恢复时按会话补查中断以来交回的活。转派只展示子任务，群里仍要能从父编号找到它。 */
+  async state(since: ReadonlyMap<string, number> = new Map()): Promise<(DispatchSnapshot & { transfers?: Map<string, string> }) | null> {
+    const runsReal = await this.resolvedRunsRoot()
+    if (!runsReal) return null
+    const now = this.now()
+    const cutoff = now - DAY_MS
+    const today = new Date(now).setHours(0, 0, 0, 0)
+    // 派活脚本最长跑 90 分钟，再早的记录只看目录名就能跳过；多留一天给时区差异。
+    const oldestDay = dayStamp(new Date(Math.min(cutoff, ...since.values()) - DAY_MS))
+
+    const dirs = await this.scanRunDirs(runsReal, name => name.slice(0, 8) >= oldestDay)
+
+    const scanned = await mapLimited(dirs, IO_CONCURRENCY, async (entry): Promise<RunCandidate | null> => {
+      const base = await this.readCandidate(runsReal, entry, meta => meta.startedAt >= cutoff - DAY_MS || since.has(meta.session))
+      if (!base) return null
+      const interrupted = since.get(base.meta.session)
+      const recovering = interrupted !== undefined && (base.exit?.endedAt ?? base.meta.startedAt) >= interrupted
+      if (base.exit && base.meta.startedAt < cutoff && base.exit.endedAt < today && !recovering) return null
+      return { ...base, recovering }
+    })
+
+    const candidates = scanned.filter((item): item is RunCandidate => item !== null)
+    const activePids = candidates.filter(c => !c.exit).map(c => c.meta.pid)
+    const processMap = activePids.length ? await this.inspectProcesses(activePids) : new Map<number, DispatchProcessInfo>()
+
+    const running = (item: RunCandidate) => !item.exit && this.isProcessAliveForRun(processMap.get(item.meta.pid), item.meta)
+    const visible = candidates.filter(c => c.exit || c.recovering || c.meta.startedAt >= cutoff || running(c))
+
+    const newest = (a: RunCandidate, b: RunCandidate) => b.meta.startedAt - a.meta.startedAt || b.id.localeCompare(a.id)
+    // 还在跑和今天交回的要全部显示，不能让较早开工、跨午夜交回的活被挤掉。
+    const { runs, transfers } = await this.buildRuns(runsReal, visible, processMap, items =>
+      items
+        .sort((a, b) => Number(!!a.exit) - Number(!!b.exit) || newest(a, b))
+        .filter((item, i) => i < MAX_RUNS || item.recovering || (item.exit?.endedAt ?? item.meta.startedAt) >= today || running(item)),
+    )
+
     return { at: now, runs, ...(transfers.size && { transfers }) }
+  }
+
+  /** 按本机日期读取那天开始或结束、以及那天结束时还在跑的派活记录。 */
+  async runsOn(day: string): Promise<DispatchRun[] | null> {
+    const parsed = parseDay(day)
+    if (!parsed) return null
+    const runsReal = await this.resolvedRunsRoot()
+    if (!runsReal) return null
+    const { start, end, stamp, prevStamp } = parsed
+    // 派活脚本最长跑 90 分钟，多看前一天的目录就够覆盖跨午夜的记录。
+    const dirs = await this.scanRunDirs(runsReal, name => {
+      const prefix = name.slice(0, 8)
+      return prefix >= prevStamp && prefix <= stamp
+    })
+
+    const scanned = await mapLimited(dirs, IO_CONCURRENCY, async (entry): Promise<RunCandidate | null> => {
+      const base = await this.readCandidate(runsReal, entry, meta => meta.startedAt <= end)
+      if (!base) return null
+      if (base.exit && base.meta.startedAt < start && base.exit.endedAt < start) return null
+      return { ...base, recovering: false }
+    })
+
+    const candidates = scanned.filter((item): item is RunCandidate => item !== null)
+    const activePids = candidates.filter(c => !c.exit).map(c => c.meta.pid)
+    const processMap = activePids.length ? await this.inspectProcesses(activePids) : new Map<number, DispatchProcessInfo>()
+
+    const running = (item: RunCandidate) => !item.exit && this.isProcessAliveForRun(processMap.get(item.meta.pid), item.meta)
+    const visible = candidates.filter(c => c.exit || c.meta.startedAt >= start || running(c))
+
+    const { runs } = await this.buildRuns(runsReal, visible, processMap)
+    return runs
+  }
+
+  /** 按派活目录名列出有合法记录的日期（YYYY-MM-DD，升序）。 */
+  async days(): Promise<string[]> {
+    const runsReal = await this.resolvedRunsRoot()
+    if (!runsReal) return []
+    const disabled = this.disabled()
+    const found = new Set<string>()
+    for (const script of KNOWN_SCRIPTS) {
+      if (disabled.includes(agentFor(script))) continue
+      const scriptDir = join(runsReal, script)
+      const sInfo = await lstat(scriptDir).catch(() => null)
+      if (!sInfo || sInfo.isSymbolicLink() || !sInfo.isDirectory()) continue
+      const names = await readdir(scriptDir).catch(() => [])
+      for (const runName of names) {
+        if (!RUN_DIR_PATTERN.test(runName)) continue
+        const day = `${runName.slice(0, 4)}-${runName.slice(4, 6)}-${runName.slice(6, 8)}`
+        if (found.has(day) || !parseDay(day)) continue
+        if (!await this.verifyRunDir(runsReal, join(scriptDir, runName))) continue
+        found.add(day)
+      }
+    }
+    return [...found].sort()
   }
 
   async detail(id: string): Promise<DispatchDetail | null> {
