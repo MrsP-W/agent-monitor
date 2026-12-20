@@ -84,7 +84,8 @@ it('从群所在子目录开工，带上各层依赖和附件，排除其他忽�
   expect(await row(groups, key)).toMatchObject({ dir: join(root, '子目录'), thing: { title: '一二三四五六七八九十一二三四五六七八九十' } })
   expect(git(root, 'branch', '--show-current')).toBe('monitor/' + short)
   expect(await read(root, '主文件')).toBe('主文件')
-  for (const path of ['node_modules/包', '子目录/node_modules/包']) expect(await read(root, path)).toBe(path)
+  // 克隆依赖用的是 macOS 的 cp -c，Linux 上没有，副本照建、只是不带依赖。
+  if (process.platform === 'darwin') for (const path of ['node_modules/包', '子目录/node_modules/包']) expect(await read(root, path)).toBe(path)
   for (const path of ['.env', '子目录/.env', '钩子']) await expect(lstat(join(root, path))).rejects.toMatchObject({ code: 'ENOENT' })
   expect((await groups.chat(key))!.messages[0]!.files).toEqual([file])
   expect(await groups.discard(parent, file.id)).toBe(false)
