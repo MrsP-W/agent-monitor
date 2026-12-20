@@ -145,9 +145,11 @@ function lineSaid(note: ChangeNote, t: Text): string {
  * 像存密码的文件不带原文：这段话会发给模型，密码不能跟着出去。
  * 不在这里截断，超没超 maxGroupText 由调用方在发之前告诉总指挥。
  */
-export function notesText(notes: readonly ChangeNote[], t: Text): string {
+export function notesText(notes: readonly ChangeNote[], t: Text, thing = false): string {
   const items = notes.map((note, index) => {
-    const where = [placeSaid(note, t), note.commit ? t('dispatch.changes.say.commit', { sha: note.commit.sha.slice(0, 12), title: note.commit.title }) : t('dispatch.changes.say.open'), note.path, lineSaid(note, t)].join('，')
+    // 另开的事只有它那一份副本，改动是和项目比出来的，不分提交没提交。
+    const where = (thing ? [t('dispatch.thing.say.place', { dir: note.place }), note.path, lineSaid(note, t)]
+      : [placeSaid(note, t), note.commit ? t('dispatch.changes.say.commit', { sha: note.commit.sha.slice(0, 12), title: note.commit.title }) : t('dispatch.changes.say.open'), note.path, lineSaid(note, t)]).join('，')
     const stale = note.stale ? t(`dispatch.changes.say.stale.${note.stale}`) : ''
     return [`${index + 1}. ${where}${stale}`, note.line && !note.secret && `   ${t('dispatch.changes.say.was', { text: clip(note.line.text.trim(), QUOTE_LIMIT) })}`, `   ${t('dispatch.changes.say.note', { text: note.text.trim() })}`].filter(Boolean).join('\n')
   })
@@ -161,4 +163,19 @@ export function refusedText(place: { readonly id: string; readonly main?: true |
   const room = maxGroupText - t('dispatch.changes.say.refused', { place: said, detail: '' }).length - 1
   const tail = detail.trim(), kept = tail.length > room ? `…${tail.slice(tail.length - room + 1)}` : tail
   return t('dispatch.changes.say.refused', { place: said, detail: kept })
+}
+
+/** 清单里最多列这么多个文件，多的写「还有几个」。 */
+export const MERGE_PATHS = 20
+/** 合回时两边改到了同一处：请这件事自己在副本里对好。文件多了只列前面的。 */
+export function conflictText(paths: readonly string[], t: Text): string {
+  const listed = paths.slice(0, MERGE_PATHS).map(path => `- ${path}`)
+  if (paths.length > listed.length) listed.push(t('dispatch.thing.merge.pathsMore', { n: paths.length - listed.length }))
+  return t('dispatch.thing.say.conflict', { paths: listed.join('\n') })
+}
+/** 合回时项目自己的检查没过：原话发回这件事去修。检查的输出只带最后一段，保证不超过一句话的上限。 */
+export function mergeRefusedText(detail: string, t: Text): string {
+  const room = maxGroupText - t('dispatch.thing.say.refused', { detail: '' }).length - 1
+  const tail = detail.trim(), kept = tail.length > room ? `…${tail.slice(tail.length - room + 1)}` : tail
+  return t('dispatch.thing.say.refused', { detail: kept })
 }

@@ -70,7 +70,7 @@ export const searchWords = (query: string) => query.toLowerCase().split(/\s+/u).
 /** 每个词都要在问题、回答、项目名或权限那一步的原文里出现；没有词时都算命中。 */
 export function decisionMatches(decision: Decision, words: readonly string[]): boolean {
   if (words.length === 0) return true
-  const text = [decision.question, decision.choice, decision.projectName, decision.permit?.tool, decision.permit?.detail].filter(Boolean).join('\n').toLowerCase()
+  const text = [decision.question, decision.choice, decision.projectName, decision.thing?.title, decision.permit?.tool, decision.permit?.detail].filter(Boolean).join('\n').toLowerCase()
   return words.every(word => text.includes(word))
 }
 /** 先按项目筛，再按词搜；顺序不变。 */
