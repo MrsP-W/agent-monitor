@@ -391,10 +391,18 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
   // 合回项目：点了才合；像存密码的文件要看过名单、再点一次确认才带上。
   const merge = async (place: ChangePlace, secrets = false) => {
     const text = sayOf(place).trim()
-    if (!thing || kept.merging || working || syncing(place) || !text) return
+    // 还有没发的意见、写了一半的意见时不合：先发回去改，或者删掉。
+    if (!thing || kept.merging || working || syncing(place) || !text || kept.notes.length > 0 || unsaved.length > 0) return
+    // 「确认，一起合回」只认名单出来时的那一版清单：清单变过就得重新点合回、重新拿名单。
+    if (secrets && !(kept.merge?.result.state === 'secret' && kept.merge.stamp === place.stamp)) return
     update(now => { now.merging = true; now.merge = undefined; now.fixError = undefined })
     const result = await (secrets ? bridge.mergeThing(key, place.stamp, text, true) : bridge.mergeThing(key, place.stamp, text)).catch((): MergeResult => ({ state: 'failed' }))
-    update(now => { now.merging = false; now.merge = { result, stamp: result.state === 'changed' ? undefined : place.stamp } })
+    update(now => {
+      now.merging = false
+      // 结果回来时清单已经是另一版了：它说的是旧的那版，不留着，更不能拿它的名单去确认新的。
+      const stale = result.state !== 'ok' && result.state !== 'changed' && now.snapshot?.places.find(item => item.id === place.id)?.stamp !== place.stamp
+      now.merge = stale ? undefined : { result, stamp: result.state === 'changed' ? undefined : place.stamp }
+    })
     if (result.state === 'ok') onMerged?.()
     // 中间变过的马上读回新的，请他再看一眼。
     else if (result.state === 'changed') await read()
@@ -443,9 +451,9 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
             const result = outcome && !mine && <Result outcome={outcome} fixing={kept.fixing === place.id} fixError={kept.fixError?.place === place.id ? kept.fixError.text : undefined} t={t} onFix={() => void fix(place.id)} />
             if (thing) return <Place key={place.id} place={place} thing={thing.title} picks={undefined} noted={noted} opened={kept.opened} current={picked?.place === place.id ? picked : undefined} counts={noteCounts} now={now} t={t}
               onPick={pick} onCheck={check} onToggle={toggleCommit} onCheckAll={() => {}}>
-              {(place.files.length > 0 || kept.merge) && <MergeBox bare={place.files.length === 0} say={sayOf(place)} working={working} syncing={syncing(place)} merging={kept.merging} t={t}
+              {(place.files.length > 0 || kept.merge) && <MergeBox bare={place.files.length === 0} say={sayOf(place)} working={working} syncing={syncing(place)} merging={kept.merging} notes={kept.notes.length > 0 || unsaved.length > 0} t={t}
                 onSay={value => update(state => { state.says = new Map(state.says).set(place.id, value) })} onMerge={() => void merge(place)}>
-                {kept.merge && !kept.merging && <MergeOutcome outcome={kept.merge.result} fixing={kept.fixing === place.id} fixError={kept.fixError?.place === place.id ? kept.fixError.text : undefined} t={t}
+                {kept.merge && !kept.merging && (kept.merge.stamp === undefined || kept.merge.stamp === place.stamp || kept.merge.result.state === 'ok') && <MergeOutcome outcome={kept.merge.result} held={working || syncing(place) || kept.notes.length > 0 || unsaved.length > 0} fixing={kept.fixing === place.id} fixError={kept.fixError?.place === place.id ? kept.fixError.text : undefined} t={t}
                   onFix={() => void mergeFix(place.id)} onSecrets={() => void merge(place, true)} onParent={onParent} />}
               </MergeBox>}
             </Place>
@@ -614,29 +622,33 @@ function CommitBox({ place, count, say, working, syncing, committing, t, childre
 }
 
 /** 合回框：一句说明（默认是事名）和「合回项目」。点了才合，不再确认；合回后这件事就收尾。 */
-function MergeBox({ bare, say, working, syncing, merging, t, children, onSay, onMerge }: {
+function MergeBox({ bare, say, working, syncing, merging, notes, t, children, onSay, onMerge }: {
   /** 清单已经空了，只剩上一次的结果要看。 */
-  bare: boolean; say: string; working: boolean; syncing: boolean; merging: boolean; t: WorkbenchText
+  bare: boolean; say: string; working: boolean; syncing: boolean; merging: boolean
+  /** 这件事还有没发的意见，或写了一半的意见。 */
+  notes: boolean; t: WorkbenchText
   /** 最近一次合回的结果。 */
   children: ReactNode
   onSay: (text: string) => void; onMerge: () => void
 }) {
   const why = useId()
   if (bare) return <div className={css.commit} data-bare="">{children}</div>
-  const reason = working ? t('dispatch.thing.merge.working') : syncing ? t('dispatch.changes.commit.syncing') : !say.trim() ? t('dispatch.thing.merge.noText') : undefined
+  const reason = working ? t('dispatch.thing.merge.working') : syncing ? t('dispatch.changes.commit.syncing') : notes ? t('dispatch.thing.merge.notes') : !say.trim() ? t('dispatch.thing.merge.noText') : undefined
   return <div className={css.commit}>
     <textarea rows={2} maxLength={maxCommitText} aria-label={t('dispatch.thing.merge.label')} placeholder={t('dispatch.thing.merge.placeholder')} value={say} disabled={merging} onChange={event => onSay(event.target.value)} />
     <div className={css.cRow}>
       <button type="button" className={page.btn} data-solid="" disabled={merging || reason !== undefined} aria-describedby={why} onClick={onMerge}>{t(merging ? 'dispatch.thing.merge.going' : 'dispatch.thing.merge.go')}</button>
-      <span id={why} className={css.cWhy} data-s={working || syncing ? 'wait' : undefined}>{reason ?? t('dispatch.thing.merge.local')}</span>
+      <span id={why} className={css.cWhy} data-s={working || syncing || notes ? 'wait' : undefined}>{reason ?? t('dispatch.thing.merge.local')}</span>
     </div>
     {children}
   </div>
 }
 
 /** 一次合回的结果：每种一句大白话，加上接下来怎么办。涉及文件的列出来；能一键解决的给按钮。 */
-function MergeOutcome({ outcome, fixing, fixError, t, onFix, onSecrets, onParent }: {
-  outcome: MergeResult; fixing: boolean; fixError: string | undefined; t: WorkbenchText
+function MergeOutcome({ outcome, fixing, fixError, held, t, onFix, onSecrets, onParent }: {
+  outcome: MergeResult
+  /** 现在不能合回（还在干、有没发的意见）：确认按钮也先不能点。 */
+  held: boolean; fixing: boolean; fixError: string | undefined; t: WorkbenchText
   /** 把这次的情况发回这件事，让它自己弄好。 */
   onFix: () => void
   /** 看过名单，像存密码的文件也一起合回。 */
@@ -647,14 +659,14 @@ function MergeOutcome({ outcome, fixing, fixError, t, onFix, onSecrets, onParent
   const failed = fixError && <span className={css.cWhy} data-s="bad">{fixError}</span>
   return <div className={css.cOut} data-s={soft ? 'changed' : state} role={state === 'ok' || soft ? 'status' : 'alert'}>
     <p>{t(`dispatch.thing.merge.${state}`)}</p>
-    {paths && <ul className={css.mPaths} aria-label={t('dispatch.thing.merge.paths')}>{paths.slice(0, MERGE_PATHS).map(path => <li key={path}>{path}</li>)}
-      {paths.length > MERGE_PATHS && <li data-more="">{t('dispatch.thing.merge.pathsMore', { n: paths.length - MERGE_PATHS })}</li>}</ul>}
+    {paths && <ul className={css.mPaths} aria-label={t('dispatch.thing.merge.paths')}>{(state === 'secret' ? paths : paths.slice(0, MERGE_PATHS)).map(path => <li key={path}>{path}</li>)}
+      {state !== 'secret' && paths.length > MERGE_PATHS && <li data-more="">{t('dispatch.thing.merge.pathsMore', { n: paths.length - MERGE_PATHS })}</li>}</ul>}
     {state === 'conflict' && <><p>{t('dispatch.thing.merge.conflictNext')}</p>
       <div className={css.cRow}><button type="button" className={page.btn} disabled={fixing} onClick={onFix}>{t(fixing ? 'dispatch.changes.sending' : 'dispatch.thing.merge.conflictFix')}</button>{failed}</div></>}
     {state === 'overlap' && <><p>{t('dispatch.thing.merge.overlapNext')}</p>
       {onParent && <div className={css.cRow}><button type="button" className={page.btn} onClick={onParent}>{t('dispatch.thing.merge.overlapGo')}</button></div>}</>}
     {state === 'secret' && <><p>{t('dispatch.thing.merge.secretNext')}</p>
-      <div className={css.cRow}><button type="button" className={page.btn} onClick={onSecrets}>{t('dispatch.thing.merge.secretGo')}</button></div></>}
+      <div className={css.cRow}><button type="button" className={page.btn} disabled={held} onClick={onSecrets}>{t('dispatch.thing.merge.secretGo')}</button></div></>}
     {outcome.state === 'refused' && <>
       <pre tabIndex={0}>{outcome.detail}</pre>
       <div className={css.cRow}><button type="button" className={page.btn} disabled={fixing} onClick={onFix}>{t(fixing ? 'dispatch.changes.sending' : 'dispatch.thing.merge.refusedFix')}</button>{failed}</div>

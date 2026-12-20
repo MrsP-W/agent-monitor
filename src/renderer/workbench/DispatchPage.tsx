@@ -9,7 +9,7 @@ import { DispatchRoles } from './DispatchRoles.tsx'
 import { PaneSplit } from './PaneSplit.tsx'
 import { fitGroups, GROUPS_INSET, readGroupsWidth, writeGroupsWidth } from './monitor/layout.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
-import { agentKeys, agoText, askCounts, boardSections, busyThings, cardOpen, clockText, contextLevel, countText, dayText, dispatchAgents, firstSentence, folderName, groupFamily, groupTurns, lastMoveAt, modelName, nativeAsks, nowText, outsideOpen, plainSteps, projectLabel, rivalSessions, spanText, stalledMinutes, targetKey, taskTag, thingLive, thingLook, tokenSum, tokensText, type BoardRow, type BoardSection, type CardChoice, type GroupTurn, type ThingLook } from './monitor/dispatch-view.ts'
+import { agentKeys, agoText, askCounts, askKey, boardSections, busyThings, cardOpen, clockText, contextLevel, countText, dayText, dispatchAgents, firstSentence, folderName, groupFamily, groupTurns, lastMoveAt, modelName, nativeAsks, nowText, outsideOpen, plainSteps, projectLabel, rivalSessions, spanText, stalledMinutes, targetKey, taskTag, thingLive, thingLook, tokenSum, tokensText, type BoardRow, type BoardSection, type CardChoice, type GroupTurn, type ThingLook } from './monitor/dispatch-view.ts'
 import type { BoardMode } from './monitor/days-view.ts'
 import type { MonitorSession } from './monitor/model.ts'
 import { dismissedSnapshot, subscribeDismissed } from './monitor/dismissed.ts'
@@ -30,8 +30,8 @@ type Opened = { id: string; agent: Agent; title: string }
 type Pending = { id: string; key: string; text: string; at: number; sent: boolean; answer?: string | undefined; files?: readonly GroupFile[] | undefined; look?: true | undefined
   /** 另开一件事的第一句：切到那件事之前，先留在写它的那一页上。 */
   from?: string | undefined }
-/** 「另开一件事」还没发出去时，草稿、附件、录音记在这个名下，不和群聊的混在一起。 */
-const newThingKey = (parent: string) => `${parent}\nnew`
+/** 「另开一件事」还没发出去时，草稿、附件、录音记在这个名下，不和群聊的混在一起。真实的 key 是 cg-、dir:、thing: 开头的，不会和它重名。 */
+const newThingKey = (parent: string) => `new:${parent}`
 /** 页面底部的一句话提示；ok 是做成了的，不用报错的颜色。 */
 type Toast = { text: string; id: number; ok?: true }
 /** 输入框上方待发的一个附件；还在存的没有 file。 */
@@ -193,6 +193,8 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   const drawer = useRef<HTMLElement>(null)
   /** 刚加的文件夹，等它出现在清单里就切过去。 */
   const wanted = useRef<string>()
+  /** wanted 是另开的事时，记下是从哪个群的「另开一件事」发出去的。 */
+  const wantedFrom = useRef<string>()
 
   // 没选过群就停在「全部项目」。选的群不在了也回到「全部项目」：
   // 清单还是打开页面时带进来的旧数据、里面没有选过的群时，先不换，等新清单确认它真不在了再换，免得话发到别的群。
@@ -222,13 +224,18 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     const target = wanted.current
     // 点了系统通知进来的，切到发通知的那个群。
     if (focus && focus.at !== memory.focused && groups.some(group => group.key === focus.key)) { memory.focused = focus.at; choose(focus.key) }
+    else if (target !== undefined && wantedFrom.current !== undefined && composingNow.current !== wantedFrom.current) {
+      // 另开的事建好了，但清单回来前他已经去看别的了：不拉回来，第一句也不再留在写它的那一页。
+      wanted.current = undefined; wantedFrom.current = undefined
+      setPending(list => list.some(item => item.key === target && item.from !== undefined) ? list.map(item => item.key === target ? { ...item, from: undefined } : item) : list)
+    }
     else if (target !== undefined && groups.some(group => group.key === target)) {
-      wanted.current = undefined; choose(target)
+      wanted.current = undefined; wantedFrom.current = undefined; choose(target)
       // 另开的事的第一句跟着过去，不再留在写它的那一页。
       setPending(list => list.some(item => item.key === target && item.from !== undefined) ? list.map(item => item.key === target ? { ...item, from: undefined } : item) : list)
     }
     else if (lost) setPicked(undefined)
-  }, [groups, choose, focus, lost])
+  }, [groups, choose, focus, lost, fresher, composing])
 
   // 总看板：和群清单一样的节奏取；没装派活脚本或取不到时当作空的。点过选项的先藏起来，不等下一轮。
   const readBoard = useCallback(() => bridge.board(), [bridge])
@@ -237,7 +244,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   // 换页回来先显示上次看到的。
   const board = polled ?? memory.board
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set())
-  /** 刚点过选项的那几个问题的消息 id：今天的小结里也先藏起来。 */
+  /** 刚点过选项的那几个问题（按 askKey 记，连是哪段对话一起）：今天的小结里也先藏起来。 */
   const [answeredAsks, setAnsweredAsks] = useState<ReadonlySet<string>>(new Set())
   const [answering, setAnswering] = useState<string>()
   const items = useMemo(() => (board?.items ?? []).filter(item => !answered.has(item.id)), [board, answered])
@@ -430,7 +437,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
       // 还停在写这一句的页面上才切过去；已经去看别的了就不拉回来。
       const stay = composingNow.current === parent
       setPending(list => list.map(item => item.id === id ? { ...item, key: result.key, from: stay ? slot : undefined, sent: true } : item))
-      if (stay) wanted.current = result.key
+      if (stay) { wanted.current = result.key; wantedFrom.current = parent }
       refreshGroups(); refreshBoard()
       return
     }
@@ -490,7 +497,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     setAnswering(undefined)
     if (result !== 'ok') { setToast({ text: t(`dispatch.say.${result}`), id: Date.now() }); return }
     setAnswered(now => new Set(now).add(item.id))
-    setAnsweredAsks(now => new Set(now).add(item.source.id))
+    setAnsweredAsks(now => new Set(now).add(askKey(item)))
     refreshBoard(); refreshGroups(); refreshChat()
   }
 
@@ -576,7 +583,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     const added = await bridge.addFolder().catch(() => null)
     setAdding(false)
     if (added === null) return
-    wanted.current = added
+    wanted.current = added; wantedFrom.current = undefined
     refreshGroups()
   }
 
@@ -1076,7 +1083,8 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
   /** 附件：回形针、拖进来、粘贴截图。 */
   const picker = useRef<HTMLInputElement>(null)
   const [drop, setDrop] = useState(false)
-  const carries = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files')
+  // 收尾了、没建成的事不收附件。
+  const carries = (event: DragEvent) => !silent && Array.from(event.dataTransfer?.types ?? []).includes('Files')
   const dragOver = (event: DragEvent<HTMLElement>) => { if (!carries(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDrop(true) }
   const dragLeave = (event: DragEvent<HTMLElement>) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop(false) }
   const dropped = (event: DragEvent<HTMLElement>) => { if (!carries(event)) return; event.preventDefault(); setDrop(false); onAttach(Array.from(event.dataTransfer.files)); input.current?.focus({ preventScroll: true }) }
@@ -1114,7 +1122,7 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
     submit()
   }
   const toggle = (key: string) => setUnfolded(now => { const next = new Set(now); if (!next.delete(key)) next.add(key); return next })
-  const body = (turn: GroupTurn) => turn.messages.map(message => <Message key={message.id} message={message} asking={open.has(message.id)} ended={ends.get(message.id)} marked={marked === message.id} parts={parts} />)
+  const body = (turn: GroupTurn) => turn.messages.map(message => <Message key={message.id} message={message} asking={!silent && open.has(message.id)} ended={silent && open.has(message.id) ? 'void' : ends.get(message.id)} marked={marked === message.id} parts={parts} />)
 
   return <section ref={whole} className={css.chat} aria-label={fullName} onDragEnter={dragOver} onDragOver={dragOver} onDragLeave={dragLeave} onDrop={dropped}>
     <header className={css.cHead}>

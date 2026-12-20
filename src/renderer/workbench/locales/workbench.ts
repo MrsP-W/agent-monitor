@@ -704,6 +704,7 @@ export const zh = {
   'dispatch.thing.merge.local': '点了才合回，合回后这件事就收尾。只合到这台电脑上的项目里，不会传到网上。',
   'dispatch.thing.merge.working': '这件事还在干，等做完再合回。',
   'dispatch.thing.merge.noText': '先写一句合回说明。',
+  'dispatch.thing.merge.notes': '还有意见没发回去。先发回去让它改，或者把意见删掉，再合回。',
   'dispatch.thing.merge.ok': '已经合回项目，这件事收尾了。只合在这台电脑上，还没传到网上。',
   'dispatch.thing.merge.empty': '这件事没有改动，没有东西可以合回。不做了的话，回到这件事点「不要了」收掉。',
   'dispatch.thing.merge.changed': '刚才这件事的文件又变了，这次没有合回。清单已经重新读过，请再看一眼，没问题再点合回。',

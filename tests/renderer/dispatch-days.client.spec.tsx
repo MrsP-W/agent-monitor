@@ -539,3 +539,16 @@ it('另开的事已经找不到了：小结和决定记录里那条还写着「�
   await show('决定记录')
   expect((screen.getByRole('button', { name: '到「网店 · 早就清掉的」群里看这条：要上线吗？' }) as HTMLButtonElement).disabled).toBe(true)
 })
+
+it('在「现在」里答了一件事的问题，小结里只藏那件事的那一条：别的对话里编号相同的问题还在', async () => {
+  const ref = { key: '网店#1', title: '改结算页' }
+  const api = bridge([group('网店'), group('网店#1', { name: '网店', thing: { parent: '网店', title: '改结算页', state: 'open', openedAt: now - 60 * min } })])
+  // 不同的事各有各的消息编号，会撞上。
+  api.boardItems = [item('ask', 'm1', '结算页留哪一版？', 5, { id: 'ask:thing', options: ['新版'], thing: ref }), item('ask', 'm1', '要上线吗？', 9, { id: 'ask:main', options: ['上线'] })]
+  api.days.set('2026-12-20', today({ todo: [todo('ask', 'm1', '改结算页', 5, { id: 'todo:thing', text: '结算页留哪一版？', thing: ref }), todo('ask', 'm1', '上线优惠券', 9, { id: 'todo:main', text: '要上线吗？' })] }))
+  await open(api)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '回答「网店 · 改结算页」：新版' })) })
+  expect(api.say).toHaveBeenLastCalledWith('网店#1', '新版', 'm1')
+  await show('每日小结')
+  expect(regionTexts('明日待办')).toEqual(['CC网店Claude Code14:51上线优惠券要上线吗？'])
+})

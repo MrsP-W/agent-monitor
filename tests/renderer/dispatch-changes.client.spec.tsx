@@ -1089,3 +1089,74 @@ it('项目自己的检查没过：原样给出检查的话，能一键发回这�
   expect(mergeRefusedText('x'.repeat(maxGroupText * 2), t).length).toBeLessThanOrEqual(maxGroupText)
   expect(screen.queryByRole('region', { name: t('dispatch.changes') })).toBeNull()
 })
+
+it('密码文件的确认只对当时那一版清单有效：清单变了提示收起，要重新点合回；迟到的旧结果也不能拿来确认新的', async () => {
+  const api = thingBridge()
+  await openThing(api)
+  const confirm = () => within(card()).queryByRole('button', { name: t('dispatch.thing.merge.secretGo') })
+  const refresh = async (stamp: string) => { api.byKey['网店#1'] = snapshot([thingPlace(stamp)]); fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.changes.refresh') })); await settle() }
+  // 名单完整列出，不截到 20 个。
+  const many = Array.from({ length: 25 }, (_, index) => `keys/k${index}.pem`)
+  api.merges.push({ state: 'secret', paths: many })
+  fireEvent.click(mergeButton()); await settle()
+  expect(mergePaths()).toEqual(many)
+  expect(confirm()).toBeTruthy()
+  // 清单换了一版：提示收起，没有确认按钮，只能重新点合回。
+  await refresh('t2')
+  expect(outcome()).toBeNull()
+  expect(confirm()).toBeNull()
+  expect(api.mergeThing).toHaveBeenCalledTimes(1)
+  // 合回还没回来清单就变了：回来的名单说的是旧的那版，不显示、不能确认。
+  let late!: (result: MergeResult) => void
+  api.mergeThing.mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
+  fireEvent.click(mergeButton())
+  await refresh('t3')
+  await act(async () => { late({ state: 'secret', paths: ['.env'] }) })
+  expect(outcome()).toBeNull()
+  expect(confirm()).toBeNull()
+  // 重新点，拿到这一版的名单，确认带的是这一版。
+  api.merges.push({ state: 'secret', paths: ['.env'] })
+  fireEvent.click(mergeButton()); await settle()
+  fireEvent.click(confirm()!); await settle()
+  expect(api.mergeThing).toHaveBeenLastCalledWith('网店#1', 't3', '改结算页', true)
+})
+
+it('这件事还有没发的意见或写了一半的意见时不能合回，说明先发回去改或删掉', async () => {
+  const api = thingBridge()
+  await openThing(api)
+  const why = () => document.getElementById(mergeButton().getAttribute('aria-describedby')!)!.textContent
+  fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  // 写了一半还没记下。
+  fireEvent.click(lineButton('return cart.total - cart.coupon'))
+  fireEvent.change(editor(), { target: { value: '优惠券不能减成负数' } })
+  expect(mergeButton().disabled).toBe(true)
+  expect(why()).toBe(t('dispatch.thing.merge.notes'))
+  // 记下了、还没发。
+  fireEvent.click(body().getByRole('button', { name: t('dispatch.changes.note.save') })); await settle()
+  expect(mergeButton().disabled).toBe(true)
+  expect(why()).toBe(t('dispatch.thing.merge.notes'))
+  fireEvent.click(mergeButton())
+  expect(api.mergeThing).not.toHaveBeenCalled()
+  // 发回去以后就能合了。
+  fireEvent.click(sendButton()); await settle()
+  fireEvent.click(entry()!); await settle()
+  expect(mergeButton().disabled).toBe(false)
+  expect(why()).toBe(t('dispatch.thing.merge.local'))
+})
+
+it('发回去的冲突说明不超过一句话的上限：只列放得下的完整路径，后面写还有几个', () => {
+  const long = Array.from({ length: 20 }, (_, index) => `src/${'很长的目录/'.repeat(120)}f${index}.ts`)
+  const text = conflictText(long, t)
+  expect(text.length).toBeLessThanOrEqual(maxGroupText)
+  const listed = text.split('\n').filter(line => line.startsWith('- ')).map(line => line.slice(2))
+  expect(listed.length).toBeGreaterThan(0)
+  expect(listed.length).toBeLessThan(long.length)
+  expect(listed).toEqual(long.slice(0, listed.length))
+  expect(text.endsWith(`还有 ${long.length - listed.length} 个文件没列出来`)).toBe(true)
+  // 一条都放不下时也不超：只写有几个。
+  const huge = [`src/${'x'.repeat(maxGroupText)}.ts`, 'b.ts']
+  expect(conflictText(huge, t).length).toBeLessThanOrEqual(maxGroupText)
+  expect(conflictText(huge, t).endsWith('还有 2 个文件没列出来')).toBe(true)
+  // 放得下的照旧全列。
+  expect(conflictText(['a.ts', 'b.ts'], t)).toContain('- a.ts\n- b.ts')
+})

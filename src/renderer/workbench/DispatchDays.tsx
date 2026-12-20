@@ -5,7 +5,7 @@ import { Ava, DISPATCH_REFRESH_MS, Markdown, Results, Tag, usePolled } from './D
 import { useForeground } from './foreground.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import { boardModes, dayKey, dayTitle, decisionDays, decisionProjects, doneGroups, filterDecisions, longQuestion, todoGroups, whenText, type BoardMode, type TodoRow } from './monitor/days-view.ts'
-import { agentKeys, clockText, firstSentence, projectLabel, targetKey, type NativeAsk } from './monitor/dispatch-view.ts'
+import { agentKeys, askKey, clockText, firstSentence, projectLabel, targetKey, type NativeAsk } from './monitor/dispatch-view.ts'
 import type { MonitorSession } from './monitor/model.ts'
 import css from './DispatchPage.module.css'
 
@@ -67,6 +67,7 @@ export function DayRecapView({ bridge, t, now, natives, answered, hasGroup, grou
   /** 三家对话里原生的「等你决定」，只在看今天时并进待办。 */
   natives: readonly NativeAsk[]
   /** 在「现在」里刚点过选项的那几个问题（消息 id），今天先不列。 */
+  /** 刚点过选项的问题，按 askKey 记。 */
   answered: ReadonlySet<string>
   hasGroup: (project: string) => boolean; groupName: (project: string) => string | undefined; titleOf: (session: MonitorSession) => string
   openId: string | undefined; onOpen: (target: DaysTarget, event: { currentTarget: HTMLElement }) => void
@@ -114,7 +115,7 @@ export function DayRecapView({ bridge, t, now, natives, answered, hasGroup, grou
 
   const heads = useId()
   const done = recap?.done ?? []
-  const todo = useMemo(() => todoGroups((recap?.todo ?? []).filter(item => !(today && item.kind === 'ask' && item.source.type === 'message' && answered.has(item.source.id))), today ? natives : []), [recap, today, natives, answered])
+  const todo = useMemo(() => todoGroups((recap?.todo ?? []).filter(item => !(today && item.kind === 'ask' && item.source.type === 'message' && answered.has(askKey(item)))), today ? natives : []), [recap, today, natives, answered])
   const todoCount = todo.reduce((sum, group) => sum + group.rows.length, 0)
   const day = recap?.day ?? dayKey(now)
 
