@@ -12,7 +12,7 @@ body:
     attributes:
       label: App version / 应用版本
       description: Under 设置 → 关于 (Settings → About). If the app won't open, enter the version you downloaded. / 在「设置 → 关于」里；打不开时填下载的版本。
-      placeholder: "5.38.0"
+      placeholder: "5.39.0"
     validations:
       required: true
   - type: input
