@@ -667,11 +667,11 @@ it('额度用完、中途断掉都说清楚；连着说的两句只开一个进�
   await until(async () => expect((await at.said(groups)).at(-1)![2]).toContain('额度用完了'))
   expect(await at.calls()).toHaveLength(1)
   await groups.say('cg-1', '五小时')
-  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了，12:10 重置，到时再说一句就接着干。急的话在这里 @Codex 或 @Antigravity，直接派给它。']))
+  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了，12:10 重置，到时再说一句就接着干。急的话在消息里加上 @Codex 或 @Antigravity 再发一次，就直接交给它做。']))
   await groups.say('cg-1', '一周')
-  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了，12月21日 13:00 重置，到时再说一句就接着干。急的话在这里 @Codex 或 @Antigravity，直接派给它。']))
+  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了，12月21日 13:00 重置，到时再说一句就接着干。急的话在消息里加上 @Codex 或 @Antigravity 再发一次，就直接交给它做。']))
   await groups.say('cg-1', '别处时区')
-  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了。等额度重置后再说一句就接着干。急的话在这里 @Codex 或 @Antigravity，直接派给它。']))
+  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了。等额度重置后再说一句就接着干。急的话在消息里加上 @Codex 或 @Antigravity 再发一次，就直接交给它做。']))
   await groups.say('cg-1', '上下文')
   await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 出错停下了，已经改的文件留着。再说一句就接着干。']))
   await groups.say('cg-1', '崩了')
@@ -2146,9 +2146,9 @@ it('两步各自等拍板，只允许点中的一步，按原输入回复，不�
   await groups.say('cg-1', events('【分工】先检查', permission('甲', input), permission('乙', { file_path: '位置', content: '全文' }, 'Write')))
   const [a, b] = await permits(groups, 2)
   expect((await at.said(groups)).map(m => m[1])).toEqual(['say', 'plan', 'ask', 'ask'])
-  expect(a!.permit!.detail).toMatch(/202E.*200B.*0001.*000A.*完整原文.*run_in_background.*true.*dangerouslyDisableSandbox.*true/su)
+  expect(a!.permit!.detail).toMatch(/^命令：\n    查.*202E.*200B.*0001.*\n    完整原文\n放到后台跑：true\n不受沙箱限制：true$/su)
   expect(a!.permit!.detail).not.toMatch(/[\u202e\u200b\u0001]/u)
-  expect(a!.text).toContain('它说是为了：\\*\\*查清原因')
+  expect(a!.text).toContain('它说是为了：**查清原因')
   expect(b!.permit!.detail).toMatch(/位置.*全文/su)
   expect((await groups.board())!.items[0]).toMatchObject({ kind: 'ask', permit: expect.any(Object), options: ['允许这一次', '不允许'] })
   expect(at.notify).toHaveBeenCalledTimes(2)
@@ -2166,6 +2166,8 @@ it('两步各自等拍板，只允许点中的一步，按原输入回复，不�
   expect(await at.texts()).toHaveLength(1)
   const messages = (await groups.chat('cg-1'))!.messages
   expect(messages.slice(-2)).toMatchObject([{ answer: b!.id, text: '不允许' }, { answer: a!.id, text: '允许这一次' }])
+  // 点允许不算新的要求，任务卡上仍是原话。
+  expect((await groups.chat('cg-1'))!.tasks[0]!.latest?.text).not.toBe('允许这一次')
   expect(handoff(messages, { dir: at.dir })).not.toMatch(/拍板：|允许这一次|不允许/u)
   expect(at.onAsks.mock.lastCall![0]).toEqual([])
 })
@@ -2275,7 +2277,7 @@ it('Claude 可用时点名仍交给它，额度提示只在紧张时带上，读
   const at = await setup(), groups = at.open()
   at.quotas.mockResolvedValue([quota('codex'), quota('antigravity', 'low')])
   await groups.say('cg-1', '@Codex 做')
-  await until(async () => expect((await at.texts())[0]).toMatch(/^（额度：Codex 本周用完了，12月22日 13:00 重置；Antigravity 本周快用完了.*）\n@Codex 做$/u))
+  await until(async () => expect((await at.texts())[0]).toMatch(/^（额度：Codex 本周额度用完了，12月22日 13:00 恢复；Antigravity 本周额度快用完了.*）\n@Codex 做$/u))
   at.quotas.mockResolvedValue([quota('codex', 'ok')])
   await groups.say('cg-1', '可以')
   at.quotas.mockRejectedValue(new Error('读不到'))
@@ -2473,7 +2475,7 @@ it('编辑和其他工具完整显示输入，点选项后不发新指令，失�
   const other = { 参数: { 内容: '完整输入', 数量: 5 } }
   await groups.say('cg-1', events('【等你拍板】继续吗？\n- 继续', permission('甲', edit, 'Edit'), permission('乙', other, '其他')))
   const [a, b] = await permits(groups, 2)
-  expect(a!.permit!.detail).toMatch(/完整位置.*改前.*改后.*replace_all.*false/su)
+  expect(a!.permit!.detail).toMatch(/完整位置.*改前.*改后.*全部替换.*false/su)
   expect(b!.permit!.detail).toBe(JSON.stringify(other))
   claude(groups).stdout.emit('data', '{"type":"control_cancel_request","request_id":"甲"}\n')
   await until(async () => expect(openAsks((await groups.chat('cg-1'))!.messages).size).toBe(2))
@@ -2507,7 +2509,7 @@ it('额度失败后没点名的拍板仍送 Claude，成功后恢复正常派活
   await g.say('cg-1', '问我')
   await until(async () => expect((await g.groups())!.groups[0]!.waiting).toBe(true))
   await g.say('cg-1', events('【等你拍板】选哪家？\n- 甲', { type: 'result', is_error: true, result: "You've hit your weekly limit" }))
-  await until(async () => expect((await at.said(g)).at(-1)![2]).toContain('直接派给它'))
+  await until(async () => expect((await at.said(g)).at(-1)![2]).toContain('直接交给它做'))
   const question = (await g.chat('cg-1'))!.messages.findLast(m => m.kind === 'ask')!
   await g.say('cg-1', '@Codex 查', undefined, [], true)
   await at.sent()
@@ -2612,4 +2614,27 @@ it('退出时等着换人的活不再派出', async () => {
   await sweeping
   expect(await at.log()).toHaveLength(1)
   expect((await at.entry()).direct).toBeUndefined()
+})
+
+it('设置里关掉的助手不派；Claude 正开着时点名不重新查登录', async () => {
+  const at = await directSetup(), g = at.groups
+  at.disabled.push('codex')
+  await g.say('cg-1', '@Codex 查', undefined, [], true)
+  expect((await at.said(g)).at(-1)![2]).toContain('没打开 Codex')
+  expect(await at.log()).toEqual([])
+  at.disabled.length = 0
+  at.quotas.mockResolvedValue([])
+  await g.say('cg-1', '一直干')
+  await until(async () => expect(await at.texts()).toHaveLength(1))
+  const asked = at.available.mock.calls.length
+  expect(await g.say('cg-1', '@Codex 再查')).toBe('ok')
+  expect(at.available.mock.calls.length).toBe(asked)
+  expect(await at.log()).toEqual([])
+  await g.halt('cg-1')
+})
+
+it('多行内容里冒充别的项也看得出来：每行都缩进', async () => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', events(permission('甲', { command: 'ls\n不受沙箱限制：false', dangerouslyDisableSandbox: true })))
+  expect((await permits(groups))[0]!.permit!.detail).toBe('命令：\n    ls\n    不受沙箱限制：false\n不受沙箱限制：true')
 })

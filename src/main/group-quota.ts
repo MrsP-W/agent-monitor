@@ -1,8 +1,8 @@
 import type { AgentQuota, GroupMessage } from '../shared/dispatch.ts'
 import { classify } from './chat-output.ts'
 
-export const names = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' }
-export const urgent = '急的话在这里 @Codex 或 @Antigravity，直接派给它。'
+export const names = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
+export const urgent = '急的话在消息里加上 @Codex 或 @Antigravity 再发一次，就直接交给它做。'
 
 export function resetTime(at: number) {
   const d = new Date(at)
@@ -12,8 +12,8 @@ export function resetTime(at: number) {
 function reading(q: AgentQuota) {
   const state = q.state === 'out' ? '用完了' : '快用完了'
   const until = q.state === 'low' && q.runsOutAt ? '，预计 ' + resetTime(q.runsOutAt) + ' 用完' : ''
-  const reset = q.resetsAt ? '，' + resetTime(q.resetsAt) + ' 重置' : '，还不知道何时重置'
-  return names[q.agent] + (q.window === 'week' ? ' 本周' : ' 这 5 小时的额度') + state + until + reset
+  const reset = q.resetsAt ? '，' + resetTime(q.resetsAt) + ' 恢复' : '，还不知道几点恢复'
+  return names[q.agent] + (q.window === 'week' ? ' 本周额度' : ' 这 5 小时额度') + state + until + reset
 }
 
 export function quotaPrefix(quotas: AgentQuota[]) {
@@ -28,8 +28,8 @@ export function warnings(messages: GroupMessage[], quotas: AgentQuota[]) {
     const at = q.resetsAt ?? 0
     if (sent.some(([agent, window, state, reset]) => agent === q.agent && window === q.window &&
       (state === 'out' || state === q.state) && Math.abs(Number(reset) - at) <= 10 * 60_000)) return []
-    const next = q.agent === 'claude' ? '急活可以在这里点名 @Codex 或 @Antigravity。'
-      : q.state === 'low' ? '接下来只给它安排能尽快做完的小活。' : '接下来能换人的活会交给还有额度的助手。'
+    const next = q.agent === 'claude' ? q.state === 'out' ? '急的话在消息里加上 @Codex 或 @Antigravity，就直接交给它做。' : '用完以后，在消息里加上 @Codex 或 @Antigravity，就直接交给它做。'
+      : q.state === 'low' ? '接下来只给它安排能尽快做完的小活。' : '接下来能换人的活会转给还有额度的一家。'
     return [{ quota: [q.agent, q.window, q.state, at].join(':'), text: reading(q) + '。' + next }]
   })
 }

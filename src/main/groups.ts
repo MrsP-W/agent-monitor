@@ -16,7 +16,7 @@ import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import type { ClaudeProjects } from './claude-projects.ts'
 import type { ChatCli } from './chat-cli.ts'
 import { expiredPermit, Permits } from './permit.ts'
-import { failure, GroupQuota, quotaPrefix, urgent, warnings } from './group-quota.ts'
+import { failure, GroupQuota, quotaPrefix, warnings } from './group-quota.ts'
 import { assignment, DirectDispatch, mentions, reportRule, type DirectJob } from './direct-dispatch.ts'
 import { stopGroup } from './chat.ts'
 import { SNAPSHOT_STEPS, type Dispatch } from './dispatch.ts'
@@ -1443,10 +1443,12 @@ export class Groups {
     if (targets.length) {
       if (!(await stat(group.dir).catch(() => null))?.isDirectory()) return 'folder-missing'
       const out = this.quota.out || quotas.some(q => q.agent === 'claude' && q.state === 'out')
-      if (!out) available = await this.availability(group.dir)
-      if (out || !available?.state.available) {
+      // 正开着的就是能用，不重新查登录。
+      const open = current && !current.closing && !current.halted
+      if (!out && !open) available = await this.availability(group.dir)
+      if (out || (available && !available.state.available)) {
         if (this.closed || generation !== this.direct.generation(key)) return 'failed'
-        const reason = out ? 'Claude 额度用完了' : available?.state.problem === 'not-installed' ? '没装 Claude' : 'Claude 还没登录'
+        const reason = out ? 'Claude Code 额度用完了' : available?.state.problem === 'not-installed' ? '没装 Claude Code' : 'Claude Code 还没登录'
         const owner = index[key] ??= { dir: group.dir }
         if (!owner.session) { owner.session = randomUUID(); await this.save() }
         if (current?.permits.waiting && (ask === undefined || look)) await current.permits.cancel(undefined, true)
@@ -1463,10 +1465,7 @@ export class Groups {
     const recovery = entry?.interrupted && !this.live.get(key)?.replaying ? (await this.sweep()).recovery.get(key) : undefined
     const rotate = !!entry?.session && !entry.interrupted && await this.shouldRotate(key, entry)
     const live = await this.ready(key, group.dir, rotate, available)
-    if (typeof live === 'string') {
-      if (live === 'signed-out') await this.post(key, { from: 'claude', kind: 'failed', text: 'Claude 还没登录。' + urgent })
-      return live
-    }
+    if (typeof live === 'string') return live
     if (entry?.interrupted && recovery) return this.recover(key, entry, live, recovery, { content, message, prefix })
     return this.send(key, live, content, message, prefix)
   }
@@ -1814,7 +1813,7 @@ export class Groups {
     if (request) request.cancelled = true
     const entry = (await this.index())[key], sessions = entry && new Set(sessionsOf(entry))
     const direct = !!entry?.direct
-    if (entry && direct) await this.direct.stop(entry)
+    if (entry) this.direct.mark(entry)
     if (entry?.interrupted) {
       // 点停时可能正在启动恢复进程。撤掉恢复请求，等它登记好再一起停。
       delete entry.interrupted
@@ -1832,6 +1831,7 @@ export class Groups {
     } catch {
       unknown = true
     } finally {
+      if (entry && direct) await this.direct.stop(entry)
       if (live?.child.pid) { await stopGroup(live.child.pid, 2_000, 3_000, new AbortController().signal); await live.exited }
     }
     this.swept = 0

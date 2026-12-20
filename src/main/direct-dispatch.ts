@@ -67,9 +67,12 @@ export class DirectDispatch {
   interrupt(key: string) { this.generations.set(key, this.generation(key) + 1) }
   get active() { return this.children.size > 0 }
   get keys() { return [...this.children.values()].map(item => item.key) }
+  /** 点了停就先记下，不再换人。 */
+  mark(group: DirectGroup) { for (const job of group.direct ?? []) job.stopped = true }
+  /** 已经登记的活先由派活脚本自己收尾，这里只停还没登记的和没停下来的。 */
   async stop(group: DirectGroup) {
     const jobs = group.direct ?? []
-    for (const job of jobs) job.stopped = true
+    this.mark(group)
     await Promise.all(jobs.map(async job => {
       const child = this.children.get(job)?.child
       if (child?.pid && child.exitCode === null && !child.signalCode)
@@ -82,7 +85,7 @@ export class DirectDispatch {
     for (const run of (await this.options.dispatch.state())?.runs ?? []) {
       if (run.state === 'running' && run.role === 'write' && run.dir && await worktreeRoot(run.dir) === root) return names[run.agent]
     }
-    for (const dir of this.host.claudeDirs()) if (await worktreeRoot(dir) === root) return 'Claude'
+    for (const dir of this.host.claudeDirs()) if (await worktreeRoot(dir) === root) return names.claude
     for (const [job, { child }] of this.children) if (job.root === root && child.exitCode === null && !child.signalCode) return names[job.agent]
   }
 
@@ -104,11 +107,13 @@ export class DirectDispatch {
     const out = (agent: Worker) => quotas.some(q => q.agent === agent && q.state === 'out')
     const switched = resume || out(requested)
     if (switched && out(other)) return status('两家的额度都用完了。' + recovery(requested, quotas) + '，' + recovery(other, quotas) + '。')
-    if (switched && !work.look && requested === 'codex') return status(recovery(requested, quotas) + '。改动可能涉及钱和权限，不能自动换人。要换就 @Antigravity 再说一句。')
+    if (switched && !work.look && requested === 'codex') return status(recovery(requested, quotas) + '。改文件的活不会自动转给 Antigravity，想换就 @Antigravity 重新说一遍要做什么。')
     const agent = switched ? other : requested
-    if (work.look && work.files && agent === 'antigravity') return status('只看不改时 Antigravity 看不到附件，这次没派出。请改为 @Codex。')
+    if (work.look && work.files && agent === 'antigravity') return status(switched ? recovery('codex', quotas) + '。只看不改时 Antigravity 看不到附件，没法换给它，这次没派出去。' : '只看不改时 Antigravity 看不到附件，这次没派出去。请改成 @Codex。')
+    // 设置里关掉的那家不读它的记录，派出去就收不到汇报。
+    if (this.options.disabled().includes(agent)) return status('「设置」里没打开 ' + names[agent] + '，这次没派出去。先打开再发一次。')
     const root = work.look ? undefined : await worktreeRoot(group.dir)
-    if (!work.look && !root) return status('这个文件夹没有版本记录，不能直接派人修改。请切到「只看不改」再试。')
+    if (!work.look && !root) return status('这个文件夹没有用 Git 管理版本，Claude Code 用不了时不能直接让别家改文件。只是查问题的话，切到「只看不改」再发一次。')
     if (root) {
       const busy = await this.writer(root)
       // 检查期间别的群可能抢先派出，登记前也只允许一家写。
@@ -144,8 +149,8 @@ export class DirectDispatch {
         return
       }
       await this.host.save()
-      const why = switched ? names[requested] + (resume ? ' 没能做完，换给 ' : ' 额度用完了，换给 ') : '直接派给 '
-      await status(work.reason + '，' + why + names[agent] + '，做完会在群里汇报' + (work.look ? '。' : '，改完请在「看改动」里核对。'))
+      const why = switched ? names[requested] + (resume ? ' 没做完就停了，已经换给 ' : ' 额度用完了，已经换给 ') : '已经直接派给 '
+      await status(work.reason + '，' + why + names[agent] + '，做完会在群里汇报' + (work.look ? '。' : '。改动不会自动提交，请到「看改动」里核对。'))
       return agent
     } finally {
       if (root) this.writing.delete(root)

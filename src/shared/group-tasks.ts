@@ -106,7 +106,9 @@ export function groupTasks(messages: readonly GroupMessage[], runs: readonly Pic
     const failed = closed ? undefined : part.messages.findLast((message, index) => (message.kind === 'failed' || message.kind === 'stopped')
       && !part.messages.slice(index + 1).some(later => later.from === message.from && later.kind !== 'failed' && later.kind !== 'stopped'))
     const stuck = ask ?? failed
-    const me = part.messages.filter(message => message.from === 'me'), latest = me.at(-1)!
+    // 点「允许这一次」不是新的要求。
+    const permits = new Set(part.messages.flatMap(message => message.permit ? [message.id] : []))
+    const me = part.messages.filter(message => message.from === 'me' && !(message.answer && permits.has(message.answer))), latest = me.at(-1)!
     const seen = new Set<string>()
     const results = part.messages.toReversed().flatMap(message => (message.results ?? []).map(({ target, ...result }, index) => ({ ...result, target, message: message.id, index })))
       .filter(result => !seen.has(result.target) && seen.add(result.target)).slice(0, 5).map(({ target: _, ...result }) => result)

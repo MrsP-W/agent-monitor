@@ -13,22 +13,29 @@ interface Pending {
 const visible = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\p{Cs}]|[^\S ]/gu,
   char => '\\u{' + char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0') + '}')
 
+/** 输入里常见的几项用中文标出来，其余原样写字段名。 */
+const labels: Record<string, string> = { command: '命令', file_path: '文件', notebook_path: '文件', content: '写入的内容', old_string: '原来的内容', new_string: '改成',
+  new_source: '改成', replace_all: '全部替换', timeout: '最长等多久（毫秒）', run_in_background: '放到后台跑', dangerouslyDisableSandbox: '不受沙箱限制', description: '它的说明' }
+/** 多行的值换行照样显示，每行都缩进，看得出是内容，冒充不了别的项。 */
+const field = (name: string, value: unknown) => {
+  const lines = (typeof value === 'string' ? value : JSON.stringify(value)).split('\n').map(visible)
+  return (Object.hasOwn(labels, name) ? labels[name] : visible(JSON.stringify(name))) + '：' + (lines.length > 1 ? lines.map(line => '\n    ' + line).join('') : lines[0])
+}
+
 function question(tool: string, input: Input, description: unknown) {
   const action = tool === 'Bash' ? '运行一条命令' : tool === 'Write' ? '写入一个文件'
     : ['Edit', 'MultiEdit', 'NotebookEdit'].includes(tool) ? '改一个文件'
     : tool === 'Read' ? '读取一个文件' : '使用一个工具'
-  const reason = typeof description === 'string' && description ? '它说是为了：' +
-    visible(description).replace(/[!-/:-@[-`{-~]/gu, '\\$&') : ''
+  const reason = typeof description === 'string' && description ? '它说是为了：' + visible(description) : ''
   // 常用工具按字段展示原文，连同额外选项一起列出。嵌套的输入保留完整结构。
   const detail = ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)
-    ? Object.entries(input).map(([name, value]) => visible(JSON.stringify(name)) + '：' +
-      (typeof value === 'string' ? visible(value) : visible(JSON.stringify(value)))).join('\n')
+    ? Object.entries(input).map(([name, value]) => field(name, value)).join('\n')
     : visible(JSON.stringify(input))
-  return { text: 'Claude 想' + action + '，允许这一次吗？' + reason, permit: { tool: visible(tool), detail } }
+  return { text: 'Claude Code 想' + action + '，允许这一次吗？' + reason, permit: { tool: visible(tool), detail } }
 }
 
 export const expiredPermit = (expired: string) => ({
-  from: 'claude' as const, kind: 'status' as const, expired, text: '这次询问已失效，这一步没有执行。',
+  from: 'claude' as const, kind: 'status' as const, expired, text: '刚才那一步没等到允许，已过期，没有做。',
 })
 
 const deny = (message = '总指挥没有允许这一步，停下并说明影响。') => ({ behavior: 'deny', message })
