@@ -29,6 +29,9 @@ const carryOn = /^(?:好的?|可以|行|嗯|对|是的?)?(?:请|你)?(?:继续|�
 export function taskClosed(part: Pick<TaskPart, 'messages'>, open: ReadonlySet<string> = openAsks(part.messages)): boolean {
   const asked = part.messages.findLastIndex(message => message.from === 'me'), after = part.messages.slice(asked + 1)
   if (part.messages.some(message => open.has(message.id))) return false
+  // 直接派出的活没有 Claude 收尾，等这句话派出去的各家都交回。
+  const direct = after.filter(m => m.direct && m.direct === part.messages[asked]?.id)
+  if (direct.length) return direct.every(m => m.kind === 'report')
   const answer = after.findLast(message => message.from === 'claude')
   if (answer?.kind === 'summary') return true
   return !part.messages.some(message => message.kind === 'plan') && (answer?.kind === 'report' || answer?.kind === 'say')

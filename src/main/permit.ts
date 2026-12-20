@@ -1,0 +1,104 @@
+import { randomUUID } from 'node:crypto'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { permitOptions, type GroupMessage, type GroupSay } from '../shared/dispatch.ts'
+
+type Post = (message: Omit<GroupMessage, 'id' | 'at'> & { id?: string }) => Promise<void>
+type Input = Record<string, unknown>
+interface Pending {
+  request: string
+  input: Input
+  showing?: Promise<void>
+}
+
+const visible = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\p{Cs}]|[^\S ]/gu,
+  char => '\\u{' + char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0') + '}')
+
+function question(tool: string, input: Input, description: unknown) {
+  const action = tool === 'Bash' ? '运行一条命令' : tool === 'Write' ? '写入一个文件'
+    : ['Edit', 'MultiEdit', 'NotebookEdit'].includes(tool) ? '改一个文件'
+    : tool === 'Read' ? '读取一个文件' : '使用一个工具'
+  const reason = typeof description === 'string' && description ? '它说是为了：' +
+    visible(description).replace(/[!-/:-@[-`{-~]/gu, '\\$&') : ''
+  // 常用工具按字段展示原文，连同额外选项一起列出。嵌套的输入保留完整结构。
+  const detail = ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)
+    ? Object.entries(input).map(([name, value]) => visible(JSON.stringify(name)) + '：' +
+      (typeof value === 'string' ? visible(value) : visible(JSON.stringify(value)))).join('\n')
+    : visible(JSON.stringify(input))
+  return { text: 'Claude 想' + action + '，允许这一次吗？' + reason, permit: { tool: visible(tool), detail } }
+}
+
+export const expiredPermit = (expired: string) => ({
+  from: 'claude' as const, kind: 'status' as const, expired, text: '这次询问已失效，这一步没有执行。',
+})
+
+const deny = (message = '总指挥没有允许这一步，停下并说明影响。') => ({ behavior: 'deny', message })
+
+/** 每个 Claude 进程单独保管原始输入，群记录里的展示文字永远不能用来执行。 */
+export class Permits {
+  private readonly pending = new Map<string, Pending>()
+  private readonly seen = new Set<string>()
+  constructor(private readonly child: ChildProcessWithoutNullStreams, private readonly post: Post) {}
+  get waiting() { return this.pending.size > 0 }
+  has(id: string) { return this.pending.has(id) }
+
+  reply(request_id: string, response?: object) {
+    const body = response ? { subtype: 'success', request_id, response } : { subtype: 'error', request_id, error: '不支持这种请求。' }
+    const stream = this.child.stdin
+    if (!stream.writable) return Promise.resolve(false)
+    return new Promise<boolean>(resolve => {
+      stream.write(JSON.stringify({ type: 'control_response', response: body }) + '\n', error => resolve(!error))
+    }).catch(() => false)
+  }
+
+  /** 收到就登记，显示排在前面的话之后。只等消息写完，不等总指挥点选。 */
+  receive(request: string, data: { tool_name: string; input: Input; description?: unknown }, blocked: boolean, before: Promise<void>) {
+    const { tool_name: tool, input, description } = data
+    if (typeof request !== 'string' || !request) return before
+    if (this.seen.has(request)) return Promise.all([before, this.cancel(request, true)]).then(() => {})
+    this.seen.add(request)
+    if (blocked || typeof tool !== 'string' || !tool || !input || typeof input !== 'object' || Array.isArray(input)) {
+      void this.reply(request, deny())
+      return before
+    }
+    const ask = question(tool, input, description)
+    if (ask.permit.detail.length > 20_000 || ask.permit.tool.length + ask.text.length > 20_000) {
+      void this.reply(request, deny('这一步太长，看不清全部内容。请拆小再问。'))
+      return before
+    }
+    const id = randomUUID(), item: Pending = { request, input }
+    this.pending.set(id, item)
+    return before.then(async () => {
+      if (!this.pending.has(id)) return
+      item.showing = this.post({ id, from: 'claude', kind: 'ask', options: [...permitOptions], ...ask })
+      try { await item.showing } catch {
+        if (this.pending.delete(id)) await this.reply(request, deny())
+      }
+    })
+  }
+
+  async answer(id: string, text: string): Promise<GroupSay> {
+    const item = this.pending.get(id)
+    if (!item?.showing) return 'failed'
+    this.pending.delete(id)
+    const allow = text === permitOptions[0], valid = allow || text === permitOptions[1]
+    const sent = await this.reply(item.request, allow ? { behavior: 'allow', updatedInput: item.input } : deny())
+    await item.showing
+    if (sent && valid) {
+      await this.post({ from: 'me', kind: 'say', text, answer: id })
+      return 'ok'
+    }
+    await this.post(expiredPermit(id))
+    return 'failed'
+  }
+
+  async cancel(request?: string, respond = false) {
+    const expired = []
+    for (const [id, item] of this.pending) {
+      if (request !== undefined && request !== item.request) continue
+      this.pending.delete(id)
+      if (respond) void this.reply(item.request, deny())
+      if (item.showing) expired.push(item.showing.then(() => this.post(expiredPermit(id))))
+    }
+    await Promise.all(expired)
+  }
+}

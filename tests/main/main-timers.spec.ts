@@ -6,6 +6,7 @@ import { expect, it } from 'vitest'
 // the menu bar count and new-request notifications went quiet while unit tests, which run in plain Node, still passed.
 // Any `.unref(` in main-process code is refused, whatever the variable is called; only the listed non-timer uses pass.
 const allowed = new Set([
+  'src/main/direct-dispatch.ts: child.unref()', // 直接派出的子进程在监控台退出后继续工作。
   'src/main/chat.ts: child.unref()', // 强制停止期限已到，只释放 detached 子进程对事件循环的引用。
   'src/main/monitor-usage.ts: instance.unref()', // a worker_threads Worker, not a timer
 ])

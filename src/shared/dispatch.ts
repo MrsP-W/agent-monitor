@@ -150,6 +150,8 @@ export interface GroupMessage {
   files?: GroupFile[]
   /** Codex、Antigravity 的汇报对应哪件活，用来看细节。 */
   run?: string
+  /** 监控台直接派的活交回时，指向总指挥的原话。 */
+  direct?: string
   /** 总指挥点了某个问题的选项时，是哪一条 ask 的 id。 */
   answer?: string
   /** 只有总指挥的话可能有：这句选了「只看不改」。没有就是「动手做」，旧记录也是。 */
@@ -184,7 +186,7 @@ export interface AgentQuota {
 export const lookAt = (messages: readonly GroupMessage[], before = Infinity) =>
   messages.findLast(message => message.from === 'me' && !message.query && message.at <= before)?.look === true
 /** 点拍板选项时不看输入框旁选的是什么，照问这一题时的来：派出去的活问的，看派它出去的时候。 */
-export const lookOf = (messages: readonly GroupMessage[], ask: GroupMessage) => lookAt(messages, ask.began ?? ask.at)
+export const lookOf = (messages: readonly GroupMessage[], ask: GroupMessage) => !ask.permit && lookAt(messages, ask.began ?? ask.at)
 /**
  * 还没回的拍板问题。点选项只关那一题；自己打字只关最近还没回的那一题，其余的留着。
  * 权限询问不一样：自己打字就是没点允许，等着的全部作废，不顶掉别的问题。

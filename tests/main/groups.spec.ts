@@ -8,7 +8,7 @@ import { handoff } from '../../src/main/handoff.ts'
 import { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
 import { Dispatch } from '../../src/main/dispatch.ts'
 import { formatRunMessage, Groups, parseSpeech, plainReport, renderPreviewImage, reviewBlockerCount, rulesWith, SHUTDOWN_WAIT_MS } from '../../src/main/groups.ts'
-import { defaultContextLimit, maxGroupFileBytes, maxGroupFiles, openAsks, type DispatchProjectSource, type DispatchRun, type GroupMessage } from '../../src/shared/dispatch.ts'
+import { defaultContextLimit, maxGroupFileBytes, maxGroupFiles, openAsks, type AgentQuota, type DispatchProjectSource, type DispatchRun, type GroupMessage } from '../../src/shared/dispatch.ts'
 
 /** 整套测试一起跑时起进程会慢，多等一会儿。 */
 const until = (check: () => unknown) => vi.waitFor(check, 8000)
@@ -89,7 +89,7 @@ const session = args.at(-1)
 const project = process.env.FAKE_PROJECT
 let buffer = ''
 const receive = msg => {
-  const text = msg.message.content[0].text.replace(/^（这句选的是[^\\n]*\\n\\n/, '')
+  const text = msg.message.content[0].text.replace(/^（额度：[^\\n]*\\n/, '').replace(/^（这句选的是[^\\n]*\\n\\n/, '')
   const paused = fs.existsSync('暂停记录')
   if (!paused && text !== '/compact') {
     fs.mkdirSync(project, { recursive: true })
@@ -99,6 +99,13 @@ const receive = msg => {
   if (text === '/compact') return compact('manual')
   if (!fs.existsSync('没读到')) out({ type: 'control_request', request_id: 'ask', request: { subtype: 'hook_callback', callback_id: 'look', input: { hook_event_name: 'UserPromptSubmit', prompt: msg.message.content[0].text } } })
   out({ type: 'system', subtype: 'init' })
+  if (text.startsWith('事件：')) {
+    for (const row of JSON.parse(text.slice(3))) {
+      if (typeof row === 'string') say(row)
+      else out(row)
+    }
+    return
+  }
   if (text === '自动压缩') return compact('auto')
   if (text === '开工') { out({ type: 'assistant', message: { role: 'assistant', model: 'x', content: [{ type: 'tool_use', name: 'Bash', input: { description: '派给 Codex' } }] } })
     out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{}] }); say('【分工】先改。\\n- Codex：改快点'); say('已派出，等它交回。'); done() }
@@ -133,7 +140,7 @@ process.stdin.on('data', chunk => {
     const msg = JSON.parse(buffer.slice(0, i))
     buffer = buffer.slice(i + 1)
     if (msg.type === 'control_request') { if (fs.existsSync('慢答应')) continue; if (!fs.existsSync('不先问')) out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } }); else setTimeout(() => process.exit(0), 50); continue }
-    if (msg.type === 'control_response') { if (msg.response.request_id === 'ask') continue; say('答：' + JSON.stringify(msg.response.response)); done(); continue }
+    if (msg.type === 'control_response') { if (msg.response.request_id === 'ask') continue; if (msg.response.request_id !== 'r') { fs.appendFileSync('答复', JSON.stringify(msg.response) + '\\n'); continue } say('答：' + JSON.stringify(msg.response.response)); done(); continue }
     fs.appendFileSync(process.env.FAKE_INPUT, JSON.stringify(msg) + '\\n')
     if (compacting) pending.push(msg)
     else receive(msg)
@@ -156,11 +163,12 @@ async function setup(projects?: DispatchProjectSource[]) {
   const openExternal = vi.fn(async () => {}), showItemInFolder = vi.fn()
   const openPath = vi.fn(async (_filePath: string) => '')
   const project = join(home, '.claude/projects/p')
-  const available = vi.fn(async () => ({ state: { agent: 'claude' as const, available: true } as { agent: 'claude'; available: boolean; problem?: 'signed-out' }, binary: { path: bin, revision: '', directories: [] }, env: { PATH: process.env.PATH, CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000', FAKE_LOG: log, FAKE_INPUT: inputLog, FAKE_PROJECT: project } as NodeJS.ProcessEnv }))
+  const available = vi.fn(async () => ({ state: { agent: 'claude' as const, available: true } as { agent: 'claude'; available: boolean; problem?: 'signed-out' | 'not-installed' }, binary: { path: bin, revision: '', directories: [] }, env: { HOME: home, PATH: process.env.PATH, CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000', FAKE_LOG: log, FAKE_INPUT: inputLog, FAKE_PROJECT: project } as NodeJS.ProcessEnv }))
+  const quotas = vi.fn(async (): Promise<AgentQuota[]> => [])
   const source = projects ?? [{ key: 'cg-1', name: '网店', chats: [{ dir, hidden: false }] }]
   const pick = { dir }
   const open = (now = Date.now, dispatch?: Dispatch, shutdownMs = 2_000, idleMs = 60, reader?: MonitorUsageReader) => {
-    const groups = new Groups({ now, store, home, idleMs, lostMs: 200, shutdownMs, notify, previewImage, openPath, showItemInFolder, openExternal, ...(reader && { usage: reader.group.bind(reader) }), disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, root: async () => join(home, '.claude') },
+    const groups = new Groups({ now, store, home, quotas, idleMs, lostMs: 200, shutdownMs, notify, previewImage, openPath, showItemInFolder, openExternal, ...(reader && { usage: reader.group.bind(reader) }), disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, refreshShellEnvironment: async () => ({}), environment: () => ({ HOME: home, PATH: home + ':' + process.env.PATH }), root: async () => join(home, '.claude') },
       onAsks, dispatch: dispatch ?? { available: async () => true, state, stop, pickFolder: async () => pick.dir, detail } })
     cleanups.push(() => groups.shutdown())
     return groups
@@ -171,7 +179,7 @@ async function setup(projects?: DispatchProjectSource[]) {
   const texts = async () => (await inputs()).map(row => (row.message.content[0] as { text: string }).text)
   const entry = async () => JSON.parse(await readFile(join(store, 'groups.json'), 'utf8'))['cg-1']
   const session = async () => (await entry()).session as string
-  return { home, dir, store, project, pick, source, runs, reports, state, detail, onAsks, disabled, notify, stop, previewImage, openPath, openExternal, showItemInFolder, available, open, said, calls, inputs, texts, entry, session }
+  return { home, dir, store, project, quotas, pick, source, runs, reports, state, detail, onAsks, disabled, notify, stop, previewImage, openPath, openExternal, showItemInFolder, available, open, said, calls, inputs, texts, entry, session }
 }
 const run = (id: string, session: string, more: Partial<DispatchRun> = {}): DispatchRun => ({ id, agent: 'codex', role: 'write', model: '', title: '改查询', dir: '', session, state: 'running', startedAt: Date.now(), lastAt: Date.now(), steps: [], files: 0, ...more })
 
@@ -183,7 +191,7 @@ it('说一句就开工：分工发到群里，Codex 做完用自己的名字汇�
   expect(call!.cwd).toBe(at.dir)
   // 权限跟总指挥自己的 Claude 设置走，监控台不替他放开。
   expect(call!.args.join(' ')).not.toMatch(/--permission-mode|dangerously/u)
-  expect(call!.args).toEqual(expect.arrayContaining(['--permission-prompts', 'none', '--session-id', session, '--append-system-prompt', rulesWith(chosen.ui)]))
+  expect(call!.args).toEqual(expect.arrayContaining(['--permission-prompts', 'host', '--permission-prompt-tool', 'stdio', '--disallowedTools', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', '--session-id', session, '--append-system-prompt', rulesWith(chosen.ui)]))
   at.runs.push(run('codex-worker/1', session), run('codex-worker/别人的', 'other'))
   await until(async () => {
     const chat = (await groups.chat('cg-1'))!
@@ -659,11 +667,11 @@ it('额度用完、中途断掉都说清楚；连着说的两句只开一个进�
   await until(async () => expect((await at.said(groups)).at(-1)![2]).toContain('额度用完了'))
   expect(await at.calls()).toHaveLength(1)
   await groups.say('cg-1', '五小时')
-  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了，12:10 重置，到时再说一句就接着干。']))
+  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了，12:10 重置，到时再说一句就接着干。急的话在这里 @Codex 或 @Antigravity，直接派给它。']))
   await groups.say('cg-1', '一周')
-  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了，12月21日 13:00 重置，到时再说一句就接着干。']))
+  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了，12月21日 13:00 重置，到时再说一句就接着干。急的话在这里 @Codex 或 @Antigravity，直接派给它。']))
   await groups.say('cg-1', '别处时区')
-  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了。等额度重置后再说一句就接着干。']))
+  await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 的额度用完了。等额度重置后再说一句就接着干。急的话在这里 @Codex 或 @Antigravity，直接派给它。']))
   await groups.say('cg-1', '上下文')
   await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'failed', 'Claude Code 出错停下了，已经改的文件留着。再说一句就接着干。']))
   await groups.say('cg-1', '崩了')
@@ -2118,4 +2126,490 @@ it('群记录没存上时，重启仍按中断记录里的只看来', async () =
   const again = at.open()
   await again.resume()
   expect((again as unknown as { live: Map<string, { look: boolean }> }).live.get('cg-1')!.look).toBe(true)
+})
+
+const permission = (request_id: string, input: object = { command: '检查项目' }, tool_name = 'Bash', agent_id?: string) => ({
+  type: 'control_request', request_id, request: { subtype: 'can_use_tool', tool_name, input, agent_id,
+    description: '**查清原因**', blocked_path: '项目外', permission_suggestions: [{ type: '记住' }], tool_use_id: '一步' },
+})
+const events = (...rows: unknown[]) => '事件：' + JSON.stringify(rows)
+const replies = async (dir: string) => (await readFile(join(dir, '答复'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+async function permits(groups: Groups, count = 1) {
+  const list = async () => (await groups.chat('cg-1'))!.messages.filter(m => m.permit)
+  await until(async () => expect(await list()).toHaveLength(count))
+  return list()
+}
+
+it('两步各自等拍板，只允许点中的一步，按原输入回复，不记住也不交接', async () => {
+  const at = await setup(), groups = at.open()
+  const input = { command: '查\u202e\u200b\u0001\n完整原文', run_in_background: true, dangerouslyDisableSandbox: true }
+  await groups.say('cg-1', events('【分工】先检查', permission('甲', input), permission('乙', { file_path: '位置', content: '全文' }, 'Write')))
+  const [a, b] = await permits(groups, 2)
+  expect((await at.said(groups)).map(m => m[1])).toEqual(['say', 'plan', 'ask', 'ask'])
+  expect(a!.permit!.detail).toMatch(/202E.*200B.*0001.*000A.*完整原文.*run_in_background.*true.*dangerouslyDisableSandbox.*true/su)
+  expect(a!.permit!.detail).not.toMatch(/[\u202e\u200b\u0001]/u)
+  expect(a!.text).toContain('它说是为了：\\*\\*查清原因')
+  expect(b!.permit!.detail).toMatch(/位置.*全文/su)
+  expect((await groups.board())!.items[0]).toMatchObject({ kind: 'ask', permit: expect.any(Object), options: ['允许这一次', '不允许'] })
+  expect(at.notify).toHaveBeenCalledTimes(2)
+  expect(at.onAsks.mock.lastCall![0]).toHaveLength(2)
+  expect(await groups.compact('cg-1')).toBe('busy')
+  await mkdir(join(at.home, '另一个'))
+  at.pick.dir = join(at.home, '另一个')
+  expect(await groups.say((await groups.addFolder())!, '允许这一次', a!.id)).toBe('failed')
+  expect(await groups.say('cg-1', '不允许', b!.id)).toBe('ok')
+  expect(await Promise.all([groups.say('cg-1', '允许这一次', a!.id), groups.say('cg-1', '允许这一次', a!.id)])).toEqual(['ok', 'failed'])
+  await until(async () => expect(await replies(at.dir)).toEqual([
+    { subtype: 'success', request_id: '乙', response: { behavior: 'deny', message: expect.any(String) } },
+    { subtype: 'success', request_id: '甲', response: { behavior: 'allow', updatedInput: input } },
+  ]))
+  expect(await at.texts()).toHaveLength(1)
+  const messages = (await groups.chat('cg-1'))!.messages
+  expect(messages.slice(-2)).toMatchObject([{ answer: b!.id, text: '不允许' }, { answer: a!.id, text: '允许这一次' }])
+  expect(handoff(messages, { dir: at.dir })).not.toMatch(/拍板：|允许这一次|不允许/u)
+  expect(at.onAsks.mock.lastCall![0]).toEqual([])
+})
+
+it.each(['允许这一次 ', ' ', '其他', '写入异常', '自己打字', '切到只看', '撤回', '都停下', '退出', '进程关闭', '写入失败'])('单次权限失效后再点也不会执行，%s', async how => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', events(permission('甲')))
+  const [ask] = await permits(groups)
+  if (how === '都停下') await groups.halt('cg-1')
+  else if (how === '退出') await groups.shutdown()
+  else if (how === '进程关闭') claude(groups).kill()
+  else if (how === '撤回') claude(groups).stdout.emit('data', '{"type":"control_cancel_request","request_id":"甲"}\n')
+  else if (how === '自己打字' || how === '切到只看') {
+    expect(await groups.say('cg-1', '允许这一次', undefined, undefined, how === '切到只看')).toBe('ok')
+    await until(async () => expect((await at.texts())[1]).toContain('允许这一次'))
+  } else {
+    if (how === '写入失败') claude(groups).stdin.destroy()
+    if (how === '写入异常') vi.spyOn(claude(groups).stdin, 'write').mockImplementationOnce(() => { throw Error('写不进去') })
+    expect(await groups.say('cg-1', how.startsWith('写入') ? '允许这一次' : how, ask!.id)).toBe('failed')
+  }
+  await until(async () => expect((await groups.chat('cg-1'))!.messages.some(m => m.expired === ask!.id)).toBe(true))
+  expect(at.onAsks.mock.lastCall![0]).toEqual([])
+  expect(await groups.say('cg-1', '允许这一次', ask!.id)).toBe('failed')
+  expect((await groups.groups())!.groups[0]!.waiting).toBe(false)
+  expect((await groups.board())!.items.some(m => m.kind === 'ask')).toBe(false)
+  expect((await groups.chat('cg-1'))!.messages.some(m => m.answer === ask!.id)).toBe(false)
+  if (['允许这一次 ', ' ', '其他', '自己打字', '切到只看'].includes(how)) {
+    await until(async () => expect(await replies(at.dir)).toMatchObject([{ request_id: '甲', response: { behavior: 'deny' } }]))
+  }
+})
+
+it.each(['点到时', '启动时'])('上次意外退出留下的权限在%s失效，普通问题仍可答', async when => {
+  const at = await setup(), groups = at.open()
+  await history(at, [opening, { kind: 'ask', text: '普通问题' }, { kind: 'ask', permit: { tool: 'Edit', detail: '内容' } }], Date.now())
+  if (when === '启动时') await groups.resume()
+  expect(await groups.say('cg-1', '允许这一次', '2')).toBe('failed')
+  const messages = (await groups.chat('cg-1'))!.messages
+  expect(messages.filter(m => m.expired === '2')).toHaveLength(1)
+  expect([...openAsks(messages)]).toEqual(['1'])
+})
+
+it('只看和只看时派出的帮手直接拒绝，其他控制请求按各自协议回', async () => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', events(permission('甲'), { type: 'control_request', request_id: '子', request: { subtype: 'hook_callback', input: { hook_event_name: 'SubagentStart', agent_id: '子' } } }), undefined, [], true)
+  await until(async () => expect(await replies(at.dir)).toHaveLength(2))
+  await groups.say('cg-1', events(permission('乙', {}, 'Write', '子'), ...['elicitation', '未识别'].map(subtype => ({ type: 'control_request', request_id: subtype, request: { subtype } }))))
+  await until(async () => expect(await replies(at.dir)).toHaveLength(5))
+  claude(groups).stdout.emit('data', JSON.stringify(permission('丙', { command: '长'.repeat(20_001) })) + '\n')
+  await until(async () => expect(await replies(at.dir)).toEqual(expect.arrayContaining([
+    ...['甲', '乙', '丙'].map(request_id => expect.objectContaining({ request_id, response: { behavior: 'deny', message: expect.stringContaining(request_id === '丙' ? '拆小' : '没有允许') } })),
+    { request_id: 'elicitation', subtype: 'success', response: { action: 'cancel' } },
+    { request_id: '未识别', subtype: 'error', error: expect.any(String) },
+  ])))
+  expect(await permits(groups, 0)).toEqual([])
+})
+
+it('等授权时保持忙碌，回答之前的普通问题不冒充同意，自己说话会拒绝全部', async () => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', events('【等你拍板】是否继续？\n- 继续', permission('甲'), permission('乙'), { type: 'result', subtype: 'success' }))
+  await permits(groups, 2)
+  await new Promise(resolve => setTimeout(resolve, 120))
+  expect(groups.count).toBe(1)
+  const messages = (await groups.chat('cg-1'))!.messages
+  expect(await groups.say('cg-1', '继续', messages[1]!.id)).toBe('ok')
+  expect(openAsks((await groups.chat('cg-1'))!.messages).size).toBe(2)
+  await groups.say('cg-1', '先别动')
+  await until(async () => expect(await replies(at.dir)).toMatchObject([{ response: { behavior: 'deny' } }, { response: { behavior: 'deny' } }]))
+})
+
+const quota = (agent: AgentQuota['agent'], state: AgentQuota['state'] = 'out', resetsAt = new Date(2026, 11, 22, 13).getTime()): AgentQuota =>
+  ({ agent, state, window: 'week', resetsAt, left: state === 'out' ? 0 : 4 })
+
+it('有活才按分钟提醒，重启、时间抖动、从用完退回快用完都不重复，不弹通知不改变任务', async () => {
+  const at = await setup()
+  let now = new Date(2026, 11, 20, 12).getTime()
+  await history(at, [opening], now)
+  const groups = at.open(() => now)
+  const low = quota('codex', 'low')
+  at.quotas.mockResolvedValue([{ ...low, runsOutAt: now + 600_000 }])
+  const check = async (g = groups) => {
+    now += 2000
+    return (await g.chat('cg-1'))!.messages.filter(m => m.quota)
+  }
+  expect(await check()).toEqual([])
+  at.runs.push(run('codex-worker/1', '当前', { startedAt: now, lastAt: now }))
+  const alerts = await check()
+  expect(alerts).toMatchObject([{ kind: 'status', quota: 'codex:week:low:' + low.resetsAt }])
+  expect(alerts[0]!.text).toMatch(/Codex.*本周.*快用完.*12:10.*13:00/u)
+  const tasks = (await groups.chat('cg-1'))!.tasks
+  await check()
+  expect(at.quotas).toHaveBeenCalledTimes(1)
+  at.quotas.mockResolvedValue([quota('codex', 'out', low.resetsAt! + 180_000)])
+  now += 60_000
+  expect(await check()).toHaveLength(2)
+  expect((await groups.chat('cg-1'))!.tasks).toEqual(tasks)
+  expect(at.notify).not.toHaveBeenCalled()
+  await groups.shutdown()
+  at.quotas.mockResolvedValue([low])
+  const again = at.open(() => now)
+  expect(await check(again)).toHaveLength(2)
+  now += 60_000
+  at.quotas.mockResolvedValue([quota('codex', 'low', low.resetsAt! + 7 * 86400000)])
+  expect(await check(again)).toHaveLength(3)
+})
+
+it('Claude 可用时点名仍交给它，额度提示只在紧张时带上，读不到不拦', async () => {
+  const at = await setup(), groups = at.open()
+  at.quotas.mockResolvedValue([quota('codex'), quota('antigravity', 'low')])
+  await groups.say('cg-1', '@Codex 做')
+  await until(async () => expect((await at.texts())[0]).toMatch(/^（额度：Codex 本周用完了，12月22日 13:00 重置；Antigravity 本周快用完了.*）\n@Codex 做$/u))
+  at.quotas.mockResolvedValue([quota('codex', 'ok')])
+  await groups.say('cg-1', '可以')
+  at.quotas.mockRejectedValue(new Error('读不到'))
+  await groups.say('cg-1', '继续')
+  await until(async () => expect((await at.texts()).slice(1)).toEqual(['可以', '继续']))
+})
+
+interface Sent { script: string; args: string[]; cwd: string; path: string; session: string; pid: number }
+async function directSetup() {
+  const at = await setup()
+  let now = Date.now()
+  const groups = at.open(() => now, undefined, 2000, 20000)
+  const bin = join(at.home, 'bin')
+  await mkdir(bin)
+  for (const script of ['codex-worker', 'agy-worker', 'agy-ask']) await writeFile(join(bin, script), [
+    '#!/usr/bin/env node',
+    "const fs = require('node:fs')",
+    "const sent = { script: require('node:path').basename(process.argv[1]), args: process.argv.slice(2), cwd: process.cwd(), path: process.env.PATH, session: process.env.CLAUDE_CODE_SESSION_ID, pid: process.pid }",
+    "fs.appendFileSync('派活', JSON.stringify(sent) + '\\n')",
+    "const timer = setInterval(() => { if (!fs.existsSync('等待')) clearInterval(timer) }, 20)",
+    'setTimeout(() => process.exit(1), 15000).unref()',
+  ].join('\n'), { mode: 0o700 })
+  const log = async (): Promise<Sent[]> => (await readFile(join(at.dir, '派活'), 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  const sent = async (n = 1) => {
+    await until(async () => expect(await log()).toHaveLength(n))
+    return log()
+  }
+  await writeFile(join(at.dir, '等待'), '')
+  cleanups.push(() => rm(join(at.dir, '等待'), { force: true }))
+  const repo = async (root = at.home) => {
+    await mkdir(join(root, '.git'))
+    await writeFile(join(root, '.git', 'HEAD'), 'ref: refs/heads/main')
+  }
+  const record = (call: Sent, more: Partial<DispatchRun> = {}) => {
+    const item = run(call.script + '/20261220-123456-' + call.pid, call.session, {
+      dir: at.dir, agent: call.script === 'codex-worker' ? 'codex' : 'antigravity', role: call.args[0] === '--read' ? 'read' : 'write',
+      startedAt: now, lastAt: now, ...more,
+    })
+    at.runs.push(item)
+    return item
+  }
+  at.quotas.mockResolvedValue([quota('claude')])
+  return { ...at, groups, repo, log, sent, record, now: () => now, advance: (delta = 2000) => { now += delta } }
+}
+
+it('直接点两家只看，参数独立，登记前进度、看板、忙碌和都停下生效', async () => {
+  const at = await directSetup(), g = at.groups
+  const text = '@CODEX @Antigravity 查一下「空 格」 $(不执行) 的问题，标题再长也要截断\n还要说清原因'
+  expect(await g.say('cg-1', text, undefined, [], true)).toBe('ok')
+  const calls = await at.sent(2)
+  expect(calls.map(c => c.script).sort()).toEqual(['agy-ask', 'codex-worker'])
+  for (const call of calls) {
+    expect(call.args).toEqual(['--read', at.dir, expect.stringContaining('总指挥原话：' + text)])
+    expect(call.args[2]!.split('\n')[0]!.length).toBeLessThanOrEqual(20)
+    expect(call.args[2]!.split('\n')[0]).not.toContain('@')
+    expect(call.args[2]).toMatch(/以前同意过的事不等于这次也同意.*删数据.*修改权限.*不提交.*不发布.*只看不改.*给总指挥：/su)
+    expect(call.cwd).toBe(at.dir)
+    expect(call.path.startsWith(at.home + ':')).toBe(true)
+    expect(call.session).toBe(await at.session())
+  }
+  expect(at.available).not.toHaveBeenCalled()
+  expect((await g.groups())!.groups[0]!.busy).toBe(true)
+  expect(g.count).toBe(1)
+  expect((await g.board())!.items.filter(i => i.kind === 'running')).toHaveLength(2)
+  expect((await g.chat('cg-1'))!.messages[0]).toMatchObject({ from: 'me', text, look: true })
+  await g.say('cg-1', '进度如何')
+  expect((await at.said(g)).at(-1)![2]).toMatch(/Codex.*Antigravity/su)
+  expect(await g.halt('cg-1')).toBe(true)
+  for (const call of calls) expect(() => process.kill(call.pid, 0)).toThrow(/ESRCH/u)
+  expect(g.count).toBe(0)
+})
+
+it('直接派写只让一家改，Antigravity 用工作树根目录，外面派来的写入也占用', async () => {
+  const at = await directSetup(), g = at.groups
+  await g.say('cg-1', '@Codex 改')
+  expect((await at.said(g)).at(-1)![2]).toContain('只看不改')
+  await at.repo()
+  at.runs.push(run('codex-worker/外面', '', { dir: at.home }))
+  await g.say('cg-1', '@Antigravity 改')
+  expect((await at.said(g)).at(-1)![2]).toContain('等 Codex')
+  at.runs.pop()
+  await g.say('cg-1', '@antigravity @Codex 改')
+  expect((await at.sent())[0]).toMatchObject({ script: 'agy-worker', args: [at.home, expect.stringContaining('不提交')] })
+  expect((await at.said(g)).some(m => m[2]!.includes('等 Antigravity'))).toBe(true)
+  expect((await at.said(g)).some(m => m[2]!.includes('看改动'))).toBe(true)
+  await g.halt('cg-1')
+})
+
+it('Claude 正在动手时不能再派写，能派只看，Antigravity 只看有附件时改请 Codex', async () => {
+  const at = await directSetup(), g = at.groups
+  await at.repo()
+  await g.say('cg-1', '一直干')
+  await until(async () => expect(await at.texts()).toHaveLength(1))
+  await g.say('cg-1', '@Codex 改')
+  expect((await at.said(g)).some(m => m[2]!.includes('等 Claude'))).toBe(true)
+  const file = await g.attach('cg-1', { name: '参考', bytes: new Uint8Array([1]) })
+  if (typeof file === 'string') throw Error(file)
+  await g.say('cg-1', '@Antigravity 看', undefined, [file.id], true)
+  expect((await at.said(g)).at(-1)![2]).toContain('@Codex')
+  await g.say('cg-1', '@Codex 看', undefined, [file.id], true)
+  expect((await at.sent())[0]!.args[2]).toContain(join(file.id, '参考'))
+  expect((await mine(g)).at(-1)!.files).toEqual([file])
+  expect(claude(g).exitCode).toBeNull()
+  await g.halt('cg-1')
+})
+
+it('没登录时直接派，重启补发，Claude 恢复时另开对话并交接原话', async () => {
+  const at = await directSetup(), g = at.groups
+  at.quotas.mockResolvedValue([])
+  at.available.mockResolvedValueOnce({ ...await at.available(), state: { agent: 'claude', available: false, problem: 'signed-out' } })
+  await g.say('cg-1', '@Codex 查定价', undefined, [], true)
+  const first = (await at.sent())[0]!
+  expect((await at.said(g)).at(-1)![2]).toContain('还没登录')
+  await g.shutdown()
+  at.record(first, { state: 'done', endedAt: at.now() })
+  const again = at.open(at.now)
+  await again.resume()
+  expect((await at.said(again)).filter(m => m[0] === 'codex')).toEqual([['codex', 'report', '改快了一半。']])
+  expect((await again.chat('cg-1'))!.tasks[0]!.state).toBe('done')
+  await again.say('cg-1', '进度如何')
+  expect((await at.said(again)).at(-1)![2]).toContain('已经做完了')
+  await again.say('cg-1', '接着做')
+  await until(async () => expect((await at.texts())[0]).toMatch(/以前同意过.*查定价.*改快了一半.*总指挥现在说：.*接着做/su))
+  expect((await at.calls())[0]!.args).toContain('--session-id')
+  expect((await at.entry()).past).toEqual([first.session])
+  expect(await at.session()).not.toBe(first.session)
+})
+
+it.each([['codex', true], ['antigravity', true], ['antigravity', false]] as const)('派之前 %s 用完了，只看为 %s，换人一次', async (agent, look) => {
+  const at = await directSetup(), g = at.groups
+  await at.repo()
+  at.quotas.mockResolvedValue([quota('claude'), quota(agent)])
+  await g.say('cg-1', '@' + agent + ' 做', undefined, [], look)
+  const call = (await at.sent())[0]!
+  expect(call.script).toBe(agent === 'codex' ? 'agy-ask' : 'codex-worker')
+  expect(call.args[0]).toBe(look ? '--read' : at.dir)
+  expect((await at.said(g)).some(m => m[2]!.includes('换给'))).toBe(true)
+  at.record(call, { state: 'failed', reason: 'handoff', exitCode: 75 })
+  at.advance()
+  await g.groups()
+  expect((await at.entry()).direct).toBeUndefined()
+  expect(await at.log()).toHaveLength(1)
+})
+
+it.each(['handoff', 'quota'] as const)('派出后因 %s 交回，只有直接派的活换人且只换一次', async reason => {
+  const at = await directSetup(), g = at.groups
+  await at.repo()
+  await g.say('cg-1', '@Antigravity 改')
+  const call = (await at.sent())[0]!
+  at.record(call, { state: 'failed', reason })
+  at.runs.push(run('agy-worker/其他', call.session, { agent: 'antigravity', state: 'failed', reason }))
+  at.advance()
+  await g.groups()
+  const next = (await at.sent(2))[1]!
+  expect(next.args).toEqual([at.dir, expect.stringContaining('前一家做到一半停了，已有的改动留着，接着做')])
+  at.record(next, { state: 'failed', reason })
+  at.advance()
+  await g.groups()
+  expect(await at.log()).toHaveLength(2)
+  expect((await at.entry()).direct).toBeUndefined()
+})
+
+it('Codex 写入不自动转给 Antigravity，两家都用完时说清各自恢复时间', async () => {
+  const at = await directSetup(), g = at.groups
+  await at.repo()
+  at.quotas.mockResolvedValue([quota('claude'), quota('codex')])
+  await g.say('cg-1', '@Codex 改')
+  expect((await at.said(g)).at(-1)![2]).toMatch(/12月22日 13:00.*@Antigravity/u)
+  at.quotas.mockResolvedValue([quota('claude'), quota('codex'), quota('antigravity', 'out', new Date(2026, 11, 23, 14).getTime())])
+  await g.say('cg-1', '@Codex 查', undefined, [], true)
+  expect((await at.said(g)).at(-1)![2]).toMatch(/12月22日 13:00.*12月23日 14:00/u)
+  expect(await at.log()).toEqual([])
+})
+
+it.each(['重置', '成功'] as const)('Claude 拒绝后可以直接派，%s后不再直接派', async clear => {
+  const at = await directSetup(), g = at.groups
+  at.quotas.mockResolvedValue([])
+  await g.say('cg-1', events({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(at.now() / 1000) + 60 } }, '【汇报】已收到'))
+  await until(async () => expect((await at.said(g)).at(-1)![2]).toBe('已收到'))
+  await g.say('cg-1', '@Codex 查', undefined, [], true)
+  await at.sent()
+  if (clear === '重置') at.advance(61_000)
+  else {
+    await g.say('cg-1', '继续')
+    await until(async () => expect((await at.said(g)).at(-1)![2]).toBe('答：继续'))
+  }
+  await g.say('cg-1', '@Codex 再查')
+  await until(async () => expect((await at.texts()).at(-1)).toContain('@Codex 再查'))
+  await g.halt('cg-1')
+})
+
+it('编辑和其他工具完整显示输入，点选项后不发新指令，失效不影响普通拍板', async () => {
+  const at = await setup(), groups = at.open()
+  const edit = { file_path: '完整位置', old_string: '改前', new_string: '改后', replace_all: false }
+  const other = { 参数: { 内容: '完整输入', 数量: 5 } }
+  await groups.say('cg-1', events('【等你拍板】继续吗？\n- 继续', permission('甲', edit, 'Edit'), permission('乙', other, '其他')))
+  const [a, b] = await permits(groups, 2)
+  expect(a!.permit!.detail).toMatch(/完整位置.*改前.*改后.*replace_all.*false/su)
+  expect(b!.permit!.detail).toBe(JSON.stringify(other))
+  claude(groups).stdout.emit('data', '{"type":"control_cancel_request","request_id":"甲"}\n')
+  await until(async () => expect(openAsks((await groups.chat('cg-1'))!.messages).size).toBe(2))
+  expect(await groups.say('cg-1', '允许这一次', b!.id)).toBe('ok')
+  await until(async () => expect(await replies(at.dir)).toMatchObject([{ request_id: '乙', response: { behavior: 'allow', updatedInput: other } }]))
+  expect(at.onAsks.mock.lastCall![0]).toMatchObject([{ text: '继续吗？' }])
+  expect(await at.texts()).toHaveLength(1)
+})
+
+it('额度提醒排在交接之前，退出后原样补送，只看转动手照样认出新话', async () => {
+  const at = await setup(), groups = at.open()
+  await history(at, [opening, plan], Date.now())
+  at.quotas.mockResolvedValue([quota('codex')])
+  await writeFile(join(at.dir, '暂停记录'), '')
+  expect(await groups.say('cg-1', '接着查', undefined, [], true)).toBe('ok')
+  await until(async () => expect((await at.texts())[0]).toMatch(/^（额度：.*）\n这是同一个群.*总指挥现在说：.*只看不改.*接着查/su))
+  const text = (await at.texts())[0]
+  await groups.shutdown()
+  expect((await at.entry()).interrupted.delivery.inputs[0].words).toBe(text)
+  await rm(join(at.dir, '暂停记录'))
+  const again = at.open()
+  await again.resume()
+  await until(async () => expect((await at.texts())[1]).toBe(text))
+  await again.say('cg-1', events(permission('现在')))
+  expect((await permits(again))[0]!.permit!.tool).toBe('Bash')
+})
+
+it('额度失败后没点名的拍板仍送 Claude，成功后恢复正常派活', async () => {
+  const at = await directSetup(), g = at.groups
+  at.quotas.mockResolvedValue([])
+  await g.say('cg-1', '问我')
+  await until(async () => expect((await g.groups())!.groups[0]!.waiting).toBe(true))
+  await g.say('cg-1', events('【等你拍板】选哪家？\n- 甲', { type: 'result', is_error: true, result: "You've hit your weekly limit" }))
+  await until(async () => expect((await at.said(g)).at(-1)![2]).toContain('直接派给它'))
+  const question = (await g.chat('cg-1'))!.messages.findLast(m => m.kind === 'ask')!
+  await g.say('cg-1', '@Codex 查', undefined, [], true)
+  await at.sent()
+  // 重新留下一道普通问题，答案里没有点名。
+  claude(g).stdout.emit('data', JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '【等你拍板】还查吗？\n- 继续' }] } }) + '\n')
+  await until(async () => expect((await at.said(g)).at(-1)![2]).toBe('还查吗？'))
+  const last = (await g.chat('cg-1'))!.messages.at(-1)!
+  expect(await g.say('cg-1', '甲', question.id)).toBe('failed')
+  expect(await g.say('cg-1', '继续', last.id)).toBe('ok')
+  await until(async () => expect((await at.said(g)).at(-1)![2]).toContain('我选：继续'))
+  await g.say('cg-1', '@Codex 查别的')
+  await until(async () => expect((await at.texts()).at(-1)).toContain('@Codex 查别的'))
+  await g.halt('cg-1')
+})
+
+it('直接派活在登记后停下，即使同时因额度交回也不会再派', async () => {
+  const at = await directSetup(), g = at.groups
+  await g.say('cg-1', '@Codex 查', undefined, [], true)
+  const item = at.record((await at.sent())[0]!)
+  at.advance()
+  expect((await g.chat('cg-1'))!.runs.map(r => r.id)).toEqual([item.id])
+  at.stop.mockImplementationOnce(async () => {
+    Object.assign(item, { state: 'failed', reason: 'quota' })
+    return 'stopped'
+  })
+  await g.halt('cg-1')
+  expect(at.stop).toHaveBeenCalledWith(item.id)
+  expect(await at.log()).toHaveLength(1)
+  expect((await at.entry()).direct).toBeUndefined()
+})
+
+it('直接派活时 Claude 歇着，退出不把活当成 Claude 派的，重启后只补它自己的报告', async () => {
+  const at = await directSetup(), g = at.groups
+  at.quotas.mockResolvedValue([])
+  await g.say('cg-1', '你好')
+  await until(() => expect(g.count).toBe(0))
+  at.quotas.mockResolvedValue([quota('claude')])
+  await g.say('cg-1', '@Codex 查', undefined, [], true)
+  await g.chat('cg-1')
+  const item = at.record((await at.sent())[0]!)
+  await g.shutdown()
+  expect((await at.entry()).interrupted).toBeUndefined()
+  Object.assign(item, { state: 'done', endedAt: at.now() })
+  const again = at.open(at.now)
+  await again.resume()
+  expect((await at.said(again)).filter(m => m[1] === 'report')).toHaveLength(1)
+  expect(await at.calls()).toHaveLength(1)
+})
+
+it('没装 Claude 时也能直接派，普通拍板按点中的那一题和它原来的只看选择', async () => {
+  const at = await directSetup(), g = at.groups
+  await history(at, [{ ...opening, look: true }, { kind: 'ask', text: '让谁查？', options: ['@Codex 查'] }], at.now())
+  at.quotas.mockResolvedValue([])
+  at.available.mockResolvedValueOnce({ ...await at.available(), state: { agent: 'claude', available: false, problem: 'not-installed' } })
+  expect(await g.say('cg-1', '@Codex 查', '1')).toBe('ok')
+  expect((await at.sent())[0]!.args).toEqual(['--read', at.dir, expect.stringContaining('让谁查？')])
+  expect((await mine(g)).at(-1)).toMatchObject({ answer: '1', look: true })
+  expect((await at.said(g)).at(-1)![2]).toContain('没装 Claude')
+  await g.halt('cg-1')
+})
+
+it('点发送立刻停下，即使还没取到额度也不会派出', async () => {
+  const at = await directSetup(), g = at.groups
+  const reading = Promise.withResolvers<AgentQuota[]>()
+  at.quotas.mockReturnValueOnce(reading.promise)
+  const sending = g.say('cg-1', '@Codex 查', undefined, [], true)
+  await until(() => expect(at.quotas).toHaveBeenCalled())
+  await g.halt('cg-1')
+  reading.resolve([quota('claude')])
+  expect(await sending).toBe('failed')
+  expect(await at.log()).toEqual([])
+  expect(at.available).not.toHaveBeenCalled()
+})
+
+it('只看派出后用完可以换人，换过去再次用完不换回来', async () => {
+  const at = await directSetup(), g = at.groups
+  await g.say('cg-1', '@Codex 查', undefined, [], true)
+  at.record((await at.sent())[0]!, { state: 'failed', exitCode: 75 })
+  at.advance()
+  await g.groups()
+  const next = (await at.sent(2))[1]!
+  expect(next.script).toBe('agy-ask')
+  expect(next.args).toEqual(['--read', at.dir, expect.stringContaining('前一家做到一半停了')])
+  at.record(next, { state: 'failed', reason: 'quota' })
+  at.advance()
+  await g.groups()
+  expect(await at.log()).toHaveLength(2)
+  expect((await at.entry()).direct).toBeUndefined()
+})
+
+it('退出时等着换人的活不再派出', async () => {
+  const at = await directSetup(), g = at.groups
+  await g.say('cg-1', '@Codex 查', undefined, [], true)
+  at.record((await at.sent())[0]!, { state: 'failed', reason: 'quota' })
+  const reading = Promise.withResolvers<AgentQuota[]>()
+  at.quotas.mockReturnValueOnce(reading.promise)
+  at.advance()
+  const sweeping = g.groups()
+  await until(() => expect(at.quotas).toHaveBeenCalledTimes(2))
+  await g.shutdown()
+  reading.resolve([])
+  await sweeping
+  expect(await at.log()).toHaveLength(1)
+  expect((await at.entry()).direct).toBeUndefined()
 })

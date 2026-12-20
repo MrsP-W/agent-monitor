@@ -65,16 +65,19 @@ function commands(dir: string, env: NodeJS.ProcessEnv): Git {
 }
 
 export async function hasRepository(folder: string) {
+  return !!await worktreeRoot(folder)
+}
+
+export async function worktreeRoot(folder: string) {
   let dir = await realpath(folder).catch(() => '')
   while (dir) {
     const dot = join(dir, '.git')
     const info = await lstat(dot).catch(() => undefined)
-    if (info?.isDirectory()) return lstat(join(dot, 'HEAD')).then(file => file.isFile(), () => false)
-    if (info?.isFile()) return true
+    if (info?.isDirectory()) return lstat(join(dot, 'HEAD')).then(file => file.isFile() ? dir : undefined, () => undefined)
+    if (info?.isFile()) return dir
     if (dirname(dir) === dir) break
     dir = dirname(dir)
   }
-  return false
 }
 
 type Tree = { id: string; record: string; git: Git; branch?: string; head?: string; scope: string[]; common: string; main: boolean }
