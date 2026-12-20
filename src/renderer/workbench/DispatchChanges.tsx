@@ -453,7 +453,7 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
               onPick={pick} onCheck={check} onToggle={toggleCommit} onCheckAll={() => {}}>
               {(place.files.length > 0 || kept.merge) && <MergeBox bare={place.files.length === 0} say={sayOf(place)} working={working} syncing={syncing(place)} merging={kept.merging} notes={kept.notes.length > 0 || unsaved.length > 0} t={t}
                 onSay={value => update(state => { state.says = new Map(state.says).set(place.id, value) })} onMerge={() => void merge(place)}>
-                {kept.merge && !kept.merging && (kept.merge.stamp === undefined || kept.merge.stamp === place.stamp || kept.merge.result.state === 'ok') && <MergeOutcome outcome={kept.merge.result} held={working || syncing(place) || kept.notes.length > 0 || unsaved.length > 0} fixing={kept.fixing === place.id} fixError={kept.fixError?.place === place.id ? kept.fixError.text : undefined} t={t}
+                {kept.merge && !kept.merging && (kept.merge.stamp === undefined || kept.merge.stamp === place.stamp || kept.merge.result.state === 'ok') && <MergeOutcome outcome={kept.merge.result} held={working || syncing(place) || !sayOf(place).trim() || kept.notes.length > 0 || unsaved.length > 0} fixing={kept.fixing === place.id} fixError={kept.fixError?.place === place.id ? kept.fixError.text : undefined} t={t}
                   onFix={() => void mergeFix(place.id)} onSecrets={() => void merge(place, true)} onParent={onParent} />}
               </MergeBox>}
             </Place>
@@ -647,7 +647,7 @@ function MergeBox({ bare, say, working, syncing, merging, notes, t, children, on
 /** 一次合回的结果：每种一句大白话，加上接下来怎么办。涉及文件的列出来；能一键解决的给按钮。 */
 function MergeOutcome({ outcome, fixing, fixError, held, t, onFix, onSecrets, onParent }: {
   outcome: MergeResult
-  /** 现在不能合回（还在干、有没发的意见）：确认按钮也先不能点。 */
+  /** 现在不能合回（还在干、有没发的意见、没写说明）：确认按钮也先不能点。 */
   held: boolean; fixing: boolean; fixError: string | undefined; t: WorkbenchText
   /** 把这次的情况发回这件事，让它自己弄好。 */
   onFix: () => void

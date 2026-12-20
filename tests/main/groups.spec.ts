@@ -3180,37 +3180,72 @@ it('另开的事用量各自独立，父群今天合计并去重，单事超线�
   expect(at.notify).toHaveBeenCalledTimes(2)
 })
 
-it('群日超线等同群的事都算完再提醒，不拿少算的数去说', async () => {
+/** 群聊和一件另开的事，用量按 tokens 给；held 里的等 release 才返回。 */
+const usageFamily = async (start: number, tokens: (key: string, now: number) => number | undefined) => {
   const at = await setup()
-  const start = new Date(2026, 11, 18, 12).getTime()
-  let now = start
+  const clock = { now: start }
   const copy = join(at.home, '.agent-monitor/copies/1/shop')
   await mkdir(at.store, { recursive: true })
   await writeFile(join(at.store, 'groups.json'), JSON.stringify({
     'cg-1': { dir: at.dir, session: 'sess-main' },
     'thing:1': { dir: copy, session: 'sess-t1', thing: { parent: 'cg-1', title: '修登录', state: 'open', openedAt: start - 20_000, copy, branch: 't/1', base: 'a' } },
   }))
-  let release = () => {}
-  const held = new Promise<void>(resolve => { release = resolve })
   const asked: string[] = []
+  let hold: PromiseWithResolvers<void> | undefined
   const groups = new Groups({
-    now: () => now, store: at.store, home: at.home, disabled: () => [], roles: async () => chosen, configurable: async () => true,
+    now: () => clock.now, store: at.store, home: at.home, disabled: () => [], roles: async () => chosen, configurable: async () => true,
     projects: { read: async () => at.source }, cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({}), root: async () => join(at.home, '.claude') },
     notify: at.notify, dispatch: { available: async () => true, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null },
     usage: async request => {
       asked.push(request.key)
-      if (request.key === 'thing:1') await held
-      return { today: { claude: request.key === 'cg-1' ? 51_000_000 : 10_000_000 }, tasks: new Map(), last: new Map(), lastAt: request.now, sources: new Map() }
+      const total = tokens(request.key, request.now)
+      if (request.key === 'thing:1') await hold?.promise
+      return total === undefined ? undefined : { today: { claude: total }, tasks: new Map(), last: new Map(), lastAt: request.now, sources: new Map() }
     },
   })
   cleanups.push(() => groups.shutdown())
-  // 第一次读会记下从什么时候起才提醒，之后的动静才算。
-  await groups.chat('cg-1')
-  now += 1000
-  await until(() => expect(new Set(asked)).toEqual(new Set(['cg-1', 'thing:1'])))
-  await new Promise(resolve => setTimeout(resolve, 200))
-  expect(at.notify).not.toHaveBeenCalled()
-  release()
-  await until(() => expect(at.notify).toHaveBeenCalledTimes(1))
-  expect(at.notify.mock.calls[0]![2]).toEqual(expect.objectContaining({ text: expect.stringContaining('6100 万'), over: 'day:2026-12-18' }))
+  const round = async () => {
+    asked.length = 0
+    await groups.chat('cg-1'); await groups.chat('thing:1')
+    await until(() => expect(new Set(asked)).toEqual(new Set(['cg-1', 'thing:1'])))
+  }
+  const settle = () => new Promise(resolve => setTimeout(resolve, 200))
+  return { notify: at.notify, clock, round, settle, hold: () => { hold = Promise.withResolvers<void>() }, release: () => hold?.resolve() }
+}
+
+it('群日超线等同群的事这一轮都算完再提醒，不拿上一轮的旧数去说', async () => {
+  const start = new Date(2026, 11, 18, 12).getTime()
+  const family = await usageFamily(start, (key, now) => now === start ? (key === 'cg-1' ? 40_000_000 : 1_000_000) : key === 'cg-1' ? 51_000_000 : 10_000_000)
+  await family.round()
+  await family.settle()
+  family.clock.now += 31_000
+  family.hold()
+  await family.round()
+  await family.settle()
+  expect(family.notify).not.toHaveBeenCalled()
+  family.release()
+  await until(() => expect(family.notify).toHaveBeenCalledTimes(1))
+  expect(family.notify.mock.calls[0]![2]).toEqual(expect.objectContaining({ text: expect.stringContaining('6100 万'), over: 'day:2026-12-18' }))
+})
+
+it('同群有一件没算成，照样按算成的提醒群日超线', async () => {
+  const family = await usageFamily(new Date(2026, 11, 18, 12).getTime(), key => key === 'cg-1' ? 51_000_000 : undefined)
+  family.hold()
+  await family.round()
+  await family.settle()
+  expect(family.notify).not.toHaveBeenCalled()
+  family.release()
+  await until(() => expect(family.notify).toHaveBeenCalledTimes(1))
+})
+
+it('跨过零点才算完的，不把昨天的用量当成今天的提醒', async () => {
+  const start = new Date(2026, 11, 18, 23, 59, 50).getTime()
+  const family = await usageFamily(start, (key, now) => now > start ? 1 : key === 'cg-1' ? 51_000_000 : 10_000_000)
+  family.hold()
+  await family.round()
+  await family.settle()
+  family.clock.now += 20_000
+  family.release()
+  await family.settle()
+  expect(family.notify).not.toHaveBeenCalled()
 })

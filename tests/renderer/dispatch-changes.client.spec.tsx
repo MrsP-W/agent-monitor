@@ -1058,7 +1058,7 @@ it('改到同一处：列出文件，点一下向这件事发一句话让它合�
   const text = conflictText(['src/cart/price.ts'], t)
   expect(api.say).toHaveBeenLastCalledWith('网店#1', text, undefined, undefined, false)
   expect(text).toContain('先把项目最新的改动合进来')
-  expect(text).toContain('两边的意思都要保留')
+  expect(text).toContain('拿不准留哪边，先问我')
   expect(text).toContain('src/cart/price.ts')
   // 发出去就回到这件事的对话。
   expect(screen.queryByRole('region', { name: t('dispatch.changes') })).toBeNull()

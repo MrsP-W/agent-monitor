@@ -1257,7 +1257,12 @@ export class Groups {
     const sameDay = prior && dayKeyOf(new Date(prior.at)) === dayKeyOf(new Date(now))
     const cache: { at: number; pending: boolean; value?: GroupUsage } = { at: now, pending: true, ...(sameDay && prior.value && { value: prior.value }) }
     this.totals.set(group.key, cache)
-    void this.measure(group, runs, now, cache, groups, assigned).catch(() => {}).finally(() => { cache.pending = false })
+    void this.measure(group, runs, now, cache, groups, assigned).catch(() => {}).then(async () => {
+      cache.pending = false
+      // 同群的都算完才合计，最后算完的那个来查；没算成的也算完了，用它上次的数。
+      const { parentKey, members } = this.familyOf(group, groups ?? await this.list())
+      await this.checkDayLine(parentKey, members.map(member => member.key))
+    }).catch(() => {})
   }
 
   private async claudeLogs(sessions: string[]) {
@@ -1317,17 +1322,18 @@ export class Groups {
   }
 
   /** 按群与它所有另开的事合计检查一天超线，串行执行且只在群里提醒一次。 */
-  private checkDayLine(parentKey: string, familyKeys: readonly string[], day: string) {
+  private checkDayLine(parentKey: string, familyKeys: readonly string[]) {
     const run = (this.dayChecking.get(parentKey) ?? Promise.resolve()).then(async () => {
-      if (this.closed) return
+      // 按现在的日期算：跨过零点才算完的是昨天的数，不当成今天的说。
+      const day = dayKeyOf(new Date(this.now()))
+      if (this.closed || this.activeDay.get(parentKey) !== day) return
       const posted = new Set((await this.log(parentKey)).map(m => m.over))
       const over = 'day:' + day
       if (posted.has(over)) return
       const usages: GroupUsage[] = []
       for (const memberKey of familyKeys) {
         const cache = this.totals.get(memberKey)
-        // 还有没算完的就先不提醒，等最后一个算完再合计，免得拿少算的数去说。
-        if (cache?.pending && !cache.value) return
+        if (cache?.pending) return
         if (cache?.value && dayKeyOf(new Date(cache.at)) === day) {
           usages.push(cache.value)
         } else {
@@ -1387,17 +1393,14 @@ export class Groups {
     const list = groups ?? await this.list()
     const { parentKey, members } = this.familyOf(group, list)
     if (active) this.activeDay.set(parentKey, day)
-    if (active || this.activeDay.get(parentKey) === day) {
-      if (active && assigned) {
-        for (const member of members) {
-          if (member.key === key) continue
-          const memberCache = this.totals.get(member.key)
-          if (!memberCache?.value || dayKeyOf(new Date(memberCache.at)) !== day) {
-            this.refreshUsage(member, assigned.get(member.key) ?? [], list, assigned)
-          }
+    if (active && assigned) {
+      for (const member of members) {
+        if (member.key === key) continue
+        const memberCache = this.totals.get(member.key)
+        if (!memberCache?.value || dayKeyOf(new Date(memberCache.at)) !== day) {
+          this.refreshUsage(member, assigned.get(member.key) ?? [], list, assigned)
         }
       }
-      await this.checkDayLine(parentKey, members.map(member => member.key), day)
     }
   }
 
@@ -2377,7 +2380,7 @@ export class Groups {
 
 你在这件事专用的独立副本里，它就是一个工作树。派活直接用它，同一时间只交给一家写。
 项目原文件夹是 ${root}，不许修改它。副本从提交 ${base} 开始，项目里没提交的改动和 .env 这类没入库的文件没有带进来。
-不切换分支、不合并回项目、不推送、不发布。做完发【总结】，由总指挥看过改动点「合回」。要合上项目最新代码，就在副本里运行 git merge ${projectBranch || '<项目分支>'} 并解决冲突。`
+不切换分支、不合并回项目、不推送、不发布。做完发【总结】，由总指挥点「看改动」看过，再点「合回项目」。要合上项目最新代码，就在副本里运行 git merge ${projectBranch || '<项目分支>'} 并解决冲突。`
     }
     const env = { ...inherited }, usage = await this.savedContext(log)
     if (limit) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(limit)

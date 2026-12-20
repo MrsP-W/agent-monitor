@@ -718,7 +718,7 @@ export const zh = {
   'dispatch.thing.merge.secret': '下面这些文件名像存了密码或密钥。合回后会留在项目的历史记录里，所以这次没有合回：',
   'dispatch.thing.merge.secretNext': '如果里面真有密码或密钥，先点「回到这件事」让它移走；确认没有，再点「确认，一起合回」。',
   'dispatch.thing.merge.secretGo': '确认，一起合回',
-  'dispatch.thing.merge.no-branch': '项目里有没收尾的改动整理，这次没有合回。回群聊发「帮我把项目整理到能合回改动的状态」，弄好再回来点「合回项目」。',
+  'dispatch.thing.merge.no-branch': '项目文件夹现在没法直接接收改动，多半是上次整理改动没收尾，这次没有合回。回群聊发「帮我把项目整理到能合回改动的状态」，弄好再回来点「合回项目」。',
   'dispatch.thing.merge.identity': '这次没有合回：保存改动记录要先设好名字和邮箱。回群聊发「帮我把记录改动用的名字和邮箱设成……」，设好再回来点「合回项目」。',
   'dispatch.thing.merge.refused': '项目自带的检查没通过，这次没有合回。点「让它修」，修好再回来合回。最后一段报错：',
   'dispatch.thing.merge.refusedFix': '让它修',
