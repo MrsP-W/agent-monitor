@@ -316,11 +316,11 @@
 .dSearch:focus-within { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
 .dispatch .dSearch input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); font: 13.5px/20px -apple-system, 'PingFang SC', sans-serif; outline: none; appearance: none; }
 .dSearch input::placeholder { color: var(--s-dim); }
-.dSearch input::-webkit-search-cancel-button { appearance: none; }
 .dBar > .pick { flex: 0 1 190px; min-width: 96px; }
 /* 一条决定：问题长的先收到三行，回答加粗、左边一道实线。 */
 .dQ { margin: -2px 6px 6px 34px; font-size: 13.5px; line-height: 21px; overflow-wrap: anywhere; }
 .dQ[data-fold] { max-height: 63px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
+.bItem[data-go] :is(.dQ, .dAns) { cursor: pointer; }
 .dQ .pSay { margin: 0; }
 .dispatch .dMore { margin: -4px 0 6px 34px; }
 .permit.dPermit { margin: 0 6px 8px 34px; }

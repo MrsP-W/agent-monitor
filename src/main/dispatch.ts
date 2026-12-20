@@ -17,6 +17,7 @@ import {
 import type { GroupLog } from './log-usage.ts'
 import { uuid } from './chat-cli.ts'
 import { accountError } from './chat-output.ts'
+import { dayKeyOf } from './monitor-usage.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -1574,9 +1575,13 @@ export class Dispatch {
       for (const runName of names) {
         if (!RUN_DIR_PATTERN.test(runName)) continue
         const day = `${runName.slice(0, 4)}-${runName.slice(4, 6)}-${runName.slice(6, 8)}`
-        if (found.has(day) || !parseDay(day)) continue
-        if (!await this.verifyRunDir(runsReal, join(scriptDir, runName))) continue
+        // 派活脚本最长跑 90 分钟，22:30 以后开工的可能第二天才交回，交回那天也要翻得到。
+        const late = runName.slice(9, 13) >= '2230'
+        const parsed = !found.has(day) || late ? parseDay(day) : null
+        if (!parsed || !await this.verifyRunDir(runsReal, join(scriptDir, runName))) continue
         found.add(day)
+        const exit = late ? await this.readExit(join(scriptDir, runName)) : null
+        if (exit && exit.endedAt > parsed.end) found.add(dayKeyOf(new Date(exit.endedAt)))
       }
     }
     return [...found].sort()

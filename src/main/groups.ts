@@ -1396,7 +1396,9 @@ export class Groups {
     const cacheKey = `${day}\0${disabledKey}`
     const cached = this.dayRuns.get(cacheKey)
     if (cached) return cached
-    const loaded = await this.options.dispatch.runsOn(day) ?? []
+    const loaded = await this.options.dispatch.runsOn(day)
+    // 这次没读到不记住，下次再读。
+    if (!loaded) return []
     if (!loaded.some(run => run.state === 'running')) {
       this.dayRuns.set(cacheKey, loaded)
       while (this.dayRuns.size > 64) {
@@ -1470,7 +1472,8 @@ export class Groups {
       const outsidePairs = projectedPairs.filter(({ projected }) => !sessions?.includes(projected.session))
 
       const live = this.live.get(key)
-      const claudeSpeaking = isToday && !!live?.turn
+      // 现在这一轮从那天就开始了，那天结束时也在干。
+      const claudeSpeaking = !!live?.turn && live.turn.startedAt <= end
       const tasksAtEnd = groupTasks(messagesAtEnd, insideAtEnd, claudeSpeaking, Math.max(partsAtEnd.length, 1))
       const taskById = new Map(tasksAtEnd.map(task => [task.id, task]))
 
@@ -1478,8 +1481,10 @@ export class Groups {
       for (const part of partsAtEnd) {
         const task = taskById.get(part.id)
         if (!task || task.state !== 'done') continue
-        const closing = part.messages.findLast((m): m is GroupMessage & { from: Exclude<GroupMessage['from'], 'me'> } => m.from !== 'me' && m.kind === 'summary')
-          ?? part.messages.findLast((m): m is GroupMessage & { from: Exclude<GroupMessage['from'], 'me'> } => m.from !== 'me' && m.kind === 'report')
+        const last = (messages: readonly GroupMessage[], kind: 'summary' | 'report') => messages.findLast((m): m is GroupMessage & { from: Exclude<GroupMessage['from'], 'me'> } => m.from !== 'me' && m.kind === kind)
+        // 做完后又说「继续」的，先找最后一句要求之后的收尾，免得旧总结盖住新汇报。
+        const after = part.messages.slice(part.messages.findLastIndex(m => m.from === 'me') + 1)
+        const closing = last(after, 'summary') ?? last(after, 'report') ?? last(part.messages, 'summary') ?? last(part.messages, 'report')
         if (!closing || !onDay(closing.at)) continue
         const goal = part.goal
         const line = boardText(closing.text, '')

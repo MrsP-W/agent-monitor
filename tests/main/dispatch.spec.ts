@@ -947,6 +947,11 @@ describe('Dispatch 派活记录与原生步骤', () => {
       'task.md': '次日任务',
       'exit': `0 ${sec(2026, 4, 11, 8, 10)}`,
     })
+    // 4 月 11 号 23:50 开始、12 号交回，12 号没有别的记录：12 号也要翻得到。
+    await createRun(home, 'codex-worker', '20260411-235000-111', { startedAt: sec(2026, 4, 11, 23, 50), pid: 111 }, {
+      'task.md': '深夜任务',
+      'exit': `0 ${sec(2026, 4, 12, 0, 20)}`,
+    })
     // 非法日期目录名：days() 必须忽略。
     await createRun(home, 'codex-worker', '20260230-100000-107', { startedAt: sec(2026, 4, 10, 10, 0), pid: 107 }, {
       'task.md': '非法日期目录',
@@ -1009,7 +1014,7 @@ describe('Dispatch 派活记录与原生步骤', () => {
     ])
 
     // days() 只含合法非软链目录的日期并升序排列（忽略 2026-02-30、软链 2026-04-05 和软链脚本 2026-04-06）。
-    expect(await dispatch.days()).toEqual(['2026-04-09', '2026-04-10', '2026-04-11'])
+    expect(await dispatch.days()).toEqual(['2026-04-09', '2026-04-10', '2026-04-11', '2026-04-12'])
 
     // 禁用了 codex 时，codex 目录被跳过，只剩合法的 agy-ask-plan（4 月 10 号）。
     disabled.push('codex')

@@ -2892,7 +2892,7 @@ it('recap 翻页 older/newer、历史日缓存与非法日期校验', async () =
   await writeGroupLog(at.store, 'cg-1', [
     { id: 'm-old', from: 'me', kind: 'say', at: localAt(2026, 4, 8, 9, 0), text: '讨论架构' },
   ])
-  const runsOn = vi.fn(async (_day: string): Promise<DispatchRun[]> => [])
+  const runsOn = vi.fn(async (_day: string): Promise<DispatchRun[] | null> => [])
   const days = vi.fn(async () => ['2026-04-10'])
   const groups = new Groups({
     now: () => now, store: at.store, home: at.home, disabled: () => [],
@@ -2922,11 +2922,39 @@ it('recap 翻页 older/newer、历史日缓存与非法日期校验', async () =
   const d8 = (await groups.recap('2026-04-08'))!
   expect([d8.day, d8.older, d8.newer]).toEqual(['2026-04-08', undefined, '2026-04-10'])
 
+  // 没读到的那次不记住，下次再读。
+  runsOn.mockResolvedValueOnce(null)
+  await groups.recap('2026-04-09')
+  await groups.recap('2026-04-09')
+  expect(runsOn.mock.calls.filter(([day]) => day === '2026-04-09')).toHaveLength(2)
+
   // 不存在的日期、格式不对、晚于今天一律返回 null。
   expect(await groups.recap('2026-02-30')).toBeNull()
   expect(await groups.recap('2026-4-10')).toBeNull()
   expect(await groups.recap('not-a-day')).toBeNull()
   expect(await groups.recap('2026-04-13')).toBeNull()
+})
+
+it('做完的事第二天说「继续」又有新汇报：第二天的成果是新汇报，不被前一天的总结盖住', async () => {
+  const at = await setup()
+  const now = localAt(2026, 4, 12, 11, 0)
+  await writeGroupLog(at.store, 'cg-1', [
+    { id: 'm1', from: 'me', kind: 'say', at: localAt(2026, 4, 11, 9, 0), text: '改登录页' },
+    { id: 'm2', from: 'claude', kind: 'summary', at: localAt(2026, 4, 11, 10, 0), text: '登录页改好了。' },
+    { id: 'm3', from: 'me', kind: 'say', at: localAt(2026, 4, 12, 9, 0), text: '继续' },
+    { id: 'm4', from: 'claude', kind: 'report', at: localAt(2026, 4, 12, 10, 0), text: '注册页也改好了。' },
+  ])
+  const groups = new Groups({
+    now: () => now, store: at.store, home: at.home, disabled: () => [],
+    roles: async () => chosen, configurable: async () => true,
+    projects: { read: async () => at.source },
+    cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({}), root: async () => join(at.home, '.claude') },
+    notify: at.notify,
+    dispatch: { available: async () => true, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null, runsOn: async () => [], days: async () => [] },
+  })
+  cleanups.push(() => groups.shutdown())
+  expect((await groups.recap())!.done.map(item => [item.goal, item.text])).toEqual([['改登录页', '注册页也改好了。']])
+  expect((await groups.recap('2026-04-11'))!.done.map(item => item.text)).toEqual(['登录页改好了。'])
 })
 
 it('chat 带 upto 时从那条起都带上，与 oldest 合并，找不到当没带', async () => {

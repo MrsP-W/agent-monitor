@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type UIEvent } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type UIEvent } from 'react'
 import type { BoardItem, DayRecap, Decision, DecisionsSnapshot, DispatchBridge, GroupSpeaker, RecapDone, RecapTodo } from '../../shared/dispatch.ts'
 import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconSearchOutlineMedium } from '../primitives/icons/index.tsx'
 import { Ava, DISPATCH_REFRESH_MS, Markdown, Results, Tag, usePolled } from './DispatchParts.tsx'
@@ -27,9 +27,9 @@ export type DaysTarget = Pick<BoardItem, 'project' | 'source'> & { from: Agent; 
  * 换页再回来还停在原处：看板停在哪个视图、小结看的是哪天（没有就是今天）、看过的每一天的小结（今天记在 today 下）、
  * 决定记录的搜索词和筛的项目、上次读到的决定记录。
  */
-export const daysMemory: { mode: BoardMode; day?: string | undefined; recaps: Map<string, DayRecap>; query: string; project?: string | undefined; decisions?: DecisionsSnapshot | null | undefined } = { mode: 'now', recaps: new Map(), query: '' }
+export const daysMemory: { mode: BoardMode; day?: string | undefined; recaps: Map<string, DayRecap>; /** 每次取小结记一号，各天只留最后问的那次。 */ turn: number; kept: Map<string, number>; query: string; project?: string | undefined; decisions?: DecisionsSnapshot | null | undefined } = { mode: 'now', recaps: new Map(), turn: 0, kept: new Map(), query: '' }
 /** 测试之间清掉记住的看法。 */
-export function resetDaysMemory() { daysMemory.mode = 'now'; daysMemory.day = undefined; daysMemory.recaps = new Map(); daysMemory.query = ''; daysMemory.project = undefined; daysMemory.decisions = undefined }
+export function resetDaysMemory() { daysMemory.mode = 'now'; daysMemory.day = undefined; daysMemory.recaps = new Map(); daysMemory.kept = new Map(); daysMemory.query = ''; daysMemory.project = undefined; daysMemory.decisions = undefined }
 
 /** 标签页和它下面那块内容互相指着用的 id。 */
 const tabId = (mode: BoardMode) => `dispatch-board-tab-${mode}`
@@ -79,12 +79,12 @@ export function DayRecapView({ bridge, t, now, natives, answered, hasGroup, grou
   const foreground = useForeground()
   useEffect(() => {
     if (!foreground) return
-    let live = true, asked = 0, shown = 0, kept = 0
+    let live = true, shown = 0
     const load = () => {
-      const turn = ++asked
+      const turn = ++daysMemory.turn
       void (want === undefined ? bridge.recap() : bridge.recap(want)).catch(() => null).then(next => {
         // 已经翻到别的日子才回来的：记下来，下次翻到时先用，不动正在看的那天。
-        if (next && turn > kept) { kept = turn; daysMemory.recaps.set(key, next) }
+        if (next && turn > (daysMemory.kept.get(key) ?? 0)) { daysMemory.kept.set(key, turn); daysMemory.recaps.set(key, next) }
         if (!live || turn <= shown) return
         shown = turn
         setStatus({ key, state: next ? 'ok' : 'failed', turn })
@@ -217,9 +217,12 @@ export function DecisionsView({ bridge, t, now, hasGroup, onOpen }: {
   const entry = (item: Decision) => {
     const id = `${item.id}:${item.at}`, question = item.question?.trim() ?? ''
     const long = longQuestion(question), open = unfolded.has(id)
-    return <article className={css.bItem} data-kind={item.kind} data-agent={item.from}>
-      <button type="button" className={`${css.bMain} ${css.dMain}`} aria-label={t('dispatch.board.openMessage', { project: item.projectName, text: firstSentence(question || item.choice) })} disabled={!hasGroup(item.project)}
-        onClick={event => onOpen({ project: item.project, from: item.from, source: { type: 'message', id: item.id }, text: question || item.choice }, event)}>
+    const reachable = hasGroup(item.project)
+    const go = (event: { currentTarget: HTMLElement }) => onOpen({ project: item.project, from: item.from, source: { type: 'message', id: item.id }, text: question || item.choice }, event)
+    // 点问题、回答也一样跳过去；按钮、链接、原文框和正在选字时不跳。键盘走最上面那个按钮。
+    const anywhere = (event: MouseEvent<HTMLElement>) => { if (reachable && !(event.target as Element).closest('button, a, pre') && !window.getSelection()?.toString()) go(event) }
+    return <article className={css.bItem} data-kind={item.kind} data-agent={item.from} data-go={reachable ? '' : undefined} onClick={anywhere}>
+      <button type="button" className={`${css.bMain} ${css.dMain}`} aria-label={t('dispatch.board.openMessage', { project: item.projectName, text: firstSentence(question || item.choice) })} disabled={!reachable} onClick={go}>
         <Ava who={item.from} small t={t} /><span className={css.dBody}>
           <span className={css.bTop}><b className={css.bProj}>{item.projectName}</b>
             {item.kind === 'permit' && <Tag s="plan">{t('dispatch.decisions.permit')}</Tag>}{item.kind === 'note' && <Tag s="summary">{t('dispatch.decisions.note')}</Tag>}<time>{clockText(item.at)}</time></span></span>
