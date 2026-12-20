@@ -7,6 +7,7 @@ import { types } from 'node:util'
 import { GenerationMonitor, generationProcesses } from './generation-monitor.ts'
 import { validUsageAlerts } from './usage-alerts.ts'
 import { MonitorUsageReader } from './monitor-usage.ts'
+import { agentQuotas } from './agent-quota.ts'
 import { AgyUsageReader, runAgy } from './agy-usage.ts'
 import { CodexBarRecovery } from './codexbar-recovery.ts'
 import { attentionSources, type SessionFocus } from '../shared/native-decision.ts'
@@ -98,6 +99,7 @@ const notices = new Set<Notification>()
 const groups = new Groups({
   store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled, roles: () => roles.claude(), configurable: () => roles.supported(),
   usage: request => usage.group(request),
+  quotas: async () => agentQuotas(await usage.read(undefined, false), Date.now()),
   previewImage: filePath => renderPreviewImage(nativeImage, filePath),
   openExternal: target => shell.openExternal(target),
   showItemInFolder: target => shell.showItemInFolder(target),

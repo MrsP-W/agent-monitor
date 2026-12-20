@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { types } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { dayTokenLine, taskTokenLine, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, lookAt, lookOf, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
+import { type AgentQuota, dayTokenLine, taskTokenLine, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, lookAt, lookOf, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot } from '../shared/dispatch.ts'
 import { groupTasks, partOf, taskClosed, taskParts } from '../shared/group-tasks.ts'
 import { dayKeyOf } from './monitor-usage.ts'
 import type { GroupLog, GroupUsage, GroupUsageRequest, UsageSource } from './log-usage.ts'
@@ -170,6 +170,8 @@ const groupRules = `你在「Agent 监控台」的项目群里。群成员：总
 任务卡第一行标题不超过 20 个字，接着只写四行：目标、位置（文件路径和行号，不贴源码）、边界（不许动什么）、验收（跑什么算过）。每份任务末尾都加上这一句：「交回的报告第一行以『给总指挥：』开头，用两三句大白话说做了什么、结果怎样，后面最多再写五行：改了哪些文件、检查结果、没做完的。大方案、审查和调研的报告不受五行限制。」
 Codex 和 Antigravity 的汇报会自动以它们自己的名字发到群里，你不转述。
 他写 @Codex、@Antigravity 或 @Claude Code 点名时，那件活就交给点到的那家，不改派；没点名的按分工规则来。
+他的话开头写了「额度」那一行时，按它派活：写着用完的那家先不派，快用完的只派收得了尾的小活。同样的活转给还有额度的一家：只读排查和写方案，Codex、Antigravity 可以互换；写代码，Antigravity 的可以转给 Codex，Codex 的只有不碰钱、权限登录、数据迁移和安全的才转给 Antigravity；要跑命令才能查清的和联网调研不转。一件活因为额度用完交回来，照这个换人接着做，别让它停在那儿；换了人在【汇报】或【总结】里说一句。他点名的那家用完了，也照这个换，没法换的发【等你拍板】。
+你要做的一步被权限拦住时，群里会自动弹出「允许这一次」让他点，你不用另发【等你拍板】，也不要换个写法绕过去；他没同意就停下这一步，说清少了它会怎样。点了「允许这一次」只放行那一步，上面那几类事照样先问。
 动手改代码前，先看一眼这个项目的分支、工作树和最近提交；发现别人做到一半的同类改动，先发【等你拍板】说清，不要重做一遍。
 一句话就能答的问题，或你自己几步就能做完的小事，不发【分工】，做完直接发【汇报】。`
 
@@ -529,6 +531,8 @@ export interface GroupsOptions {
   home: string
   dispatch: Pick<Dispatch, 'available' | 'state' | 'detail' | 'stop' | 'pickFolder'> & Partial<Pick<Dispatch, 'usageLogs'>>
   usage?: (request: GroupUsageRequest) => Promise<GroupUsage | undefined>
+  /** 三家现在的额度；读数在别处缓存着，随时可以问。 */
+  quotas?: () => Promise<AgentQuota[]>
   projects: Pick<ClaudeProjects, 'read'>
   cli: Pick<ChatCli, 'available' | 'root'>
   disabled: () => readonly string[]
