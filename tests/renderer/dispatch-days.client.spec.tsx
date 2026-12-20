@@ -1,0 +1,472 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { BoardItem, DayRecap, Decision, DispatchBridge, GroupChat, GroupInfo, GroupMessage, RecapDone, RecapTodo } from '../../src/shared/dispatch.ts'
+import { DECISIONS_PAGE, DECISIONS_REFRESH_MS } from '../../src/renderer/workbench/DispatchDays.tsx'
+import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
+import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
+import type { MonitorSession } from '../../src/renderer/workbench/monitor/model.ts'
+import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
+
+const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
+const now = new Date(2026, 11, 20, 15).getTime()
+const min = 60_000, day = 24 * 60 * min
+const group = (key: string, more: Partial<GroupInfo> = {}): GroupInfo => ({ key, name: key, dir: `/Users/me/${key}`, busy: false, waiting: false, ...more })
+const msg = (id: string, from: GroupMessage['from'], kind: GroupMessage['kind'], text: string, ago: number, more: Partial<GroupMessage> = {}): GroupMessage => ({ id, at: now - ago * min, from, kind, text, ...more })
+const done = (id: string, goal: string, ago: number, more: Partial<RecapDone> = {}): RecapDone => ({ id: `done:${id}`, project: '网店', projectName: '网店', goal, from: 'claude', at: now - ago * min, source: { type: 'message', id }, results: [], ...more })
+const todo = (kind: RecapTodo['kind'], id: string, goal: string, ago: number, more: Partial<RecapTodo> = {}): RecapTodo => ({ id: `${kind}:${id}`, project: '网店', projectName: '网店', kind, goal, from: 'claude', at: now - ago * min, source: { type: 'message', id }, ...more })
+const decision = (id: string, ago: number, more: Partial<Decision> = {}): Decision => ({ id, project: '网店', projectName: '网店', kind: 'choice', question: '要上线吗？', choice: '上线', from: 'claude', at: now - ago * min, ...more })
+const item = (kind: BoardItem['kind'], id: string, text: string, ago: number, more: Partial<BoardItem> = {}): BoardItem =>
+  ({ id: `${kind}:${id}`, project: '网店', projectName: '网店', kind, text, from: 'claude', at: now - ago * min, source: { type: 'message', id }, ...more })
+/** 一个等人放行的许诺：open 之后才有结果。 */
+function gate<T>() { let open!: (value: T) => void; const wait = new Promise<T>(resolve => { open = resolve }); return { wait, open } }
+
+/** 假的后台：小结按日子给，没有的日子是 null。 */
+function bridge(groups: GroupInfo[] = [group('网店'), group('知识库')], chats: Record<string, GroupMessage[]> = {}) {
+  const api = {
+    list: groups,
+    days: new Map<string, DayRecap>(),
+    decisionItems: [] as Decision[],
+    boardItems: [] as BoardItem[],
+    groups: vi.fn<DispatchBridge['groups']>(async () => ({ at: Date.now(), groups: [...api.list] })),
+    board: vi.fn<DispatchBridge['board']>(async () => ({ at: Date.now(), items: [...api.boardItems] })),
+    decisions: vi.fn<DispatchBridge['decisions']>(async () => ({ at: Date.now(), items: [...api.decisionItems] })),
+    recap: vi.fn<DispatchBridge['recap']>(async wanted => api.days.get(wanted ?? '2026-12-20') ?? null),
+    chat: vi.fn<DispatchBridge['chat']>(async (key): Promise<GroupChat | null> => ({ key, messages: [...chats[key] ?? []], runs: [], outside: [], tasks: [] })),
+    say: vi.fn<DispatchBridge['say']>(async () => 'ok'),
+    attach: vi.fn<DispatchBridge['attach']>(async () => 'failed'),
+    preview: vi.fn<DispatchBridge['preview']>(async () => null),
+    openResult: vi.fn<DispatchBridge['openResult']>(async () => true),
+    openFile: vi.fn<DispatchBridge['openFile']>(async () => true),
+    discard: vi.fn<DispatchBridge['discard']>(async () => true),
+    listen: vi.fn<DispatchBridge['listen']>(async () => 'ok'),
+    stopListening: vi.fn<DispatchBridge['stopListening']>(async () => ({ text: '' })),
+    onHearing: vi.fn<DispatchBridge['onHearing']>(() => () => {}),
+    halt: vi.fn<DispatchBridge['halt']>(async () => true),
+    compact: vi.fn<DispatchBridge['compact']>(async () => 'ok'),
+    addFolder: vi.fn<DispatchBridge['addFolder']>(async () => null),
+    roles: vi.fn<DispatchBridge['roles']>(async () => null),
+    setRole: vi.fn<DispatchBridge['setRole']>(async () => null),
+    changes: vi.fn<DispatchBridge['changes']>(async () => null),
+    changeText: vi.fn<DispatchBridge['changeText']>(async () => null),
+    commitChanges: vi.fn<DispatchBridge['commitChanges']>(async () => ({ state: 'failed' })),
+    detail: vi.fn<DispatchBridge['detail']>(async () => null),
+    stop: vi.fn<DispatchBridge['stop']>(async () => 'stopped'),
+  }
+  return api
+}
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
+const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const open = async (api: ReturnType<typeof bridge>, more: Partial<Parameters<typeof DispatchPage>[0]> = {}) => {
+  const page = render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} {...more} />)
+  await settle()
+  return page
+}
+const tab = (name: string) => screen.getByRole('tab', { name })
+const tabs = () => screen.getAllByRole('tab').map(node => `${node.textContent}${node.getAttribute('aria-selected') === 'true' ? '✓' : ''}`)
+const show = async (name: string) => { fireEvent.click(tab(name)); await settle() }
+const panel = () => screen.getByRole('tabpanel')
+const dayHead = () => within(panel()).getAllByRole('heading', { level: 3 })[0]!.textContent
+const step = (name: string) => screen.getByRole('button', { name })
+const off = (node: HTMLElement) => node.getAttribute('aria-disabled') === 'true'
+const nav = () => within(screen.getByRole('navigation', { name: t('dispatch.groups') }))
+const boardRow = () => nav().getAllByRole('listitem')[0]!
+const groupButton = (name: string) => nav().getAllByRole('listitem').slice(1).map(node => within(node).getByRole('button')).find(button => button.querySelector('strong')?.textContent === name)!
+const regionTexts = (name: string) => within(screen.getByRole('region', { name })).getAllByRole('article').map(node => node.textContent)
+const today = (more: Partial<DayRecap> = {}): DayRecap => ({ day: '2026-12-20', at: now, older: '2026-12-18', done: [], todo: [], ...more })
+
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); resetDispatchMemory() })
+afterEach(() => { cleanup(); delete document.documentElement.dataset.foreground; vi.useRealTimers() })
+
+it('看板标题栏有三个并列的视图，默认「现在」；切到别的视图后去群里再点「全部项目」、换页回来都还停在那个视图，清掉记忆才回到「现在」', async () => {
+  const api = bridge()
+  api.boardItems = [item('blocked', 'z', '额度用完了。', 20)]
+  api.days.set('2026-12-20', today({ done: [done('s', '结算页加优惠券', 30)] }))
+  const page = await open(api)
+  expect(tabs()).toEqual(['现在✓', '每日小结', '决定记录'])
+  expect(screen.getByRole('tablist', { name: '看板视图' })).toBeTruthy()
+  expect(screen.getByRole('region', { name: '遇到阻碍' })).toBeTruthy()
+  expect([api.recap.mock.calls.length, api.decisions.mock.calls.length]).toEqual([0, 0])
+  await show('每日小结')
+  expect(tabs()).toEqual(['现在', '每日小结✓', '决定记录'])
+  expect(screen.queryByRole('region', { name: '遇到阻碍' })).toBeNull()
+  expect(api.recap.mock.calls).toEqual([[]])
+  expect(panel().getAttribute('aria-labelledby')).toBe(tab('每日小结').id)
+  // 左边「全部项目」那一行照常数着现在的事。
+  expect(boardRow().textContent).toContain('1 件卡住')
+  // 用键盘：左右键换视图，焦点跟着走。
+  tab('每日小结').focus()
+  fireEvent.keyDown(tab('每日小结'), { key: 'ArrowRight' })
+  await settle()
+  expect(tabs()).toEqual(['现在', '每日小结', '决定记录✓'])
+  expect(document.activeElement).toBe(tab('决定记录'))
+  expect(api.decisions).toHaveBeenCalledTimes(1)
+  fireEvent.keyDown(tab('决定记录'), { key: 'ArrowRight' })
+  fireEvent.keyDown(tab('现在'), { key: 'ArrowLeft' })
+  fireEvent.keyDown(tab('决定记录'), { key: 'ArrowLeft' })
+  await settle()
+  expect(tabs()).toEqual(['现在', '每日小结✓', '决定记录'])
+  expect(tab('每日小结').tabIndex).toBe(0)
+  expect(tab('现在').tabIndex).toBe(-1)
+  fireEvent.click(groupButton('网店'))
+  await settle()
+  expect(screen.queryByRole('tablist')).toBeNull()
+  fireEvent.click(within(boardRow()).getByRole('button'))
+  await settle()
+  expect(tabs()).toEqual(['现在', '每日小结✓', '决定记录'])
+  page.unmount()
+  await open(api)
+  expect(tabs()).toEqual(['现在', '每日小结✓', '决定记录'])
+  expect(regionTexts('今日成果')).toEqual(['CC结算页加优惠券14:30'])
+  cleanup()
+  resetDispatchMemory()
+  await open(api)
+  expect(tabs()).toEqual(['现在✓', '每日小结', '决定记录'])
+})
+
+it('每日小结打开是今天：成果按项目分组，写目标、结论和能打开的成果；待办按等你拍板、卡住、停着、还在做排；今天跟着看板的节奏取', async () => {
+  const api = bridge()
+  api.days.set('2026-12-20', today({
+    done: [done('s1', '结算页加优惠券', 30, { text: '已经能用优惠券下单。', results: [{ name: '结算页.png', kind: 'file', message: 'm9', index: 2 }] }),
+      done('k1', '整理常见问题', 60, { project: '知识库', projectName: '知识库', from: 'codex', outside: true, source: { type: 'run', id: 'codex-worker/k1' } }), done('s2', '修首页轮播', 90)],
+    todo: [todo('ask', 'a1', '上线优惠券', 5, { text: '要现在上线吗？' }), todo('blocked', 'b1', '同步库存', 40, { text: '额度用完了。', from: 'antigravity' }), todo('idle', 'i1', '改登录页', 120), todo('running', 'r1', '跑回归测试', 2, { from: 'codex', source: { type: 'run', id: 'codex-worker/r1' } })],
+  }))
+  await open(api)
+  await show('每日小结')
+  expect(dayHead()).toBe('今天 12月20日 周日')
+  expect(within(panel()).getAllByRole('heading').map(node => `${node.tagName}:${node.textContent}`)).toEqual(['H3:今天 12月20日 周日', 'H3:今日成果3', 'H4:网店2', 'H4:知识库1', 'H3:明日待办4', 'H4:等你拍板1', 'H4:卡住了1', 'H4:停着没做完1', 'H4:还在做1'])
+  expect(within(screen.getByRole('group', { name: '网店2' })).getAllByRole('article').map(node => node.textContent)).toEqual(['CC结算页加优惠券14:30已经能用优惠券下单。结算页.png', 'CC修首页轮播13:30'])
+  expect(regionTexts('明日待办')).toEqual(['CC网店Claude Code14:55上线优惠券要现在上线吗？', 'AG网店Antigravity14:20同步库存额度用完了。', 'CC网店Claude Code13:00改登录页', 'CX网店Codex14:58跑回归测试'])
+  // 这里只看不答：没有回答的按钮。
+  expect(within(panel()).queryByRole('button', { name: /回答/u })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '打开成果：结算页.png' }))
+  expect(api.openResult).toHaveBeenCalledWith('网店', 'm9', 2)
+  // 不在今天时才有「回到今天」；今天没有更晚的一天。
+  expect(screen.queryByRole('button', { name: '回到今天' })).toBeNull()
+  expect([off(step('更早的一天')), off(step('更晚的一天'))]).toEqual([false, true])
+  api.days.set('2026-12-20', today({ done: [done('s3', '新做完的一件', 0)] }))
+  await tick(DISPATCH_REFRESH_MS)
+  expect(api.recap.mock.calls).toEqual([[], []])
+  expect(regionTexts('今日成果')).toEqual(['CC新做完的一件15:00'])
+  expect(screen.queryByRole('region', { name: '明日待办' })).toBeNull()
+  // 派活那条点了开细节栏。
+  api.days.set('2026-12-20', today({ done: [done('k1', '整理常见问题', 60, { from: 'codex', source: { type: 'run', id: 'codex-worker/k1' } })] }))
+  await tick(DISPATCH_REFRESH_MS)
+  fireEvent.click(screen.getByRole('button', { name: '看这件活的细节：整理常见问题' }))
+  await settle()
+  expect(screen.getByRole('complementary', { name: t('dispatch.drawer') })).toBeTruthy()
+  expect(api.detail).toHaveBeenCalledWith('codex-worker/k1')
+  expect(screen.getByRole('button', { name: '看这件活的细节：整理常见问题' }).getAttribute('aria-pressed')).toBe('true')
+})
+
+it('看今天时原生待决定也进待办的等你拍板，数目和「现在」对得上，点了打开那段对话；在「现在」里刚点过选项的问题这里也先藏起来', async () => {
+  const ask = { id: 'q', kind: 'approval' as const, at: now - 2 * min, label: '等你选择', native: { kind: 'question' as const, questions: [{ question: '选一种配色', header: '', multiSelect: false, options: [] }] } }
+  const session: MonitorSession = { id: 'a', agent: 'claude', surface: 'cli', title: '改首页', cwd: '/Users/me/网店/src', startedAt: now - 60 * min, status: 'done', prompt: '', steps: [], files: [], activityAt: now - 2 * min, attentions: [ask] }
+  const opened = vi.fn<(session: MonitorSession) => void>()
+  const api = bridge()
+  api.boardItems = [item('ask', 'a1', '要现在上线吗？', 5, { options: ['上线', '等等'] }), item('ask', 'a2', '留哪一版？', 9, { options: ['新版'] })]
+  api.days.set('2026-12-20', today({ todo: [todo('ask', 'a1', '上线优惠券', 5, { id: '和看板上的编号不一样', text: '要现在上线吗？' }), todo('ask', 'a2', '挑首页图', 9, { text: '留哪一版？' })] }))
+  api.days.set('2026-12-18', { day: '2026-12-18', at: now, newer: '2026-12-20', done: [], todo: [todo('ask', 'old', '定字体', 2 * 24 * 60)] })
+  await open(api, { sessions: [session], titleOf: one => one.title, onOpenSession: opened })
+  expect(screen.getByRole('heading', { name: '等你拍板3' })).toBeTruthy()
+  await show('每日小结')
+  expect(screen.getByRole('heading', { level: 3, name: '明日待办3' })).toBeTruthy()
+  expect(within(screen.getByRole('group', { name: '等你拍板3' })).getAllByRole('article').map(node => node.textContent)).toEqual(['CC网店Claude Code14:58改首页：选一种配色', 'CC网店Claude Code14:55上线优惠券要现在上线吗？', 'CC网店Claude Code14:51挑首页图留哪一版？'])
+  fireEvent.click(screen.getByRole('button', { name: '打开这段对话：改首页：选一种配色' }))
+  expect(opened).toHaveBeenCalledWith(session)
+  await show('现在')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '回答「网店」：上线' })) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '上线', 'a1')
+  await show('每日小结')
+  expect(within(screen.getByRole('group', { name: '等你拍板2' })).getAllByRole('article').map(node => node.textContent)).toEqual(['CC网店Claude Code14:58改首页：选一种配色', 'CC网店Claude Code14:51挑首页图留哪一版？'])
+  // 以前的日子不并原生待决定。
+  fireEvent.click(step('更早的一天'))
+  await settle()
+  expect(regionTexts('当天留下的待办')).toEqual(['CC网店Claude Code15:00定字体'])
+})
+
+it('翻到以前的日子：标题换说法，后来解决了的待办弱化并写明；以前的日子翻到时只取一次；「回到今天」和翻到头不能点', async () => {
+  const api = bridge()
+  api.days.set('2026-12-20', today({ done: [done('s', '结算页加优惠券', 30)] }))
+  api.days.set('2026-12-18', { day: '2026-12-18', at: now, older: '2026-12-15', newer: '2026-12-20', done: [done('p', '修搜索', 2 * 24 * 60)],
+    todo: [todo('ask', 'q', '定字体', 2 * 24 * 60 + 30, { text: '用哪种字体？', settled: true }), todo('idle', 'w', '改登录页', 3 * 24 * 60)] })
+  api.days.set('2026-12-15', { day: '2026-12-15', at: now, newer: '2026-12-18', done: [], todo: [] })
+  await open(api)
+  await show('每日小结')
+  fireEvent.click(step('更早的一天'))
+  await settle()
+  expect(api.recap).toHaveBeenLastCalledWith('2026-12-18')
+  expect(within(panel()).getAllByRole('heading').map(node => node.textContent)).toEqual(['12月18日 周五', '当天成果1', '网店1', '当天留下的待办2', '等你拍板1', '停着没做完1'])
+  expect(panel().textContent).not.toMatch(/今日|明日/u)
+  const settled = within(screen.getByRole('group', { name: '等你拍板1' })).getByRole('article')
+  expect(settled.dataset.settled).toBe('')
+  expect(settled.textContent).toBe('CC网店Claude Code后来已解决14:30定字体用哪种字体？')
+  // 不是这一天开始的事带上日期。
+  expect(within(screen.getByRole('group', { name: '停着没做完1' })).getByRole('article').textContent).toBe('CC网店Claude Code12/17 15:00改登录页')
+  expect(within(screen.getByRole('group', { name: '停着没做完1' })).getByRole('article').dataset.settled).toBeUndefined()
+  const calls = api.recap.mock.calls.length
+  await tick(DISPATCH_REFRESH_MS * 3)
+  expect(api.recap).toHaveBeenCalledTimes(calls)
+  fireEvent.click(step('更早的一天'))
+  await settle()
+  expect(dayHead()).toBe('12月15日 周二')
+  expect(panel().textContent).toContain(t('dispatch.days.empty.past'))
+  expect([off(step('更早的一天')), off(step('更晚的一天'))]).toEqual([true, false])
+  // 到头了再点也不取。
+  fireEvent.click(step('更早的一天'))
+  await settle()
+  expect(api.recap).toHaveBeenCalledTimes(calls + 1)
+  fireEvent.click(step('更晚的一天'))
+  await settle()
+  expect(dayHead()).toBe('12月18日 周五')
+  fireEvent.click(screen.getByRole('button', { name: '回到今天' }))
+  await settle()
+  expect(dayHead()).toBe('今天 12月20日 周日')
+  expect(regionTexts('今日成果')).toEqual(['CC结算页加优惠券14:30'])
+  expect(screen.queryByRole('button', { name: '回到今天' })).toBeNull()
+  expect(document.activeElement).toBe(step('更早的一天'))
+  // 往后翻到今天那天就是「今天」，接着定时取。
+  fireEvent.click(step('更早的一天'))
+  await settle()
+  fireEvent.click(step('更晚的一天'))
+  await settle()
+  expect(dayHead()).toBe('今天 12月20日 周日')
+  const before = api.recap.mock.calls.length
+  await tick(DISPATCH_REFRESH_MS)
+  expect(api.recap.mock.calls.slice(before)).toEqual([[]])
+})
+
+it('切日子时新的没到先留着旧内容不闪白；连着点时只认最后点的那天，晚回来的旧结果不盖掉正在看的', async () => {
+  const api = bridge()
+  api.days.set('2026-12-20', today({ done: [done('s', '结算页加优惠券', 30)] }))
+  const past: DayRecap = { day: '2026-12-18', at: now, newer: '2026-12-20', done: [done('p', '修搜索', 2 * 24 * 60)], todo: [] }
+  await open(api)
+  await show('每日小结')
+  const slow = gate<DayRecap | null>()
+  api.recap.mockImplementationOnce(() => slow.wait)
+  fireEvent.click(step('更早的一天'))
+  await settle()
+  // 标题先换到点的那天，内容还是原来的，标成正在读取，这时不能再往前后翻。
+  expect(dayHead()).toBe('12月18日 周五')
+  expect(regionTexts('今日成果')).toEqual(['CC结算页加优惠券14:30'])
+  expect(panel().querySelector('[aria-busy="true"]')).not.toBeNull()
+  expect(within(panel()).getByRole('status').textContent).toBe(t('dispatch.board.loading'))
+  expect([off(step('更早的一天')), off(step('更晚的一天'))]).toEqual([true, true])
+  fireEvent.click(screen.getByRole('button', { name: '回到今天' }))
+  await settle()
+  expect(dayHead()).toBe('今天 12月20日 周日')
+  expect(panel().querySelector('[aria-busy="true"]')).toBeNull()
+  await act(async () => { slow.open(past) })
+  await settle()
+  expect(dayHead()).toBe('今天 12月20日 周日')
+  expect(regionTexts('今日成果')).toEqual(['CC结算页加优惠券14:30'])
+  expect(screen.queryByRole('region', { name: '当天成果' })).toBeNull()
+  // 晚回来的那份记着：再翻过去马上就有，同时照常再取一次。
+  api.days.set('2026-12-18', { ...past, done: [done('p2', '修搜索和筛选', 2 * 24 * 60)] })
+  const again = gate<DayRecap | null>()
+  api.recap.mockImplementationOnce(() => again.wait)
+  fireEvent.click(step('更早的一天'))
+  await settle()
+  expect(regionTexts('当天成果')).toEqual(['CC修搜索15:00'])
+  expect(panel().querySelector('[aria-busy="true"]')).toBeNull()
+  await act(async () => { again.open(api.days.get('2026-12-18')!) })
+  expect(regionTexts('当天成果')).toEqual(['CC修搜索和筛选15:00'])
+})
+
+it('小结读取中、这天没有记录、读不到各有一句话；读不到能再读一次；换页回来还停在原来那天', async () => {
+  const api = bridge()
+  const first = gate<DayRecap | null>()
+  api.recap.mockImplementationOnce(() => first.wait)
+  const page = await open(api)
+  await show('每日小结')
+  expect(within(panel()).getByText(t('dispatch.board.loading'), { selector: 'p' })).toBeTruthy()
+  await act(async () => { first.open(today()) })
+  expect(panel().textContent).toContain(t('dispatch.days.empty.today'))
+  api.recap.mockRejectedValueOnce(new Error('读不到'))
+  fireEvent.click(step('更早的一天'))
+  await settle()
+  expect(panel().textContent).toContain(t('dispatch.days.failed'))
+  expect(panel().textContent).not.toContain(t('dispatch.days.empty.today'))
+  api.days.set('2026-12-18', { day: '2026-12-18', at: now, newer: '2026-12-20', done: [done('p', '修搜索', 2 * 24 * 60)], todo: [] })
+  fireEvent.click(screen.getByRole('button', { name: '再读一次' }))
+  await settle()
+  expect(regionTexts('当天成果')).toEqual(['CC修搜索15:00'])
+  page.unmount()
+  await open(api)
+  expect(dayHead()).toBe('12月18日 周五')
+  expect(regionTexts('当天成果')).toEqual(['CC修搜索15:00'])
+  expect(api.recap).toHaveBeenLastCalledWith('2026-12-18')
+})
+
+it('从小结、决定记录、看板点一条群消息：取这个群的聊天带上那条的编号，停在这个群期间一直带着；重新点进这个群或换群就不带', async () => {
+  const early = msg('早', 'claude', 'summary', '很早以前做完的。', 9000)
+  const api = bridge([group('网店'), group('知识库')], { 网店: [msg('m1', 'me', 'say', '第一件', 9010), early, msg('m2', 'me', 'say', '第二件', 10)] })
+  api.days.set('2026-12-20', today({ done: [done('早', '很早以前的一件', 30)] }))
+  api.decisionItems = [decision('早', 20)]
+  api.boardItems = [item('done', '早', '很早以前做完的。', 30)]
+  await open(api)
+  await show('每日小结')
+  fireEvent.click(screen.getByRole('button', { name: '到「网店」群里看这条：很早以前的一件' }))
+  await settle()
+  expect(screen.getByRole('region', { name: '网店' })).toBeTruthy()
+  expect(api.chat.mock.calls).toEqual([['网店', '早']])
+  expect((document.activeElement as HTMLElement).dataset.msg).toBe('早')
+  await tick(CHAT_REFRESH_MS * 2)
+  expect(api.chat.mock.calls).toEqual([['网店', '早'], ['网店', '早'], ['网店', '早']])
+  // 重新点进这个群：不带，而且只传一个参数。
+  api.chat.mockClear()
+  fireEvent.click(groupButton('网店'))
+  await settle()
+  await tick(CHAT_REFRESH_MS)
+  expect(api.chat.mock.calls).toEqual([['网店'], ['网店']])
+  // 回到看板还是每日小结；从决定记录点过去也带，换到别的群不带。
+  fireEvent.click(within(boardRow()).getByRole('button'))
+  await show('决定记录')
+  api.chat.mockClear()
+  fireEvent.click(screen.getByRole('button', { name: '到「网店」群里看这条：要上线吗？' }))
+  await settle()
+  expect(api.chat.mock.calls).toEqual([['网店', '早']])
+  api.chat.mockClear()
+  fireEvent.click(groupButton('知识库'))
+  await settle()
+  expect(api.chat.mock.calls).toEqual([['知识库']])
+  // 「现在」里点的也带。
+  fireEvent.click(within(boardRow()).getByRole('button'))
+  await show('现在')
+  api.chat.mockClear()
+  fireEvent.click(screen.getByRole('button', { name: '到「网店」群里看这条：很早以前做完的。' }))
+  await settle()
+  expect(api.chat.mock.calls).toEqual([['网店', '早']])
+})
+
+it('要跳的那条在记录里已经找不到：说一声就不再等，之后来了新消息照常跟到底，不乱滚', async () => {
+  const messages = [msg('m1', 'me', 'say', '第一件', 50), msg('m2', 'claude', 'summary', '好了。', 40)]
+  const api = bridge([group('网店')], { 网店: messages })
+  api.decisionItems = [decision('没了', 20)]
+  await open(api)
+  await show('决定记录')
+  fireEvent.click(screen.getByRole('button', { name: '到「网店」群里看这条：要上线吗？' }))
+  await settle()
+  expect(api.chat).toHaveBeenLastCalledWith('网店', '没了')
+  expect(screen.getByRole('alert').textContent).toBe(t('dispatch.reveal.missing'))
+  expect(document.querySelector('[data-reveal]')).toBeNull()
+  // 那条后来才冒出来也不再跳过去抢焦点。
+  messages.push(msg('没了', 'claude', 'ask', '要上线吗？', 0))
+  await tick(CHAT_REFRESH_MS)
+  expect(screen.getAllByRole('article').at(-1)!.textContent).toContain('要上线吗？')
+  expect((document.activeElement as HTMLElement).dataset.msg).toBeUndefined()
+  expect(document.querySelector('[data-reveal]')).toBeNull()
+})
+
+it('决定记录按日期分组、新的在前：每条写项目、时间、问题和醒目的回答；授权标出来，那一步的原文原样显示不当 Markdown；长期要求没有问题', async () => {
+  const detail = 'rm -rf build && echo "**done**" <b>x</b>\n\tnpm run build   # 两行'
+  const api = bridge()
+  api.decisionItems = [decision('a', 10, { question: '要**现在**上线吗？', choice: '上线' }),
+    decision('p', 30, { kind: 'permit', question: 'Claude Code 想运行一条命令，**等你**允许。', choice: '允许这一次', permit: { tool: 'Bash', detail } }),
+    decision('n', day / min + 5, { kind: 'note', question: undefined, choice: '文案一律用简体中文', project: '知识库', projectName: '知识库' })]
+  await open(api)
+  await show('决定记录')
+  expect(within(panel()).getAllByRole('heading', { level: 3 }).map(node => node.textContent)).toEqual(['今天 12月20日 周日2', '昨天 12月19日 周六1'])
+  const [choice, permit] = within(screen.getByRole('region', { name: '今天 12月20日 周日' })).getAllByRole('article')
+  expect(choice!.textContent).toBe('CC网店14:50要现在上线吗？回答上线')
+  expect(choice!.querySelector('strong')?.textContent).toBe('现在')
+  expect(permit!.textContent).toBe(`CC网店授权14:30Claude Code 想运行一条命令，**等你**允许。要做的这一步Bash${detail}回答允许这一次`)
+  const box = within(permit!).getByLabelText('要做的这一步（Bash）的原文')
+  expect([box.tagName, box.textContent, box.children.length, box.tabIndex]).toEqual(['PRE', detail, 0, 0])
+  const note = within(screen.getByRole('region', { name: '昨天 12月19日 周六' })).getByRole('article')
+  expect(note.textContent).toBe('CC知识库长期要求14:55文案一律用简体中文')
+})
+
+it('决定记录能搜：空格分开的词都要命中、不分大小写，搜得到权限那一步的原文；能按项目筛；搜不到、空的、读取中各有一句话；搜索词和筛选换页回来还在', async () => {
+  const api = bridge()
+  const slow = gate<{ at: number; items: Decision[] } | null>()
+  api.decisions.mockImplementationOnce(() => slow.wait)
+  const page = await open(api)
+  await show('决定记录')
+  expect(panel().textContent).toContain(t('dispatch.board.loading'))
+  await act(async () => { slow.open({ at: now, items: [] }) })
+  expect(panel().textContent).toContain(t('dispatch.decisions.empty'))
+  expect(screen.queryByRole('combobox', { name: '按项目筛选' })).toBeNull()
+  api.decisionItems = [decision('a', 10), decision('b', 20, { project: '知识库', projectName: '知识库', question: '留哪一版？', choice: '新版 B' }),
+    decision('p', 30, { kind: 'permit', question: '想运行一条命令', choice: '不允许', permit: { tool: 'Bash', detail: 'git push origin Release-2' } }), decision('c', 40, { question: '首页要上线吗？', choice: '等等' })]
+  await tick(DECISIONS_REFRESH_MS)
+  const shown = () => within(panel()).queryAllByRole('article').map(node => node.textContent)
+  expect(shown()).toHaveLength(4)
+  const box = screen.getByRole('searchbox', { name: '搜索决定' }) as HTMLInputElement
+  fireEvent.change(box, { target: { value: '上线  等等' } })
+  expect(shown()).toEqual(['CC网店14:20首页要上线吗？回答等等'])
+  expect(within(panel()).getByRole('status').textContent).toBe('找到 1 条')
+  fireEvent.change(box, { target: { value: 'release-2 BASH' } })
+  expect(shown()).toHaveLength(1)
+  expect(shown()[0]).toContain('git push origin Release-2')
+  fireEvent.change(box, { target: { value: '知识库' } })
+  expect(shown()).toEqual(['CC知识库14:40留哪一版？回答新版 B'])
+  fireEvent.change(box, { target: { value: '没有这个词' } })
+  expect(shown()).toEqual([])
+  expect(panel().textContent).toContain(t('dispatch.decisions.none'))
+  fireEvent.change(box, { target: { value: '上线' } })
+  const pick = screen.getByRole('combobox', { name: '按项目筛选' }) as HTMLSelectElement
+  expect([...pick.options].map(option => option.textContent)).toEqual(['全部项目', '网店', '知识库'])
+  fireEvent.change(pick, { target: { value: '知识库' } })
+  expect(shown()).toEqual([])
+  fireEvent.change(box, { target: { value: '' } })
+  expect(shown()).toEqual(['CC知识库14:40留哪一版？回答新版 B'])
+  fireEvent.change(box, { target: { value: '新版' } })
+  page.unmount()
+  await open(api)
+  expect(tabs()).toEqual(['现在', '每日小结', '决定记录✓'])
+  expect((screen.getByRole('searchbox', { name: '搜索决定' }) as HTMLInputElement).value).toBe('新版')
+  expect((screen.getByRole('combobox', { name: '按项目筛选' }) as HTMLSelectElement).value).toBe('知识库')
+  expect(shown()).toEqual(['CC知识库14:40留哪一版？回答新版 B'])
+})
+
+it('决定很多时先显示一部分，往下再显示更多，搜索搜的是全部；长问题先收起，可以展开看全文', async () => {
+  const api = bridge()
+  const long = ['第一行', '第二行', '第三行', '第四行', '最后一行在这里'].join('\n\n')
+  api.decisionItems = Array.from({ length: DECISIONS_PAGE * 2 + 20 }, (_, index) => decision(`d${index}`, index + 1, { question: index === 0 ? long : `第 ${index} 个问题`, choice: index === DECISIONS_PAGE * 2 + 10 ? '压轴的回答' : '好' }))
+  await open(api)
+  await show('决定记录')
+  const count = () => within(panel()).queryAllByRole('article').length
+  expect(count()).toBe(DECISIONS_PAGE)
+  // 标题上的数是这一天的全部，不是已经显示的那几条。
+  expect(within(panel()).getAllByRole('heading', { level: 3 })[0]!.textContent).toBe(`今天 12月20日 周日${DECISIONS_PAGE * 2 + 20}`)
+  fireEvent.click(screen.getByRole('button', { name: `再显示更早的（还有 ${DECISIONS_PAGE + 20} 条）` }))
+  expect(count()).toBe(DECISIONS_PAGE * 2)
+  // 往下滚到快见底也接着显示。
+  fireEvent.scroll(panel().querySelector('[class*="board"]')!)
+  expect(count()).toBe(DECISIONS_PAGE * 2 + 20)
+  expect(screen.queryByRole('button', { name: /再显示更早的/u })).toBeNull()
+  fireEvent.change(screen.getByRole('searchbox', { name: '搜索决定' }), { target: { value: '压轴' } })
+  expect(count()).toBe(1)
+  fireEvent.change(screen.getByRole('searchbox', { name: '搜索决定' }), { target: { value: '' } })
+  expect(count()).toBe(DECISIONS_PAGE)
+  const first = within(panel()).getAllByRole('article')[0]!
+  const unfold = within(first).getByRole('button', { name: '展开全文' })
+  expect(unfold.getAttribute('aria-expanded')).toBe('false')
+  expect(first.querySelector('[data-fold]')).not.toBeNull()
+  // 收起只是挡住，全文一直在，读屏和搜索都读得到。
+  expect(first.textContent).toContain('最后一行在这里')
+  fireEvent.click(unfold)
+  expect(first.querySelector('[data-fold]')).toBeNull()
+  expect(within(first).getByRole('button', { name: '收起' }).getAttribute('aria-expanded')).toBe('true')
+  expect(within(within(panel()).getAllByRole('article')[1]!).queryByRole('button', { name: '展开全文' })).toBeNull()
+})
+
+it('决定记录取得慢一点；切到这个视图时取一次新的，刚答完的也看得到', async () => {
+  const api = bridge()
+  api.boardItems = [item('ask', 'a1', '要现在上线吗？', 5, { options: ['上线', '等等'] })]
+  await open(api)
+  await show('决定记录')
+  expect(api.decisions).toHaveBeenCalledTimes(1)
+  expect(panel().textContent).toContain(t('dispatch.decisions.empty'))
+  await tick(DISPATCH_REFRESH_MS * 2)
+  expect(api.decisions).toHaveBeenCalledTimes(1)
+  await tick(DECISIONS_REFRESH_MS - DISPATCH_REFRESH_MS * 2)
+  expect(api.decisions).toHaveBeenCalledTimes(2)
+  await show('现在')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '回答「网店」：上线' })) })
+  api.decisionItems = [decision('a1', 0, { question: '要现在上线吗？', choice: '上线' })]
+  await show('决定记录')
+  expect(api.decisions).toHaveBeenCalledTimes(3)
+  expect(within(panel()).getAllByRole('article').map(node => node.textContent)).toEqual(['CC网店15:00要现在上线吗？回答上线'])
+})
