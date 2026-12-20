@@ -1,12 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { appendFile, lstat, mkdir, open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, extname, isAbsolute, join } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import { types } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { askOutcomes, type AgentQuota, type DayRecap, type Decision, type DecisionsSnapshot, dayTokenLine, taskTokenLine, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, lookAt, lookOf, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot, type GroupThing, type OpenThing, type RecapDone, type RecapTodo } from '../shared/dispatch.ts'
+import { askOutcomes, type AgentQuota, type DayRecap, type Decision, type DecisionsSnapshot, dayTokenLine, taskTokenLine, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, maxThings, lookAt, lookOf, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot, type GroupThing, type OpenThing, type RecapDone, type RecapTodo } from '../shared/dispatch.ts'
 import { groupTasks, partOf, sameText, taskClosed, taskParts } from '../shared/group-tasks.ts'
 import { dayKeyOf } from './monitor-usage.ts'
 import type { GroupLog, GroupUsage, GroupUsageRequest, UsageSource } from './log-usage.ts'
@@ -22,6 +22,7 @@ import { stopGroup } from './chat.ts'
 import { parseDay, SNAPSHOT_STEPS, type Dispatch } from './dispatch.ts'
 import { changeText, commitChanges, hasRepository, readChanges, type Project } from './changes.ts'
 import type { ChangesSnapshot, ChangeText, CommitResult, MergeResult } from '../shared/changes.ts'
+import { copyChanges, copyText, createCopy, mergeCopy, planCopy, removeCopy, wasMerged } from './things.ts'
 import { RunProjects, type ProjectGroup } from './run-projects.ts'
 import type { RoleChoice } from './roles.ts'
 
@@ -352,6 +353,11 @@ interface Entry {
   thing?: ThingEntry
 }
 export interface ThingEntry extends GroupThing {
+  /** 原仓库的根目录和开工时的分支。 */
+  root: string
+  projectBranch: string
+  /** 快进之前先记下提交和目标分支，供重启核对。 */
+  merging?: { sha: string; branch: string }
   /** 副本的根目录、它的分支和开工时项目的提交。 */
   copy: string
   branch: string
@@ -427,6 +433,7 @@ async function readContext(log: SessionLog): Promise<Usage | undefined> {
 
 type Availability = Awaited<ReturnType<ChatCli['available']>>
 interface Live {
+  original?: string
   dir: string
   permits: Permits
   child: ChildProcessWithoutNullStreams
@@ -583,9 +590,33 @@ function progress(messages: GroupMessage[], runs: DispatchRun[], turn: Live['tur
   return '「' + task.goal + '」' + state[task.state] + '。' + (steps.length ? steps.join('，') + '。' : '') + '最近动静：' + ago + '。'
 }
 
+// 新文件还不能直接取真实路径。逐段解开链接，再处理后面的上级目录和文件名。
+async function writeTarget(dir: string, path: string, home: string) {
+  if (path.startsWith('~/')) path = home + path.slice(1)
+  let current = isAbsolute(path) ? '/' : await realpath(dir), links = 0
+  const parts = path.split('/')
+  while (parts.length) {
+    const part = parts.shift()!
+    if (!part || part === '.') continue
+    if (part === '..') { current = dirname(current); continue }
+    const next = join(current, part)
+    const info = await lstat(next).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (info?.isSymbolicLink()) {
+      if (++links > 40) throw new Error('符号链接层数过多')
+      const target = await readlink(next)
+      if (isAbsolute(target)) current = '/'
+      parts.unshift(...target.split('/'))
+    } else current = info ? await realpath(next) : next
+  }
+  return current
+}
+
 export interface GroupsOptions {
   /** 群聊记录放哪里。 */
   store: string
+  copiesRoot?: string
   home: string
   dispatch: Pick<Dispatch, 'available' | 'state' | 'runsOn' | 'days' | 'detail' | 'stop' | 'pickFolder'> & Partial<Pick<Dispatch, 'usageLogs'>>
   usage?: (request: GroupUsageRequest) => Promise<GroupUsage | undefined>
@@ -644,6 +675,8 @@ export class Groups {
   private running = new Map<string, string[]>()
   /** 话刚说出去、还没送到的群。 */
   private readonly starting = new Set<string>()
+  private readonly opening = new Map<string, string>()
+  private readonly closingThings = new Set<string>()
   private saving: Promise<unknown> = Promise.resolve()
   private focused: { key: string; at: number } | undefined
   private closed = false
@@ -808,7 +841,7 @@ export class Groups {
     if (!message || (message.kind !== 'summary' && message.kind !== 'report')) return false
     const result = message.results?.[index]
     if (!result) return false
-    const { target } = result
+    let { target } = result
     try {
       if (result.kind === 'link') {
         if (!this.options.openExternal || !allowedLink(target)) return false
@@ -816,6 +849,11 @@ export class Groups {
         return true
       }
       if (result.kind !== 'file' || !isAbsolute(target)) return false
+      const thing = (await this.index())[key]?.thing
+      if (thing?.state === 'merged' && target.startsWith(thing.copy + '/') && !await lstat(thing.copy).catch(() => null)) {
+        const path = relative(thing.copy, target)
+        if (path !== '..' && !path.startsWith('../')) target = join(thing.root, path)
+      }
       const info = await lstat(target)
       if (info.isFile() && /^\.(?:pdf|txt|md|rtf|docx?|xlsx?|pptx?|csv|pages|numbers|key|png|jpe?g|gif|webp|heic|bmp|tiff?|svg|mp3|wav|m4a|aac|flac|ogg|mp4|mov|m4v|webm|avi|mkv|html?)$/iu.test(extname(target))) {
         return (await this.options.openPath?.(target)) === ''
@@ -856,6 +894,10 @@ export class Groups {
       if (full.from !== 'me') throw error
     }
     list.push(full)
+    if (full.kind === 'plan' && full.goal) {
+      const thing = (await this.index())[key]?.thing
+      if (thing) { thing.title = full.goal; await this.save() }
+    }
     if (full.kind === 'ask' || full.expired || full.from === 'me') await this.publishAsks()
     if (full.over || full.kind === 'ask' || full.kind === 'summary' || (full.kind === 'failed' && full.from === 'claude')) this.options.notify(key, this.names.get(key) ?? basename((await this.index())[key]?.dir ?? ''), full)
   }
@@ -901,7 +943,12 @@ export class Groups {
   async resume() {
     if (this.closed || this.options.disabled().includes('claude')) return
     const entries = Object.entries(await this.index())
-    for (const [key] of entries) {
+    for (const [key, entry] of entries) {
+      const thing = entry.thing
+      if (thing && !this.starting.has(key) && !this.closingThings.has(key)) {
+        if (thing.state === 'preparing') await this.failedCopy(key, thing, '建副本时监控台退出了。')
+        if (thing.state === 'open' && thing.merging && await wasMerged(thing, this.options.home).catch(() => false)) await this.merged(key, thing)
+      }
       const messages = await this.sorted(key), open = openAsks(messages)
       for (const m of messages) if (m.permit && open.has(m.id) && !this.live.get(key)?.permits.has(m.id)) await this.post(key, expiredPermit(m.id))
     }
@@ -1208,7 +1255,7 @@ export class Groups {
       const messages = await this.sorted(key), live = this.live.get(key)
       const asks = questions(key, name, messages)
       const group: GroupInfo = { key, name, dir, ...(thing && { thing }), ...(sessions && { sessions }), ...(messages.length && { last: messages.at(-1)! }), waiting: asks.length > 0, ...(messages.findLast(m => m.from === 'me' && !m.query && m.answer === undefined)?.look && { look: true as const }),
-        busy: (!!live && busy(live)) || (!!sessions && runs.some(run => sessions.includes(run.session) && run.state === 'running')) }
+        busy: thing?.state === 'preparing' || this.starting.has(key) || (!!live && busy(live)) || (!!sessions && runs.some(run => sessions.includes(run.session) && run.state === 'running')) }
       return { group, asks }
     }))
     this.options.onAsks?.(rows.flatMap(row => row.asks))
@@ -1245,19 +1292,22 @@ export class Groups {
         .sort((a, b) => b.startedAt - a.startedAt).map(recentSteps), ...(turn && { claude: { ...turn, ...(live?.permits.waiting && { lastAt: this.now() }) } }) }
   }
 
-  private async changeProject(key: string): Promise<Project | null> {
+  private async changeProject(key: string): Promise<(Project & { thing?: ThingEntry }) | null> {
     if (this.options.disabled().includes('claude')) return null
     const group = (await this.list()).find(item => item.key === key)
     if (!group) return null
+    const entries = await this.index(), thing = entries[key]?.thing
+    if (thing && thing.state !== 'open') return null
+    const copies = new Set(Object.values(entries).flatMap(entry => entry.thing ? [entry.thing.copy] : []))
     const messages = await this.sorted(key), task = taskParts(messages).at(-1)
-    return { dir: group.dir, home: this.options.home, now: this.now(),
+    return { dir: group.dir, home: this.options.home, now: this.now(), copies, ...(thing && { thing }),
       ...(task && !taskClosed(task, openAsks(messages)) && { startedAt: task.startedAt }) }
   }
 
   changes(key: string) {
     let result = this.reading.get(key)
     if (!result) {
-      result = this.changeProject(key).then(project => project && readChanges(project)).catch(() => null).finally(() => this.reading.delete(key))
+      result = this.changeProject(key).then(project => project?.thing ? copyChanges(project.thing, project) : project && readChanges(project)).catch(() => null).finally(() => this.reading.delete(key))
       this.reading.set(key, result)
     }
     return result
@@ -1265,7 +1315,8 @@ export class Groups {
 
   changeText(key: string, place: string, path: string, commit?: string) {
     // 每次都重新读：沿用刷新前还没读完的那次，会把旧内容当成新清单这一版。
-    return this.changeProject(key).then(project => project && changeText(project, place, path, commit)).catch(() => null)
+    return this.changeProject(key).then(project => project?.thing ? copyText(project.thing, project, place, path, commit)
+      : project && changeText(project, place, path, commit)).catch(() => null)
   }
 
   private async changing(key: string, place: string, nested: readonly string[]) {
@@ -1293,7 +1344,7 @@ export class Groups {
   async commitChanges(key: string, place: string, paths: string[], stamp: string, text: string): Promise<CommitResult> {
     try {
       const project = await this.changeProject(key)
-      if (project) return await commitChanges(project, place, paths, stamp, text, nested => this.changing(key, place, nested))
+      if (project && !project.thing) return await commitChanges(project, place, paths, stamp, text, nested => this.changing(key, place, nested))
     } catch {}
     return { state: 'failed' }
   }
@@ -1713,16 +1764,152 @@ export class Groups {
     return key
   }
 
-  async openThing(_key: string, _text: string, _files?: readonly string[], _look = false): Promise<OpenThing> {
-    return { state: 'failed' }
+  // 调用方在第一次等待之前就登记占位。只数排在自己前面的请求，避免同时来的四个互相挤掉。
+  private async admission(key: string, parent?: string, exempt = false): Promise<GroupSay> {
+    const earlier = [...this.starting]
+    const entries = await this.index()
+    const thing = entries[key]?.thing
+    if (thing?.state === 'merged' || thing?.state === 'dropped') return 'closed'
+    if ((thing && thing.state !== 'open') || this.closingThings.has(key)) return 'failed'
+    if (exempt) return 'ok'
+    const owner = parent ?? thing?.parent ?? key
+    const family = [owner, ...Object.keys(entries).filter(id => entries[id]?.thing?.parent === owner)]
+    const active = new Set(earlier.filter(id => id !== key && (entries[id]?.thing?.parent ?? this.opening.get(id) ?? id) === owner))
+    if (family.length + this.opening.size <= maxThings) return 'ok'
+    for (const id of family) {
+      const live = this.live.get(id)
+      if ((live && busy(live)) || this.direct.keys.includes(id) || entries[id]?.thing?.state === 'preparing') active.add(id)
+    }
+    const sessions = new Map(family.flatMap(id => entries[id] ? sessionsOf(entries[id]).map(session => [session, id] as const) : []))
+    if (sessions.size) {
+      for (const run of (await this.options.dispatch.state())?.runs ?? []) {
+        const id = sessions.get(run.session)
+        if (id && run.state === 'running') active.add(id)
+      }
+    }
+    return active.has(key) || active.size < maxThings ? 'ok' : 'full'
   }
 
-  async mergeThing(_key: string, _stamp: string, _text: string, _secrets = false): Promise<MergeResult> {
-    return { state: 'failed' }
+  async openThing(parent: string, text: string, files: readonly string[] = [], look = false): Promise<OpenThing> {
+    const words = text.trim()
+    if (this.closed || this.options.disabled().includes('claude') || (!words && !files.length) ||
+      words.length > maxGroupText || words.includes('\0') || files.length > maxGroupFiles) return { state: 'failed' }
+    const id = randomUUID(), key = 'thing:' + id
+    const admitted = this.admission(key, parent)
+    this.opening.set(key, parent)
+    this.starting.add(key)
+    try {
+      const state = await admitted
+      if (state !== 'ok') return { state: state === 'full' ? 'full' : 'failed' }
+      const group = (await this.list()).find(group => group.key === parent && !group.thing)
+      if (!group) return { state: 'failed' }
+      if (!(await stat(group.dir).catch(() => null))?.isDirectory()) return { state: 'folder-missing' }
+      const { home, copiesRoot = join(home, '.agent-monitor', 'copies') } = this.options
+      const plan = await planCopy(group.dir, home, copiesRoot, id.slice(0, 8))
+      if (!plan) return { state: 'no-repo' }
+      const entries = await this.index(), history = await this.log(parent)
+      const attachments: StoredFile[] = []
+      for (const file of new Set(files)) {
+        const item = await this.lookupFile(file, parent)
+        if (!item || history.some(message => message.files?.some(sent => sent.id === file))) return { state: 'failed' }
+        attachments.push(item)
+      }
+      if (this.closed) return { state: 'failed' }
+      const thing: ThingEntry = { parent, title: [...words].slice(0, 20).join(''), state: 'preparing', openedAt: this.now(), ...plan.info }
+      entries[parent] ??= { dir: group.dir }
+      entries[key] = { dir: plan.dir, thing }
+      try { await this.save() } catch (error) { delete entries[key]; throw error }
+      const generation = this.direct.generation(key)
+      void this.enqueue(key, async () => {
+        try {
+          for (const item of attachments) {
+            const hash = this.keyHash(key), target = join(this.filesRoot, hash)
+            await mkdir(target, { recursive: true, mode: 0o700 })
+            await rename(dirname(item.path), join(target, item.file.id))
+            this.attachments.set(item.file.id, { ...item, keyHash: hash, path: join(target, item.file.id, item.file.name) })
+          }
+          await createCopy(thing, home, plan.dir)
+          if (this.closed) return 'failed'
+          thing.state = 'open'
+          await this.save()
+        } catch (error) {
+          await this.failedCopy(key, thing, error instanceof Error ? error.message : String(error))
+          return 'failed'
+        }
+        if (this.closed || this.closingThings.has(key) || generation !== this.direct.generation(key)) return 'failed'
+        const sent = await this.deliver(key, words, undefined, files, look, generation).catch(() => 'failed' as const)
+        if (sent !== 'ok') await this.post(key, { from: 'claude', kind: 'failed', text: '副本已建好，第一句话没能送给 Claude Code。' })
+        return sent
+      })
+      return { state: 'ok', key }
+    } catch { return { state: 'failed' } }
+    finally {
+      this.opening.delete(key)
+      if (!this.turns.has(key)) this.starting.delete(key)
+    }
   }
 
-  async dropThing(_key: string): Promise<boolean> {
-    return false
+  private async failedCopy(key: string, thing: ThingEntry, reason: string) {
+    await removeCopy(thing, this.options.home).catch(() => false)
+    thing.state = 'failed'
+    await this.save()
+    await this.post(key, { from: 'claude', kind: 'failed', text: '没能建好副本。' + reason })
+  }
+
+  private async closeThing(key: string, thing: ThingEntry, state: 'merged' | 'dropped') {
+    thing.state = state
+    thing.closedAt = this.now()
+    delete thing.merging
+    await this.save()
+    await this.post(key, { from: 'claude', kind: 'status', text: state === 'merged' ? '已经合回项目了。' : '这件事不要了，副本已经删掉。' })
+  }
+
+  private async merged(key: string, thing: ThingEntry) {
+    await this.closeThing(key, thing, 'merged').catch(() => {})
+    const live = this.live.get(key)
+    if (live) {
+      clearTimeout(live.idle)
+      live.closing = true
+      live.child.stdin.end()
+      await live.exited
+    }
+    await removeCopy(thing, this.options.home).catch(() => false)
+  }
+
+  async mergeThing(key: string, stamp: string, text: string, secrets = false): Promise<MergeResult> {
+    if (this.closed) return { state: 'failed' }
+    if (this.starting.has(key) || this.closingThings.has(key)) return { state: 'busy' }
+    this.closingThings.add(key)
+    try {
+      const entry = (await this.index())[key], thing = entry?.thing
+      if (!entry || thing?.state !== 'open') return { state: 'failed' }
+      const occupied = async (nested: string[]) => {
+        const live = this.live.get(key)
+        if ((live && busy(live)) || this.starting.has(key) || this.direct.keys.includes(key) || entry.interrupted) return true
+        const sessions = sessionsOf(entry)
+        if ((await this.options.dispatch.state())?.runs.some(run => sessions.includes(run.session) && run.state === 'running')) return true
+        return this.changing(thing.parent, thing.root, nested)
+      }
+      const result = await mergeCopy(thing, this.options.home, stamp, text, secrets, occupied, () => this.save())
+      if (result.state === 'ok') await this.merged(key, thing)
+      return result
+    } catch { return { state: 'failed' } }
+    finally { this.closingThings.delete(key) }
+  }
+
+  async dropThing(key: string): Promise<boolean> {
+    if (this.closed || this.closingThings.has(key)) return false
+    this.closingThings.add(key)
+    try {
+      const entry = (await this.index())[key], thing = entry?.thing
+      if (!entry || !thing || thing.state === 'merged' || thing.state === 'dropped') return false
+      await this.turns.get(key)
+      if (!await this.halt(key)) return false
+      if (!await removeCopy(thing, this.options.home)) return false
+      await this.closeThing(key, thing, 'dropped')
+      return true
+    } catch { return false }
+    finally { this.closingThings.delete(key) }
   }
 
   say(key: string, text: string, ask?: string, files?: readonly string[], look = false): Promise<GroupSay> {
@@ -1737,18 +1924,22 @@ export class Groups {
       text = ''
     }
     const generation = this.direct.generation(key)
-    return this.enqueue(key, () => this.deliver(key, text, ask, fileIds, look, generation))
+    const admitted = this.admission(key, undefined, ask !== undefined || (!fileIds.length && progressQuery(words))).catch(() => 'failed' as const)
+    return this.enqueue(key, async () => {
+      const state = await admitted
+      return state === 'ok' ? this.deliver(key, text, ask, fileIds, look, generation) : state
+    })
   }
 
   compact(key: string): Promise<GroupCompact> {
-    if (this.compactRequests.has(key)) return Promise.resolve('busy')
+    if (this.closingThings.has(key) || this.compactRequests.has(key)) return Promise.resolve('busy')
     const request = { cancelled: false }
     const { promise, resolve } = Promise.withResolvers<GroupCompact>()
     this.compactRequests.set(key, request)
     const written = this.enqueue(key, async (): Promise<GroupCompact> => {
       if (this.closed || this.options.disabled().includes('claude')) return 'failed'
       const group = (await this.list()).find(item => item.key === key)
-      if (!group) return 'failed'
+      if (!group || (group.thing && group.thing.state !== 'open')) return 'failed'
       const entry = (await this.index())[key], current = this.live.get(key)
       if (entry?.interrupted || current?.turn || current?.permits.waiting || current?.compacting) return 'busy'
       if (!entry?.session) return 'small'
@@ -1928,7 +2119,7 @@ export class Groups {
     const at = this.now()
     live.turn ??= { startedAt: at, lastAt: at, text: '' }
     // 拦不住就不交给它：只看的话宁可发不出去，也不冒改东西的险。等它答应时先登记好，这时退出也会补发。
-    if (live.look && !await live.guarded) {
+    if ((live.look || live.original) && !await live.guarded) {
       live.delivery.inputs = live.delivery.inputs.filter(input => input.message !== message)
       live.owed = owed
       if (!turn) delete live.turn
@@ -2011,6 +2202,15 @@ export class Groups {
     const history = fresh ? await this.sorted(key) : []
     const brief = history.length ? handoff(history, { historyPath: this.logPath(key), dir }) : undefined
     const roles = await this.options.roles(), models = modelArgs(roles), limit = roles.lead.context
+    const args = [...models]
+    if (entry.thing) {
+      const { root, base, projectBranch } = entry.thing
+      args[1] += `
+
+你在这件事专用的独立副本里，它就是一个工作树。派活直接用它，同一时间只交给一家写。
+项目原文件夹是 ${root}，不许修改它。副本从提交 ${base} 开始，项目里没提交的改动和 .env 这类没入库的文件没有带进来。
+不切换分支、不合并回项目、不推送、不发布。做完发【总结】，由总指挥看过改动点「合回」。要合上项目最新代码，就在副本里运行 git merge ${projectBranch || '<项目分支>'} 并解决冲突。`
+    }
     const env = { ...inherited }, usage = await this.savedContext(log)
     if (limit) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(limit)
     else delete env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
@@ -2031,14 +2231,14 @@ export class Groups {
         await this.save()
       }
       child = spawn(binary.path, ['-p', '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-        ...models, '--disallowedTools', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', log ? '--resume' : '--session-id', entry.session!], { cwd: dir, env, stdio: 'pipe', detached: true })
+        ...args, '--disallowedTools', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', log ? '--resume' : '--session-id', entry.session!], { cwd: dir, env, stdio: 'pipe', detached: true })
       await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
     } catch {
       if (fresh) { index[key] = previous; await this.save() }
       return 'failed'
     }
     const { promise: guarded, resolve: guard } = Promise.withResolvers<boolean>()
-    const live: Live = { child, dir, permits: new Permits(child, message => this.post(key, message)), models, look: entry.interrupted?.look ?? lookAt(await this.sorted(key)), lookers: new Set(), guarded, guard, limit, usage, ...(brief && { handoff: brief }), delivery: { offset: log ? log.size : 0, inputs: [] },
+    const live: Live = { child, dir, ...(entry.thing && { original: entry.thing.root }), permits: new Permits(child, message => this.post(key, message)), models, look: entry.interrupted?.look ?? lookAt(await this.sorted(key)), lookers: new Set(), guarded, guard, limit, usage, ...(brief && { handoff: brief }), delivery: { offset: log ? log.size : 0, inputs: [] },
       owed: false, last: '', tasks: 0, waiting: new Set(), sending: Promise.resolve(), halted: false, closing: false, exited: new Promise(resolve => child.once('close', () => resolve())) }
     this.live.set(key, live)
     this.watch()
@@ -2105,10 +2305,23 @@ export class Groups {
     const answer = tool === undefined ? undefined : live.look ? lookAnswer(String(tool), input ?? {}, this.options.home)
       // 只看时派的子 Agent 不能在换成动手做以后再派人，免得绕开限制。
       : live.lookers.has(agent) ? lookAnswer(tool === 'Agent' || tool === 'Task' ? 'Write' : String(tool), input ?? {}, this.options.home) : undefined
+    if (live.original && ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) {
+      const path = tool === 'NotebookEdit' ? input?.notebook_path : input?.file_path
+      const original = live.original
+      void writeTarget(row.request.input.cwd || live.dir, path, this.options.home).then(target => {
+        if (target === original || target.startsWith(original + '/')) return { deny: '不能写项目原文件夹，请只在这件事的副本里修改。' }
+        return answer
+      }, () => ({ deny: '无法核实写入路径，请只在这件事的副本里修改。' })).then(result => this.answerTool(live, row.request_id, result))
+      return true
+    }
+    this.answerTool(live, row.request_id, answer)
+    return true
+  }
+
+  private answerTool(live: Live, id: string, answer: ReturnType<typeof lookAnswer>) {
     const response = !answer ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse',
       ...'deny' in answer ? { permissionDecision: 'deny', permissionDecisionReason: answer.deny } : { updatedInput: answer.input } } }
-    void live.permits.reply(row.request_id, response)
-    return true
+    void live.permits.reply(id, response)
   }
 
   private async event(key: string, live: Live, row: any) {
