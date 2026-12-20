@@ -34,6 +34,8 @@ export function agentQuotas(snapshot: LocalUsageSnapshot, now: number): AgentQuo
       const item = reading(agent, quota, now)
       if (item) groups.set(quota.group ?? '', [...groups.get(quota.group ?? '') ?? [], item])
     }
+    // 分了组的以分组为准，没标分组的读数不是第三组能顶上的模型。
+    if (groups.size > 1) groups.delete('')
     const worst = [...groups.values()].map(items => items.sort(tighter)[0]!)
     // 几组里挑最宽裕的一组代表这一家。
     const picked = worst.sort((a, b) => tighter(b, a))[0]

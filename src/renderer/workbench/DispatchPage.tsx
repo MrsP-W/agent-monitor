@@ -1015,7 +1015,7 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
     </div>}
     {chat?.context && compacted && compacted.kind !== 'ok' && <p className={css.ctxNote} data-quiet={compacted.kind === 'small' ? '' : undefined} role={compacted.kind === 'small' ? 'status' : 'alert'}>{t(`dispatch.compact.${compacted.kind}`)}</p>}
     {newRivals.length > 0 && <Rivals rivals={newRivals} titleOf={titleOf} onOpen={onOpenSession} onClose={() => close({ rivals: new Set([...closed.rivals ?? [], ...rivals.map(session => session.id)]) }, 'input')} now={now} t={t} />}
-    {outside.length > 0 && <Outside runs={outside} shown={outsideIsOpen} onToggle={() => setOutsideShown(!outsideIsOpen)} onClose={() => close({ outside: new Set((chat?.outside ?? []).map(run => run.id)) }, 'input')} parts={parts} />}
+    {outside.length > 0 && <Outside runs={outside} shown={outsideIsOpen} onToggle={() => setOutsideShown(!outsideIsOpen)} onClose={() => close({ outside: new Set([...closed.outside ?? [], ...(chat?.outside ?? []).map(run => run.id)]) }, 'input')} parts={parts} />}
     {task && !cardHidden && <TaskCard key={task.id} tasks={tasks} shown={cardShown} known={known} onToggle={toggleCard} onHide={() => close({ task: task.id }, 'chip')} onReveal={setJump} parts={parts} />}
     <div className={css.feedWrap}>
       <div ref={feed} className={css.feed} onScroll={scrolled}>

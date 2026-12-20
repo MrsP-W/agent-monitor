@@ -43,11 +43,14 @@ export function taskClosed(part: Pick<TaskPart, 'messages'>, open: ReadonlySet<s
 export function taskParts(messages: readonly GroupMessage[]): TaskPart[] {
   const parts: TaskPart[] = []
   const begin = (message: GroupMessage) => parts.push({ id: message.id, goal: opening(message), named: false, messages: [message], startedAt: message.at })
+  /** 失效的权限询问不再等人，判断一件事做没做完时要算上。 */
+  const expired: GroupMessage[] = []
   for (const message of messages) {
+    if (message.expired !== undefined) expired.push(message)
     if (message.kind === 'note' || message.kind === 'status' || message.query) continue
     const part = parts.at(-1)
     if (message.from === 'me') {
-      if (!part || (taskClosed(part) && (message.files?.length || !carryOn.test(message.text.replace(/[\s\p{P}]+/gu, ''))))) begin(message)
+      if (!part || (taskClosed(part, openAsks([...part.messages, ...expired])) && (message.files?.length || !carryOn.test(message.text.replace(/[\s\p{P}]+/gu, ''))))) begin(message)
       else part.messages.push(message)
       continue
     }
