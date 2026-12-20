@@ -167,10 +167,21 @@ export function refusedText(place: { readonly id: string; readonly main?: true |
 
 /** 清单里最多列这么多个文件，多的写「还有几个」。 */
 export const MERGE_PATHS = 20
-/** 合回时两边改到了同一处：请这件事自己在副本里对好。文件多了只列前面的。 */
+/**
+ * 合回时两边改到了同一处：请这件事自己在副本里对好。文件多了只列前面的。
+ * 整句不超过一句话的上限：路径只列完整的，放不下的和多出来的一起写成「还有几个」。
+ */
 export function conflictText(paths: readonly string[], t: Text): string {
-  const listed = paths.slice(0, MERGE_PATHS).map(path => `- ${path}`)
-  if (paths.length > listed.length) listed.push(t('dispatch.thing.merge.pathsMore', { n: paths.length - listed.length }))
+  const more = (n: number) => t('dispatch.thing.merge.pathsMore', { n })
+  let room = maxGroupText - t('dispatch.thing.say.conflict', { paths: '' }).length
+  const listed: string[] = []
+  for (const path of paths.slice(0, MERGE_PATHS)) {
+    const line = `- ${path}`, left = paths.length - listed.length - 1
+    // 列了这一条以后，还要留得下后面那句「还有几个」。
+    if (line.length + 1 + (left > 0 ? more(left).length + 1 : 0) > room) break
+    listed.push(line); room -= line.length + 1
+  }
+  if (paths.length > listed.length) listed.push(more(paths.length - listed.length))
   return t('dispatch.thing.say.conflict', { paths: listed.join('\n') })
 }
 /** 合回时项目自己的检查没过：原话发回这件事去修。检查的输出只带最后一段，保证不超过一句话的上限。 */

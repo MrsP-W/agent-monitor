@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { contextLimits, defaultContextLimit, lookOf, maxGroupFileBytes, maxGroupFiles, maxGroupText, permitOptions, type BoardItem, type BoardSnapshot, type DispatchBridge, type DispatchRun, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupThing, type GroupMessage, type GroupTask, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
 import { groupTasks } from '../../src/shared/group-tasks.ts'
 import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
@@ -2510,4 +2511,77 @@ it('另开的事的 Claude 对话不当成「另有对话在改这个项目」',
   // 真是别处开的对话，照旧提醒。
   page.rerender(withSessions(api, [talk('claude:/Users/me/.claude/projects/x/other.jsonl', '别处开的', '/Users/me/shop-web', 1)]))
   expect(note()!.textContent).toContain('别处开的')
+})
+
+it('「另开一件事」写到一半的话不会串到名字带换行的另一个群里', async () => {
+  // 文件夹名能带换行：以前草稿记在「群 key + 换行 + new」名下，正好和这样一个群的 key 相同。
+  const api = bridge([group('网店'), group('网店\nnew', { name: '怪名字' })])
+  await open(api, '网店')
+  fireEvent.click(newThing())
+  type('只给新的一件事写的')
+  fireEvent.click(groupButton('怪名字'))
+  await settle()
+  expect(input().value).toBe('')
+  fireEvent.click(groupButton('网店'))
+  await settle()
+  fireEvent.click(newThing())
+  expect(input().value).toBe('只给新的一件事写的')
+})
+
+it('另开的事建好了、群清单还没回来时自己切到了别处：迟到的清单不把页面拉走', async () => {
+  const api = bridge([group('网店'), group('知识库')], { 网店: { repo: true } })
+  await open(api, '网店')
+  fireEvent.click(newThing())
+  type('把结算页改成一步')
+  let late!: () => void
+  api.groups.mockImplementationOnce(() => new Promise(resolve => { late = () => resolve({ at: Date.now(), groups: [...api.list] }) }))
+  fireEvent.click(sendButton())
+  await settle()
+  expect(api.openThing).toHaveBeenCalledTimes(1)
+  fireEvent.click(groupButton('知识库'))
+  await settle()
+  await act(async () => { late() })
+  await tick(DISPATCH_REFRESH_MS * 2)
+  expect(screen.getByRole('heading', { level: 2, name: '知识库' })).toBeTruthy()
+  expect(groupButton('知识库').getAttribute('aria-current')).toBe('true')
+  expect(api.chat).toHaveBeenLastCalledWith('知识库')
+  // 回到网店，那件事在那一排里，第一句只在它自己的对话里。
+  fireEvent.click(groupButton('网店'))
+  await settle()
+  expect(thingTexts()).toEqual(['群聊', '把结算页改成一步正在准备'])
+  expect(screen.queryAllByRole('article').map(node => node.textContent).join()).not.toContain('把结算页改成一步')
+})
+
+it('已收尾和没建成的事：历史里没答的选项和授权按钮不能点，拖进来的附件不收', async () => {
+  const asks = () => [msg('claude', 'ask', '留哪一版？', 9, { options: ['新版', '旧版'] }), msg('claude', 'ask', 'Claude Code 想运行一条命令，要你允许。', 5, { options: [...permitOptions], permit: { tool: 'Bash', detail: risky } })]
+  const api = bridge([group('网店'), thing('网店#1', '旧首页', { state: 'merged', closedAt: now - 60 * min }), thing('网店#2', '试配色', { state: 'dropped', closedAt: now - 50 * min }), thing('网店#3', '试新版', { state: 'failed' }), thing('网店#4', '还在做')],
+    { '网店#1': { messages: asks() }, '网店#2': { messages: asks() }, '网店#3': { messages: asks() }, '网店#4': { messages: asks() } })
+  await open(api, '网店')
+  fireEvent.click(within(things()!).getByRole('button', { name: '已收尾 2' }))
+  for (const title of ['旧首页', '试配色', '试新版']) {
+    fireEvent.click(thingButton(title))
+    await settle()
+    const chat = screen.getByRole('region', { name: `网店 · ${title}` })
+    expect(feedText().join()).toContain('留哪一版？')
+    expect(within(chat).queryByRole('button', { name: '新版' })).toBeNull()
+    expect(within(chat).queryByRole('button', { name: /允许/u })).toBeNull()
+    expect(chat.textContent).toContain(t('dispatch.permit.void'))
+    fireEvent.dragEnter(chat, { dataTransfer: { types: ['Files'], files: [] } })
+    await act(async () => { fireEvent.drop(chat, { dataTransfer: { types: ['Files'], files: [file('说明.md', 'text/markdown')] } }) })
+  }
+  expect(api.attach).not.toHaveBeenCalled()
+  expect(api.say).not.toHaveBeenCalled()
+  // 还在做的事照常能答。
+  fireEvent.click(thingButton('还在做'))
+  await settle()
+  expect(screen.getByRole('button', { name: '新版' })).toBeTruthy()
+  expect(screen.getAllByRole('button', { name: /允许/u }).length).toBeGreaterThan(0)
+})
+
+it('事那一排有最高高度，超出在里面滚动，不挤掉聊天区', () => {
+  const css = readFileSync(`${process.cwd()}/src/renderer/workbench/DispatchPage.module.css`, 'utf8')
+  const rule = /^\.things \{([^}]*)\}/mu.exec(css)![1]!
+  expect(rule).toMatch(/max-height: \d+px/u)
+  expect(rule).toMatch(/overflow-y: auto/u)
+  expect(rule).toMatch(/flex: none/u)
 })

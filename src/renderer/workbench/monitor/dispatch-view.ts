@@ -311,5 +311,7 @@ export function thingLook(info: Pick<GroupInfo, 'busy' | 'waiting' | 'last'> & {
 export const busyThings = (root: Pick<GroupInfo, 'busy'>, live: readonly GroupInfo[]) => (root.busy ? 1 : 0) + live.filter(item => item.thing?.state === 'preparing' || (item.thing?.state === 'open' && item.busy)).length
 /** 总看板、决定记录、每日小结里一条是哪来的：另开的事写成「群名 · 事名」。 */
 export const projectLabel = (item: { readonly projectName: string; readonly thing?: ThingRef | undefined }) => item.thing ? `${item.projectName} · ${item.thing.title}` : item.projectName
+/** 一个问题是哪段对话里的哪条消息：不同的事消息编号可能相同，要连对话一起认。 */
+export const askKey = (item: { readonly project: string; readonly thing?: ThingRef | undefined; readonly source: { readonly id: string } }) => JSON.stringify([item.thing?.key ?? item.project, item.source.id])
 /** 点开一条要去的那段对话：另开的事去它自己的，其余去群里。 */
 export const targetKey = (item: { readonly project: string; readonly thing?: ThingRef | undefined }) => item.thing?.key ?? item.project
