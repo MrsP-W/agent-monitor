@@ -268,7 +268,7 @@ export interface GroupTask {
 }
 export interface GroupChat {
   key: string
-  /** 按时间升序，最多最近 400 条。 */
+  /** 按时间升序，一般是最近 400 条；总看板上列着的、没答的和 chat 指定的那条再早也带上。 */
   messages: GroupMessage[]
   /** Codex、Antigravity 正在跑的活，只带最近 6 步。 */
   runs: DispatchRun[]
@@ -314,6 +314,76 @@ export interface BoardSnapshot {
   /** 按 kind（ask、blocked、running、done）再按时间倒序。done 只有今天的。 */
   items: BoardItem[]
 }
+/** 总指挥定过的一件事。全部从群消息里整理，不另存，也不调模型。 */
+export interface Decision {
+  /** 那条提问（或那条长期要求）的消息 id，点了跳到它。 */
+  id: string
+  project: string
+  projectName: string
+  /** choice 答了拍板的问题；permit 点了「允许这一次」或「不允许」；note 记下的长期要求或项目目标。 */
+  kind: 'choice' | 'permit' | 'note'
+  /** 问题的原文；note 没有。 */
+  question?: string
+  /** 总指挥的回答，选项或自己打的字；只发了附件时是附件名；note 是记下的那句话。 */
+  choice: string
+  /** 只有 permit 有：当时要做的那一步的原文。 */
+  permit?: GroupPermit
+  /** 谁问的；note 是 claude。 */
+  from: Exclude<GroupSpeaker, 'me'>
+  /** 什么时候定的：回答的时间，note 是记下的时间。 */
+  at: number
+}
+export interface DecisionsSnapshot {
+  at: number
+  /** 全部项目的全部决定，新的在前。没回的、作废的、失效的不算。 */
+  items: Decision[]
+}
+/** 每日小结里做完的一件事。 */
+export interface RecapDone {
+  id: string
+  project: string
+  projectName: string
+  /** 这件事是什么：群里是目标，群外是活的标题。 */
+  goal: string
+  /** 做成了什么，一两句大白话；和 goal 一样或没有可写的时为空。 */
+  text?: string
+  from: Exclude<GroupSpeaker, 'me'>
+  at: number
+  source: BoardItem['source']
+  /** 能打开的成果，口径和 GroupTask.results 一样。 */
+  results: GroupTask['results']
+  outside?: true
+}
+/** 每日小结里还没完的一件事，是那天结束时（今天就是现在）的样子。 */
+export interface RecapTodo {
+  id: string
+  project: string
+  projectName: string
+  /** ask 等总指挥拍板；blocked 出错或被停下；idle 没做完，也没人在干；running 还在干。 */
+  kind: 'ask' | 'blocked' | 'idle' | 'running'
+  /** 哪件事。 */
+  goal: string
+  /** 等着回的问题，或卡在哪，一两句；没有可写的时为空。 */
+  text?: string
+  from: Exclude<GroupSpeaker, 'me'>
+  at: number
+  source: BoardItem['source']
+  outside?: true
+  /** 只有看以前的日子可能有：后来已经回了或做完了。 */
+  settled?: true
+}
+export interface DayRecap {
+  /** 年-月-日，本机时间。 */
+  day: string
+  at: number
+  /** 前后最近一个有记录的日子；没有就不带。newer 最晚到今天，今天没有记录也能翻到。 */
+  older?: string
+  newer?: string
+  /** 那天做完的，新的在前。 */
+  done: RecapDone[]
+  /** 按 ask、blocked、idle、running，再按时间倒序。 */
+  todo: RecapTodo[]
+}
 /** ok 已经送到；folder-missing 群的文件夹不在了；其余是 Claude Code 用不了的原因。 */
 export type GroupSay = 'ok' | 'not-installed' | 'signed-out' | 'folder-missing' | 'failed'
 
@@ -346,7 +416,12 @@ export interface DispatchBridge {
   groups(): Promise<GroupsSnapshot | null>
   /** 跨项目总看板；和 groups 一样，没装派活脚本或关掉 Claude Code 时为 null。 */
   board(): Promise<BoardSnapshot | null>
-  chat(key: string): Promise<GroupChat | null>
+  /** 定过的事。null 的情况和 board 一样。 */
+  decisions(): Promise<DecisionsSnapshot | null>
+  /** 某一天的小结，day 不带就是今天。null 的情况和 board 一样，日子写得不对也是 null。 */
+  recap(day?: string): Promise<DayRecap | null>
+  /** upto 是某条消息的 id：那条再早也带上，从那条起的消息都有；找不到就当没带。 */
+  chat(key: string, upto?: string): Promise<GroupChat | null>
   /** 点拍板选项时带上那条 ask 的 id。files 是 attach 拿到的附件 id；带附件时 text 可以是空串。look 是「只看不改」，带 ask 时不看它，照问那一题时的来（lookOf）。 */
   say(key: string, text: string, ask?: string, files?: string[], look?: boolean): Promise<GroupSay>
   /** 加一个附件（拖进来、粘贴、点按钮选的都走这里），发之前先存好。 */
