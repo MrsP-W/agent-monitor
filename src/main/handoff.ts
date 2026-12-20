@@ -6,9 +6,11 @@ const length = (text: string) => Array.from(text).length
 const clip = (text: string, room: number) => length(text) <= room ? text : Array.from(text).slice(0, room - 1).join('') + '…'
 
 /** 按重要程度和新旧分配篇幅，最后按交接顺序排回去。 */
-export function handoff(messages: readonly GroupMessage[], { historyPath, dir }: { historyPath: string; dir: string }): string {
-  const intro = '这是同一个群，换了一段新对话。以前同意过的事不等于这次也同意，要拍板的动作照样先问。是接着做上一件时，【分工】的目标照抄上一件的目标。'
-  const end = '完整群记录在 ' + historyPath + '，只有要查细节时才读。'
+export function handoff(history: readonly GroupMessage[], { historyPath, dir }: { historyPath?: string; dir: string }): string {
+  const permits = new Set(history.filter(m => m.permit).map(m => m.id))
+  const messages = history.filter(m => !m.permit && !(m.answer && permits.has(m.answer)))
+  const intro = !historyPath ? '以前同意过的事不等于这次也同意。' : '这是同一个群，换了一段新对话。以前同意过的事不等于这次也同意，要拍板的动作照样先问。是接着做上一件时，【分工】的目标照抄上一件的目标。'
+  const end = !historyPath ? '' : '完整群记录在 ' + historyPath + '，只有要查细节时才读。'
   const lines: { text: string; priority: number; order: number }[] = []
   const add = (priority: number, text: string) => lines.push({ text, priority, order: lines.length })
   add(3, '项目目录：' + dir)
@@ -61,5 +63,5 @@ export function handoff(messages: readonly GroupMessage[], { historyPath, dir }:
     kept.push(line)
     room -= length(line.text) + 1
   }
-  return [intro, ...kept.sort((a, b) => a.order - b.order).map(line => line.text), footer].join('\n')
+  return [intro, ...kept.sort((a, b) => a.order - b.order).map(line => line.text), footer].filter(Boolean).join('\n')
 }

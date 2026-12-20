@@ -150,26 +150,60 @@ export interface GroupMessage {
   files?: GroupFile[]
   /** Codex、Antigravity 的汇报对应哪件活，用来看细节。 */
   run?: string
+  /** 监控台直接派的活交回时，指向总指挥的原话。 */
+  direct?: string
   /** 总指挥点了某个问题的选项时，是哪一条 ask 的 id。 */
   answer?: string
   /** 只有总指挥的话可能有：这句选了「只看不改」。没有就是「动手做」，旧记录也是。 */
   look?: true
+  /** 只有额度提醒的 status 有：「哪一家:哪个窗口:low 或 out:重置时间」，同一个群里同一条只提醒一次。 */
+  quota?: string
+  /** 只有 ask 有：Claude Code 被权限拦住的一步，要总指挥点「允许这一次」才做。 */
+  permit?: GroupPermit
+  /** 只有 status 有：这条 ask 的询问已经失效（Claude 停了、撤回了），没有执行，不用再答。 */
+  expired?: string
+}
+export interface GroupPermit {
+  /** 工具名，例如 Bash、Write。 */
+  tool: string
+  /** 要做的这一步的完整原文，一字不省；看不见的控制字符已换成看得见的写法。界面必须原样显示，不当 Markdown 画。 */
+  detail: string
+}
+/** 权限询问只有这两个回答，第一个只放行这一步。 */
+export const permitOptions = ['允许这一次', '不允许'] as const
+/** 一家还能不能接活：out 用完了；low 快用完了；ok 够用。读不到就没有这一条。 */
+export interface AgentQuota {
+  agent: Exclude<GroupSpeaker, 'me'>
+  state: 'ok' | 'low' | 'out'
+  window: '5h' | 'week'
+  /** 还剩百分之几。 */
+  left: number
+  resetsAt?: number
+  /** 按现在的速度撑不到重置时，预计几点用完。 */
+  runsOutAt?: number
 }
 /** 总指挥最近一句选的是不是「只看不改」；问进度的不算。before 只看这个时间之前说的。 */
 export const lookAt = (messages: readonly GroupMessage[], before = Infinity) =>
   messages.findLast(message => message.from === 'me' && !message.query && message.at <= before)?.look === true
 /** 点拍板选项时不看输入框旁选的是什么，照问这一题时的来：派出去的活问的，看派它出去的时候。 */
-export const lookOf = (messages: readonly GroupMessage[], ask: GroupMessage) => lookAt(messages, ask.began ?? ask.at)
-/** 还没回的拍板问题。点选项只关那一题；自己打字只关最近还没回的那一题，其余的留着。 */
+export const lookOf = (messages: readonly GroupMessage[], ask: GroupMessage) => !ask.permit && lookAt(messages, ask.began ?? ask.at)
+/**
+ * 还没回的拍板问题。点选项只关那一题；自己打字只关最近还没回的那一题，其余的留着。
+ * 权限询问不一样：自己打字就是没点允许，等着的全部作废，不顶掉别的问题。
+ */
 export function openAsks(messages: readonly GroupMessage[]): ReadonlySet<string> {
-  const open = new Set<string>()
+  const open = new Set<string>(), permits = new Set<string>()
   for (const message of messages) {
-    if (message.kind === 'ask') { open.delete(message.id); open.add(message.id) }
+    if (message.expired !== undefined) open.delete(message.expired)
+    if (message.kind === 'ask') {
+      open.delete(message.id); open.add(message.id)
+      if (message.permit) permits.add(message.id)
+    }
     else if (message.from === 'me' && !message.query) {
       if (message.answer !== undefined) open.delete(message.answer)
       else {
         let latest: string | undefined
-        for (const id of open) latest = id
+        for (const id of open) { if (permits.has(id)) open.delete(id); else latest = id }
         if (latest !== undefined) open.delete(latest)
       }
     }
@@ -268,6 +302,8 @@ export interface BoardItem {
   source: { type: 'message'; id: string } | { type: 'run'; id: string }
   /** 只有 ask 有：可以直接点的回答，第一个是推荐的。 */
   options?: string[]
+  /** 只有权限询问有：要做的这一步的原文，和群里显示一样。 */
+  permit?: GroupPermit
   /** 只有 ask 可能有：点选项会按「只看不改」来（lookOf）。 */
   look?: true
   /** 不是从项目群派的。 */

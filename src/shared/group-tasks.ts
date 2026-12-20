@@ -29,6 +29,9 @@ const carryOn = /^(?:好的?|可以|行|嗯|对|是的?)?(?:请|你)?(?:继续|�
 export function taskClosed(part: Pick<TaskPart, 'messages'>, open: ReadonlySet<string> = openAsks(part.messages)): boolean {
   const asked = part.messages.findLastIndex(message => message.from === 'me'), after = part.messages.slice(asked + 1)
   if (part.messages.some(message => open.has(message.id))) return false
+  // 直接派出的活没有 Claude 收尾，等这句话派出去的各家都交回。
+  const direct = after.filter(m => m.direct && m.direct === part.messages[asked]?.id)
+  if (direct.length) return direct.every(m => m.kind === 'report')
   const answer = after.findLast(message => message.from === 'claude')
   if (answer?.kind === 'summary') return true
   return !part.messages.some(message => message.kind === 'plan') && (answer?.kind === 'report' || answer?.kind === 'say')
@@ -43,11 +46,14 @@ export function taskClosed(part: Pick<TaskPart, 'messages'>, open: ReadonlySet<s
 export function taskParts(messages: readonly GroupMessage[]): TaskPart[] {
   const parts: TaskPart[] = []
   const begin = (message: GroupMessage) => parts.push({ id: message.id, goal: opening(message), named: false, messages: [message], startedAt: message.at })
+  /** 失效的权限询问不再等人，判断一件事做没做完时要算上。 */
+  const expired: GroupMessage[] = []
   for (const message of messages) {
+    if (message.expired !== undefined) expired.push(message)
     if (message.kind === 'note' || message.kind === 'status' || message.query) continue
     const part = parts.at(-1)
     if (message.from === 'me') {
-      if (!part || (taskClosed(part) && (message.files?.length || !carryOn.test(message.text.replace(/[\s\p{P}]+/gu, ''))))) begin(message)
+      if (!part || (taskClosed(part, openAsks([...part.messages, ...expired])) && (message.files?.length || !carryOn.test(message.text.replace(/[\s\p{P}]+/gu, ''))))) begin(message)
       else part.messages.push(message)
       continue
     }
@@ -100,7 +106,9 @@ export function groupTasks(messages: readonly GroupMessage[], runs: readonly Pic
     const failed = closed ? undefined : part.messages.findLast((message, index) => (message.kind === 'failed' || message.kind === 'stopped')
       && !part.messages.slice(index + 1).some(later => later.from === message.from && later.kind !== 'failed' && later.kind !== 'stopped'))
     const stuck = ask ?? failed
-    const me = part.messages.filter(message => message.from === 'me'), latest = me.at(-1)!
+    // 点「允许这一次」不是新的要求。
+    const permits = new Set(part.messages.flatMap(message => message.permit ? [message.id] : []))
+    const me = part.messages.filter(message => message.from === 'me' && !(message.answer && permits.has(message.answer))), latest = me.at(-1)!
     const seen = new Set<string>()
     const results = part.messages.toReversed().flatMap(message => (message.results ?? []).map(({ target, ...result }, index) => ({ ...result, target, message: message.id, index })))
       .filter(result => !seen.has(result.target) && seen.add(result.target)).slice(0, 5).map(({ target: _, ...result }) => result)
