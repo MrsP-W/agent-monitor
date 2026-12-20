@@ -3011,3 +3011,308 @@ it('chat 带 upto 时从那条起都带上，与 oldest 合并，找不到当没
   const missing = (await fresh.chat('cg-1', 'no-such-id'))!.messages
   expect([missing[0]!.id, missing.length]).toEqual(['m-50', 400])
 })
+
+it('另开的事归进看板和决定，归到父群并带事标记，同消息号不撞，提醒与待拍板带群名和事名', async () => {
+  const at = await setup()
+  const t = (m: number) => localAt(2026, 4, 12, 10, m)
+  const now = t(30)
+  const copy1 = join(at.home, '.agent-monitor/copies/1/shop')
+  const copy2 = join(at.home, '.agent-monitor/copies/2/shop')
+  await mkdir(copy1, { recursive: true })
+  await mkdir(at.store, { recursive: true })
+  await writeFile(join(at.store, 'groups.json'), JSON.stringify({
+    'cg-1': { dir: at.dir, session: 'sess-main' },
+    'thing:1': {
+      dir: copy1,
+      session: 'sess-t1',
+      thing: { parent: 'cg-1', title: '修登录', state: 'open', openedAt: t(0), copy: copy1, branch: 'thing/1', base: 'abc' },
+    },
+    'thing:2': {
+      dir: copy2,
+      session: 'sess-t2',
+      thing: { parent: 'cg-1', title: '改结账', state: 'open', openedAt: t(1), copy: copy2, branch: 'thing/2', base: 'abc' },
+    },
+    'thing:3': {
+      dir: copy1,
+      thing: { parent: 'cg-1', title: '写说明', state: 'open', openedAt: t(1), copy: copy1, branch: 'thing/3', base: 'abc' },
+    },
+  }))
+
+  // 父群与两件另开的事故意复用相同的消息号，验证看板编号不碰撞且 source.id 保持原样。
+  await writeGroupLog(at.store, 'cg-1', [
+    { id: 'm-me', from: 'me', kind: 'say', at: t(1), text: '优化首页' },
+    { id: 'm-sum', from: 'claude', kind: 'summary', at: t(2), text: '首页优化完了。' },
+    { id: 'm-choice', from: 'claude', kind: 'ask', at: t(3), text: '首页要放轮播吗？', options: ['放', '不放'] },
+    { id: 'm-ans', from: 'me', kind: 'say', at: t(4), text: '不放', answer: 'm-choice' },
+    { id: 'm-note', from: 'claude', kind: 'note', at: t(5), text: '首页保持简洁。' },
+    { id: 'm-ask', from: 'claude', kind: 'ask', at: t(6), text: '要发首页版本吗？', options: ['发', '等等'] },
+    { id: 'm-fail', from: 'claude', kind: 'failed', at: t(7), text: '首页构建出错了。' },
+  ])
+  await writeGroupLog(at.store, 'thing:1', [
+    { id: 'm-me', from: 'me', kind: 'say', at: t(2), text: '修登录超时' },
+    { id: 'm-sum', from: 'claude', kind: 'summary', at: t(3), text: '登录超时修好了。' },
+    { id: 'm-choice', from: 'claude', kind: 'ask', at: t(4), text: '令牌有效期设几天？', options: ['7 天', '30 天'] },
+    { id: 'm-ans', from: 'me', kind: 'say', at: t(5), text: '7 天', answer: 'm-choice' },
+    { id: 'm-note', from: 'claude', kind: 'note', at: t(6), text: '登录接口都要验签名。' },
+    { id: 'm-ask', from: 'claude', kind: 'ask', at: t(7), text: '要清掉旧会话吗？', options: ['清', '留着'] },
+    { id: 'm-fail', from: 'claude', kind: 'failed', at: t(8), text: '登录单测挂了。' },
+  ])
+  await writeGroupLog(at.store, 'thing:2', [
+    { id: 'm-perm', from: 'claude', kind: 'ask', at: t(5), text: '允许改支付配置吗？', options: ['允许这一次', '不允许'], permit: { tool: 'Write', detail: 'pay.json' } },
+    { id: 'm-perm-ans', from: 'me', kind: 'say', at: t(6), text: '允许这一次', answer: 'm-perm' },
+    { id: 'm-ask', from: 'claude', kind: 'ask', at: t(9), text: '结账页要保留优惠券吗？', options: ['保留', '去掉'] },
+  ])
+  at.runs.push(
+    run('codex-worker/main', 'sess-main', { dir: at.dir, startedAt: t(10), lastAt: t(10), title: '改首页样式' }),
+    run('codex-worker/t1', 'sess-t1', { dir: copy1, startedAt: t(11), lastAt: t(11), title: '补登录测试' }),
+  )
+
+  const groups = at.open(() => now)
+
+  // 看板：另开的事归到父群并带 thing，source.id 不变，编号互不相同；群自己不带 thing。
+  const board = (await groups.board())!
+  expect(board.items.every(item => item.project === 'cg-1' && item.projectName === '网店')).toBe(true)
+  expect(new Set(board.items.map(item => item.id)).size).toBe(board.items.length)
+  const mainItems = board.items.filter(item => !item.thing)
+  expect(mainItems.every(item => !('thing' in item))).toBe(true)
+  expect(mainItems.map(item => [item.kind, item.source.id]).sort()).toEqual([
+    ['ask', 'm-ask'],
+    ['blocked', 'm-fail'],
+    ['done', 'm-sum'],
+    ['running', 'codex-worker/main'],
+  ])
+  const thing1Items = board.items.filter(item => item.thing?.key === 'thing:1')
+  expect(thing1Items.every(item => item.thing?.title === '修登录')).toBe(true)
+  expect(thing1Items.map(item => [item.kind, item.source.id]).sort()).toEqual([
+    ['ask', 'm-ask'],
+    ['blocked', 'm-fail'],
+    ['done', 'm-sum'],
+    ['running', 'codex-worker/t1'],
+  ])
+  expect(board.items.filter(item => item.thing?.key === 'thing:2')).toMatchObject([
+    { project: 'cg-1', projectName: '网店', thing: { key: 'thing:2', title: '改结账' }, kind: 'ask', source: { type: 'message', id: 'm-ask' } },
+  ])
+
+  // 决定：另开的事的拍板、权限决定和长期要求都归到父群并带 thing，群自己不带 thing。
+  const decisions = (await groups.decisions())!
+  expect(decisions.items.every(item => item.project === 'cg-1' && item.projectName === '网店')).toBe(true)
+  expect(decisions.items.filter(item => !item.thing).every(item => !('thing' in item))).toBe(true)
+  expect(decisions.items.map(item => [item.thing?.key ?? 'main', item.thing?.title ?? '', item.kind, item.choice]).sort()).toEqual([
+    ['main', '', 'choice', '不放'],
+    ['main', '', 'note', '首页保持简洁。'],
+    ['thing:1', '修登录', 'choice', '7 天'],
+    ['thing:1', '修登录', 'note', '登录接口都要验签名。'],
+    ['thing:2', '改结账', 'permit', '允许这一次'],
+  ])
+
+  // 待拍板回调 onAsks 包含群自己和两件另开的事，编号不撞。
+  await groups.groups()
+  const asks = at.onAsks.mock.lastCall![0] as { id: string; project: string; projectName: string; thing?: { key: string; title: string }; source: { id: string } }[]
+  expect(asks).toHaveLength(3)
+  expect(new Set(asks.map(item => item.id)).size).toBe(3)
+  expect(asks.map(item => [item.project, item.projectName, item.thing?.key ?? '', item.thing?.title ?? '', item.source.id]).sort()).toEqual([
+    ['cg-1', '网店', '', '', 'm-ask'],
+    ['cg-1', '网店', 'thing:1', '修登录', 'm-ask'],
+    ['cg-1', '网店', 'thing:2', '改结账', 'm-ask'],
+  ])
+
+  // 另开的事发待拍板时，系统通知名写「群名 · 事名」，且 onAsks 同步更新。
+  expect(await groups.say('thing:3', '问我')).toBe('ok')
+  await until(() => expect(at.notify).toHaveBeenCalledWith('thing:3', '网店 · 写说明', expect.objectContaining({ kind: 'ask', text: '用哪个？' })))
+  const updatedAsks = at.onAsks.mock.lastCall![0] as { thing?: { key: string; title: string }; text: string }[]
+  expect(updatedAsks.some(item => item.thing?.key === 'thing:3' && item.thing.title === '写说明' && item.text === '用哪个？')).toBe(true)
+})
+
+it('每日小结各自按另开的事统计，弃用和合并的没完不进没完，准备中和失败的照算，日期列表算上它们的消息', async () => {
+  const at = await setup()
+  const now = localAt(2026, 4, 12, 16, 0)
+  const todayAt = (h: number, m = 0) => localAt(2026, 4, 12, h, m)
+  const earlierAt = localAt(2026, 4, 5, 11, 0)
+  const copy = (n: number) => join(at.home, `.agent-monitor/copies/${n}/shop`)
+  await mkdir(at.store, { recursive: true })
+  await writeFile(join(at.store, 'groups.json'), JSON.stringify({
+    'cg-1': { dir: at.dir, session: 'sess-main' },
+    'thing:open': {
+      dir: copy(1), session: 'sess-open',
+      thing: { parent: 'cg-1', title: '开着的事', state: 'open', openedAt: earlierAt, copy: copy(1), branch: 't/open', base: 'a' },
+    },
+    'thing:prep': {
+      dir: copy(2), session: 'sess-prep',
+      thing: { parent: 'cg-1', title: '准备中的事', state: 'preparing', openedAt: todayAt(9), copy: copy(2), branch: 't/prep', base: 'a' },
+    },
+    'thing:fail': {
+      dir: copy(3), session: 'sess-fail',
+      thing: { parent: 'cg-1', title: '失败的事', state: 'failed', openedAt: todayAt(9), copy: copy(3), branch: 't/fail', base: 'a' },
+    },
+    'thing:merged': {
+      dir: copy(4), session: 'sess-merged',
+      thing: { parent: 'cg-1', title: '已合并的事', state: 'merged', openedAt: todayAt(9), closedAt: todayAt(14), copy: copy(4), branch: 't/merged', base: 'a' },
+    },
+    'thing:dropped': {
+      dir: copy(5), session: 'sess-dropped',
+      thing: { parent: 'cg-1', title: '已放弃的事', state: 'dropped', openedAt: todayAt(9), closedAt: todayAt(14), copy: copy(5), branch: 't/dropped', base: 'a' },
+    },
+  }))
+
+  // 父群和开着的事故意共用消息号 m-done、m-ask。
+  await writeGroupLog(at.store, 'cg-1', [
+    { id: 'm-me', from: 'me', kind: 'say', at: todayAt(9, 0), text: '改主页' },
+    { id: 'm-done', from: 'claude', kind: 'summary', at: todayAt(10, 0), text: '主页改好了。' },
+    { id: 'm-next', from: 'me', kind: 'say', at: todayAt(10, 50), text: '准备上线' },
+    { id: 'm-ask', from: 'claude', kind: 'ask', at: todayAt(11, 0), text: '主页要上线吗？', options: ['要', '先不'] },
+  ])
+  await writeGroupLog(at.store, 'thing:open', [
+    { id: 'm-old', from: 'me', kind: 'say', at: earlierAt, text: '更早的排查记录' },
+    { id: 'm-old-rep', from: 'claude', kind: 'report', at: earlierAt + 60_000, text: '先记下线索。' },
+    { id: 'm-me', from: 'me', kind: 'say', at: todayAt(9, 10), text: '修搜索' },
+    { id: 'm-done', from: 'claude', kind: 'summary', at: todayAt(10, 10), text: '搜索修好了。' },
+    { id: 'm-next', from: 'me', kind: 'say', at: todayAt(10, 50), text: '搜索提速' },
+    { id: 'm-ask', from: 'claude', kind: 'ask', at: todayAt(11, 10), text: '搜索要加缓存吗？', options: ['加', '不加'] },
+  ])
+  await writeGroupLog(at.store, 'thing:prep', [
+    { id: 'p-me', from: 'me', kind: 'say', at: todayAt(10, 20), text: '准备改页头' },
+  ])
+  await writeGroupLog(at.store, 'thing:fail', [
+    { id: 'f-me', from: 'me', kind: 'say', at: todayAt(10, 30), text: '修导出' },
+    { id: 'f-err', from: 'claude', kind: 'failed', at: todayAt(10, 40), text: '准备副本失败了。' },
+  ])
+  await writeGroupLog(at.store, 'thing:merged', [
+    { id: 'mg-me', from: 'me', kind: 'say', at: todayAt(9, 30), text: '加分页' },
+    { id: 'mg-done', from: 'claude', kind: 'summary', at: todayAt(10, 30), text: '分页做完了。' },
+    { id: 'mg-next', from: 'me', kind: 'say', at: todayAt(11, 0), text: '清理旧索引' },
+    { id: 'mg-ask', from: 'claude', kind: 'ask', at: todayAt(11, 30), text: '合并后还要清索引吗？', options: ['要', '不要'] },
+    { id: 'mg-todo', from: 'me', kind: 'say', at: todayAt(12, 0), text: '顺手再看看样式' },
+  ])
+  await writeGroupLog(at.store, 'thing:dropped', [
+    { id: 'dr-me', from: 'me', kind: 'say', at: todayAt(9, 40), text: '试换主题' },
+    { id: 'dr-done', from: 'claude', kind: 'summary', at: todayAt(10, 40), text: '深色主题先做完一版。' },
+    { id: 'dr-next', from: 'me', kind: 'say', at: todayAt(11, 0), text: '试试别的配色' },
+    { id: 'dr-ask', from: 'claude', kind: 'ask', at: todayAt(11, 40), text: '要继续换配色吗？', options: ['继续', '算了'] },
+    { id: 'dr-todo', from: 'me', kind: 'say', at: todayAt(12, 10), text: '再调按钮颜色' },
+  ])
+
+  const groups = new Groups({
+    now: () => now, store: at.store, home: at.home, disabled: () => [],
+    roles: async () => chosen, configurable: async () => true,
+    projects: { read: async () => at.source },
+    cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({}), root: async () => join(at.home, '.claude') },
+    notify: at.notify,
+    dispatch: { available: async () => true, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null, runsOn: async () => [], days: async () => [] },
+  })
+  cleanups.push(() => groups.shutdown())
+
+  const today = (await groups.recap())!
+  // 日期列表算上只有另开的事里才有的 4 月 5 号。
+  expect([today.day, today.older, today.newer]).toEqual(['2026-04-12', '2026-04-05', undefined])
+  const earlier = (await groups.recap('2026-04-05'))!
+  expect([earlier.day, earlier.older, earlier.newer]).toEqual(['2026-04-05', undefined, '2026-04-12'])
+
+  // 今天做完的都不漏（包含已合并和已放弃的事），全部归到父群并带 thing，id 不撞，source.id 不变。
+  expect(today.done.every(item => item.project === 'cg-1' && item.projectName === '网店')).toBe(true)
+  expect(new Set(today.done.map(item => item.id)).size).toBe(today.done.length)
+  expect(today.done.filter(item => !item.thing).every(item => !('thing' in item))).toBe(true)
+  expect(today.done.map(item => [item.thing?.key ?? 'main', item.thing?.title ?? '', item.goal, item.source.id]).sort()).toEqual([
+    ['main', '', '改主页', 'm-done'],
+    ['thing:dropped', '已放弃的事', '试换主题', 'dr-done'],
+    ['thing:merged', '已合并的事', '加分页', 'mg-done'],
+    ['thing:open', '开着的事', '修搜索', 'm-done'],
+  ])
+
+  // 没完的：dropped 和 merged 都不进「没完」；preparing、failed、open 和父群都照常进。
+  expect(today.todo.every(item => item.project === 'cg-1' && item.projectName === '网店')).toBe(true)
+  expect(new Set(today.todo.map(item => item.id)).size).toBe(today.todo.length)
+  expect(today.todo.filter(item => !item.thing).every(item => !('thing' in item))).toBe(true)
+  expect(today.todo.some(item => item.thing?.key === 'thing:dropped' || item.thing?.key === 'thing:merged')).toBe(false)
+  expect(today.todo.map(item => [item.thing?.key ?? 'main', item.kind, item.source.id]).sort()).toEqual([
+    ['main', 'ask', 'm-ask'],
+    ['thing:fail', 'blocked', 'f-err'],
+    ['thing:open', 'ask', 'm-ask'],
+    ['thing:prep', 'idle', 'p-me'],
+  ])
+
+  // 收尾的事不能再回话，留下的提问不在看板上等拍板。
+  const waiting = (await groups.board())!.items.filter(item => item.kind === 'ask').map(item => item.thing?.key ?? 'main').sort()
+  expect(waiting).toEqual(['main', 'thing:open'])
+  expect((await groups.groups())!.groups.filter(item => item.waiting).map(item => item.key).sort()).toEqual(['cg-1', 'thing:open'])
+})
+
+it('另开的事用量各自独立，父群今天合计并去重，单事超线在事里提醒，群日超线只在群里提醒一次', async () => {
+  const at = await setup()
+  const start = new Date(2026, 11, 18, 12).getTime()
+  let now = start
+  const copy1 = join(at.home, '.agent-monitor/copies/1/shop')
+  const copy2 = join(at.home, '.agent-monitor/copies/2/shop')
+  await mkdir(at.store, { recursive: true })
+  await mkdir(at.project, { recursive: true })
+  await writeFile(join(at.store, 'groups.json'), JSON.stringify({
+    'cg-1': { dir: at.dir, session: 'sess-main', past: ['sess-shared'] },
+    'thing:1': {
+      dir: copy1, session: 'sess-t1', past: ['sess-shared'],
+      thing: { parent: 'cg-1', title: '修登录', state: 'open', openedAt: start - 20_000, copy: copy1, branch: 't/1', base: 'a' },
+    },
+    'thing:2': {
+      dir: copy2, session: 'sess-t2',
+      thing: { parent: 'cg-1', title: '改结账', state: 'open', openedAt: start - 20_000, copy: copy2, branch: 't/2', base: 'a' },
+    },
+  }))
+  await writeGroupLog(at.store, 'cg-1', [{ id: 'm0', from: 'me', kind: 'say', at: start - 10_000, text: '优化首页' }])
+  await writeGroupLog(at.store, 'thing:1', [{ id: 't1-0', from: 'me', kind: 'say', at: start - 10_000, text: '修登录超时' }])
+  await writeGroupLog(at.store, 'thing:2', [{ id: 't2-0', from: 'me', kind: 'say', at: start - 10_000, text: '改结账流程' }])
+
+  const json = (rows: object[]) => rows.map(row => JSON.stringify(row) + '\n').join('')
+  const reply = (id: string, timestamp: number, total: number) => ({
+    type: 'assistant', timestamp,
+    message: { id, usage: { input_tokens: total, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 } },
+  })
+  // sess-shared 被父群和 thing:1 同时引用，验证群合计不会算两遍。
+  await writeFile(join(at.project, 'sess-shared.jsonl'), json([reply('shared-1', start - 9000, 1_000_000)]))
+  await writeFile(join(at.project, 'sess-main.jsonl'), json([reply('main-1', start - 8000, 13_000_000)]))
+  await writeFile(join(at.project, 'sess-t1.jsonl'), json([reply('t1-1', start - 7000, 15_000_000)]))
+  await writeFile(join(at.project, 'sess-t2.jsonl'), json([reply('t2-1', start - 6000, 15_000_000)]))
+
+  const dispatch = new Dispatch({ home: at.home, now: () => now, inspectProcesses: async () => new Map() })
+  const reader = new MonitorUsageReader(new URL('../../src/main/monitor-usage-worker.ts', import.meta.url), at.home)
+  cleanups.push(() => reader.close())
+  const groups = at.open(() => now, dispatch, 2000, 60, reader)
+
+  // 初始阶段（均早于 usage-since）：不触发提醒；每件事的 today 和 tasks 是它自己的，父群 today 是去重后的合计（1+13+15+15 = 44M）。
+  await until(async () => expect((await groups.chat('cg-1'))!.today).toEqual({ claude: 44_000_000 }))
+  await until(async () => expect((await groups.chat('thing:1'))!.today).toEqual({ claude: 16_000_000 }))
+  await until(async () => expect((await groups.chat('thing:2'))!.today).toEqual({ claude: 15_000_000 }))
+  expect((await groups.chat('cg-1'))!.tasks[0]!.tokens).toEqual({ claude: 14_000_000 })
+  expect((await groups.chat('thing:1'))!.tasks[0]!.tokens).toEqual({ claude: 16_000_000 })
+  expect((await groups.chat('thing:2'))!.tasks[0]!.tokens).toEqual({ claude: 15_000_000 })
+  expect(at.notify).not.toHaveBeenCalled()
+
+  // thing:1 追加 6_000_000：它自己达到 22M > 20M（超单事线），但全群合计 50M（刚到日线，不算超）。
+  // 只在 thing:1 里发一次单事提醒，通知名写「网店 · 修登录」。
+  await appendFile(join(at.project, 'sess-t1.jsonl'), json([reply('t1-2', start + 1000, 6_000_000)]))
+  now += 30_000
+  await groups.chat('thing:1')
+  await until(() => expect(at.notify).toHaveBeenCalledTimes(1))
+  expect(at.notify.mock.calls[0]).toEqual([
+    'thing:1', '网店 · 修登录', expect.objectContaining({ over: 'task:t1-0' }),
+  ])
+  expect((await groups.chat('thing:1'))!.messages.map(m => m.over).filter(Boolean)).toEqual(['task:t1-0'])
+  expect((await groups.chat('cg-1'))!.messages.map(m => m.over).filter(Boolean)).toEqual([])
+
+  // thing:2 追加 5_000_000：它自己 20M（未超单事线），但全群合计 55M > 50M（超群日线）。
+  // 只在父群 cg-1 里发一次日线提醒，通知名写「网店」，事里不发日线提醒。
+  await appendFile(join(at.project, 'sess-t2.jsonl'), json([reply('t2-2', start + 31_000, 5_000_000)]))
+  now += 30_000
+  await groups.chat('thing:2')
+  await until(() => expect(at.notify).toHaveBeenCalledTimes(2))
+  expect(at.notify.mock.calls[1]).toEqual([
+    'cg-1', '网店', expect.objectContaining({ over: 'day:2026-12-18' }),
+  ])
+  expect((await groups.chat('cg-1'))!.today).toEqual({ claude: 55_000_000 })
+  expect((await groups.chat('thing:2'))!.messages.map(m => m.over).filter(Boolean)).toEqual([])
+
+  // 再次刷新父群和各事，群日线提醒不重复发送。
+  now += 30_000
+  await groups.chat('cg-1')
+  await groups.chat('thing:1')
+  await groups.chat('thing:2')
+  await new Promise(resolve => setTimeout(resolve, 100))
+  expect(at.notify).toHaveBeenCalledTimes(2)
+})

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { LogUsage, type UsageLog } from '../../src/main/log-usage.ts'
+import { GroupLogUsage, LogUsage, originOf, readCopyOrigins, type UsageLog } from '../../src/main/log-usage.ts'
 import { GenerationMonitor } from '../../src/main/generation-monitor.ts'
 import { pinCodexHomeAsync, type CodexHomeGrant } from '../../src/main/codex-home-grant.ts'
 import { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
@@ -167,4 +167,89 @@ it('Antigravity 按会话给出项目目录，和日志用量一起返回，定�
   expect(usage.antigravity).toMatchObject({ state: 'ok', tokens: 73 })
   expect(projects).toMatchObject({ sessions: [{ id: 'antigravity-cli:aaaa', agent: 'antigravity', cwd: '/work/甲', week: 73 }], partial: false })
   expect((await reader.projects(load(false)))?.sessions).toEqual([])
+})
+
+it('副本和已删除副本的 Claude、Codex、Antigravity 用量都算回原项目目录', async () => {
+  const dir = await realpath(await home())
+  const store = join(dir, 'store')
+  const projectDir = join(dir, 'work/网店')
+  const liveCopy = join(dir, '.agent-monitor/copies/1/网店')
+  const deletedCopy = join(dir, '.agent-monitor/copies/2/网店')
+  // liveCopy 存在，deletedCopy 故意不创建以模拟已经删掉的副本。
+  await mkdir(liveCopy, { recursive: true })
+  await mkdir(store, { recursive: true })
+  await writeFile(join(store, 'groups.json'), JSON.stringify({
+    'cg-1': { dir: projectDir },
+    'thing:1': {
+      dir: liveCopy,
+      thing: { parent: 'cg-1', title: '修登录', state: 'open', openedAt: now - hour, copy: liveCopy, branch: 't/1', base: 'a' },
+    },
+    'thing:2': {
+      dir: deletedCopy,
+      thing: { parent: 'cg-1', title: '改结账', state: 'dropped', openedAt: now - 2 * hour, copy: deletedCopy, branch: 't/2', base: 'a' },
+    },
+  }))
+
+  const copies = await readCopyOrigins(store)
+  expect(originOf(liveCopy, copies)).toBe(projectDir)
+  expect(originOf(join(liveCopy, 'packages/web'), copies)).toBe(projectDir)
+  expect(originOf(deletedCopy, copies)).toBe(projectDir)
+  expect(originOf(join(deletedCopy, '.claude/worktrees/甲'), copies)).toBe(projectDir)
+
+  // Claude 和 Codex 日志指向活跃副本和已删除副本时，cwd 都还原为原项目目录。
+  const claudeFile = join(dir, 'claude-copy.jsonl')
+  const codexFile = join(dir, 'codex-deleted.jsonl')
+  await writeFile(claudeFile, claude('r1', now - hour, 120, join(liveCopy, 'src')))
+  await writeFile(codexFile, row({ type: 'session_meta', payload: { id: 'c-del', cwd: deletedCopy } }) + codex(now - hour, 80, 80))
+  const usage = new LogUsage()
+  const res = await usage.read({
+    logs: [await log('claude', claudeFile, 1), await log('codex', codexFile, 2)],
+    copies,
+    now,
+  })
+  expect(res.sessions).toEqual([
+    { id: 'claude:' + claudeFile, agent: 'claude', cwd: projectDir, today: 120, week: 120 },
+    { id: 'codex:' + codexFile, agent: 'codex', cwd: projectDir, today: 80, week: 80 },
+  ])
+
+  // Antigravity 会话指向已删除副本目录时，经 worker 也会还原为原项目目录。
+  const conversations = join(dir, '.gemini/antigravity-cli/conversations')
+  await mkdir(conversations, { recursive: true })
+  const enc = (n: number): number[] => n < 128 ? [n] : [n % 128 + 128, ...enc(Math.floor(n / 128))]
+  const integer = (n: number, value: number) => [...enc(n * 8), ...enc(value)]
+  const nested = (n: number, value: number[]) => [...enc(n * 8 + 2), ...enc(value.length), ...value]
+  const seconds = Math.floor(Date.now() / 1000) - 1
+  const db = new DatabaseSync(join(conversations, 'bbbb.db'))
+  db.exec('CREATE TABLE gen_metadata (idx INTEGER, data BLOB); CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB)')
+  db.prepare('INSERT INTO gen_metadata VALUES (1, ?)').run(Buffer.from(nested(1, [...nested(4, integer(2, 95)), ...nested(9, nested(4, integer(1, seconds)))])))
+  db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?, ?)').run('main', Buffer.from(nested(1, nested(1, [...Buffer.from('file://' + encodeURI(deletedCopy))]))))
+  db.close()
+  const reader = new MonitorUsageReader(new URL('../../src/main/monitor-usage-worker.ts', import.meta.url), dir, () => ({ text: Promise.resolve('{"entries":[]}'), kill() {} }))
+  onTestFinished(() => reader.close())
+  const projects = await reader.projects(async () => ({ logs: [], antigravity: true, copies, incomplete: false, verify: async () => true }))
+  expect(projects).toMatchObject({ sessions: [{ id: 'antigravity-cli:bbbb', agent: 'antigravity', cwd: projectDir, week: 95 }], partial: false })
+})
+
+it('群用量统计里重复传入同一份派活日志只算一遍', async () => {
+  const dir = await home(), path = join(dir, 'events.jsonl')
+  await writeFile(path, row({ step_update: { step_id: 1, usage: { input_tokens: 30, cache_read_tokens: 10, output_tokens: 5 } } }))
+  const info = await stat(path, { bigint: true })
+  const entry = {
+    agent: 'antigravity' as const,
+    path,
+    dev: String(info.dev),
+    ino: String(info.ino),
+    session: 's-1',
+    startedAt: now - 10_000,
+    endedAt: now - 5_000,
+  }
+  const usage = new GroupLogUsage().read({
+    key: 'cg-1',
+    now,
+    sessions: ['s-1'],
+    parts: [{ id: 'p-1', startedAt: now - 20_000 }],
+    logs: [entry, { ...entry }],
+  })
+  expect(usage.today).toEqual({ antigravity: 45 })
+  expect(usage.tasks.get('p-1')).toEqual({ antigravity: 45 })
 })
