@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { contextLimits, defaultContextLimit, lookOf, maxGroupFileBytes, maxGroupFiles, maxGroupText, type BoardItem, type BoardSnapshot, type DispatchBridge, type DispatchRun, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupTask, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
+import { contextLimits, defaultContextLimit, lookOf, maxGroupFileBytes, maxGroupFiles, maxGroupText, permitOptions, type BoardItem, type BoardSnapshot, type DispatchBridge, type DispatchRun, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupTask, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
 import { groupTasks } from '../../src/shared/group-tasks.ts'
 import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { ROLE_SAVED_MS } from '../../src/renderer/workbench/DispatchRoles.tsx'
@@ -196,7 +196,7 @@ it('回车发送、Shift 加回车换行、输入法选词的回车不发；发�
   await settle()
   expect([api.groups.mock.calls.length, api.chat.mock.calls.length]).toEqual([before[0]! + 1, before[1]! + 1])
   expect(feedText()).toEqual(['总总指挥15:00做个优惠券'])
-  for (const [result, reason] of [['not-installed', '没发出去：这台电脑还没装 Claude Code。装好后再点发送。'], ['signed-out', '没发出去：Claude Code 还没登录。先登录好，回来再点发送。'], ['folder-missing', '没发出去：找不到这个群的文件夹了。把它放回原处，或点「加文件夹」重选新位置。'], ['failed', '没发出去，再发一次。']] as const) {
+  for (const [result, reason] of [['not-installed', '没发出去：这台电脑还没装 Claude Code。装好后再点发送。急的话在消息里加上 @Codex 或 @Antigravity 再发一次。'], ['signed-out', '没发出去：Claude Code 还没登录。先登录好，回来再点发送。急的话在消息里加上 @Codex 或 @Antigravity 再发一次。'], ['folder-missing', '没发出去：找不到这个群的文件夹了。把它放回原处，或点「加文件夹」重选新位置。'], ['failed', '没发出去，再发一次。']] as const) {
     api.say.mockResolvedValueOnce(result)
     type('  再加个满减  ')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^发送/u })) })
@@ -358,7 +358,7 @@ it('另有对话也在改这个项目时，群头下面提示一条，标题点�
   const many = [talk('codex:a', '甲', '/Users/me/网店', 5, { agent: 'codex', surface: 'desktop' }), talk('claude:b', '乙', '/Users/me/网店', 1), talk('claude:c', '丙', '/Users/me/网店/src', 8)]
   page.rerender(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} sessions={many} titleOf={session => session.title} onOpenSession={opened} />)
   expect(note()!.textContent).toBe('另有 3 个对话也在改这个项目：「乙」、「甲」等。两边同时改容易撞车，最好等它们做完再在这里开工。')
-  expect(within(note()!).getAllByRole('button').map(button => button.textContent)).toEqual(['乙', '甲'])
+  expect(within(note()!).getAllByRole('button').map(button => button.textContent || button.getAttribute('aria-label'))).toEqual(['乙', '甲', t('dispatch.rival.close')])
 
   // 别的群的文件夹没人在动，不显示。
   fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getByRole('button', { name: /知识库/u }))
@@ -1948,4 +1948,304 @@ it('只看不改：点拍板选项照问那一题时的来，不改输入框旁�
   expect(screen.queryByText(t('dispatch.look.askOff'))).toBeNull()
   fireEvent.click(lookRadio(true))
   expect(asks().map(ask => [ask.textContent!.includes(t('dispatch.look.askOff')), ask.textContent!.includes(t('dispatch.look.askOn'))])).toEqual([[true, false]])
+})
+
+const withSessions = (api: ReturnType<typeof bridge>, sessions: MonitorSession[]) => <DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} sessions={sessions} titleOf={session => session.title} />
+const closeRival = () => within(note()!).getByRole('button', { name: t('dispatch.rival.close') })
+
+it('撞车提醒能关掉：关掉的那几个对话不再提醒，新出现的对话只为它再提醒；按群各记各的，切群、换页回来仍关着；焦点交给输入框', async () => {
+  const 甲 = talk('claude:a', '甲', '/Users/me/网店', 2), 乙 = talk('codex:b', '乙', '/Users/me/网店', 1, { agent: 'codex', surface: 'desktop' }), 丙 = talk('claude:c', '丙', '/Users/me/网店', 0), 书 = talk('claude:d', '书店那边', '/Users/me/书店', 1)
+  const api = bridge([group('网店'), group('书店')])
+  const page = render(withSessions(api, [甲, 乙, 书]))
+  await settle()
+  fireEvent.click(groupButton('网店'))
+  await settle()
+  expect(note()!.textContent).toContain('另有 2 个对话')
+  closeRival().focus()
+  fireEvent.click(closeRival())
+  expect(note()).toBeNull()
+  expect(document.activeElement).toBe(input())
+  // 那两个对话又有动静也不再提醒。
+  page.rerender(withSessions(api, [{ ...甲, activityAt: now }, 乙, 书]))
+  expect(note()).toBeNull()
+
+  // 另一个群的提醒没被关掉；切回来这边仍关着。
+  fireEvent.click(groupButton('书店'))
+  await settle()
+  expect(note()!.textContent).toContain('「书店那边」')
+  fireEvent.click(groupButton('网店'))
+  await settle()
+  expect(note()).toBeNull()
+
+  // 来了新的对话：只为新的提醒，关掉过的不列。
+  page.rerender(withSessions(api, [甲, 乙, 丙, 书]))
+  expect(note()!.textContent).toBe('Claude Code 里另有一个对话也在改这个项目：「丙」，刚刚有动静。两边同时改容易撞车，最好等它做完再在这里开工。')
+
+  // 换页再回来，关掉的仍关着。
+  fireEvent.click(closeRival())
+  page.unmount()
+  render(withSessions(api, [甲, 乙, 丙, 书]))
+  await settle()
+  expect(groupButton('网店').getAttribute('aria-current')).toBe('true')
+  expect(note()).toBeNull()
+
+  // 清掉记住的看法后提醒回来。
+  cleanup()
+  resetDispatchMemory()
+  render(withSessions(api, [甲, 乙, 丙, 书]))
+  await settle()
+  fireEvent.click(groupButton('网店'))
+  await settle()
+  expect(note()!.textContent).toContain('另有 3 个对话')
+})
+
+const chipButton = () => screen.queryByRole('button', { name: /^看这件事/u })
+const hideCard = () => within(card()!).getByRole('button', { name: t('dispatch.task.hide') })
+
+it('任务卡能整张收走：群头出现「看这件事」，点了放回来；记的是这件事，换了新的事卡片再出现；切群、换页回来仍收着', async () => {
+  const api = bridge([group('网店'), group('知识库')], { 网店: told(stuck()), 知识库: told([msg('me', 'say', '查报价', 9), msg('claude', 'plan', '这就查。', 8, { goal: '查去年的报价' })]) })
+  const page = await open(api, '网店')
+  expect(chipButton()).toBeNull()
+  fireEvent.click(hideCard())
+  expect(card()).toBeNull()
+  // 小按钮在群头里，焦点交给它；卡住的事在按钮上看得出来，读屏也读得到。
+  const chip = chipButton()!
+  expect(chip.closest('header')).toBe(screen.getByRole('heading', { level: 2, name: '网店' }).parentElement)
+  expect(document.activeElement).toBe(chip)
+  expect([chip.textContent, chip.getAttribute('data-state'), chip.getAttribute('title')]).toEqual(['看这件事，卡住了', 'blocked', '放回任务卡：结算页改成一步完成'])
+
+  // 别的群的卡片不受影响；切回来仍收着。
+  fireEvent.click(groupButton('知识库'))
+  await settle()
+  expect(card()!.textContent).toContain('查去年的报价')
+  expect(chipButton()).toBeNull()
+  fireEvent.click(groupButton('网店'))
+  await settle()
+  expect(card()).toBeNull()
+  // 换页再回来也收着。
+  page.unmount()
+  await open(api)
+  expect(card()).toBeNull()
+
+  // 点「看这件事」放回来，焦点落到卡片标题上，小按钮没了。
+  fireEvent.click(chipButton()!)
+  expect(card()!.textContent).toContain('结算页改成一步完成')
+  expect(document.activeElement).toBe(within(card()!).getByRole('button', { name: /结算页/u }))
+  expect(chipButton()).toBeNull()
+
+  // 再收走；说了一件新的事，卡片照常出现。
+  fireEvent.click(hideCard())
+  expect(card()).toBeNull()
+  const chat = api.store.get('网店')!
+  const next = [...chat.messages, msg('claude', 'summary', '结算页改好了。', 2), msg('me', 'say', '再做个导出', 1), msg('claude', 'plan', '好。', 0, { goal: '订单能导出成表格' })]
+  Object.assign(chat, told(next))
+  await tick(CHAT_REFRESH_MS)
+  expect(card()!.textContent).toContain('订单能导出成表格')
+  expect(chipButton()).toBeNull()
+})
+
+it('收走的任务卡：等拍板时小按钮带「等你拍板」，正在做的不带；状态变了跟着变', async () => {
+  const ask = [msg('me', 'say', '做个优惠券', 9), msg('claude', 'ask', '满减之前还是之后？', 8, { options: ['之前', '之后'] })]
+  const api = bridge([group('网店')], { 网店: told(ask) })
+  await open(api)
+  fireEvent.click(hideCard())
+  expect([chipButton()!.textContent, chipButton()!.getAttribute('data-state')]).toEqual(['看这件事，等你拍板', 'waiting'])
+  const chat = api.store.get('网店')!
+  const done = [...ask, msg('me', 'say', '之后', 1, { answer: ask[1]!.id })]
+  Object.assign(chat, told(done, tasks => { tasks[0]!.state = 'running' }))
+  await tick(CHAT_REFRESH_MS)
+  expect([chipButton()!.textContent, chipButton()!.getAttribute('data-state')]).toEqual(['看这件事', null])
+})
+
+it('群外的活能关掉：关掉的是当时列着的，有新派的活才再出现，只列新的；切群回来仍关着', async () => {
+  const api = bridge([group('网店'), group('知识库')], { 网店: { outside: [run('codex-worker/x'), run('agy-worker/y', 'done', { agent: 'antigravity', title: '查日志', endedAt: now - 20 * min })] } })
+  await open(api, '网店')
+  const box = () => screen.queryByRole('region', { name: /^群外的活/u })
+  const close = within(box()!).getByRole('button', { name: t('dispatch.outside.close') })
+  close.focus()
+  fireEvent.click(close)
+  expect(box()).toBeNull()
+  expect(document.activeElement).toBe(input())
+  await tick(CHAT_REFRESH_MS)
+  expect(box()).toBeNull()
+  fireEvent.click(groupButton('知识库'))
+  await settle()
+  fireEvent.click(groupButton('网店'))
+  await settle()
+  expect(box()).toBeNull()
+  // 又派了一件新的。
+  api.store.get('网店')!.outside = [run('codex-worker/z', 'running', { title: '补测试' }), ...api.store.get('网店')!.outside]
+  await tick(CHAT_REFRESH_MS)
+  expect(box()!.getAttribute('aria-label')).toBe('群外的活（1）')
+  expect(within(box()!).getAllByRole('listitem').map(node => node.textContent)).toEqual(['CXCodex补测试在干活干了 41 分钟'])
+})
+
+it('本来停在最底下的聊天，关掉提示、收走或放回任务卡之后仍在最底下', async () => {
+  // 假的尺寸变化通知：页面靠它在消息列表变高变矮后贴回底部。
+  const watching: (() => void)[] = []
+  vi.stubGlobal('ResizeObserver', class { constructor(private readonly run: () => void) {} observe() { watching.push(this.run) } disconnect() {} })
+  try {
+    const api = bridge([group('网店')], { 网店: told(stuck()) })
+    await open(api)
+    const feed = feedBox()
+    let top = 0, height = 1000
+    Object.defineProperties(feed, { scrollHeight: { get: () => height }, clientHeight: { get: () => 300 }, scrollTop: { get: () => top, set: value => { top = value } } })
+    fireEvent.click(hideCard())
+    height = 1200
+    act(() => { for (const run of watching) run() })
+    expect(top).toBe(1200)
+    fireEvent.click(chipButton()!)
+    height = 900
+    act(() => { for (const run of watching) run() })
+    expect(top).toBe(900)
+  } finally { vi.unstubAllGlobals() }
+})
+
+const risky = 'rm -rf build && echo "**done**"\n  <img src=x onerror=alert(1)>\n[点我](https://example.com)\n\tcat  a   b'
+const permitAsk = (ago: number, more: Partial<GroupMessage> = {}) => msg('claude', 'ask', 'Claude Code 想运行一条命令，要你允许。', ago, { options: [...permitOptions], permit: { tool: 'Bash', detail: risky }, ...more })
+const stepBox = (node: HTMLElement) => node.querySelector('pre')
+
+it('允许这一次：原文放在代码框里一个字不改，Markdown 和 HTML 都只当文字；两个按钮一样醒目、不自动聚焦；说明换成只放行这一步', async () => {
+  const ask = permitAsk(2)
+  const api = bridge([group('网店', { waiting: true })], { 网店: { messages: [msg('me', 'say', '清一下旧的打包结果', 3, { look: true }), ask] } })
+  await open(api)
+  const card = screen.getAllByRole('article').at(-1)!
+  expect([card.getAttribute('data-kind'), card.hasAttribute('data-permit')]).toEqual(['ask', true])
+  // 头像名字照旧，标签写「等你允许」。
+  expect(card.textContent).toBe(`CCClaude Code等你允许14:58Claude Code 想运行一条命令，要你允许。要做的这一步Bash${risky}允许这一次不允许只放行这一步，不改权限设置。直接发新消息也算不允许`)
+  const box = stepBox(card)!
+  expect(box.textContent).toBe(risky)
+  // 原文是一整段文字：没有被画成粗体、图片或链接。
+  expect(box.children).toHaveLength(0)
+  expect(card.querySelector('img, a, strong')).toBeNull()
+  expect(box.tabIndex).toBe(0)
+  expect(box.getAttribute('aria-label')).toBe('要做的这一步（Bash）的原文')
+  const buttons = within(card).getAllByRole('button')
+  expect(buttons.map(button => [button.textContent, button.hasAttribute('data-solid'), button.className])).toEqual([['允许这一次', false, buttons[1]!.className], ['不允许', false, buttons[0]!.className]])
+  // 按钮说明里带上那句话和原文框。
+  expect(buttons[0]!.getAttribute('aria-describedby')!.split(' ').map(id => document.getElementById(id)?.textContent)).toEqual(['Claude Code 想运行一条命令，要你允许。', risky])
+  expect(buttons).not.toContain(document.activeElement)
+  // 问的时候是只看不改，权限询问也不写「按只看不改来」。
+  expect(card.textContent).not.toContain('只看不改')
+  expect(screen.queryByText(t('dispatch.permit.long'))).toBeNull()
+})
+
+it('允许这一次：原文比框高时写「内容较长，先往下看完」，没滚到底有「下面还有」，滚到底就收起', async () => {
+  let top = 0
+  const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.tagName === 'PRE' ? 600 : 0 })
+  const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.tagName === 'PRE' ? 172 : 0 })
+  const scroll = vi.spyOn(HTMLElement.prototype, 'scrollTop', 'get').mockImplementation(function (this: HTMLElement) { return this.tagName === 'PRE' ? top : 0 })
+  try {
+    const api = bridge([group('网店', { waiting: true })], { 网店: { messages: [permitAsk(2)] } })
+    await open(api)
+    const card = screen.getAllByRole('article').at(-1)!
+    expect(within(card).getByText(t('dispatch.permit.long'))).toBeTruthy()
+    expect(within(card).getByText(t('dispatch.permit.more'))).toBeTruthy()
+    // 提醒写在按钮那一行里。
+    expect(within(card).getByText(t('dispatch.permit.long')).parentElement).toBe(within(card).getByRole('button', { name: '允许这一次' }).parentElement)
+    top = 428
+    fireEvent.scroll(stepBox(card)!)
+    expect(within(card).queryByText(t('dispatch.permit.more'))).toBeNull()
+    expect(within(card).getByText(t('dispatch.permit.long'))).toBeTruthy()
+  } finally { height.mockRestore(); client.mockRestore(); scroll.mockRestore() }
+})
+
+it('允许这一次：点完两个按钮立刻都不能再点，连点只发一次；没发出去说原因并能重新点', async () => {
+  const ask = permitAsk(2)
+  const api = bridge([group('网店', { waiting: true })], { 网店: { messages: [ask] } })
+  await open(api)
+  const card = () => screen.getAllByRole('article').find(node => node.hasAttribute('data-permit'))!
+  const allow = () => within(card()).getByRole('button', { name: '允许这一次' }) as HTMLButtonElement, deny = () => within(card()).getByRole('button', { name: '不允许' }) as HTMLButtonElement
+  let sent!: (value: 'failed' | 'ok') => void
+  api.say.mockImplementationOnce(() => new Promise(resolve => { sent = resolve }))
+  // 同一下里连点两次，再点一下另一个。
+  act(() => { allow().click(); allow().click(); deny().click() })
+  expect(api.say).toHaveBeenCalledTimes(1)
+  expect(api.say).toHaveBeenCalledWith('网店', '允许这一次', ask.id)
+  // 还没送到：先按允许了显示，不再给按钮。
+  expect(within(card()).queryByRole('button', { name: '允许这一次' })).toBeNull()
+  await act(async () => { sent('failed') })
+  expect(screen.getByRole('alert').textContent).toBe(t('dispatch.say.failed'))
+  expect([allow().disabled, deny().disabled]).toEqual([false, false])
+  // 再点：送到之前两个都点不了。
+  api.say.mockImplementationOnce(() => new Promise(resolve => { sent = resolve }))
+  api.say.mockClear()
+  act(() => { deny().click() })
+  expect(api.say).toHaveBeenCalledWith('网店', '不允许', ask.id)
+  api.store.get('网店')!.messages.push(msg('me', 'say', '不允许', 0, { answer: ask.id }))
+  await act(async () => { sent('ok') })
+  await settle()
+  expect(api.say).toHaveBeenCalledTimes(1)
+  expect(card().textContent).toContain('没有允许')
+  expect(within(card()).queryByRole('button', { name: '不允许' })).toBeNull()
+})
+
+it('允许这一次：答过的写「允许了这一次」或「没有允许」，失效的写「已过期，这一步没做」；原文折成一行，点了展开还是原样', async () => {
+  const allowed = permitAsk(30, { id: 'p-yes' }), denied = permitAsk(20, { id: 'p-no' }), typed = permitAsk(15, { id: 'p-typed' }), gone = permitAsk(10, { id: 'p-gone' }), open1 = permitAsk(1, { id: 'p-open' })
+  const api = bridge([group('网店', { waiting: true })], { 网店: { messages: [
+    allowed, msg('me', 'say', '允许这一次', 29, { answer: 'p-yes' }),
+    denied, msg('me', 'say', '不允许', 19, { answer: 'p-no' }),
+    typed, msg('me', 'say', '先别动，换个办法', 14),
+    // 点了允许，可 Claude 已经停了：没有执行。
+    gone, msg('me', 'say', '允许这一次', 9, { answer: 'p-gone' }), msg('claude', 'status', '这一步没有执行：Claude Code 已经停下了。', 8, { expired: 'p-gone' }),
+    open1] } })
+  await open(api)
+  const cardOf = (id: string) => screen.getAllByRole('article').find(node => node.dataset.msg === id)!
+  const tagOf = (id: string) => cardOf(id).querySelector('p > span[data-s]')!.textContent
+  expect(['p-yes', 'p-no', 'p-typed', 'p-gone', 'p-open'].map(tagOf)).toEqual(['允许了这一次', '没有允许', '没有允许', '已过期，这一步没做', '等你允许'])
+  expect(['p-yes', 'p-no', 'p-typed', 'p-gone', 'p-open'].map(id => cardOf(id).getAttribute('data-kind'))).toEqual(['asked', 'asked', 'asked', 'asked', 'ask'])
+  // 答过的：没有按钮，原文折成一行，只露出第一行。
+  const done = cardOf('p-yes')
+  expect(stepBox(done)).toBeNull()
+  const fold = within(done).getByRole('button', { name: '展开原文（Bash）' })
+  expect(within(done).getAllByRole('button')).toEqual([fold])
+  expect(fold.textContent).toBe('要做的这一步Bashrm -rf build && echo "**done**"')
+  fireEvent.click(fold)
+  expect(stepBox(done)!.textContent).toBe(risky)
+  expect(stepBox(done)!.children).toHaveLength(0)
+  fireEvent.click(within(done).getByRole('button', { name: '收起原文（Bash）' }))
+  expect(stepBox(done)).toBeNull()
+  // 还等着的那条原文一直摊开。
+  expect(stepBox(cardOf('p-open'))!.textContent).toBe(risky)
+  expect(within(cardOf('p-open')).getAllByRole('button').map(button => button.textContent)).toEqual(['允许这一次', '不允许'])
+})
+
+it('允许这一次：任务卡的「卡在哪」点过去能定位到这条询问', async () => {
+  const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 100, 500, 400))
+  try {
+    const ask = permitAsk(2, { id: 'p-step' })
+    const api = bridge([group('网店', { waiting: true })], { 网店: told([msg('me', 'say', '清一下旧的打包结果', 3), ask]) })
+    await open(api)
+    expect(card()!.getAttribute('data-state')).toBe('waiting')
+    fireEvent.click(within(card()!).getByRole('button', { name: /^到群里看这条/u }))
+    expect((document.activeElement as HTMLElement).dataset.msg).toBe('p-step')
+    expect(document.activeElement!.hasAttribute('data-reveal')).toBe(true)
+  } finally { rect.mockRestore() }
+})
+
+it('总看板上的权限询问：原文代码框写全，两个按钮一样醒目；点了只回那一题，连点只发一次', async () => {
+  const api = bridge()
+  api.boardItems = [item('ask', 'p', 'Claude Code 想运行一条命令，要你允许。', 5, { options: [...permitOptions], permit: { tool: 'Bash', detail: risky }, look: true }), item('ask', 'b', '留哪一版？', 9, { options: ['新版'] })]
+  await open(api, null)
+  const row = screen.getByRole('button', { name: '回答「网店」：允许这一次' }).closest('article')!
+  expect(row.getAttribute('data-agent')).toBe('claude')
+  expect(row.textContent).toBe(`CC网店Claude Code5 分钟前Claude Code 想运行一条命令，要你允许。要做的这一步Bash${risky}允许这一次不允许只放行这一步，不改权限设置`)
+  expect(stepBox(row)!.textContent).toBe(risky)
+  expect(stepBox(row)!.children).toHaveLength(0)
+  expect(row.querySelector('img, a, strong')).toBeNull()
+  const allow = screen.getByRole('button', { name: '回答「网店」：允许这一次' }) as HTMLButtonElement, deny = screen.getByRole('button', { name: '回答「网店」：不允许' }) as HTMLButtonElement
+  expect([allow.hasAttribute('data-solid'), deny.hasAttribute('data-solid'), allow.className === deny.className]).toEqual([false, false, true])
+  expect(allow.getAttribute('aria-describedby')!.split(' ').map(id => document.getElementById(id)?.textContent)).toEqual(['Claude Code 想运行一条命令，要你允许。', risky])
+  expect(document.activeElement).not.toBe(allow)
+  // 普通问题照旧：第一个是推荐的。
+  expect(screen.getByRole('button', { name: '回答「网店」：新版' }).hasAttribute('data-solid')).toBe(true)
+  let sent!: (value: 'ok') => void
+  api.say.mockImplementationOnce(() => new Promise(resolve => { sent = resolve }))
+  act(() => { allow.click(); allow.click(); deny.click() })
+  expect(api.say).toHaveBeenCalledTimes(1)
+  expect(api.say).toHaveBeenCalledWith('网店', '允许这一次', 'p')
+  expect([allow.disabled, deny.disabled]).toEqual([true, true])
+  await act(async () => { sent('ok') })
+  expect(section('ask')!.textContent).not.toContain('要你允许')
+  expect(section('ask')!.textContent).toContain('留哪一版？')
 })
