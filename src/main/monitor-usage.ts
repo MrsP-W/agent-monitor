@@ -276,7 +276,7 @@ export class MonitorUsageReader {
     const source = await load()
     if (!source || !current()) return null
     const result = await this.request<{ sessions?: SessionUsage[]; partial?: boolean }>('logs',
-      { home: this.home, now, antigravity: source.antigravity, logs: { logs: source.logs, archive: source.archive, now } }, 120_000)
+      { home: this.home, now, antigravity: source.antigravity, logs: { logs: source.logs, archive: source.archive, copies: source.copies, now } }, 120_000)
     if (!result?.sessions || !await source.verify()) return null
     return { at: now, sessions: result.sessions, partial: source.incomplete || !!result.partial }
   }

@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parentPort } from 'node:worker_threads'
 import type { LocalUsage } from './ipc.ts'
-import { GroupLogUsage, type GroupUsageRequest, LogUsage, startOfDay, type LogUsageRequest } from './log-usage.ts'
+import { GroupLogUsage, type GroupUsageRequest, LogUsage, originOf, startOfDay, type LogUsageRequest } from './log-usage.ts'
 import type { SessionUsage } from '../shared/project-usage.ts'
 
 type Item = { tokens: number; at: number; ids: string[] }
@@ -346,7 +346,10 @@ parentPort!.on('message', async ({ home, now, logs, antigravity, group }: { grou
     const result = await logUsage.read(logs)
     if (antigravity) {
       const usage = scan(home, now, true)
-      result.sessions.push(...sessions)
+      result.sessions.push(...sessions.map(item => {
+        const cwd = originOf(item.cwd, logs.copies)
+        return cwd === item.cwd ? item : { ...item, cwd }
+      }))
       result.partial ||= usage.state === 'error' || !!usage.partial || undated
     }
     parentPort!.postMessage(result)

@@ -3159,3 +3159,31 @@ it('开机自动启动且菜单栏可用时不弹主窗口，首扫和后台轮�
     expect(noTray.window.hidden).toBe(false)
   } finally { noTray.dispose() }
 })
+
+it('菜单栏待拍板包含另开的事，名字写群名加事名，点击定位到那件事', () => {
+  const show = vi.fn(), focus = vi.fn()
+  const tray = new MonitorTray('/synthetic.png', show, vi.fn(), vi.fn(), vi.fn(), undefined, undefined, focus)
+  const native = mock.instances[0]!
+  tray.setGroupAsks([
+    { project: 'cg-1', projectName: '网店', text: '要发版吗？' },
+    { project: 'cg-1', projectName: '网店', thing: { key: 'thing:1', title: '修登录' }, text: '要清缓存吗？' },
+  ])
+  expect(native.title).toBe('等你决定 · 2')
+  native.handlers.click!()
+  expect(native.menu!.map(item => item.label)).toEqual(expect.arrayContaining([
+    '网店：要发版吗？',
+    '网店 · 修登录：要清缓存吗？',
+  ]))
+  native.menu!.find(item => item.label === '网店 · 修登录：要清缓存吗？')!.click!()
+  expect(focus).toHaveBeenCalledExactlyOnceWith('thing:1')
+  expect(show).toHaveBeenCalledOnce()
+
+  // 仅剩一条另开的事待拍板时，左键点击菜单栏图标直接切到那件事。
+  focus.mockClear()
+  tray.setGroupAsks([
+    { project: 'cg-1', projectName: '网店', thing: { key: 'thing:1', title: '修登录' }, text: '要清缓存吗？' },
+  ])
+  expect(native.title).toBe('等你决定 · 1')
+  native.handlers.click!()
+  expect(focus).toHaveBeenCalledExactlyOnceWith('thing:1')
+})

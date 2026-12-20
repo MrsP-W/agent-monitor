@@ -321,8 +321,11 @@ ipcMain.handle('monitor:usage', async (event, ...args: unknown[]) => {
 /** 归档的会话也算用量，只读数字和工作目录，不进会话清单。 */
 function projectUsage() {
   return usage.projects(async () => {
-    const source = await monitor?.usageLogs((['codex', 'claude'] as const).filter(agent => !settings.disabled.includes(agent)))
-    return source && { ...source, antigravity: !settings.disabled.includes('antigravity') }
+    const [source, copies] = await Promise.all([
+      monitor?.usageLogs((['codex', 'claude'] as const).filter(agent => !settings.disabled.includes(agent))),
+      groups.copyOrigins(),
+    ])
+    return source && { ...source, ...(copies.length && { copies }), antigravity: !settings.disabled.includes('antigravity') }
   })
 }
 let refreshProcesses = true

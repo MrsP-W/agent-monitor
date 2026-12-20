@@ -1,4 +1,5 @@
 import * as fs from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import type { CodexHomeGrant } from './codex-home-grant.ts'
 import { codexSessionBinding } from './codex-session-binding.ts'
@@ -9,8 +10,15 @@ import type { SessionUsage } from '../shared/project-usage.ts'
 
 /** 主进程核对过的一份日志。读之前再比一次设备号和节点号，文件被换掉就不读。额外添加的目录带授权，从核对过的目录句柄逐级打开。 */
 export interface UsageLog { id: string; agent: 'codex' | 'claude'; path: string; home: string; grant?: CodexHomeGrant; dev: string; ino: string; mtime: number; created: number }
+/** 另开的事的副本目录与原项目目录的对应关系，用于把副本里的用量算回原项目。 */
+export interface CopyOrigin { copy: string; dir: string }
 /** archive 是当前 Codex 主目录，只在它下面找归档。 */
-export interface LogUsageRequest { logs: UsageLog[]; archive?: { home: string; dev: string; ino: string } | undefined; now: number }
+export interface LogUsageRequest {
+  logs: UsageLog[]
+  archive?: { home: string; dev: string; ino: string } | undefined
+  copies?: readonly CopyOrigin[] | undefined
+  now: number
+}
 
 export type GroupLog = Pick<UsageLog, 'path' | 'dev' | 'ino'> & (
   { agent: 'claude' } | { agent: 'codex' | 'antigravity'; session: string; startedAt: number; endedAt?: number }
@@ -54,6 +62,62 @@ const MAX_LINE = 64 * 1024 * 1024
 const EDGE = 256
 const object = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+
+const stripSlash = (path: string) => path.length > 1 ? path.replace(/\/+$/u, '') : path
+const canonicalDir = (path: string) => stripSlash(path).replace(/^\/private(?=\/(?:var|tmp)(?:\/|$))/u, '')
+
+/** 把另开的事的副本目录还原成原项目目录；副本删掉后仍按登记表匹配。 */
+export function originOf(cwd: string, copies?: readonly CopyOrigin[]): string {
+  if (!cwd || !copies?.length) return cwd
+  const target = canonicalDir(cwd)
+  let matched: CopyOrigin | undefined
+  let bestLength = -1
+  for (const entry of copies) {
+    const copy = canonicalDir(entry.copy)
+    if (!copy || copy === '/' || !entry.dir) continue
+    if ((target === copy || target.startsWith(copy + '/')) && copy.length > bestLength) {
+      matched = entry
+      bestLength = copy.length
+    }
+  }
+  return matched ? stripSlash(matched.dir) : cwd
+}
+
+/** 从 groups.json 读出全部另开的事的副本到原项目目录的映射，已删掉的副本也保留在记录里。 */
+export async function readCopyOrigins(store: string, parentDirs?: ReadonlyMap<string, string>): Promise<CopyOrigin[]> {
+  let raw: unknown
+  try {
+    raw = JSON.parse(await readFile(join(store, 'groups.json'), 'utf8'))
+  } catch {
+    return []
+  }
+  const index = object(raw)
+  if (!index) return []
+  const origins: CopyOrigin[] = []
+  const seen = new Set<string>()
+  const push = (copy: unknown, dir: string) => {
+    if (typeof copy !== 'string' || !copy.startsWith('/')) return
+    const normalized = stripSlash(copy)
+    if (normalized === '/' || seen.has(normalized)) return
+    seen.add(normalized)
+    origins.push({ copy: normalized, dir })
+  }
+  for (const value of Object.values(index)) {
+    const entry = object(value)
+    const thing = object(entry?.thing)
+    const parent = typeof thing?.parent === 'string' ? thing.parent : ''
+    if (!parent) continue
+    const parentEntry = object(index[parent])
+    const rawParentDir = (typeof parentEntry?.dir === 'string' && parentEntry.dir)
+      || parentDirs?.get(parent)
+      || (parent.startsWith('dir:') ? parent.slice(4) : '')
+    if (!rawParentDir.startsWith('/')) continue
+    const parentDir = stripSlash(rawParentDir)
+    push(thing?.copy, parentDir)
+    push(entry?.dir, parentDir)
+  }
+  return origins
+}
 
 export function startOfDay(now: number, daysAgo = 0) {
   const day = new Date(now)
@@ -200,7 +264,7 @@ async function archivedLogs(home: string, root: number, since: number, problem: 
 export class LogUsage {
   private readonly states = new Map<string, FileState>()
 
-  async read({ logs, archive, now }: LogUsageRequest): Promise<{ sessions: SessionUsage[]; partial: boolean }> {
+  async read({ logs, archive, copies, now }: LogUsageRequest): Promise<{ sessions: SessionUsage[]; partial: boolean }> {
     const today = startOfDay(now), since = startOfDay(now, 6)
     let partial = false
     const problem = () => { partial = true }
@@ -236,7 +300,7 @@ export class LogUsage {
     for (const { log, entry } of replies.values()) {
       if (entry.at < since || entry.at > now || !entry.tokens) continue
       let row = sessions.get(log.id)
-      if (!row) sessions.set(log.id, row = { id: log.id, agent: log.agent, cwd: this.states.get(log.path)!.cwd, today: 0, week: 0 })
+      if (!row) sessions.set(log.id, row = { id: log.id, agent: log.agent, cwd: originOf(this.states.get(log.path)!.cwd, copies), today: 0, week: 0 })
       row.week += entry.tokens
       if (entry.at >= today) row.today += entry.tokens
     }
@@ -279,7 +343,7 @@ export class GroupLogUsage {
     for (const log of logs) {
       if (log.agent !== 'claude') {
         const runs = windows.get(log.path) ?? []
-        runs.push(log)
+        if (!runs.some(other => other.agent === log.agent && other.startedAt === log.startedAt)) runs.push(log)
         windows.set(log.path, runs)
       }
       if (files.has(log.path)) continue
