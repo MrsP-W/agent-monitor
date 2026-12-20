@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { types } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { askOutcomes, type AgentQuota, type DayRecap, type Decision, type DecisionsSnapshot, dayTokenLine, taskTokenLine, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, lookAt, lookOf, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot, type RecapDone, type RecapTodo } from '../shared/dispatch.ts'
+import { askOutcomes, type AgentQuota, type DayRecap, type Decision, type DecisionsSnapshot, dayTokenLine, taskTokenLine, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, lookAt, lookOf, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot, type GroupThing, type OpenThing, type RecapDone, type RecapTodo } from '../shared/dispatch.ts'
 import { groupTasks, partOf, sameText, taskClosed, taskParts } from '../shared/group-tasks.ts'
 import { dayKeyOf } from './monitor-usage.ts'
 import type { GroupLog, GroupUsage, GroupUsageRequest, UsageSource } from './log-usage.ts'
@@ -21,7 +21,7 @@ import { assignment, DirectDispatch, mentions, reportRule, type DirectJob } from
 import { stopGroup } from './chat.ts'
 import { parseDay, SNAPSHOT_STEPS, type Dispatch } from './dispatch.ts'
 import { changeText, commitChanges, hasRepository, readChanges, type Project } from './changes.ts'
-import type { ChangesSnapshot, ChangeText, CommitResult } from '../shared/changes.ts'
+import type { ChangesSnapshot, ChangeText, CommitResult, MergeResult } from '../shared/changes.ts'
 import { RunProjects, type ProjectGroup } from './run-projects.ts'
 import type { RoleChoice } from './roles.ts'
 
@@ -348,6 +348,14 @@ interface Entry {
   added?: string
   /** 退出时 Claude 还在干活，记下时间和当时等着交回的派活。 */
   interrupted?: { at: number; runs: string[]; delivery?: Delivery; look?: boolean }
+  /** 群里另开的一件事；dir 是副本里对应的文件夹。key 是「thing:编号」。 */
+  thing?: ThingEntry
+}
+export interface ThingEntry extends GroupThing {
+  /** 副本的根目录、它的分支和开工时项目的提交。 */
+  copy: string
+  branch: string
+  base: string
 }
 const sessionsOf = (entry: Entry) => entry.session ? [...entry.past ?? [], entry.session] : []
 interface Recovery { pending: DispatchRun[]; ended: string[] }
@@ -874,6 +882,13 @@ export class Groups {
       groups.push({ key: project.key, name: project.name, dir, registered: [...new Set(project.chats.map(chat => chat.dir))] })
     }
     for (const [key, entry] of Object.entries(index)) if (entry.added && !groups.some(group => group.key === key)) groups.push({ key, name: entry.added, dir: entry.dir, registered: [] })
+    // 项目从左栏消失时，它的事也跟着不显示，记录和副本都留着。
+    for (const [key, entry] of Object.entries(index)) {
+      const parent = entry.thing && groups.find(group => group.key === entry.thing!.parent)
+      if (!parent) continue
+      const { parent: owner, title, state, openedAt, closedAt } = entry.thing!
+      groups.push({ key, name: parent.name, dir: entry.dir, registered: [], thing: { parent: owner, title, state, openedAt, ...(closedAt !== undefined && { closedAt }) } })
+    }
     for (const group of groups) {
       const entry = index[group.key]
       if (entry?.session) group.sessions = sessionsOf(entry)
@@ -1189,10 +1204,10 @@ export class Groups {
       return null
     }
     const { runs } = await this.sweep()
-    const rows = await Promise.all((await this.list()).map(async ({ key, name, dir, sessions }) => {
+    const rows = await Promise.all((await this.list()).map(async ({ key, name, dir, sessions, thing }) => {
       const messages = await this.sorted(key), live = this.live.get(key)
       const asks = questions(key, name, messages)
-      const group: GroupInfo = { key, name, dir, ...(sessions && { sessions }), ...(messages.length && { last: messages.at(-1)! }), waiting: asks.length > 0, ...(messages.findLast(m => m.from === 'me' && !m.query && m.answer === undefined)?.look && { look: true as const }),
+      const group: GroupInfo = { key, name, dir, ...(thing && { thing }), ...(sessions && { sessions }), ...(messages.length && { last: messages.at(-1)! }), waiting: asks.length > 0, ...(messages.findLast(m => m.from === 'me' && !m.query && m.answer === undefined)?.look && { look: true as const }),
         busy: (!!live && busy(live)) || (!!sessions && runs.some(run => sessions.includes(run.session) && run.state === 'running')) }
       return { group, asks }
     }))
@@ -1696,6 +1711,18 @@ export class Groups {
       await this.save()
     }
     return key
+  }
+
+  async openThing(_key: string, _text: string, _files?: readonly string[], _look = false): Promise<OpenThing> {
+    return { state: 'failed' }
+  }
+
+  async mergeThing(_key: string, _stamp: string, _text: string, _secrets = false): Promise<MergeResult> {
+    return { state: 'failed' }
+  }
+
+  async dropThing(_key: string): Promise<boolean> {
+    return false
   }
 
   say(key: string, text: string, ask?: string, files?: readonly string[], look = false): Promise<GroupSay> {

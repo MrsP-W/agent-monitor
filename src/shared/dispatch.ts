@@ -1,4 +1,4 @@
-import type { ChangesSnapshot, ChangeText, CommitResult } from './changes.ts'
+import type { ChangesSnapshot, ChangeText, CommitResult, MergeResult } from './changes.ts'
 
 /** 派活脚本留下的一条运行记录。脚本是使用者本机的工具，没装时整页不出现。 */
 export interface DispatchStep {
@@ -220,8 +220,32 @@ export function askOutcomes(messages: readonly GroupMessage[]): { open: Readonly
 export function openAsks(messages: readonly GroupMessage[]): ReadonlySet<string> {
   return askOutcomes(messages).open
 }
+/** 一个群同时最多有几件事在干，群里原来那段对话在干时也算一件。 */
+export const maxThings = 3
+/**
+ * 群里另开的一件事。它有自己的 key、副本文件夹、Claude 对话和消息记录，
+ * chat、say、attach、halt、compact、changes 这些按 key 取用的接口直接传它的 key。
+ */
+export interface GroupThing {
+  /** 所在群的 key。 */
+  parent: string
+  /** 这件事是什么：Claude 分工时写的目标；还没分工时是开头那句话的前 20 个字。 */
+  title: string
+  /** preparing 正在建副本；open 可以说话、可以合回；failed 副本没建成；merged 已合回；dropped 不要了。后两种副本已删，只剩记录可看。 */
+  state: 'preparing' | 'open' | 'failed' | 'merged' | 'dropped'
+  openedAt: number
+  /** 合回或不要的时间。 */
+  closedAt?: number
+}
+/**
+ * 开一件事的结果。full 同时在干的已经满了；no-repo 文件夹没用 Git 管理或还没有第一次提交，不能建副本；
+ * 其余同 GroupSay。ok 时副本可能还在建，建好才会把话送出去。
+ */
+export type OpenThing = { state: 'ok'; key: string } | { state: 'full' | 'no-repo' | 'folder-missing' | 'failed' }
 export interface GroupInfo {
   key: string
+  /** 只有另开的事有；name 仍是所在群的名字，dir 是副本文件夹。 */
+  thing?: GroupThing
   name: string
   /** 三家干活用的文件夹，完整路径。 */
   dir: string
@@ -297,10 +321,13 @@ export interface GroupChat {
 }
 
 /** 总看板上的一件事。project 是它归到的群的 key，群外派的活也按项目归到对应的群。 */
+/** 总看板、决定记录和每日小结里，来自另开的事时带上：点开去 key 那段对话。project 始终是群的 key。 */
+export interface ThingRef { key: string; title: string }
 export interface BoardItem {
   /** 同一件事在多次刷新间保持不变，例如「ask:<消息 id>」「run:<派活 id>」。 */
   id: string
   project: string
+  thing?: ThingRef
   projectName: string
   /** ask 等总指挥拍板；blocked 出错或被停下、后来还没做成；running 正在干；done 今天交付。 */
   kind: 'ask' | 'blocked' | 'running' | 'done'
@@ -329,6 +356,7 @@ export interface Decision {
   /** 那条提问（或那条长期要求）的消息 id，点了跳到它。 */
   id: string
   project: string
+  thing?: ThingRef
   projectName: string
   /** choice 答了拍板的问题；permit 点了「允许这一次」或「不允许」；note 记下的长期要求或项目目标。 */
   kind: 'choice' | 'permit' | 'note'
@@ -352,6 +380,7 @@ export interface DecisionsSnapshot {
 export interface RecapDone {
   id: string
   project: string
+  thing?: ThingRef
   projectName: string
   /** 这件事是什么：群里是目标，群外是活的标题。 */
   goal: string
@@ -368,6 +397,7 @@ export interface RecapDone {
 export interface RecapTodo {
   id: string
   project: string
+  thing?: ThingRef
   projectName: string
   /** ask 等总指挥拍板；blocked 出错或被停下；idle 没做完，也没人在干；running 还在干。 */
   kind: 'ask' | 'blocked' | 'idle' | 'running'
@@ -394,8 +424,8 @@ export interface DayRecap {
   /** 按 ask、blocked、idle、running，再按时间倒序。 */
   todo: RecapTodo[]
 }
-/** ok 已经送到；folder-missing 群的文件夹不在了；其余是 Claude Code 用不了的原因。 */
-export type GroupSay = 'ok' | 'not-installed' | 'signed-out' | 'folder-missing' | 'failed'
+/** ok 已经送到；folder-missing 群的文件夹不在了；full 这个群同时在干的已经有 maxThings 件；closed 这件事已经合回或不要了；其余是 Claude Code 用不了的原因。 */
+export type GroupSay = 'ok' | 'not-installed' | 'signed-out' | 'folder-missing' | 'full' | 'closed' | 'failed'
 
 /** 分工里的角色。名字和派活脚本读的 roles.json 里一致，改名要两边一起改。 */
 export const roleIds = ['claude-lead', 'claude-ui', 'codex-write', 'codex-read', 'codex-review', 'agy-write', 'agy-read', 'agy-plan', 'agy-copy', 'agy-research'] as const
@@ -460,7 +490,20 @@ export interface DispatchBridge {
   roles(): Promise<RolesSnapshot | null>
   /** 改一个角色；不带 choice 是恢复默认，上限也一起恢复；choice 不带 context 时上限不动。下一件派出去的活就按新的来。没存上时为 null。 */
   setRole(id: RoleId, choice?: { model: string; effort: string; context?: number }): Promise<RolesSnapshot | null>
-  /** 这个项目改了什么；文件夹不在了、不是 Git 仓库或读不出来时为 null。只读，不动仓库。 */
+  /** 在群里另开一件事：从项目最近一次提交建一份副本，把这句话交给副本里新开的 Claude。files 是用群的 key attach 来的，随话挪过去。 */
+  openThing(key: string, text: string, files?: string[], look?: boolean): Promise<OpenThing>
+  /**
+   * 把一件事的全部改动并成一次提交，合回群的文件夹现在的分支，然后删掉副本。只在本机，不推送。
+   * stamp 来自 changes(key)；text 是提交说明；secrets 为 true 表示看过名单，像密钥的文件也一起合回。
+   * 除了 ok，群的文件夹都原样不动，副本也留着。
+   */
+  mergeThing(key: string, stamp: string, text: string, secrets?: boolean): Promise<MergeResult>
+  /** 不要这件事了：删掉副本和里面没合回的改动，记录留着。还在干活时先停下再删；没删成为 false。 */
+  dropThing(key: string): Promise<boolean>
+  /**
+   * 这个项目改了什么；文件夹不在了、不是 Git 仓库或读不出来时为 null。只读，不动仓库。
+   * 传另开的事的 key 时只有一个 place，files 是它和项目相比的全部改动（在副本里提交没提交都算），commits 为空，不能用 commitChanges 提交。
+   */
   changes(key: string): Promise<ChangesSnapshot | null>
   /** 一个文件具体改了哪些行。place 是 ChangePlace.id，commit 不带就是还没提交的。文件已经不在改动里时为 null。 */
   changeText(key: string, place: string, path: string, commit?: string): Promise<ChangeText | null>

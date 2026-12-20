@@ -3,7 +3,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { DispatchRun, GroupInfo } from '../shared/dispatch.ts'
 
-export type ProjectGroup = Pick<GroupInfo, 'key' | 'name' | 'dir' | 'sessions'> & { registered: string[] }
+export type ProjectGroup = Pick<GroupInfo, 'key' | 'name' | 'dir' | 'sessions' | 'thing'> & { registered: string[] }
 
 const below = (dir: string, root: string) => dir.startsWith(root.endsWith(sep) ? root : root + sep)
 const version = (info: Stats) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
@@ -56,6 +56,8 @@ export class RunProjects {
     const roots = new Map<string, string | null>(), extra = new Map<string, string | null>()
     for (const group of groups) {
       for (const session of group.sessions ?? []) sessions.set(session, group.key)
+      // 另开的事只认自己的会话。副本和项目是同一个仓库，登记了会让群外的活分不清归谁。
+      if (group.thing) continue
       register(roots, resolve(group.dir), group.key)
       for (const dir of group.registered) register(extra, resolve(dir), group.key)
     }
