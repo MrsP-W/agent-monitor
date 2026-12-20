@@ -43,7 +43,7 @@ it('项目用量页把副本和副本里的子代理都算到原项目，不多�
         { id: copyMain.id, agent: 'claude', cwd: origin, today: 200, week: 200 },
         { id: copyChild.id, agent: 'claude', cwd: '/tmp/sub', today: 50, week: 50 },
         { id: 'codex:/deleted', agent: 'codex', cwd: origin, today: 70, week: 70 },
-        // 未映射的副本路径在存在唯一同名原项目时也归并到原项目。
+        // 对不上原项目的副本单独列，不按文件夹名去猜。
         { id: 'antigravity-cli:x', agent: 'antigravity', cwd: deletedCopy, today: 30, week: 30 },
       ],
     },
@@ -51,20 +51,20 @@ it('项目用量页把副本和副本里的子代理都算到原项目，不多�
     ['claude', 'codex', 'antigravity'],
     'today',
   )
-  expect(rows).toHaveLength(1)
+  expect(rows.map(row => row.path)).toEqual([origin, deletedCopy])
   expect(rows[0]).toMatchObject({
     key: 'project:' + origin,
     kind: 'project',
     path: origin,
-    tokens: 450,
-    agents: { claude: 350, codex: 70, antigravity: 30 },
-    others: { count: 2, tokens: 100 },
+    tokens: 420,
+    agents: { claude: 350, codex: 70 },
+    others: { count: 1, tokens: 70 },
   })
   expect(rows[0]!.sessions.map(item => [item.key, item.tokens])).toEqual([
     [copyMain.id, 250],
     [mainSession.id, 100],
   ])
-  expect(projectNames(rows).get('project:' + origin)).toBe('网店')
+  expect(projectNames(rows).get('project:' + origin)).toBe('work/网店')
 })
 
 it('没有副本时项目用量按原项目和临时目录正常分组', () => {

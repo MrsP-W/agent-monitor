@@ -749,7 +749,8 @@ export class Groups {
 
   /** 读出另开的事的副本到原项目目录的映射，副本删掉后也保留在记录里。 */
   async copyOrigins(): Promise<CopyOrigin[]> {
-    const index = await this.index()
+    // 记录读不出来时只是副本的用量归不回去，别的项目照常显示。
+    const index = await this.index().catch((): Record<string, Entry> => ({}))
     const missingParent = Object.values(index).some(entry => {
       const parent = entry.thing?.parent
       return !!parent && !index[parent]?.dir && !this.dirs.has(parent) && !parent.startsWith('dir:')
@@ -1325,6 +1326,8 @@ export class Groups {
       const usages: GroupUsage[] = []
       for (const memberKey of familyKeys) {
         const cache = this.totals.get(memberKey)
+        // 还有没算完的就先不提醒，等最后一个算完再合计，免得拿少算的数去说。
+        if (cache?.pending && !cache.value) return
         if (cache?.value && dayKeyOf(new Date(cache.at)) === day) {
           usages.push(cache.value)
         } else {
@@ -1565,11 +1568,12 @@ export class Groups {
         const base = { id: thing ? `run:${key}:${run.id}` : 'run:' + run.id, ...owner, from: run.agent,
           source: runSource(run), ...(outside && { outside: true as const }) }
         const title = boardText(run.title, '')
+        if (thingClosed(thing) && run.state !== 'done') continue
         if (run.state === 'running') {
           items.push({ ...base, kind: 'running', at: run.startedAt, text: title || '正在处理这件事。' })
         } else {
           const blocked = blockedRunText(run, successes, outside)
-          if (blocked) items.push({ ...base, kind: 'blocked', at: endTime(run), text: blocked })
+          if (blocked && !thingClosed(thing)) items.push({ ...base, kind: 'blocked', at: endTime(run), text: blocked })
           if (run.state !== 'done' || run.role === 'review' || new Date(endTime(run)).toDateString() !== today) continue
           const text = boardText(await this.conclusion(run, messages), formatRunMessage({ ...run, title }).text)
           items.push({ ...base, kind: 'done', at: endTime(run), text })
@@ -1683,7 +1687,9 @@ export class Groups {
 
     for (const { key, name, sessions, thing } of groups) {
       const owner = itemOwner(key, name, thing)
-      const closedThing = thingClosed(thing)
+      // 看以前的日子时，按那天结束时收没收尾算；后来才收尾的留着，标成已处理。
+      const closedThing = thingClosed(thing) && (isToday || (thing?.closedAt ?? 0) <= end)
+      const closedLater = thingClosed(thing) && !closedThing
       const allMessages = allMessagesMap.get(key) ?? []
       const messagesAtEnd = isToday ? allMessages : allMessages.filter(message => message.at <= end)
       const openAtEnd = openAsks(messagesAtEnd)
@@ -1739,7 +1745,7 @@ export class Groups {
           const ownerPart = partsAtEnd.find(part => part.messages.some(m => m.id === message.id))
           const goal = ownerPart ? ownerPart.goal : (firstSentence(message.text) || '等你拍板')
           const line = firstSentence(message.text)
-          const settled = !isToday && !openNow.has(message.id)
+          const settled = closedLater || (!isToday && !openNow.has(message.id))
           todo.push({
             id: thing ? `ask:${key}:${message.id}` : 'ask:' + message.id,
             ...owner,
@@ -1760,7 +1766,7 @@ export class Groups {
           const partNow = isToday ? undefined : partsNow.find(p => p.id === lastPart.id || p.messages.some(m => m.id === lastPart.id))
           // 同时派给两家的，一家交了、另一家还在干，不算处理过。
           const working = rawGroupRuns.some(run => run.state === 'running' && sessions?.includes(run.session) && partOf(partsAtEnd, run.startedAt) === lastPart)
-          const settled = !isToday && !working && !!partNow && taskClosed(partNow, openNow)
+          const settled = closedLater || (!isToday && !working && !!partNow && taskClosed(partNow, openNow))
           if (lastTask.state === 'blocked') {
             const stuck = lastTask.blocked && lastPart.messages.find(m => m.id === lastTask.blocked!.message)
             if (stuck) {
@@ -1822,7 +1828,7 @@ export class Groups {
         const runId = thing ? `run:${key}:${projected.id}` : 'run:' + projected.id
         if (projected.state === 'running') {
           if (closedThing) continue
-          const settled = !isToday && (isRunSucceeded(raw) || (!!raw.title && (rawLaterSuccesses.get(raw.title) ?? 0) > end))
+          const settled = closedLater || !isToday && (isRunSucceeded(raw) || (!!raw.title && (rawLaterSuccesses.get(raw.title) ?? 0) > end))
           const item: RecapTodo = {
             id: runId,
             ...owner,
@@ -1842,7 +1848,7 @@ export class Groups {
             const blocked = blockedRunText(projected, successesAtEnd, true)
             if (blocked) {
               const goal = title || (projected.role === 'review' ? '代码审查' : '这件活')
-              const settled = !isToday && !!raw.title && (rawLaterSuccesses.get(raw.title) ?? 0) > end
+              const settled = closedLater || !isToday && !!raw.title && (rawLaterSuccesses.get(raw.title) ?? 0) > end
               const item: RecapTodo = {
                 id: runId,
                 ...owner,

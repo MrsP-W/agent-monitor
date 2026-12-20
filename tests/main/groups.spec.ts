@@ -3078,6 +3078,21 @@ it('每日小结各自按另开的事统计，弃用和合并的没完不进没�
     ['thing:prep', 'idle', 'p-me'],
   ])
 
+  // 后来才收尾的事，翻到以前还看得到当时没做完的，标成已处理。
+  const saved = JSON.parse(await readFile(join(at.store, 'groups.json'), 'utf8'))
+  expect(saved['thing:dropped'].thing.closedAt).toBe(todayAt(14))
+  const nextDay = new Groups({
+    now: () => now + 86_400_000, store: at.store, home: at.home, disabled: () => [], roles: async () => chosen, configurable: async () => true,
+    projects: { read: async () => at.source }, cli: { available: at.available, refreshShellEnvironment: async () => ({}), environment: () => ({}), root: async () => join(at.home, '.claude') },
+    notify: at.notify, dispatch: { available: async () => true, state: at.state, detail: at.detail, stop: at.stop, pickFolder: async () => null, runsOn: async () => [], days: async () => [] },
+  })
+  cleanups.push(() => nextDay.shutdown())
+  saved['thing:dropped'].thing.closedAt = now + 60_000_000
+  await writeFile(join(at.store, 'groups.json'), JSON.stringify(saved))
+  const past = (await nextDay.recap('2026-04-12'))!.todo.filter(item => item.thing)
+  expect(past.some(item => item.thing!.key === 'thing:merged')).toBe(false)
+  expect(past.filter(item => item.thing!.key === 'thing:dropped').map(item => [item.kind, item.settled])).toEqual([['idle', true]])
+
   // 收尾的事不能再回话，留下的提问不在看板上等拍板。
   const waiting = (await groups.board())!.items.filter(item => item.kind === 'ask').map(item => item.thing?.key ?? 'main').sort()
   expect(waiting).toEqual(['main', 'thing:open'])

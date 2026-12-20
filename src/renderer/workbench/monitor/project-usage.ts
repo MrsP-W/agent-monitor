@@ -56,22 +56,10 @@ export function projectRows(usage: ProjectUsage, catalog: readonly MonitorSessio
     return { session, child: session !== own }
   }
   const usageCwd = new Map<string, string>()
-  const byFolder = new Map<string, string | null>()
-  const registerProject = (raw: string | undefined) => {
-    if (!raw || temporary(raw) || isCopyPath(raw)) return
-    const path = projectPath(raw)
-    const folder = path.split('/').filter(Boolean).at(-1)
-    if (!folder) return
-    const prior = byFolder.get(folder)
-    if (prior === undefined) byFolder.set(folder, path)
-    else if (prior !== path) byFolder.set(folder, null)
-  }
   for (const item of usage.sessions) {
-    registerProject(item.cwd)
     const own = item.agent === 'antigravity' ? antigravity.get(item.id) : byId.get(item.id)
     if (own && item.cwd) usageCwd.set(own.id, item.cwd)
   }
-  for (const session of catalog) registerProject(session.cwd)
   const rows = new Map<string, ProjectRow>()
   for (const item of usage.sessions) {
     const tokens = item[period]
@@ -85,8 +73,7 @@ export function projectRows(usage: ProjectUsage, catalog: readonly MonitorSessio
     const preferParent = child && sessionCwd && (!isCopyPath(sessionCwd) || !item.cwd || isCopyPath(item.cwd) || temporary(item.cwd))
     const cwd = (preferParent ? sessionCwd : '') || item.cwd || sessionCwd || ''
     const kind = !cwd ? 'unknown' : temporary(cwd) ? 'temporary' : 'project'
-    const copy = kind === 'project' ? COPY_DIR.exec(cwd) : null
-    const path = kind !== 'project' ? '' : (copy && byFolder.get(copy[2]!)) || projectPath(cwd)
+    const path = kind === 'project' ? projectPath(cwd) : ''
     const key = kind + ':' + path
     let row = rows.get(key)
     if (!row) rows.set(key, row = { key, kind, path, tokens: 0, agents: {}, sessions: [], others: { count: 0, tokens: 0 } })
