@@ -456,7 +456,7 @@ export interface DayRecap {
 export type GroupSay = 'ok' | 'not-installed' | 'signed-out' | 'folder-missing' | 'full' | 'closed' | 'failed'
 
 /** 分工里的角色。名字和派活脚本读的 roles.json 里一致，改名要两边一起改。 */
-export const roleIds = ['claude-lead', 'claude-ui', 'codex-write', 'codex-read', 'codex-review', 'agy-write', 'agy-read', 'agy-plan', 'agy-copy', 'agy-research'] as const
+export const roleIds = ['claude-lead', 'claude-ui', 'codex-write', 'codex-read', 'codex-review', 'agy-write', 'agy-read', 'agy-plan', 'agy-copy'] as const
 export type RoleId = typeof roleIds[number]
 /** 可以选的模型。efforts 是能选的思考强度，由浅到深；空的表示这个模型不分强度。Claude 的第一项 default 表示跟着 Claude 自己的设置走。 */
 export interface RoleModel { id: string; name: string; efforts: string[] }

@@ -1151,8 +1151,8 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
       {!silent && <span className={css.members} role="group" aria-label={t('dispatch.members')}>
         {AGENTS.map(agent => <button type="button" key={agent} title={t('dispatch.mentionTip', { agent: t(agentKeys[agent]) })} disabled={locked}
           onClick={() => { const box = input.current; name(agent, box?.selectionStart ?? draft.length, box?.selectionEnd ?? draft.length, true) }}>
-          <Ava who={agent} small t={t} />{t(agentKeys[agent])}</button>)}
-        <span><Ava who="me" small t={t} />{t('dispatch.me')}</span></span>}
+          <Ava who={agent} small t={t} /><span className={css.mName}>{t(agentKeys[agent])}</span></button>)}
+        <span title={t('dispatch.me')}><Ava who="me" small t={t} /><span className={css.mName}>{t('dispatch.me')}</span></span></span>}
       <Spent kind="day" tokens={chat?.today} line={dayTokenLine} t={t} />
       {chat?.context && !silent && <GroupUse context={chat.context} compacting={compacting} compacted={compacted} working={!!claude} now={now} t={t} onCompact={onCompact} />}
       {busy && <button type="button" className={css.btn} data-quiet="" onClick={() => onHaltAsk(true)}>{t('dispatch.halt')}</button>}

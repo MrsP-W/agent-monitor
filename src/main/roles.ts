@@ -18,7 +18,7 @@ export const roleDefaults: Record<RoleId, RoleChoice> = {
   'claude-lead': { model: 'default', effort: 'default' }, 'claude-ui': { model: 'fable', effort: 'default' },
   'codex-write': { model: 'gpt-6.3-astra', effort: 'xhigh' }, 'codex-read': { model: 'gpt-6.3-astra', effort: 'xhigh' }, 'codex-review': { model: 'gpt-6.3-astra', effort: 'high' },
   'agy-write': { model: 'gemini-4-neon', effort: 'high' }, 'agy-read': { model: 'gemini-4-carbon', effort: 'high' }, 'agy-plan': { model: 'gemini-4-carbon', effort: 'high' },
-  'agy-copy': { model: 'gemini-4-carbon', effort: 'high' }, 'agy-research': { model: 'gemini-4-neon', effort: 'high' },
+  'agy-copy': { model: 'gemini-4-carbon', effort: 'high' },
 }
 const agentOf = (id: RoleId) => id.startsWith('agy') ? 'antigravity' as const : id.startsWith('codex') ? 'codex' as const : 'claude' as const
 const word = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][\w.-]{0,79}$/u.test(value)

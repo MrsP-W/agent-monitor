@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import type { AgyUsageReader } from './agy-usage.ts'
+import { readApiCredits } from './api-credits.ts'
 import type { GroupUsage, GroupUsageRequest, LogUsageRequest } from './log-usage.ts'
 import type { ProjectUsage, SessionUsage } from '../shared/project-usage.ts'
 import type { LocalDailyUsage, LocalQuota, LocalUsage, LocalUsageSnapshot } from './ipc.ts'
@@ -288,8 +289,14 @@ export class MonitorUsageReader {
 
   /** 后台仍刷新额度，本地用量沿用上次扫描结果。 */
   async read(now?: number, scanLocal = true): Promise<LocalUsageSnapshot & { widgetReadAt?: number }> {
-    const localSample = scanLocal ? this.scan(now ?? Date.now()).then(value => this.lastLocal = value) : this.lastLocal
-    const [file, local, agy] = await Promise.all([this.sampleWidget(now), localSample, this.closed ? undefined : this.agy?.read(now ?? Date.now())])
+    const at = now ?? Date.now()
+    const localSample = scanLocal ? this.scan(at).then(value => this.lastLocal = value) : this.lastLocal
+    const [file, local, agy, apiCredits] = await Promise.all([
+      this.sampleWidget(now),
+      localSample,
+      this.closed ? undefined : this.agy?.read(at),
+      this.closed ? undefined : readApiCredits(this.home, at),
+    ])
     const result: LocalUsageSnapshot & { widgetReadAt?: number } = file === 'error'
       ? { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
       : file === 'pending' ? { widgetState: 'pending' } : { ...file.snapshot, widgetReadAt: file.readAt }
@@ -297,6 +304,7 @@ export class MonitorUsageReader {
     const widget = agy ? { ...result.antigravity, ...agy } : result.antigravity
     const state = local.state === 'error' || widget?.state === 'error' ? 'error' : widget?.state ?? local.state
     result.antigravity = { ...local, ...widget, ...(state && { state }), ...(widget?.tokens !== undefined && { partial: false }) }
+    if (apiCredits !== undefined) result.apiCredits = apiCredits
     return result
   }
 

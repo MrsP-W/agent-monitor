@@ -1,4 +1,5 @@
 import type { DiscoveryHealth, SessionFocus, SessionAttentionReport, SessionCompletionReport } from '../../../shared/native-decision.ts'
+import type { ApiCredit } from '../../../shared/api-credits.ts'
 import type { GenerationProcesses } from '../../../shared/generation-process.ts'
 import type { LogSlice } from '../../../shared/log-slice.ts'
 /**
@@ -200,6 +201,7 @@ export type MonitorUsageSnapshot = Partial<Record<MonitorAgent, MonitorUsageSour
   readonly widgetQuotaAt?: number
   readonly widgetState?: 'loading' | 'pending' | 'not-installed'
   readonly widgetUpdatedAt?: number
+  readonly apiCredits?: readonly ApiCredit[]
 }
 
 /** The page's current local picture. */
@@ -291,3 +293,4 @@ export interface MonitorBridge {
 }
 
 export type { AutoloopCard, AutoloopDecision, AutoloopSnapshot, AutoloopAnswerResult, AutoloopBridge } from '../../../shared/autoloop.ts'
+export type { ApiCredit, ApiCreditProvider, ApiCreditState } from '../../../shared/api-credits.ts'

@@ -107,6 +107,15 @@ it('配置文件写坏时按默认值显示，和派活脚本一样', async () =
   expect((await at.roles.read())!.roles.some(role => role.changed)).toBe(false)
 })
 
+it('旧的 roles.json 里还留着已废弃的 agy-research 时读取不报错并直接忽略', async () => {
+  const at = await setup({ saved: JSON.stringify({ version: 1, roles: { 'agy-research': { model: 'gemini-4-neon-high' }, 'agy-read': { model: 'gemini-4-neon-xhigh' } } }) })
+  const seen = (await at.roles.read())!
+  expect(seen.roles.map(role => role.id)).toEqual(roleIds)
+  expect(seen.roles.some(role => (role.id as string) === 'agy-research')).toBe(false)
+  expect(seen.roles.find(role => role.id === 'agy-read')).toMatchObject({ model: 'gemini-4-neon', effort: 'xhigh', changed: true })
+  expect(await at.roles.set('agy-research', 'gemini-4-neon', 'high')).toBeNull()
+})
+
 it('文件写坏时先留一份原样的再保存；别的角色和手工写的内容都不丢', async () => {
   const broken = '{"roles":{"codex-read":{"model":"gpt-6.3-astra","effort":"low"},}}', at = await setup({ saved: broken })
   expect(await at.roles.set('claude-lead', 'opus', 'high')).not.toBeNull()

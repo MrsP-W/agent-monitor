@@ -44,7 +44,8 @@ function desktopBridge(): MonitorBridge | undefined {
 }
 
 function usageWhileRefreshing(previous: MonitorUsageSnapshot, sample: MonitorUsageSnapshot): MonitorUsageSnapshot {
-  const { antigravity, ...widgets } = previous
+  // API 额度每次都按本次读到的为准，文件删了就不再沿用旧卡。
+  const { antigravity, apiCredits: _old, ...widgets } = previous
   const result = { ...widgets, ...sample }
   // 快照仍在等授权时，主进程也可能已取得当前账号的 agy 额度。
   if (!antigravity) return result

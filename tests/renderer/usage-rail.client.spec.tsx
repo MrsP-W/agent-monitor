@@ -10,6 +10,7 @@ import { quotaSlots } from '../../src/renderer/workbench/monitor/usage-alerts.ts
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { MonitorAgent, MonitorUsageSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
+import type { ApiCredit } from '../../src/shared/api-credits.ts'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/g,
   (match, name: string) => params && name in params ? String(params[name]) : match)
@@ -632,4 +633,69 @@ it('未启用助手的本地用量和读取错误不影响安装提示', () => {
 it('没有本地用量时仍显示已启用助手的读取失败', () => {
   const { card } = mount({ widgetState: 'not-installed', codex: { state: 'error' } }, { agents: ['codex'] })
   expect(within(card('codex')).getByText('读取失败')).toBeTruthy()
+})
+
+const apiCredit = (provider: ApiCredit['provider'], state: ApiCredit['state'], rest: Partial<ApiCredit> = {}): ApiCredit =>
+  ({ provider, state, spentUSD: 0, oursUSD: 0, hermesUSD: 0, calls: 0, updatedAt: now, ...rest })
+const apiCard = (view: ReturnType<typeof mount>['view'], provider: ApiCredit['provider']) =>
+  view.container.querySelector<HTMLElement>(`[data-provider="${provider}"]`)!
+
+it('API 赠送额度每家一张卡，排在订阅卡之后，写清剩余、过期日和状态', () => {
+  const { view } = mount({ apiCredits: [
+    apiCredit('google', 'stopped', { grantUSD: 20, leftUSD: 1, spentUSD: 19, oursUSD: 19, expires: '2026-12-31' }),
+    apiCredit('openai', 'ok', { grantUSD: 50, leftUSD: 12.75, spentUSD: 37.25, oursUSD: 34.25, hermesUSD: 3, expires: '2026-12-31' }),
+    apiCredit('anthropic', 'low', { grantUSD: 25, leftUSD: 2.5, spentUSD: 22.5, oursUSD: 22.5, expires: '2027-01-05' }),
+  ] })
+  const group = view.getByRole('group', { name: 'API 赠送额度' })
+  const cards = [...group.querySelectorAll('[data-provider]')]
+  expect(cards.map(card => card.firstElementChild!.firstElementChild!.textContent)).toEqual(['OpenAI', 'Anthropic', 'Gemini'])
+  const last = [...view.container.querySelectorAll('button[data-agent]')].at(-1)!
+  expect(last.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(group.querySelector('button')).toBeNull()
+
+  const openai = apiCard(view, 'openai')
+  expect(openai.textContent).toBe('OpenAI12-31 过期剩余$12.75 / $50已用 $37.25 · Hermes $3')
+  expect(openai.querySelector('i')!.style.width).toBe('25.5%')
+  const anthropic = apiCard(view, 'anthropic')
+  expect(anthropic.textContent).toBe('Anthropic01-05 过期剩余$2.50 / $25▲ 余额偏低已用 $22.50')
+  expect(anthropic.querySelector('[data-level]')!.getAttribute('data-level')).toBe('warn')
+  const gemini = apiCard(view, 'google')
+  expect(gemini.textContent).toContain('已到停用线，不再调用')
+  expect(gemini.querySelector('[data-level]')!.getAttribute('data-level')).toBe('danger')
+})
+
+it('API 额度用尽和过期各有说法，还没设的不显示金额和进度条', () => {
+  const { view } = mount({ apiCredits: [
+    apiCredit('openai', 'exhausted', { grantUSD: 50, leftUSD: 0, spentUSD: 50, oursUSD: 50, expires: '2026-12-31' }),
+    apiCredit('anthropic', 'expired', { grantUSD: 25, leftUSD: 4, spentUSD: 21, oursUSD: 21, expires: '2026-11-30' }),
+    apiCredit('google', 'unset', { spentUSD: 1.2, oursUSD: 1.2, expires: '2026-12-31' }),
+  ] })
+  expect(apiCard(view, 'openai').textContent).toBe('OpenAI12-31 过期剩余$0 / $50▲ 已用尽已用 $50')
+  expect(apiCard(view, 'openai').querySelector('i')!.style.width).toBe('0%')
+  expect(apiCard(view, 'anthropic').textContent).toBe('Anthropic剩余$4 / $25▲ 已过期已用 $21')
+  const unset = apiCard(view, 'google')
+  expect(unset.textContent).toBe('Gemini还没设赠送额度')
+  expect(unset.textContent).not.toContain('$')
+  expect(unset.querySelector('i')).toBeNull()
+})
+
+it('没有 API 额度数据时整组不出现，没装 CodexBar 也照样显示已有的 API 额度', () => {
+  for (const apiCredits of [undefined, []]) {
+    const { view } = mount({ ...(apiCredits && { apiCredits }) })
+    expect(view.queryByRole('group', { name: 'API 赠送额度' })).toBeNull()
+    expect(view.container.querySelector('[data-provider]')).toBeNull()
+    cleanup()
+  }
+  const { view } = mount({ widgetState: 'not-installed', apiCredits: [apiCredit('openai', 'ok', { grantUSD: 50, leftUSD: 50 })] })
+  expect(view.container.querySelector('button[data-agent]')).toBeNull()
+  expect(apiCard(view, 'openai').textContent).toBe('OpenAI剩余$50 / $50已用 $0')
+  view.unmount()
+  const tiny = mount({ apiCredits: [apiCredit('openai', 'ok', { grantUSD: 50, leftUSD: 49.9994, spentUSD: 0.0006, oursUSD: 0.0006 })] })
+  expect(apiCard(tiny.view, 'openai').textContent).toBe('OpenAI剩余$50 / $50已用 <$0.01')
+  tiny.view.unmount()
+  // 余额缺失时不能把赠送总额当成剩余；透支不足一分写 $0。
+  const odd = mount({ apiCredits: [apiCredit('openai', 'exhausted', { grantUSD: 100, spentUSD: 100, oursUSD: 100 }), apiCredit('anthropic', 'stopped', { grantUSD: 10, leftUSD: -0.003 })] })
+  expect(apiCard(odd.view, 'openai').textContent).not.toContain('$100 /')
+  expect(apiCard(odd.view, 'openai').textContent).not.toMatch(/剩余\$100/u)
+  expect(apiCard(odd.view, 'anthropic').textContent).toContain('剩余$0 / $10')
 })

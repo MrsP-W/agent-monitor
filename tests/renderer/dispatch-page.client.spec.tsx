@@ -93,7 +93,7 @@ const role = (id: RoleId, model: string, effort: string, more: Partial<RoleSetti
 /** 接口给的顺序故意打乱，页面要自己按三家和角色排好。 */
 const roleDefaults = (): RolesSnapshot => ({
   roles: [
-    role('agy-research', 'gemini-4-neon', 'high'), role('agy-copy', 'gemini-4-carbon', ''), role('agy-plan', 'gemini-4-neon', 'high'), role('agy-read', 'gemini-4-argon', 'medium'), role('agy-write', 'gemini-4-neon', 'low'),
+    role('agy-copy', 'gemini-4-carbon', ''), role('agy-plan', 'gemini-4-neon', 'high'), role('agy-read', 'gemini-4-argon', 'medium'), role('agy-write', 'gemini-4-neon', 'low'),
     role('codex-review', 'gpt-6.3-astra', 'xhigh'), role('codex-read', 'gpt-6.3-astra', 'high'), role('codex-write', 'gpt-6.3-astra', 'high'),
     role('claude-ui', 'default', ''), role('claude-lead', 'claude-opus-5-5', 'default'),
   ],
@@ -581,7 +581,7 @@ it('派活脚本会读分工配置才有「分工」入口；点开后右边换�
   expect(within(panel).getByText(t('dispatch.rolesIntro'))).toBeTruthy()
   expect(within(panel).getAllByRole('heading', { level: 3 }).map(item => item.textContent)).toEqual(['CCClaude Code', 'CXCodex', 'AGAntigravity'])
   const names = (agent: string) => within(within(panel).getByRole('region', { name: agent })).getAllByRole('heading', { level: 4 }).map(item => item.textContent)
-  expect([names('Claude Code'), names('Codex'), names('Antigravity')]).toEqual([['分工和收尾', '做界面'], ['写关键代码', '跑代码查问题', '审查代码'], ['写常规代码', '读文件查问题', '出方案', '改文案', '联网调研']])
+  expect([names('Claude Code'), names('Codex'), names('Antigravity')]).toEqual([['分工和收尾', '做界面'], ['写关键代码', '跑代码查问题', '审查代码'], ['写常规代码', '读文件查问题', '出方案', '改文案']])
   expect(rowOf('审查代码').textContent).toContain('强度自动至少「很深」')
   // 每个框的名字带角色名；强度写成中文，模型不分强度时没有强度框。
   expect([shown(modelBox('审查代码')), shown(effortBox('审查代码'))]).toEqual(['GPT-6.3 Astra', '很深'])

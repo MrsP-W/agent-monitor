@@ -17,11 +17,11 @@ it('只放行会读会说的工具，改文件、连接器、另开工作树的�
 
 it.each([
   `codex-worker --read /Users/me/shop "查慢在哪"`, `cd '/Users/me/shop' && agy-ask --read . '查 "慢" 在哪' 2>&1`, `~/bin/codex-worker --read --resume a-1 . "接着查"`,
-  `/Users/me/bin/agy-ask --research . "查文档"`, `codex-worker --read . "$(cat <<'EOF'\n查 \`a\` 和 $(b) ; rm -rf "x"\nEOF\n)"`, `agy-ask --read . "$(cat /tmp/任务.md)"`.replace('任务', 'task'),
+  `/Users/me/bin/agy-ask --read . "查文档"`, `codex-worker --read . "$(cat <<'EOF'\n查 \`a\` 和 $(b) ; rm -rf "x"\nEOF\n)"`, `agy-ask --read . "$(cat /tmp/任务.md)"`.replace('任务', 'task'),
 ])('只读派活原样放行：%s', command => expect(bash(command)).toBe('放行'))
 
 it.each([
-  `codex-worker /Users/me/shop "改"`, `agy-worker . "改"`, `codex-review . main`, `codex-worker --resume a --read . "改"`, `codex-worker --read . "查"; rm a`, `codex-worker --read . "查" && rm a`,
+  `codex-worker /Users/me/shop "改"`, `agy-worker . "改"`, `agy-ask --research . "查资料"`, `codex-review . main`, `codex-worker --resume a --read . "改"`, `codex-worker --read . "查"; rm a`, `codex-worker --read . "查" && rm a`,
   `codex-worker --read . "查" > a`, `codex-worker --read . "$(rm a)"`, 'codex-worker --read . "`rm a`"', `codex-worker --read . "查"\nrm a`, `X=1 codex-worker --read . "查"`, `cd a && agy-worker . "改"`,
   `/tmp/codex-worker --read . "查"`, `codex-worker --read . "$(cat <<'EOF'\n查\nEOF\nrm a)"`, `cd a; codex-worker . "改"`, `cd $(rm a) && agy-ask --read . "查"`,
 ])('写代码的派活和夹带别的命令的都拦下：%s', command => expect(bash(command)).toBe('拦下'))

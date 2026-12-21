@@ -2465,6 +2465,11 @@
 }
 .usageHistoryLine em { color: var(--dsh-scope-run); font-style: normal; }
 .usageTotals { display: block; font-size: 10.5px; line-height: 13px; font-variant-numeric: tabular-nums; }
+/* API 赠送额度：沿用订阅卡的样式，卡片本身不可点。 */
+.usageApiHead { padding: 9px 2px 4px; border-bottom: 1px solid var(--dsh-scope-rule); color: var(--dsh-scope-dim); font-size: 10.5px; line-height: 14px; letter-spacing: .08em; }
+.usageCard[data-provider] { box-sizing: border-box; cursor: default; }
+.usageCard[data-provider] .usageQuotaValue { white-space: nowrap; }
+.usageApiNote { display: block; margin-top: 3px; color: var(--dsh-scope-dim); font-size: 10.5px; line-height: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .usageFoot { flex: none; padding: 6px 2px 0; border-top: 1px solid var(--dsh-scope-ink); color: var(--dsh-scope-dim); font-size: 10.5px; line-height: 14px; font-variant-numeric: tabular-nums; }
 .usageFoot div { display: flex; justify-content: space-between; gap: 6px; white-space: nowrap; }
 .usageFoot b { color: var(--dsh-scope-ink); font-weight: 600; }
@@ -2475,7 +2480,7 @@
 .usageSignal[data-state='off']::before { color: var(--dsh-scope-err); }
 @media (hover: hover) {
   .navItem:not([aria-current]):hover { background: color-mix(in srgb, var(--dsh-scope-ink) 7%, transparent); color: var(--dsh-scope-ink); }
-  .usageCard:not([aria-pressed='true']):hover { background: color-mix(in srgb, var(--dsh-scope-ink) 5%, transparent); }
+  button.usageCard:not([aria-pressed='true']):hover { background: color-mix(in srgb, var(--dsh-scope-ink) 5%, transparent); }
 }
 @media (prefers-reduced-motion: reduce) {
   .usageRun[data-on]::before { animation: none; }

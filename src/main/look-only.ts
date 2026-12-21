@@ -42,6 +42,7 @@ function readOnlyDispatch(command: string, home: string) {
   if (list.includes('&&') || list.includes('2>&1')) return
   const name = ['~/bin/', join(home, 'bin') + '/'].reduce((text, dir) => text.startsWith(dir) ? text.slice(dir.length) : text, list[0] ?? '')
   if (name !== 'agy-ask' && !(name === 'codex-worker' && list[1] === '--read')) return
+  if (name === 'agy-ask' && list.includes('--research')) return  // 联网调研已停用，只交 Gemini
   return [...lead, `'${join(home, 'bin', name).replaceAll("'", `'"'"'`)}'`, ...list.slice(1), ...tail].join(' ')
 }
 

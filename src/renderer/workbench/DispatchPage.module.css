@@ -109,12 +109,25 @@
 .chat { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: 12px; background: var(--raised); box-shadow: var(--raised-shadow); overflow: clip; container-type: inline-size; }
 .chat[data-blank] { align-items: center; justify-content: center; gap: 14px; padding: 24px; color: var(--muted); font-size: 14px; text-align: center; }
 .cHead { display: flex; flex: none; align-items: center; gap: 10px; min-height: 48px; margin: 0 20px; padding-bottom: 4px; border-bottom: 1px solid var(--s-ink); background: var(--ticks) left bottom / 100% 5px no-repeat; }
-.cHead h2 { min-width: 0; overflow: hidden; font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
-.cDir { flex: 0 1 auto; min-width: 40px; overflow: hidden; color: var(--s-dim); font: 11.5px/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.cHead h2 { min-width: min(4.5em, 30%); overflow: hidden; font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
+/* 挤的时候文件夹名先让，群名至少留几个字。 */
+.cDir { flex: 0 100 auto; min-width: 40px; overflow: hidden; color: var(--s-dim); font: 11.5px/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .members { display: flex; flex: none; align-items: center; gap: 8px; margin-left: auto; color: var(--s-dim); font: 11.5px/18px var(--mono); white-space: nowrap; }
 /* 三家能点（点名），「你」不能点。 */
 .dispatch .members > :is(button, span) { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px; border: 0; background: transparent; color: var(--s-dim); font: inherit; }
 .members + .btn { margin-left: 4px; }
+@container (max-width: 560px) { .cHead:has(> .btn) .cDir { display: none; } }
+/* 有上下文用量时这一排多占两百多像素：先收成员名字，再收起成员，最后按钮只留图标。 */
+@container (max-width: 1320px) { .cHead:has(> .ctx) .mName { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } .dispatch .cHead:has(> .ctx) .members > :is(button, span) { padding: 3px 2px; } .cHead:has(> .ctx) .members { gap: 4px; } }
+@container (max-width: 1060px) { .cHead:has(> .ctx) .members { display: none; } .cHead:has(> .ctx) > .spent, .cHead:has(> .ctx):not(:has(> .spent)) > .ctx { margin-left: auto; } }
+@container (max-width: 880px) { .dispatch .cHead:has(> .ctx) > .btn:is([data-changes], [data-thing]) { width: 26px; padding: 0; justify-content: center; } .cHead:has(> .ctx) > .btn:is([data-changes], [data-thing]) > span { display: none; }
+  .dispatch .cHead:has(> .ctx) > .btn[data-changes]:has(> .count) { width: auto; padding: 0 4px; } .dispatch .cHead:has(> .ctx) > .btn[data-thing][data-alert] { width: auto; padding: 0 6px; gap: 5px; } }
+@container (max-width: 340px) { .cHead h2 { min-width: 2.5em; } .dispatch .cHead { gap: 6px; } }
+/* 最窄时正在干活还会多出「都停下」和任务卡：放不下就折到第二行，不截掉。 */
+@container (max-width: 520px) { .cHead { flex-wrap: wrap; row-gap: 2px; padding-top: 4px; } .cHead h2 { flex: 1 1 4.5em; } }
+@container (max-width: 340px) { .cHead h2 { flex-basis: 2.5em; } }
+/* 一排放不下时先收名字：成员只留头像（名字留给读屏和悬停），再窄连按钮也只留图标。 */
+@container (max-width: 1060px) { .mName { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } .dispatch .members > :is(button, span) { padding: 3px 2px; } .members { gap: 4px; } }
 .dispatch .back { display: none; flex: none; place-items: center; width: 28px; height: 28px; margin-left: -6px; padding: 0; border: 0; background: transparent; color: var(--s-ink); }
 /* 分工页在宽屏也要有地方退回聊天。 */
 .dispatch .back[data-always] { display: grid; }
@@ -127,11 +140,11 @@
 .dispatch .cHead > .btn[data-card][data-state] { border-color: var(--s-run); color: var(--s-ink); font-weight: 600; }
 .dispatch .cHead > .btn[data-card][data-state='blocked'] { border-color: var(--s-err); }
 @container (max-width: 520px) { .dispatch .cHead > .btn[data-card] { padding: 0 6px; gap: 5px; } .cHead:has(> .btn[data-card]) .cDir { display: none; } }
-@container (max-width: 640px) { .dispatch .cHead > .btn[data-changes] { width: 26px; padding: 0; justify-content: center; } .cHead > .btn[data-changes] > span { display: none; } .dispatch .cHead > .btn[data-changes]:has(> .count) { width: auto; padding: 0 4px; } }
+@container (max-width: 720px) { .dispatch .cHead > .btn[data-changes] { width: 26px; padding: 0; justify-content: center; } .cHead > .btn[data-changes] > span { display: none; } .dispatch .cHead > .btn[data-changes]:has(> .count) { width: auto; padding: 0 4px; } }
 .cHead > .btn[data-changes] > .count { min-width: 16px; height: 16px; padding: 0 4px; margin-right: -3px; }
 /* 「另开一件事」和「看改动」同一排、同一个样子；窄了只留加号。 */
 .dispatch .cHead > .btn[data-thing] { height: 24px; margin-left: 0; padding: 0 9px; }
-@container (max-width: 520px) { .dispatch .cHead > .btn[data-thing] { width: 26px; padding: 0; justify-content: center; } .cHead > .btn[data-thing] > span { display: none; } .dispatch .cHead > .btn[data-thing][data-alert] { width: auto; padding: 0 6px; gap: 5px; } }
+@container (max-width: 720px) { .dispatch .cHead > .btn[data-thing] { width: 26px; padding: 0; justify-content: center; } .cHead > .btn[data-thing] > span { display: none; } .dispatch .cHead > .btn[data-thing][data-alert] { width: auto; padding: 0 6px; gap: 5px; } }
 /* 自动开工有结果等他看：和任务卡入口一样的提醒点。 */
 .cHead > .btn[data-alert] > i { flex: none; width: 7px; height: 7px; background: var(--s-run); }
 .dispatch .cHead > .btn[data-alert] { border-color: var(--s-run); color: var(--s-ink); font-weight: 600; }

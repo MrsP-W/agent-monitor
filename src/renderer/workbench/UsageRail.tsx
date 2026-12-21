@@ -8,6 +8,7 @@ import { shownRunOut, windowTimeLeft } from '../../shared/usage-forecast.ts'
 import { quotaCardStale, quotaSlots, usageAlertReport, usageStatus, type QuotaWindow } from './monitor/usage-alerts.ts'
 import { agentKey, dispatchSources } from './MonitorSettings.tsx'
 import type { WorkbenchShellProps, WorkbenchText } from './WorkbenchShell.tsx'
+import type { ApiCredit, ApiCreditProvider, ApiCreditState } from '../../shared/api-credits.ts'
 import css from './WorkbenchShell.module.css'
 
 const MINUTE = 60_000
@@ -34,6 +35,55 @@ export function tokenCount(value: number, locale: string | undefined, partial = 
 function price(amount: number, currency: string, locale: string | undefined): string {
   const digits = Math.abs(amount) < 100 ? 2 : 0
   return new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount)
+}
+
+/** 美元金额：整数不带小数（$50），其余保留到分（$12.50）；不到一分的写成 <$0.01，不显示成 $0。 */
+function dollars(amount: number, locale: string | undefined): string {
+  const format = (value: number, digits: number) => new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value)
+  if (amount !== 0 && Math.abs(amount) < 0.005) return amount > 0 ? `<${format(0.01, 2)}` : format(0, 0)
+  return format(amount, Number.isInteger(Math.round(amount * 100) / 100) ? 0 : 2)
+}
+
+const API_PROVIDERS: readonly ApiCreditProvider[] = ['openai', 'anthropic', 'google']
+const API_STATE_TEXT = {
+  low: 'monitor.apiCreditLow', stopped: 'monitor.apiCreditStopped', exhausted: 'monitor.apiCreditExhausted',
+  expired: 'monitor.apiCreditExpired', unset: 'monitor.apiCreditUnset',
+} as const satisfies Record<Exclude<ApiCreditState, 'ok'>, string>
+
+/** 三家 API 赠送额度，每家一张卡；只用随用量快照传进来的数据。没有数据时整组不出现。 */
+function ApiCreditCards({ credits, t, locale }: { credits: readonly ApiCredit[] | undefined; t: WorkbenchText; locale: string | undefined }) {
+  const cards = API_PROVIDERS.flatMap(provider => credits?.find(credit => credit.provider === provider) ?? [])
+  if (!cards.length) return null
+  return <div role="group" aria-label={t('monitor.apiCreditsTitle')}>
+    <div className={css.usageApiHead} aria-hidden="true">{t('monitor.apiCreditsTitle')}</div>
+    {cards.map((credit) => {
+      const unset = credit.state === 'unset'
+      const status = credit.state === 'ok' ? undefined : t(API_STATE_TEXT[credit.state])
+      const level = credit.state === 'low' ? 'warn' : credit.state === 'ok' || unset ? undefined : 'danger'
+      const date = /^\d{4}-(\d{2}-\d{2})$/u.exec(credit.expires ?? '')?.[1]
+      const { leftUSD, grantUSD } = credit
+      const share = leftUSD !== undefined && grantUSD !== undefined && grantUSD > 0 ? Math.min(100, Math.max(0, leftUSD / grantUSD * 100)) : undefined
+      // 没有余额就不写金额，免得总额被看成剩余。
+      const value = leftUSD === undefined ? '' : [leftUSD, grantUSD].flatMap(amount => amount === undefined ? [] : [dollars(amount, locale)]).join(' / ')
+      return <div key={credit.provider} className={css.usageCard} data-provider={credit.provider} data-state={credit.state}>
+        <span className={css.usageCardHead}>
+          <span className={css.usageTag}>{t(`monitor.apiCredit.${credit.provider}`)}</span>
+          {!unset && credit.state !== 'expired' && date && <span className={css.usageRun}>{t('monitor.apiCreditExpires', { date })}</span>}
+        </span>
+        {unset ? <span className={css.usageApiNote}>{status}</span> : <>
+          <span className={css.usageQuota} data-level={level}>
+            <span className={css.usageQuotaLabel}>{t('monitor.apiCreditLeft')}</span>
+            {share !== undefined && <span className={css.usageGauge}><i style={{ width: `${share}%` }} /></span>}
+            {value && <span className={css.usageQuotaValue}>{value}</span>}
+            {status && <span className={css.usageShort}>▲ {status}</span>}
+          </span>
+          <span className={css.usageApiNote}>{credit.hermesUSD > 0
+            ? t('monitor.apiCreditSpentHermes', { n: dollars(credit.spentUSD, locale), hermes: dollars(credit.hermesUSD, locale) })
+            : t('monitor.apiCreditSpent', { n: dollars(credit.spentUSD, locale) })}</span>
+        </>}
+      </div>
+    })}
+  </div>
 }
 
 function dayKeyOf(date: Date): string {
@@ -302,8 +352,8 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
         <InstallLink href="https://github.com/steipete/CodexBar">{t(installOnly ? 'monitor.codexBarDownload' : 'monitor.codexBarLocal')}</InstallLink>
       </div>}
       {staleSource && updatedAt !== undefined && <p className={css.usageStale} data-usage-stale="">! <MinuteText now={now} format={at => t(staleSource === 'codexbar' ? 'monitor.usageStaleNote' : 'monitor.usageStaleNoteLogs', { when: moment(updatedAt, at, t, locale), age: span(at - updatedAt, t) })} /></p>}
-      {!installOnly && <div className={css.usageCards}>
-        {cards.map(card => <UsageCardButton key={card.agent} type="button" className={css.usageCard} data-agent={card.agent} data-stale={card.stale ? '' : undefined}
+      {(!installOnly || Boolean(usage?.apiCredits?.length)) && <div className={css.usageCards}>
+        {!installOnly && cards.map(card => <UsageCardButton key={card.agent} type="button" className={css.usageCard} data-agent={card.agent} data-stale={card.stale ? '' : undefined}
           aria-pressed={filter === card.agent} label={card.label} now={now} onClick={() => onFilter(filter === card.agent ? 'all' : card.agent)}>
           <span className={css.usageCardHead}>
             <span className={css.usageTag}>{`${card.no} — ${card.name}`}</span>
@@ -341,6 +391,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
           </span>
           {(card.total || card.estimate) && <span className={css.usageTotals}>{[card.total, card.estimate].filter(Boolean).join(' · ')}</span>}
         </UsageCardButton>)}
+        <ApiCreditCards credits={usage?.apiCredits} t={t} locale={locale} />
       </div>}
       {!installOnly && <div className={css.usageFoot}>
         <div><span>{t(missing.length ? 'monitor.usageSubtotal' : 'monitor.usageTodayTotal')}</span><b>{todayTotal || '—'}</b></div>

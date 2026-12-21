@@ -1,6 +1,8 @@
 import type { DiscoveryHealth, SessionFocus, SessionAttentionReport, SessionCompletionReport } from '../shared/native-decision.ts'
 import type { ChatBridge } from '../shared/chat.ts'
 import type { AutoloopBridge } from '../shared/autoloop.ts'
+import type { ApiCredit } from '../shared/api-credits.ts'
+export type { ApiCredit, ApiCreditProvider, ApiCreditState } from '../shared/api-credits.ts'
 export type { AutoloopCard, AutoloopDecision, AutoloopSnapshot, AutoloopAnswerResult } from '../shared/autoloop.ts'
 
 /** Plain usage snapshot shared across the preload boundary. */
@@ -11,7 +13,7 @@ type LocalCost = { amount: number; currency: string; kind: 'estimate' } & (
 /** One local calendar day of provider usage. A day carries tokens, an estimated cost, or both. */
 export interface LocalDailyUsage { dayKey: string; tokens?: number; costUSD?: number }
 export interface LocalUsage { groupedQuotas?: true; creditsRemaining?: number; creditsObservedAt?: number; daily?: LocalDailyUsage[]; tokens?: number; tokenScope?: 'observed' | 'last30days'; tokenObservedAt?: number; todayTokens?: number; todayKey?: string; latestTokenAt?: number; partial?: boolean; observedAt?: number; quotas?: LocalQuota[]; cost?: LocalCost; state?: 'ok' | 'missing' | 'error' }
-export type LocalUsageSnapshot = Partial<Record<'codex' | 'antigravity' | 'claude', LocalUsage>> & { widgetState?: 'pending' | 'not-installed'; widgetUpdatedAt?: number }
+export type LocalUsageSnapshot = Partial<Record<'codex' | 'antigravity' | 'claude', LocalUsage>> & { widgetState?: 'pending' | 'not-installed'; widgetUpdatedAt?: number; apiCredits?: ApiCredit[] }
 /** Persistent standalone monitor switches. Every switch starts enabled. */
 export type MonitorSwitch = 'error' | 'approval' | 'keepInTray' | 'codex' | 'claude' | 'antigravity'
 export interface ExplainSettings { enabled: boolean; projects: string[]; sensitiveWords: string[]; monthTokens: number; monthLimit: number; month: string }
