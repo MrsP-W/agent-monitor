@@ -40,6 +40,7 @@ function bridge(more: { chat?: Partial<GroupChat>; groups?: GroupInfo[] } = {}) 
     merges: [] as MergeResult[],
     mergeThing: vi.fn<DispatchBridge['mergeThing']>(async () => api.merges.shift() ?? { state: 'ok', sha: 'mmm000' }),
     board: vi.fn<DispatchBridge['board']>(async () => ({ at: Date.now(), items: [] })),
+    rules: vi.fn<DispatchBridge['rules']>(async () => []),
     decisions: vi.fn<DispatchBridge['decisions']>(async () => ({ at: Date.now(), items: [] })),
     recap: vi.fn<DispatchBridge['recap']>(async () => null),
     chat: vi.fn<DispatchBridge['chat']>(async key => { const chat = chats.get(key); return chat ? { ...chat, messages: [...chat.messages] } : null }),

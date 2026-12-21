@@ -26,6 +26,7 @@ import { maxChangeFiles } from '../shared/changes.ts'
 import { maxGroupFiles } from '../shared/dispatch.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import { Dispatch } from './dispatch.ts'
+import { validDraft } from './automations.ts'
 import { Groups, renderPreviewImage, type GroupAttachInput } from './groups.ts'
 import { GroupSpeech } from './group-speech.ts'
 import { Roles } from './roles.ts'
@@ -109,7 +110,7 @@ const groups = new Groups({
     // 跟总览的提醒用同一组开关：等拍板、出错、用量、做完了。
     const off = message.over ? !settings.options.quota : message.kind === 'ask' ? settings.disabled.includes('approval') : message.kind === 'failed' ? settings.disabled.includes('error') : !settings.options.done
     if (off || monitorForeground() || !Notification.isSupported()) return
-    const notice = new Notification({ title: message.over ? `${name}：用量超线` : message.kind === 'ask' ? `${name}：等你拍板` : message.kind === 'failed' ? `${name}：出错停下了` : `${name}：做完了`, body: message.text.slice(0, 160) })
+    const notice = new Notification({ title: message.over ? `${name}：用量超线` : message.kind === 'ask' ? `${name}：等你拍板` : message.kind === 'failed' ? `${name}：出错停下了` : message.kind === 'status' ? `${name}：自动开工` : `${name}：做完了`, body: message.text.slice(0, 160) })
     // 没人拿着的通知会被回收，点了就没反应。
     notices.add(notice)
     notice.on('click', () => { notices.delete(notice); groups.focus(key); showWindow() })
@@ -141,6 +142,11 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'decisions' ? groups.decisions() : action === 'recap' ? groups.recap() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
   if (action === 'set-role') return args.length === 5 ? roles.set(id, text, ask, args[4]) : refused
   if (typeof id !== 'string') return refused
+  if (action === 'rules') return args.length === 2 ? groups.rules(id) : null
+  if (action === 'save-rule') return !quitting && (args.length === 3 || args.length === 4) && validDraft(text) && (ask === undefined || typeof ask === 'string') ? groups.saveRule(id, text, ask) : null
+  if (action === 'pause-rule') return !quitting && args.length === 4 && typeof text === 'string' && typeof ask === 'boolean' ? groups.pauseRule(id, text, ask) : null
+  if (action === 'remove-rule') return !quitting && args.length === 3 && typeof text === 'string' ? groups.removeRule(id, text) : null
+  if (action === 'run-rule') return !quitting && args.length === 3 && typeof text === 'string' ? groups.runRule(id, text) : null
   if (action === 'change-text') {
     const [, , place, path, commit] = args
     return (args.length === 4 || args.length === 5) && typeof place === 'string' && typeof path === 'string' &&
@@ -566,9 +572,9 @@ else {
   void app.whenReady().then(() => {
     screenLocked = powerMonitor.getSystemIdleState(1) === 'locked'
     powerMonitor.on('lock-screen', () => { screenLocked = true; sendVisible(); sendForeground(false) })
-    powerMonitor.on('unlock-screen', () => { screenLocked = false; sendForeground(true); sendVisible() })
+    powerMonitor.on('unlock-screen', () => { screenLocked = false; sendForeground(true); sendVisible(); void groups.tick() })
     powerMonitor.on('suspend', () => { suspended = true; sendVisible(); sendForeground(false) })
-    powerMonitor.on('resume', () => { suspended = false; sendForeground(true); sendVisible() })
+    powerMonitor.on('resume', () => { suspended = false; sendForeground(true); sendVisible(); void groups.tick() })
     session.defaultSession.webRequest.onBeforeRequest((details, callback) =>
       callback({ cancel: /^(?:https?|wss?):/iu.test(details.url) && !explainer.allowsRequest(details) }))
     let launchHidden = false
@@ -587,6 +593,7 @@ else {
   app.on('before-quit', event => {
     if (!allowQuit(event)) return
     quitting = true
+    groups.stopAutomations()
     speech.dispose()
     recovery?.dispose()
     monitor?.close()

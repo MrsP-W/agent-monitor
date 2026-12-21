@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, readdir, realpath, rmdir } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm, rmdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { maxCommitText, type ChangesSnapshot, type MergeResult } from '../shared/changes.ts'
@@ -91,6 +92,27 @@ async function comparison(thing: ThingEntry, home: string) {
   if (!main.head || !copy?.head || !await owned(copy)) return
   const ancestor = line(await copy.git(['merge-base', main.head, copy.head]))
   return { main, copy, ancestor, all }
+}
+
+// 复查前用临时索引记住修复现场，检查后只在这棵已核实的副本恢复，不碰真正的暂存区。
+export async function checkCopy<T>(thing: ThingEntry, home: string, retry: boolean, check: () => Promise<T>) {
+  const { all } = await trees(thing.root, home)
+  const copy = all.find(tree => tree.id === thing.copy)
+  if (!copy || !await owned(copy)) throw new Error('找不到检查用的副本。')
+  const temp = await mkdtemp(join(tmpdir(), 'agent-monitor-index-'))
+  const options = { index: join(temp, 'index'), slow: true }
+  try {
+    await copy.git([...noHooks, 'read-tree', 'HEAD'], options)
+    if (retry) await copy.git([...noHooks, 'add', '-A'], options)
+    try {
+      return await check()
+    } finally {
+      if (!await owned(copy)) throw new Error('无法核实副本，已停止清理。')
+      // 先还原 .gitignore 等文件，再按原来的忽略规则清掉新文件。
+      await copy.git([...noHooks, 'checkout-index', '-af'], options)
+      await copy.git([...noHooks, 'clean', '-ffd'], options)
+    }
+  } finally { await rm(temp, { recursive: true, force: true }) }
 }
 
 export async function copyChanges(thing: ThingEntry, project: Project): Promise<ChangesSnapshot | null> {

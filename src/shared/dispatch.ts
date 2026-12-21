@@ -236,7 +236,35 @@ export interface GroupThing {
   openedAt: number
   /** 合回或不要的时间。 */
   closedAt?: number
+  /** 自动开工的：来自哪条规则。总指挥自己在这件事里说过话就没有了，从那以后和普通的事一样。 */
+  auto?: string
 }
+/** 一个群最多几条自动开工规则；检查命令最长多少字；同一次检查没过，最多自动修几次。 */
+export const maxRules = 10
+export const maxCheckText = 500
+export const maxFixes = 2
+/** 总指挥填的内容。time 是本机时间 HH:mm，每天到点做一次。say 到点另开一件事说这句话；check 到点在副本里跑这条命令，没过才叫 Claude 修。 */
+export type AutoDraft = { time: string } & ({ kind: 'say'; text: string } | { kind: 'check'; command: string })
+/**
+ * 一条规则最近一次的结果。
+ * checking 正在跑检查；working Claude 在干；waiting 停下等总指挥（要授权或有问题要定）；
+ * passed 检查通过，没动用模型；review 做完了、有改动等他看；done 做完了，没有改动；
+ * stuck 修了 maxFixes 次还没过，停下了；stopped 总指挥叫停、接手了，或这件事已经合回、不要了；
+ * missed 到点时监控台没开或电脑在睡觉，不补跑；skipped 到点了但没开工，看 why；failed 没跑成，看 text。
+ */
+export interface AutoResult {
+  at: number
+  state: 'checking' | 'working' | 'waiting' | 'passed' | 'review' | 'done' | 'stuck' | 'stopped' | 'missed' | 'skipped' | 'failed'
+  /** 只有 skipped 有。quota Claude 额度快用完、用完或读不到；full 已有三件在干；active 上次自动开的那件还没了结。quota 在检查没过、不能去修时也用。 */
+  why?: 'quota' | 'full' | 'active'
+  /** 检查输出的末尾、Claude 的总结，或没跑成的原因。 */
+  text?: string
+  /** 自动开的那件事的 key，点了能切过去；检查通过时没有。 */
+  thing?: string
+  /** 已经修了几次，只有检查没过的有。 */
+  fixes?: number
+}
+export type AutoRule = AutoDraft & { id: string; paused: boolean; createdAt: number; /** 下次几点开工；暂停时没有。 */ next?: number; last?: AutoResult }
 /**
  * 开一件事的结果。full 同时在干的已经满了；no-repo 文件夹没用 Git 管理或还没有第一次提交，不能建副本；
  * 其余同 GroupSay。ok 时副本可能还在建，建好才会把话送出去。
@@ -509,6 +537,16 @@ export interface DispatchBridge {
   changeText(key: string, place: string, path: string, commit?: string): Promise<ChangeText | null>
   /** 把勾选的文件提交到那个文件夹现在的分支，只在本机，不推送。paths 是 ChangeFile.path。 */
   commitChanges(key: string, place: string, paths: string[], stamp: string, text: string): Promise<CommitResult>
+  /** 这个群的自动开工规则，按时间排；传群的 key。还没加过就是空的，读不出来时为 null。 */
+  rules(key: string): Promise<AutoRule[] | null>
+  /** 加一条；带 id 是改那一条，上次结果留着，内容变了时重新算下次时间。没存上（内容不对、满了、规则不在了）时为 null。 */
+  saveRule(key: string, draft: AutoDraft, id?: string): Promise<AutoRule[] | null>
+  /** 暂停或恢复。暂停只管以后，不停正在干的那件。 */
+  pauseRule(key: string, id: string, paused: boolean): Promise<AutoRule[] | null>
+  /** 删掉规则；已经开的事不动。 */
+  removeRule(key: string, id: string): Promise<AutoRule[] | null>
+  /** 现在就跑一次，暂停着也能跑；限制和到点自动跑的一样。结果写进 last。只登记、马上返回，不等跑完。 */
+  runRule(key: string, id: string): Promise<AutoRule[] | null>
   detail(id: string): Promise<DispatchDetail | null>
   stop(id: string): Promise<DispatchStop>
 }

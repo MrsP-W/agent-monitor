@@ -12,7 +12,7 @@ const utf8 = (slice: { data: Uint8Array } | null | undefined) => slice ? Buffer.
 let tray: MonitorTray
 const state = vi.hoisted(() => ({
   home: '/fixture', attachTray: vi.fn(), handle: vi.fn(), loaded: vi.fn(async (_path: string) => {}), notifications: [] as EventEmitter[],
-  chats: 0, groups: 0, resume: vi.fn(async () => {}), save: vi.fn(async () => {}), stopChat: vi.fn(async () => {}),
+  chats: 0, groups: 0, resume: vi.fn(async () => {}), save: vi.fn(async () => {}), stopAutomations: vi.fn(), stopChat: vi.fn(async () => {}),
 }))
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
@@ -73,7 +73,7 @@ vi.mock('../../src/main/chat.ts', async importOriginal => ({
   ChatMonitor: class { get count() { return state.chats }; shutdown = state.stopChat },
 }))
 vi.mock('../../src/main/groups.ts', () => ({
-  Groups: class { get count() { return state.groups }; resume = state.resume; shutdown = state.save },
+  Groups: class { get count() { return state.groups }; resume = state.resume; shutdown = state.save; stopAutomations = state.stopAutomations },
 }))
 vi.mock('../../src/main/autoloop.ts', () => ({ AutoloopMonitor: class { start() {} stop() {} } }))
 vi.mock('../../src/main/monitor-usage.ts', () => ({ MonitorUsageReader: class { async close() {} }, spawnSnapshotRead: async () => '' }))
@@ -87,6 +87,7 @@ async function launch() {
   state.chats = state.groups = 0
   state.resume.mockClear()
   state.save.mockClear()
+  state.stopAutomations.mockClear()
   state.stopChat.mockClear()
   await import('../../src/main/main.ts')
   const { app, dialog } = await import('electron')
@@ -135,11 +136,15 @@ it('启动就恢复群聊，只有群在干活时退出不询问，等中断记�
   expect(state.save).toHaveBeenCalledOnce()
   expect(event.preventDefault).toHaveBeenCalledOnce()
   expect(app.quit).not.toHaveBeenCalled()
+  // 还在等中断记录时不算退出，定时开工照常
+  expect(state.stopAutomations).not.toHaveBeenCalled()
   saved.resolve()
   await vi.advanceTimersByTimeAsync(0)
   expect(app.quit).toHaveBeenCalledOnce()
   app.emit('before-quit', event)
   expect(event.preventDefault).toHaveBeenCalledOnce()
+  // 真正退出时停掉定时开工，免得它的计时器让进程退不掉
+  expect(state.stopAutomations).toHaveBeenCalledOnce()
 })
 
 it('群和快捷回复同时在跑时只问快捷回复，取消退出不打断群', async () => {
@@ -152,6 +157,7 @@ it('群和快捷回复同时在跑时只问快捷回复，取消退出不打断�
   expect(dialog.showMessageBoxSync).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('1 条快捷回复指令') }))
   expect(state.stopChat).not.toHaveBeenCalled()
   expect(state.save).not.toHaveBeenCalled()
+  expect(state.stopAutomations).not.toHaveBeenCalled()
   app.emit('before-quit', event)
   await vi.advanceTimersByTimeAsync(0)
   expect(state.stopChat).toHaveBeenCalledOnce()

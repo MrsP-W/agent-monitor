@@ -74,6 +74,7 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
     }),
     mergeThing: vi.fn<DispatchBridge['mergeThing']>(async () => ({ state: 'failed' })),
     dropThing: vi.fn<DispatchBridge['dropThing']>(async () => true),
+    rules: vi.fn<DispatchBridge['rules']>(async () => []),
     /** 分工配置；null 表示派活脚本还不会读，入口不出现。 */
     roleSnap: null as RolesSnapshot | null,
     roles: vi.fn<DispatchBridge['roles']>(async () => api.roleSnap),

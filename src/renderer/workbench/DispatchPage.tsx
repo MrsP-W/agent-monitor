@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { dayTokenLine, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, maxThings, lookOf, openAsks, permitOptions, taskTokenLine, type BoardItem, type BoardSnapshot, type ContextUse, type DispatchBridge, type DispatchDetail, type DispatchRun, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupPermit, type GroupResult, type GroupSpeaker, type GroupSay, type GroupsSnapshot, type GroupTask, type GroupTokens, type RoleId, type RoleSetting, type RolesSnapshot } from '../../shared/dispatch.ts'
-import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconFilesDiffOutlineMedium, IconMicrophoneOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
+import { IconAlarmClockOutlineMedium, IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconFilesDiffOutlineMedium, IconMicrophoneOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
 import { useForeground } from './foreground.ts'
+import { DispatchAuto, resetAutoMemory } from './DispatchAuto.tsx'
 import { DispatchChanges, pendingNotes, resetChangesMemory } from './DispatchChanges.tsx'
 import { BoardViews, boardPanel, DayRecapView, DecisionsView, daysMemory, resetDaysMemory, type DaysTarget } from './DispatchDays.tsx'
 import { Ava, DISPATCH_REFRESH_MS, Markdown, Results, Tag, usePolled } from './DispatchParts.tsx'
@@ -10,6 +11,7 @@ import { PaneSplit } from './PaneSplit.tsx'
 import { fitGroups, GROUPS_INSET, readGroupsWidth, writeGroupsWidth } from './monitor/layout.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import { agentKeys, agoText, askCounts, askKey, boardSections, busyThings, cardOpen, clockText, contextLevel, countText, dayText, dispatchAgents, firstSentence, folderName, groupFamily, groupTurns, lastMoveAt, modelName, nativeAsks, nowText, outsideOpen, plainSteps, projectLabel, rivalSessions, spanText, stalledMinutes, targetKey, taskTag, thingLive, thingLook, tokenSum, tokensText, type BoardRow, type BoardSection, type CardChoice, type GroupTurn, type ThingLook } from './monitor/dispatch-view.ts'
+import { autoAlert } from './monitor/auto-view.ts'
 import type { BoardMode } from './monitor/days-view.ts'
 import type { MonitorSession } from './monitor/model.ts'
 import { dismissedSnapshot, subscribeDismissed } from './monitor/dismissed.ts'
@@ -56,7 +58,7 @@ function permitEnds(messages: readonly GroupMessage[]): ReadonlyMap<string, Perm
 }
 
 /** 换页再回来还停在原处（是不是正在写「另开一件事」的第一句、哪些群正在开、刚合回或不要了还没在清单里读回来的事；「全部项目」停在哪个视图、小结的日子和决定记录的搜索词记在 DispatchDays 的 daysMemory）：选中的群（没有就是「全部项目」）、是不是开着分工页或看改动、点开的活、每个群没发出去的草稿和附件、在页面里切过的「只看不改」还是「动手做」、哪些群正在压缩和刚压缩的结果、每个群的任务卡是展开还是收起、每个群关掉了哪些顶部提示、上次看到的聊天、总看板和分工、哪些角色还在存。 */
-const memory: { key?: string | undefined; composing?: string | undefined; opening: ReadonlySet<string>; ended: ReadonlyMap<string, 'merged' | 'dropped'>; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles' | 'changes'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; looks: ReadonlyMap<string, boolean>; compacting: ReadonlySet<string>; compacted: ReadonlyMap<string, Compacted>; cards: Map<string, CardChoice>; closed: Map<string, Closed>; chats: Map<string, GroupChat>; board?: BoardSnapshot | null | undefined; roles?: RolesSnapshot | null | undefined; savingRoles: ReadonlySet<RoleId> } = { opening: new Set(), ended: new Map(), savingRoles: new Set(), view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), looks: new Map(), compacting: new Set(), compacted: new Map(), cards: new Map(), closed: new Map(), chats: new Map() }
+const memory: { key?: string | undefined; composing?: string | undefined; opening: ReadonlySet<string>; ended: ReadonlyMap<string, 'merged' | 'dropped'>; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles' | 'changes' | 'auto'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; looks: ReadonlyMap<string, boolean>; compacting: ReadonlySet<string>; compacted: ReadonlyMap<string, Compacted>; cards: Map<string, CardChoice>; closed: Map<string, Closed>; chats: Map<string, GroupChat>; board?: BoardSnapshot | null | undefined; roles?: RolesSnapshot | null | undefined; savingRoles: ReadonlySet<RoleId> } = { opening: new Set(), ended: new Map(), savingRoles: new Set(), view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), looks: new Map(), compacting: new Set(), compacted: new Map(), cards: new Map(), closed: new Map(), chats: new Map() }
 /** 取到的缩略图，换页、重画都不再取。 */
 const thumbs = new Map<string, Promise<string | null>>()
 /** 缩略图最多记这么多张，多了先丢最久没看的。 */
@@ -65,7 +67,7 @@ const THUMB_LIMIT = 200
 const watchers = new Set<() => void>()
 const changed = () => { for (const sync of watchers) sync() }
 /** 测试之间清掉记住的看法。 */
-export function resetDispatchMemory() { memory.key = undefined; memory.composing = undefined; memory.opening = new Set(); memory.ended = new Map(); memory.focused = undefined; memory.view = 'chat'; memory.panel = 'chat'; memory.roles = undefined; memory.savingRoles = new Set(); roleQueue = undefined; memory.opened = undefined; memory.drafts = new Map(); memory.speaking = new Set(); memory.files = new Map(); memory.looks = new Map(); memory.compacting = new Set(); memory.compacted = new Map(); memory.cards = new Map(); memory.closed = new Map(); memory.chats = new Map(); memory.board = undefined; thumbs.clear(); resetChangesMemory(); resetDaysMemory() }
+export function resetDispatchMemory() { memory.key = undefined; memory.composing = undefined; memory.opening = new Set(); memory.ended = new Map(); memory.focused = undefined; memory.view = 'chat'; memory.panel = 'chat'; resetAutoMemory(); memory.roles = undefined; memory.savingRoles = new Set(); roleQueue = undefined; memory.opened = undefined; memory.drafts = new Map(); memory.speaking = new Set(); memory.files = new Map(); memory.looks = new Map(); memory.compacting = new Set(); memory.compacted = new Map(); memory.cards = new Map(); memory.closed = new Map(); memory.chats = new Map(); memory.board = undefined; thumbs.clear(); resetChangesMemory(); resetDaysMemory() }
 let serial = 0
 /** 保存分工排着队来，换页也不断。 */
 let roleQueue: Promise<RolesSnapshot | null> | undefined
@@ -326,6 +328,12 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   /** 看改动占着聊天的位置：这个群的文件夹是 Git 仓库才有；另开的事建好了、还没收尾时有。 */
   const canChanges = info?.thing ? info.thing.state === 'open' : chat?.repo === true
   const showChanges = panel === 'changes' && !showRoles && info !== undefined && canChanges
+  /** 自动开工占着聊天的位置：只有群有，另开的事没有。 */
+  const showAuto = panel === 'auto' && !showRoles && info !== undefined && !info.thing && !fresher
+  // 群聊开着时跟着群清单的节奏读它的自动开工规则：有需要他看、还没看过的结果，入口上带提醒圆点。
+  const autoKey = info && !info.thing && !fresher && !showAuto && !showRoles && panel === 'chat' ? info.key : undefined
+  const readAuto = useMemo(() => autoKey === undefined ? undefined : () => bridge.rules(autoKey), [bridge, autoKey])
+  const [autoRules] = usePolled(readAuto, DISPATCH_REFRESH_MS)
   /** 窄窗口里从分工页回到群清单，也就离开了分工页。 */
   const leaveRoles = () => { setPanel('chat'); setView('list') }
 
@@ -530,13 +538,13 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
       else if (dropAsk) setDropAsk(false)
       else if (confirm) setConfirm(false)
       else if (opened) closeDrawer()
-      else if (showRoles || showChanges) setPanel('chat')
+      else if (showRoles || showChanges || showAuto) setPanel('chat')
       else return
       event.preventDefault()
     }
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
-  }, [haltAsk, dropAsk, confirm, opened, closeDrawer, showRoles, showChanges])
+  }, [haltAsk, dropAsk, confirm, opened, closeDrawer, showRoles, showChanges, showAuto])
 
   const stop = async () => {
     if (!opened || stopping) return
@@ -617,6 +625,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
       {showRoles ? <DispatchRoles snapshot={roles} saving={savingRoles} t={t} onSave={saveRole} onBack={leaveRoles} />
         : info && showChanges ? <DispatchChanges key={info.key} group={info} chat={chat} bridge={bridge} t={t} now={now} onSend={text => send(info.key, text, false, undefined, true)} onBack={() => setPanel('chat')}
           thing={info.thing} onMerged={() => merged(info.key, info.thing?.title ?? '')} onParent={() => { if (info.thing) { choose(info.thing.parent); setPanel('changes') } }} />
+        : info && showAuto ? <DispatchAuto key={info.key} group={info} bridge={bridge} t={t} now={now} thingOf={thing => groups.find(group => group.key === thing)?.thing} onThing={(thing, changes) => { choose(thing); if (changes) setPanel('changes') }} onBack={() => setPanel('chat')} />
         : info && root && fresher ? (slot => <Chat key={slot} info={{ key: slot, name: root.name, dir: root.dir, busy: false, waiting: false }} chat={BLANK} pending={pending.filter(item => item.key === slot || item.from === slot)} draft={drafts.get(slot) ?? ''} files={attached.get(slot) ?? []} error={sayError?.key === slot ? sayError.text : undefined}
         openId={opened?.id} haltAsk={false} halting={false} now={now} t={t} bridge={bridge} rivals={NONE} titleOf={titleOf ?? (session => session.title)} onOpenSession={onOpenSession}
         newThing={{ opening: opening.has(root.key), blocked: busyThings(root, live) >= maxThings ? t('dispatch.thing.new.full', { n: maxThings }) : memory.chats.has(root.key) && memory.chats.get(root.key)!.repo !== true && live.length === 0 ? t('dispatch.thing.new.no-repo') : undefined }}
@@ -640,7 +649,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
         speaking={speaking.has(info.key)} onSpeaking={on => setSpeaking(info.key, on)} onSpeech={(tail, next) => setSpeech(info.key, tail, next)} look={looks.get(info.key) ?? info.look === true} onLook={look => setLook(info.key, look)} onSend={(text, answer) => send(info.key, text, looks.get(info.key) ?? info.look === true, answer)} onOpen={open} onOpenFile={openFile} onOpenResult={(message, index) => openResult(info.key, message, index)}
         onAttach={list => attach(info.key, list)} onUnattach={local => unattach(info.key, local)} onAlert={text => alert(info.key, text)}
         compacting={compacting.has(info.key)} compacted={freshNote(compacted.get(info.key), now)} onCompact={() => void compact(info.key)}
-        onHaltAsk={on => { if (on) setDropAsk(false); setHaltAsk(on) }} onHalt={() => void halt()} onBack={() => setView('list')} onChanges={canChanges ? () => { setPanel('changes'); quiet() } : undefined}
+        onHaltAsk={on => { if (on) setDropAsk(false); setHaltAsk(on) }} onHalt={() => void halt()} onBack={() => setView('list')} onChanges={canChanges ? () => { setPanel('changes'); quiet() } : undefined} onAuto={info.thing ? undefined : () => { setPanel('auto'); quiet() }} autoAlert={autoAlert(info.key, autoRules)}
         reveal={reveal?.key === info.key ? reveal.id : undefined} onRevealed={() => setReveal(undefined)} />
         : all ? <Board sections={sections} loading={board === undefined} noGroups={snapshot !== undefined && family.roots.length === 0} addButton={addButton}
           groupName={project => groups.find(group => group.key === project)?.name} titleOf={titleOf ?? (session => session.title)}
@@ -826,7 +835,7 @@ type ChatParts = { t: WorkbenchText; now: number; openId: string | undefined; br
   /** 打开某条消息的第几个成果。 */
   onOpenResult: (message: string, index: number) => void }
 
-function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, haltAsk, halting, now, t, bridge, rivals, titleOf, onOpenSession, speaking, compacting, compacted, onDraft, onSpeaking, onSpeech, onSend, onOpen, onOpenFile, onOpenResult, onAttach, onUnattach, onAlert, onCompact, onHaltAsk, onHalt, onBack, onChanges, reveal, onRevealed, bar, sayTo, newThing, onNewThing, onMain, dropAsk = false, dropping = false, onDropAsk, onDrop }: {
+function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, haltAsk, halting, now, t, bridge, rivals, titleOf, onOpenSession, speaking, compacting, compacted, onDraft, onSpeaking, onSpeech, onSend, onOpen, onOpenFile, onOpenResult, onAttach, onUnattach, onAlert, onCompact, onHaltAsk, onHalt, onBack, onChanges, onAuto, autoAlert: autoDot = false, reveal, onRevealed, bar, sayTo, newThing, onNewThing, onMain, dropAsk = false, dropping = false, onDropAsk, onDrop }: {
   /** 群头下面那一排「同时在做的事」；没有另开的事时不带。 */
   bar?: ReactNode
   /** 输入框上写的「对哪件事说」；群里只有群聊一段时不带。 */
@@ -854,11 +863,15 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
   onHaltAsk: (on: boolean) => void; onHalt: () => void; onBack: () => void
   /** 打开「看改动」；现在没有改动可看时不带。 */
   onChanges: (() => void) | undefined
+  /** 自动开工的入口：只有群聊有。 */
+  onAuto?: (() => void) | undefined
+  /** 自动开工有需要他看、还没看过的结果。 */
+  autoAlert?: boolean
   /** 从总看板点过来的那条消息：滚到它、上一层颜色，找到后告诉外面一声。 */
   reveal: string | undefined; onRevealed: () => void
 }) {
   /** 这个群在「看改动」里写了还没发出去的意见有几条。 */
-  const unsent = pendingNotes(info.key).length, unsentId = useId()
+  const unsent = pendingNotes(info.key).length, unsentId = useId(), autoDotId = useId()
   const messages = useMemo<readonly GroupMessage[]>(() => [...chat?.messages ?? [], ...pending.map(item => ({ id: item.id, at: item.at, from: 'me' as const, kind: 'say' as const, text: item.text, ...(item.answer !== undefined && { answer: item.answer }), ...(item.files && { files: [...item.files] }), ...(item.look && { look: item.look }) }))], [chat, pending])
   const turns = useMemo(() => groupTurns(messages), [messages])
   /** 还没回的拍板问题才给按钮。 */
@@ -1127,10 +1140,11 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
   return <section ref={whole} className={css.chat} aria-label={fullName} onDragEnter={dragOver} onDragOver={dragOver} onDragLeave={dragLeave} onDrop={dropped}>
     <header className={css.cHead}>
       <button type="button" className={css.back} aria-label={t('dispatch.back')} onClick={onBack}><IconChevronLeftOutlineMedium size={14} /></button>
-      <h2 title={info.dir}>{info.name}</h2>{!thing && folderName(info.dir) !== info.name && <span className={css.cDir} title={info.dir}>{folderName(info.dir)}</span>}
+      <h2 title={info.dir}>{info.name}</h2>{thing?.auto !== undefined && <Tag s="live">{t('dispatch.thing.auto')}</Tag>}{!thing && folderName(info.dir) !== info.name && <span className={css.cDir} title={info.dir}>{folderName(info.dir)}</span>}
       {onChanges && <button type="button" className={css.btn} data-quiet="" data-changes="" aria-label={t('dispatch.changes')} aria-describedby={unsent > 0 ? unsentId : undefined} title={t('dispatch.changes')} onClick={onChanges}><IconFilesDiffOutlineMedium size={12} /><span>{t('dispatch.changes')}</span>
         {/* 写了意见还没发就回了群聊：在入口上留个数，免得忘了。 */}
         {unsent > 0 && <b id={unsentId} className={css.count} role="img" aria-label={t('dispatch.changes.pending', { n: unsent })}>{unsent}</b>}</button>}
+      {onAuto && <button type="button" className={css.btn} data-quiet="" data-thing="" aria-label={t('dispatch.auto')} aria-describedby={autoDot ? autoDotId : undefined} title={t('dispatch.auto')} data-alert={autoDot ? '' : undefined} onClick={onAuto}>{autoDot && <i aria-hidden="true" />}<IconAlarmClockOutlineMedium size={12} /><span>{t('dispatch.auto')}</span>{autoDot && <b id={autoDotId} className={css.hidden}>{t('dispatch.auto.alert')}</b>}</button>}
       {onNewThing && <button type="button" className={css.btn} data-quiet="" data-thing="" aria-label={t('dispatch.thing.new')} aria-pressed={newThing !== undefined} title={t('dispatch.thing.new')} onClick={onNewThing}><IconPlusOutlineMedium size={12} /><span>{t('dispatch.thing.new')}</span></button>}
       {cardHidden && <button ref={chip} type="button" className={css.btn} data-quiet="" data-card="" data-state={cardAlarm} title={t('dispatch.task.showTip', { goal: task.goal })} onClick={() => close({ task: '' }, 'card')}>
         {cardAlarm && <i aria-hidden="true" />}{t('dispatch.task.show')}{cardAlarm && <span className={css.hidden}>{t('dispatch.task.showState', { state: t(`dispatch.task.state.${cardAlarm}`) })}</span>}</button>}
@@ -1189,6 +1203,7 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
         // 按下时不让输入框失去焦点。
         <li key={agent} role="option" aria-selected={index === mention.pick} data-agent={agent} onMouseDown={event => { event.preventDefault(); name(agent, mention.start, mention.end) }}>
           <Ava who={agent} small t={t} />@{t(agentKeys[agent])}</li>)}</ul>}
+      {thing?.auto !== undefined && <p className={css.autoNote} role="note">{t('dispatch.thing.autoNote')}</p>}
       {sayTo !== undefined && <p id={sayToId} className={css.sayTo}>{sayTo}</p>}
       {drop && <p className={css.dropHint} aria-hidden="true">{t('dispatch.attach.drop')}</p>}
       {files.length > 0 && <ul className={css.tray} aria-label={t('dispatch.attach.list')}>{files.map(item =>
@@ -1233,8 +1248,8 @@ function ThingsBar({ root, live, closed, current, fresh, now, t, onPick, onDropA
   const mine = (key: string) => !fresh && key === current ? 'true' as const : undefined
   const chip = (item: GroupInfo, old = false) => {
     const thing = item.thing!, look = thingLook({ ...item, thing })
-    return <li key={item.key}><button type="button" className={css.thing} data-old={old ? '' : undefined} aria-current={mine(item.key)} aria-label={t('dispatch.thing.pick', { title: thing.title, state: t(`dispatch.thing.state.${look}`) })} title={thing.title} onClick={() => onPick(item.key)}>
-      <b>{thing.title}</b><ThingState look={look} t={t} />{old && <time>{stampText(thing.closedAt ?? thing.openedAt, now, t)}</time>}</button></li>
+    return <li key={item.key}><button type="button" className={css.thing} data-old={old ? '' : undefined} aria-current={mine(item.key)} aria-label={t(thing.auto !== undefined ? 'dispatch.thing.pickAuto' : 'dispatch.thing.pick', { title: thing.title, state: t(`dispatch.thing.state.${look}`) })} title={thing.title} onClick={() => onPick(item.key)}>
+      <b>{thing.title}</b>{thing.auto !== undefined && <Tag s="live">{t('dispatch.thing.auto')}</Tag>}<ThingState look={look} t={t} />{old && <time>{stampText(thing.closedAt ?? thing.openedAt, now, t)}</time>}</button></li>
   }
   const dropping = live.find(item => item.key === current)?.thing
   return <nav className={css.things} aria-label={t('dispatch.things')}>

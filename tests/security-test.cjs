@@ -331,3 +331,10 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
   })
   assert.deepEqual(network, [])
 })
+
+// 退出后留着的计时器会让打包一直卡在这里不结束。
+test('退出后不留会挡住进程结束的计时器', async () => {
+  await new Promise(resolve => setImmediate(resolve))
+  const left = process.getActiveResourcesInfo().filter(name => name === 'Timeout')
+  assert.deepEqual(left, [], '退出（before-quit）后还有计时器没停：在 main.ts 的 before-quit 里停掉它；主进程计时器不要用 unref，见 autoloop.ts 的注释')
+})

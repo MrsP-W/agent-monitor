@@ -45,6 +45,24 @@ function readOnlyDispatch(command: string, home: string) {
   return [...lead, `'${join(home, 'bin', name).replaceAll("'", `'"'"'`)}'`, ...list.slice(1), ...tail].join(' ')
 }
 
+// 沙箱和写文件工具共用副本根目录之后的路径规则。沙箱正则用字符组同时匹配大小写。
+const protectedPath = '/([^/]+/)*[.](git|claude|mcp[.]json)(/|$)'.replace(/[a-z]/gu, c => `[${c}${c.toUpperCase()}]`)
+export const protectedCopyPath = new RegExp('^' + protectedPath, 'u')
+
+type AutoAnswer = LookAnswer | 'ask' | 'allow' | { allow: true; input: Record<string, unknown> }
+export function autoAnswer(tool: string, input: Record<string, unknown>, look = false): AutoAnswer {
+  if (tool === 'Bash') {
+    if (typeof input.command !== 'string' || SCRIPTS.test(input.command)) return { deny: '自动开工时不能派活，请自己做。' }
+    const marked = { ...input, command: input.command + '\n' + MARK + (look ? '-readonly' : '') }
+    return look ? { input: marked } : { allow: true, input: marked }
+  }
+  const isolated = ['Agent', 'Task'].includes(tool) && input.isolation !== undefined
+  if (!isolated && READING.has(tool) && !['WebFetch', 'WebSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool', 'Skill'].includes(tool)) return look ? undefined : 'allow'
+  if (look) return { deny: DENIED }
+  // 写文件工具要等主进程核实真实落点后才能放行。
+  if (!['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) return 'ask'
+}
+
 export type LookAnswer = { deny: string } | { input: Record<string, unknown> } | undefined
 /** undefined 是原样放行，input 是换成这份参数再跑。 */
 export function lookAnswer(tool: string, input: Record<string, unknown>, home: string): LookAnswer {
@@ -66,14 +84,19 @@ case "$*" in *'${MARK}'*)
   # Claude 在末尾记当前文件夹，只放行这条命令自己的那个文件。
   all="$*"; cwd="\${all##*>| }"
   case "$cwd" in /tmp/*/*|*[!0-9a-z/-]*) cwd=/dev/null;; /tmp/claude-*-cwd) cwd="/private$cwd";; *) cwd=/dev/null;; esac
+  case "$all" in *'${MARK}-readonly'*) if [ -n "$AGENT_MONITOR_READ_PROFILE" ]; then AGENT_MONITOR_LOOK_PROFILE="$AGENT_MONITOR_READ_PROFILE"; fi;; esac
   export TMPDIR="$AGENT_MONITOR_LOOK_TMP" TMPPREFIX="$AGENT_MONITOR_LOOK_TMP/zsh"
   exec /usr/bin/sandbox-exec -D "CWD=$cwd" -p "$AGENT_MONITOR_LOOK_PROFILE" "$AGENT_MONITOR_SHELL" "$@";; esac
 exec "$AGENT_MONITOR_SHELL" "$@"
 `
-/** 只有这个群自己的临时目录能写，外加 Claude 给这条命令记当前文件夹的那个小文件（外壳传进来的 CWD）；不能联网、改系统设置、停别人的进程，也不能借系统服务绕出去。temp 要是真实路径。 */
-export function lookProfile(temp: string) {
+/** 两种模式都放行设备、命令的当前目录记录和专用临时目录。自动开工另放行副本，排除外部程序会读取执行的配置。temp 和 copy 要用真实路径。 */
+export function lookProfile(temp: string, copy?: string) {
   const path = (text: string) => '"' + text.replace(/["\\]/gu, '\\$&') + '"'
-  return ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write* (subpath "/dev") (literal (param "CWD")))',
-    `(allow file-write* (subpath ${path(temp)}))`, '(deny network*)', '(deny user-preference-write)', '(deny signal)', '(allow signal (target same-sandbox))',
+  return ['(version 1)', '(allow default)', '(deny file-write*)',
+    '(allow file-write* (subpath "/dev") (literal (param "CWD")))',
+    `(allow file-write* (subpath ${path(temp)}))`,
+    ...(copy ? [`(allow file-write* (subpath ${path(copy)}))`,
+      `(deny file-write* (regex (string-append "^" (regex-quote ${path(copy)}) #"${protectedPath}")))`] : []),
+    '(deny network*)', '(deny user-preference-write)', '(deny signal)', '(allow signal (target same-sandbox))',
     `(deny process-exec ${['/bin/launchctl', '/usr/bin/open', '/usr/bin/osascript', '/usr/bin/shortcuts', '/usr/bin/security'].map(item => `(literal ${path(item)})`).join(' ')})`].join('')
 }
