@@ -4,6 +4,7 @@ import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, sta
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { assignment } from '../../src/main/direct-dispatch.ts'
 import { handoff } from '../../src/main/handoff.ts'
 import { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
 import { Dispatch } from '../../src/main/dispatch.ts'
@@ -78,7 +79,7 @@ it('等你拍板时标出来，回了就消失；重新打开应用记录还在�
   expect((await again.groups())!.groups[0]!.waiting).toBe(false)
   expect(await at.session()).not.toBe(first)
   expect((await at.entry()).past).toEqual([first])
-  await until(async () => expect((await at.texts())[1]).toContain('总指挥现在说：\n甲'))
+  await until(async () => expect((await at.texts())[1]).toContain('总指挥现在说：\n你问的这一条：\n用哪个？\n\n我选：甲'))
 })
 
 it('退出只结束 Claude，和它同一进程组的后台脚本能继续写完报告', async () => {
@@ -1559,6 +1560,46 @@ it('点选项时把原题一字不改地带回去，名字里的记号不丢', a
   await until(async () => expect((await at.said(groups)).at(-1)![2]).toContain('总指挥现在说：\n你问的这一条：\n删除 `foo**bar` 和 _test_ 吗？\n\n我选：删除'))
 })
 
+it('换新对话带交接时手打回复拍板也带上原题，不换新对话和只有授权题时不变', async () => {
+  const now = Date.now()
+  const question = '改用方案一绿色、方案二紫色，选哪个？'
+  const bg: Partial<GroupMessage> = { id: 'bg', from: 'me', kind: 'say', text: '方案一蓝色、方案二红色。' + '背'.repeat(3000) }
+  const ask: Partial<GroupMessage> = { id: 'ask-1', from: 'claude', kind: 'ask', text: question }
+
+  // 丢了旧会话、新对话带交接时，手打回复普通拍板题也要带上原题原文。
+  const lost = await setup()
+  await history(lost, [bg, ask], now, 100)
+  await rm(join(lost.project, '当前.jsonl'))
+  const fresh = lost.open()
+  expect(await fresh.say('cg-1', '按第二个做')).toBe('ok')
+  await until(async () => expect(await lost.texts()).toHaveLength(1))
+  const sent = (await lost.texts())[0]!
+  expect(sent).toContain('总指挥现在说：\n你问的这一条：\n' + question + '\n\n我选：按第二个做')
+  expect(sent).toContain('紫色')
+  expect((await fresh.chat('cg-1'))!.messages.filter(m => m.from === 'me').at(-1)).toMatchObject({ text: '按第二个做' })
+  expect((await fresh.chat('cg-1'))!.messages.filter(m => m.from === 'me').at(-1)?.answer).toBeUndefined()
+
+  // 只有未答的 permit 授权题时，换新对话手打回复不拼原题。
+  const onlyPermit = await setup()
+  const permit: Partial<GroupMessage> = { id: 'p-1', from: 'claude', kind: 'ask', text: '允许执行命令吗？', permit: { tool: 'Bash', detail: 'rm -rf tmp' } }
+  await history(onlyPermit, [bg, permit], now, 100)
+  await rm(join(onlyPermit.project, '当前.jsonl'))
+  const permitGroups = onlyPermit.open()
+  expect(await permitGroups.say('cg-1', '按第二个做')).toBe('ok')
+  await until(async () => expect(await onlyPermit.texts()).toHaveLength(1))
+  expect((await onlyPermit.texts())[0]).toContain('总指挥现在说：\n按第二个做')
+  expect((await onlyPermit.texts())[0]).not.toContain('你问的这一条：')
+
+  // 不换新对话（接着旧会话继续）时，普通手打回复保持原样不加原题。
+  const resumed = await setup()
+  await history(resumed, [bg, ask], now, 100)
+  const same = resumed.open()
+  expect(await same.say('cg-1', '按第二个做')).toBe('ok')
+  await until(async () => expect(await resumed.texts()).toHaveLength(1))
+  expect((await resumed.calls())[0]!.args.slice(-2)).toEqual(['--resume', '当前'])
+  expect((await resumed.texts())[0]).toBe('按第二个做')
+})
+
 async function history(at: Awaited<ReturnType<typeof setup>>, messages: Partial<GroupMessage>[], now: number, used = 120_000) {
   await mkdir(at.store, { recursive: true })
   await mkdir(at.project, { recursive: true })
@@ -1691,6 +1732,89 @@ it('交接有顺序和篇幅上限，最新 1500 字、目标和长期要求优�
   const text = make()
   expect(Array.from(text).length).toBeLessThanOrEqual(3000)
   for (const s of ['以前同意过的事不等于这次也同意，要拍板的动作照样先问', '是接着做上一件时，【分工】的目标照抄上一件的目标', '改快首页', '长期第13条', latest]) expect(text).toContain(s)
+})
+
+it('交接里的拍板原题原样保留特殊字符，超长只截到 200 字', () => {
+  const messages: GroupMessage[] = []
+  const line = (m: Partial<GroupMessage>) => messages.push({ id: String(messages.length), at: messages.length, kind: 'say', from: 'claude', text: '', ...m })
+  line(opening)
+  line({ kind: 'ask', text: '变量名用 APP_ID 吗？后面说明不抄。' })
+  line({ from: 'me', text: '用 APP_ID' })
+  line({ kind: 'ask', text: '保留 data.db~ 吗？\n第二行不抄' })
+  line({ from: 'me', text: '保留' })
+  const longQuestion = '配置 `FOO_BAR` 和 *baz*~1 ' + '长'.repeat(240)
+  line({ kind: 'ask', text: longQuestion })
+  line({ from: 'me', text: '行' })
+  const text = handoff(messages, { historyPath: '/群记录', dir: '/项目' })
+  expect(text).toContain('拍板：变量名用 APP_ID 吗？ → 用 APP_ID')
+  expect(text).toContain('拍板：保留 data.db~ 吗？ → 保留')
+  expect(text).not.toContain('后面说明不抄')
+  expect(text).not.toContain('第二行不抄')
+  const clipped = Array.from(longQuestion).slice(0, 199).join('') + '…'
+  expect(text).toContain('拍板：' + clipped + ' → 行')
+})
+
+it('交接篇幅不够时不挤掉总指挥的改口，截断标明略去并让低优先级先让位', () => {
+  const messages: GroupMessage[] = []
+  const line = (m: Partial<GroupMessage>) => messages.push({ id: String(messages.length), at: messages.length, kind: 'say', from: 'claude', text: '', ...m })
+  // 前一件已做完，用来验证低优先级行先让位。
+  line({ from: 'me', text: '先整理旧表' })
+  line({ kind: 'plan', goal: '整理旧表', text: '先看' })
+  line({ kind: 'summary', text: '旧表已经整理完了。' })
+  // 当前这件事：三句改口，加上低优先级的分工、汇报、成果。
+  line({ from: 'me', text: '导出全部字段' })
+  line({ kind: 'plan', goal: '导出报表', text: '按表头导出', tasks: [{ from: 'codex', text: '写导出脚本' }] })
+  line({ from: 'codex', kind: 'report', text: '初版写好了', results: [{ name: '报表', target: '/tmp/report.csv', kind: 'file' }] })
+  line({ from: 'me', text: '改口，只要名称和数量，示例：' + '例'.repeat(3000) })
+  line({ from: 'me', text: '文件名用 report.csv' })
+  const text = handoff(messages, { historyPath: '/群记录', dir: '/项目' })
+  expect(Array.from(text).length).toBeLessThanOrEqual(3000)
+  expect(text).toContain('总指挥：导出全部字段')
+  expect(text).toContain('总指挥：改口，只要名称和数量，示例：')
+  expect(text).toContain('…（后面略，原文见群记录）')
+  expect(text).toContain('总指挥：文件名用 report.csv')
+  // 低优先级行让位。
+  expect(text).not.toContain('已做完：整理旧表')
+  expect(text).not.toContain('成果：报表')
+  expect(text).not.toContain('项目目录：/项目')
+
+  // 「只看不改」的长话同样至少保留开头并带截断标记。
+  const lookMessages: GroupMessage[] = []
+  const addLook = (m: Partial<GroupMessage>) => lookMessages.push({ id: String(lookMessages.length), at: lookMessages.length, kind: 'say', from: 'claude', text: '', ...m })
+  addLook({ from: 'me', look: true, text: '先排查日志' })
+  addLook({ from: 'me', look: true, text: '改口，只查超时接口，样例：' + '查'.repeat(3000) })
+  addLook({ from: 'me', look: true, text: '只看别改代码' })
+  const lookText = handoff(lookMessages, { historyPath: '/群记录', dir: '/项目' })
+  expect(Array.from(lookText).length).toBeLessThanOrEqual(3000)
+  expect(lookText).toContain('总指挥（只看不改）：先排查日志')
+  expect(lookText).toContain('总指挥（只看不改）：改口，只查超时接口，样例：')
+  expect(lookText).toContain('…（后面略，原文见群记录）')
+  expect(lookText).toContain('总指挥（只看不改）：只看别改代码')
+})
+
+it('交接最新一句去掉 1500 字上限，总长装得下时 2000 字全文保留，超出才截断', () => {
+  const messages: GroupMessage[] = []
+  const line = (m: Partial<GroupMessage>) => messages.push({ id: String(messages.length), at: messages.length, kind: 'say', from: 'claude', text: '', ...m })
+  const tail = '末尾要求：必须校验签名并输出汇总'
+  const full = '详'.repeat(2000 - Array.from(tail).length) + tail
+  expect(Array.from(full).length).toBe(2000)
+  line({ from: 'me', text: full })
+  const keptAll = handoff(messages, { historyPath: '/群记录', dir: '/项目' })
+  expect(Array.from(keptAll).length).toBeLessThanOrEqual(3000)
+  expect(keptAll).toContain('总指挥：' + full)
+  expect(keptAll).toContain(tail)
+  expect(keptAll).not.toContain('…（后面略，原文见群记录）')
+
+  // 最新一句超出总篇幅上限时截断并带提示，同时不挤掉前面说过的短话。
+  const overMessages: GroupMessage[] = [
+    { id: '0', at: 0, kind: 'say', from: 'me', text: '先保留旧配置' },
+    { id: '1', at: 1, kind: 'say', from: 'me', text: '详细清单：' + '项'.repeat(3500) },
+  ]
+  const clipped = handoff(overMessages, { historyPath: '/群记录', dir: '/项目' })
+  expect(Array.from(clipped).length).toBeLessThanOrEqual(3000)
+  expect(clipped).toContain('总指挥：先保留旧配置')
+  expect(clipped).toContain('总指挥：详细清单：')
+  expect(clipped).toContain('…（后面略，原文见群记录）')
 })
 
 it('目标、记下、汇报和总结的成果单独提取，避免把危险链接和相对路径留在正文', () => {
@@ -2417,6 +2541,80 @@ it('没装 Claude 时也能直接派，普通拍板按点中的那一题和它�
   expect((await mine(g)).at(-1)).toMatchObject({ answer: '1', look: true })
   expect((await at.said(g)).at(-1)![2]).toContain('没装 Claude')
   await g.halt('cg-1')
+})
+
+it('直接派活回答拍板时在原话前原样带上点中的原题，超长截断，找不到不加', () => {
+  const hist: GroupMessage[] = [
+    { id: '0', at: 0, from: 'me', kind: 'say', text: '长'.repeat(3000) },
+    { id: 'ask-1', at: 1, from: 'claude', kind: 'ask', text: '由谁查 APP_ID 是否重复？' },
+    { id: 'ask-2', at: 2, from: 'claude', kind: 'ask', text: '要不要清理旧缓存？' },
+  ]
+  const reply: GroupMessage = { id: '3', at: 3, from: 'me', kind: 'say', text: '@Codex 查', answer: 'ask-1' }
+  const picked = assignment(reply, hist, '/项目', '', 'Claude Code 额度用完了')
+  expect(picked.task).toContain('总指挥回答的这道题：由谁查 APP_ID 是否重复？\n总指挥原话：@Codex 查')
+  expect(picked.task).not.toContain('要不要清理旧缓存？')
+
+  // answer 指向找不到或不是 ask 的 id 时不加这行。
+  const missing = assignment({ ...reply, answer: 'no-such-id' }, hist, '/项目', '', 'Claude Code 额度用完了')
+  expect(missing.task).not.toContain('总指挥回答的这道题：')
+  const nonAsk = assignment({ ...reply, answer: '0' }, hist, '/项目', '', 'Claude Code 额度用完了')
+  expect(nonAsk.task).not.toContain('总指挥回答的这道题：')
+
+  // 多行和特殊字符原样保留，超过 1500 字截断并带省略提示。
+  const more = '…（后面略，原文见群记录）'
+  const rawAsk = '保留 `foo**bar` 和 _test_ 吗？\n第二行也要原样带上'
+  const longAsk = '题'.repeat(1600)
+  const extraHist: GroupMessage[] = [
+    { id: 'ask-raw', at: 1, from: 'claude', kind: 'ask', text: rawAsk },
+    { id: 'ask-long', at: 2, from: 'claude', kind: 'ask', text: longAsk },
+  ]
+  const rawWork = assignment({ ...reply, answer: 'ask-raw' }, extraHist, '/项目', '', 'Claude Code 额度用完了')
+  expect(rawWork.task).toContain('总指挥回答的这道题：' + rawAsk + '\n总指挥原话：@Codex 查')
+  const longWork = assignment({ ...reply, answer: 'ask-long' }, extraHist, '/项目', '', 'Claude Code 额度用完了')
+  const clipped = '题'.repeat(1500 - Array.from(more).length) + more
+  expect(longWork.task).toContain('总指挥回答的这道题：' + clipped + '\n总指挥原话：@Codex 查')
+  expect(longWork.task).not.toContain('题'.repeat(1500))
+})
+
+it('手打回复拍板时直接派活带上原题，交接保留当前这件事最新拍板不被长话挤掉', () => {
+  const bg: GroupMessage = { id: '0', at: 0, from: 'me', kind: 'say', text: '方案一蓝色、方案二红色。' + '背'.repeat(3000) }
+  const ask: GroupMessage = { id: '1', at: 1, from: 'claude', kind: 'ask', text: '改用方案一绿色、方案二紫色，选哪个？' }
+  const reply: GroupMessage = { id: '2', at: 2, from: 'me', kind: 'say', text: '@Antigravity 按第二个做' }
+
+  const work = assignment(reply, [bg, ask], '/项目', '', 'Claude Code 额度用完了')
+  expect(work.task).toContain('总指挥回答的这道题：改用方案一绿色、方案二紫色，选哪个？\n总指挥原话：@Antigravity 按第二个做')
+  expect(work.task).toContain('紫色')
+
+  const brief = handoff([bg, ask, reply], { historyPath: '/群记录', dir: '/项目' })
+  expect(Array.from(brief).length).toBeLessThanOrEqual(3000)
+  expect(brief).toContain('拍板：改用方案一绿色、方案二紫色，选哪个？ → @Antigravity 按第二个做')
+
+  // 没有未答的普通拍板题（或仅有权限询问 / 已答过）时，手打回复不加原题行；权限询问排在后面时仍配对普通拍板题。
+  const permit: GroupMessage = { id: 'p1', at: 2, from: 'claude', kind: 'ask', text: '允许执行命令吗？', permit: { tool: 'Bash', detail: 'rm -rf tmp' } }
+  const onlyPermit = assignment({ id: '3', at: 3, from: 'me', kind: 'say', text: '@Antigravity 查' }, [bg, permit], '/项目', '', 'Claude Code 额度用完了')
+  expect(onlyPermit.task).not.toContain('总指挥回答的这道题：')
+  const alreadyAnswered = assignment({ id: '3', at: 3, from: 'me', kind: 'say', text: '@Antigravity 查' }, [bg, ask, reply], '/项目', '', 'Claude Code 额度用完了')
+  expect(alreadyAnswered.task).not.toContain('总指挥回答的这道题：')
+  const skipPermit = assignment({ id: '3', at: 3, from: 'me', kind: 'say', text: '@Antigravity 按第二个做' }, [bg, ask, permit], '/项目', '', 'Claude Code 额度用完了')
+  expect(skipPermit.task).toContain('总指挥回答的这道题：改用方案一绿色、方案二紫色，选哪个？')
+
+  // 交接只把当前这件事里最新一条拍板提到优先级 8，其余拍板（上一件事或更早一条）仍保持优先级 2 会让位。
+  const multi: GroupMessage[] = [
+    { id: 'prev-0', at: 0, from: 'me', kind: 'say', text: '上一件事' },
+    { id: 'prev-ask', at: 1, from: 'claude', kind: 'ask', text: '旧任务拍板题，用旧方案吗？' },
+    { id: 'prev-ans', at: 2, from: 'me', kind: 'say', text: '用旧方案' },
+    { id: 'prev-end', at: 3, from: 'claude', kind: 'summary', text: '上一件事做完了。' },
+    { id: 'cur-0', at: 4, from: 'me', kind: 'say', text: '方案一蓝色、方案二红色。' + '背'.repeat(3000) },
+    { id: 'cur-ask-1', at: 5, from: 'claude', kind: 'ask', text: '当前第一道拍板题，先改样式吗？' },
+    { id: 'cur-ans-1', at: 6, from: 'me', kind: 'say', text: '先改样式' },
+    { id: 'cur-ask-2', at: 7, from: 'claude', kind: 'ask', text: '改用方案一绿色、方案二紫色，选哪个？' },
+    { id: 'cur-ans-2', at: 8, from: 'me', kind: 'say', text: '@Antigravity 按第二个做' },
+  ]
+  const multiBrief = handoff(multi, { historyPath: '/群记录', dir: '/项目' })
+  expect(Array.from(multiBrief).length).toBeLessThanOrEqual(3000)
+  expect(multiBrief).toContain('拍板：改用方案一绿色、方案二紫色，选哪个？ → @Antigravity 按第二个做')
+  expect(multiBrief).not.toContain('拍板：旧任务拍板题，用旧方案吗？')
+  expect(multiBrief).not.toContain('拍板：当前第一道拍板题，先改样式吗？')
 })
 
 it('点发送立刻停下，即使还没取到额度也不会派出', async () => {

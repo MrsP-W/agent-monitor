@@ -18,7 +18,7 @@ import type { ClaudeProjects } from './claude-projects.ts'
 import type { ChatCli } from './chat-cli.ts'
 import { expiredPermit, Permits } from './permit.ts'
 import { failure, GroupQuota, quotaPrefix, warnings } from './group-quota.ts'
-import { assignment, DirectDispatch, mentions, reportRule, type DirectJob } from './direct-dispatch.ts'
+import { answeredAsk, assignment, DirectDispatch, mentions, reportRule, type DirectJob } from './direct-dispatch.ts'
 import { stopGroup } from './chat.ts'
 import { parseDay, SNAPSHOT_STEPS, type Dispatch } from './dispatch.ts'
 import { changeText, commitChanges, hasRepository, readChanges, type Project } from './changes.ts'
@@ -2388,14 +2388,17 @@ export class Groups {
         return 'ok'
       }
     }
-    // 原题一字不改地带回去：去掉记号会把 foo**bar、_test_ 这类名字改成别的东西。
-    const baseText = asked ? `你问的这一条：\n${asked.text}\n\n我选：${text}` : text
-    const prefix = quotaPrefix(quotas), words = [chose, baseText, attached.text].filter(Boolean).join('\n\n')
-    const content: ClaudeInput[] = [{ type: 'text', text: words }, ...attached.images]
     const recovery = entry?.interrupted && !this.live.get(key)?.replaying ? (await this.sweep()).recovery.get(key) : undefined
     const rotate = !takeover && !entry?.thing?.auto && !!entry?.session && !entry.interrupted && await this.shouldRotate(key, entry)
     const live = await this.ready(key, group.dir, rotate, available)
     if (typeof live === 'string') return live
+    // 原题一字不改地带回去：去掉记号会把 foo**bar、_test_ 这类名字改成别的东西。
+    // 换新对话带交接时，手打回复也要带上对应的普通拍板题，避免原题在交接里被长话挤掉。
+    const inferred = !asked && live.handoff ? answeredAsk(message, before) : undefined
+    const target = asked ?? (inferred && !inferred.permit ? inferred : undefined)
+    const baseText = target ? `你问的这一条：\n${target.text}\n\n我选：${text}` : text
+    const prefix = quotaPrefix(quotas), words = [chose, baseText, attached.text].filter(Boolean).join('\n\n')
+    const content: ClaudeInput[] = [{ type: 'text', text: words }, ...attached.images]
     const job = this.automation.job(key)
     if (job) {
       const asks = openAsks([...before, message])

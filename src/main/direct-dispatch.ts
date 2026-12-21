@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
-import type { AgentQuota, DispatchRun, GroupMessage } from '../shared/dispatch.ts'
+import { askOutcomes, type AgentQuota, type DispatchRun, type GroupMessage } from '../shared/dispatch.ts'
 import { worktreeRoot } from './changes.ts'
 import { stopGroup } from './chat.ts'
 import { names, resetTime } from './group-quota.ts'
@@ -15,6 +15,16 @@ export function mentions(text: string) {
   return [...new Set([...text.matchAll(mention)].map(m => m[1]!.toLowerCase() as Worker))]
 }
 
+const ASK_LIMIT = 1500
+const MORE = '…（后面略，原文见群记录）'
+
+/** 拍板原题超长时按字符截断并加省略提示，与 handoff 保持一致。 */
+function clipAsk(text: string): string {
+  const chars = Array.from(text)
+  if (chars.length <= ASK_LIMIT) return text
+  return chars.slice(0, ASK_LIMIT - Array.from(MORE).length).join('') + MORE
+}
+
 interface Assignment {
   message: string
   task: string
@@ -22,9 +32,21 @@ interface Assignment {
   files: boolean
   reason: string
 }
+/** 找出总指挥这句话回答的是哪道拍板题；没带 answer 时按群里的 askOutcomes 规则配对。 */
+export function answeredAsk(message: GroupMessage, history: readonly GroupMessage[]): GroupMessage | undefined {
+  if (message.answer !== undefined) return history.find(item => item.kind === 'ask' && item.id === message.answer)
+  const all = history.some(item => item.id === message.id) ? history : [...history, message]
+  const { replies } = askOutcomes(all)
+  const askedId = [...replies].find(([, reply]) => reply.id === message.id)?.[0]
+  return askedId !== undefined ? history.findLast(item => item.kind === 'ask' && item.id === askedId) : undefined
+}
+
 export function assignment(message: GroupMessage, history: GroupMessage[], dir: string, files: string, reason: string): Assignment {
   const title = [...message.text.replace(mention, '').trim().split(/[\r\n]/u)[0]!].slice(0, 20).join('') || '总指挥点名的活'
-  const task = [title, '总指挥原话：' + message.text, '背景：' + handoff(history, { dir }), files,
+  const asked = answeredAsk(message, history)
+  // 回答拍板题（点选项或手打回复）时原样带上原题，避免被背景里的长话挤掉或和别的待答题混掉。
+  const question = asked ? '总指挥回答的这道题：' + clipAsk(asked.text) : ''
+  const task = [title, question, '总指挥原话：' + message.text, '背景：' + handoff(history, { dir }), files,
     '边界：删数据、停服、花钱、对外发消息、改产品方向、新建或轮换密钥、修改权限都不做，遇到就停下在报告里说明。不提交、不发布。' +
       (message.look ? '只看不改，只查清楚、说结论。' : ''), reportRule].filter(Boolean).join('\n')
   return { message: message.id, task, look: !!message.look, files: !!files, reason }
