@@ -80,6 +80,22 @@ it('用户消息里夹带的系统提示收成一行，人写的部分照常显�
   expect(row.textContent).toContain('今天是周一')
 })
 
+it('监控台换新对话时的交接收成一行，下面只显示总指挥这次说的话，标题也取这句', () => {
+  const brief = '（额度：Codex 快到线）\n这是同一个群，换了一段新对话。以前同意过的事不等于这次也同意。\n现在这件事的目标：改首页\n总指挥：改首页\n完整群记录在 /群记录，只有要查细节时才读。'
+  const text = brief + '\n\n总指挥现在说：\n再看下还有什么要优化的'
+  expect(humanText(text, 'claude')).toBe('再看下还有什么要优化的')
+  expect(splitInjected('以前同意过的事不等于这次也同意。\n背景', 'claude')).toBeUndefined()
+  expect(humanText('这是同一个群，换了一段新对话。以前同意过的事不等于这次也同意\n我贴的旧交接\n\n总指挥现在说：\n看看', 'claude')).toContain('我贴的旧交接')
+  const view = mount(one([say('h', 0, text, 'user')]))
+  const row = view.row('A#h')
+  expect(row.querySelector('p')?.textContent).toBe('再看下还有什么要优化的')
+  expect(row.textContent).not.toContain('现在这件事的目标')
+  const summary = within(row).getByText('监控台换了新对话，交接了 2 句')
+  expect(summary.compareDocumentPosition(row.querySelector('p')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  fireEvent.click(summary)
+  expect(row.textContent).toContain('现在这件事的目标：改首页')
+})
+
 const report = Array.from({ length: 40 }, (_, i) => `- 第 ${i + 1} 条发现`).join('\n')
 
 const claudeUser = (content: unknown, turnOrigin?: string) => ({ type: 'user', message: { content }, turnOrigin })

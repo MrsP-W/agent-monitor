@@ -8,7 +8,7 @@ import { antigravitySystemTags, codexDirective, codexNotifications, codexReplyTa
   hiddenCodexPrompt, internalTagNames, isInternal, openPagePayload, pastedContent, questionReplyEnvelope, userRequest } from './prompt-tags.ts'
 
 export type FoldedNote = {
-  kind: 'continued' | 'system' | 'notification' | 'memory' | 'receipt'
+  kind: 'continued' | 'system' | 'notification' | 'memory' | 'receipt' | 'handoff'
   injected: string
 }
 
@@ -22,6 +22,8 @@ export type Injected = FoldedNote & {
   prompt?: string
 }
 
+/** 监控台换新对话时把交接写在第一条消息前面（src/main/handoff.ts、groups.ts），前面可能还有额度提醒。 */
+const HANDOFF = /^((?:（额度：[^\n]*）\n)?这是同一个群，换了一段新对话。以前同意过的事不等于这次也同意[^]*?\n完整群记录在 [^\n]*，只有要查细节时才读。)\n\n总指挥现在说：\n/u
 const CONTINUED = /^\s*This session is being continued from a previous conversation\b/u
 const CLAUDE_NOTIFICATION = /^(?:[ \t]*\r?\n)* {0,3}<(?:ci-monitor-event|side-sessions-event|cross-session-message|scheduled-task|task-notification)(?:\s[^<>]*)?>/iu
 const notificationOrigins = new Set(['task_notification', 'auto_continuation', 'host_synthetic', 'peer'])
@@ -409,6 +411,12 @@ function splitPastes(text: string): Injected | undefined {
 /** 拆出可见正文和可展开的提示。只有正文包裹时，提示原文为空。 */
 export function splitInjected(text: string, source?: Source): Injected | undefined {
   if (source !== 'antigravity-model' && CONTINUED.test(text)) return { kind: 'continued', body: '', injected: text.trim() }
+  const handoff = source === 'claude' ? HANDOFF.exec(text) : null
+  if (handoff) {
+    const rest = text.slice(handoff[0].length), inner = splitInjected(rest, source)
+    const note: FoldedNote = { kind: 'handoff', injected: handoff[1]!.trim() }
+    return inner ? { ...inner, ...(inner.injected ? { additional: [note, ...inner.additional ?? []] } : note) } : { ...note, body: rest.trim() }
+  }
   if (source === 'codex') {
     const reply = questionReplyEnvelope.exec(text)
     if (reply) return { kind: 'system', body: choiceAnswer(reply[1]!), injected: '' }

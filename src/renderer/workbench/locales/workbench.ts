@@ -176,6 +176,7 @@ export const zh = {
   'monitor.chatInjected': '系统提示',
   'monitor.chatMemory': '记忆引用',
   'monitor.chatReceipt': '定时任务回执',
+  'monitor.chatHandoff': '监控台换了新对话，交接了 {count} 句',
   'monitor.chatNotification': '自动通知',
   'monitor.expandQuestion': '展开全文',
   'monitor.collapseQuestion': '收起全文',
