@@ -54,11 +54,24 @@ async function dependencies({ root, copy }: ThingEntry, git: Tree['git']) {
   }
 }
 
+// 同仓库的 add 和 remove 都会读取其他工作树的 commondir，不能撞上登记写到一半或正在删除。
+const worktreeUpdates = new Map<string, Promise<string>>()
+
+async function updateWorktree(common: string, git: Tree['git'], action: 'add' | 'remove', ...args: string[]) {
+  const previous = worktreeUpdates.get(common) ?? Promise.resolve()
+  const current = previous.catch(() => {}).then(() => git([...noHooks, 'worktree', action, ...args], { slow: true }))
+  worktreeUpdates.set(common, current)
+  try { await current } finally {
+    if (worktreeUpdates.get(common) === current) worktreeUpdates.delete(common)
+  }
+}
+
 export async function createCopy(thing: ThingEntry, home: string, dir: string) {
   const git = commands(thing.root, await environment(home))
   await mkdir(dirname(thing.copy), { recursive: true })
   if (await lstat(thing.copy).catch(() => null)) throw new Error('副本的位置已被占用。')
-  await git([...noHooks, 'worktree', 'add', '-b', thing.branch, thing.copy, thing.base], { slow: true })
+  const common = await realpath(line(await git(['rev-parse', '--path-format=absolute', '--git-common-dir'])))
+  await updateWorktree(common, git, 'add', '-b', thing.branch, thing.copy, thing.base)
   if (await realpath(dir).catch(() => '') !== dir) throw new Error('这次提交里没有群所在的文件夹。')
   await dependencies(thing, git).catch(() => {})
 }
@@ -74,7 +87,7 @@ export async function removeCopy(thing: ThingEntry, home: string) {
   if (tree) {
     if (!await owned(tree)) return false
     // 建到一半断电的副本还上着锁，要写两遍 --force 才删得掉。
-    await main.git([...noHooks, 'worktree', 'remove', '--force', '--force', thing.copy], { slow: true })
+    await updateWorktree(main.common, main.git, 'remove', '--force', '--force', thing.copy)
   } else if (await lstat(thing.copy).then(() => true, error => error.code !== 'ENOENT')) return false
   const ref = 'refs/heads/' + thing.branch
   const head = line(await main.git(['rev-parse', '--verify', ref]).catch(() => ''))

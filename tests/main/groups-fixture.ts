@@ -147,7 +147,7 @@ async function setup(projects?: DispatchProjectSource[]) {
   const quotas = vi.fn(async (): Promise<AgentQuota[]> => [])
   const source = projects ?? [{ key: 'cg-1', name: '网店', chats: [{ dir, hidden: false }] }]
   const pick = { dir }
-  const open = (now = Date.now, dispatch?: Dispatch, shutdownMs = 2_000, idleMs = 60, reader?: MonitorUsageReader) => {
+  const open = (now = Date.now, dispatch?: Dispatch, shutdownMs = 2_000, idleMs = 10_000, reader?: MonitorUsageReader) => {
     const groups = new Groups({ now, store, home, quotas, idleMs, lostMs: 200, shutdownMs, notify, previewImage, openPath, showItemInFolder, openExternal, ...(reader && { usage: reader.group.bind(reader), effectUsage: reader.effect.bind(reader) }), disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, refreshShellEnvironment: async () => ({}), environment: () => ({ HOME: home, PATH: home + ':' + process.env.PATH }), root: async () => join(home, '.claude') },
       onAsks, dispatch: dispatch ?? { available: async () => true, state, runsOn: async () => [], days: async () => [], effectRuns: async () => ({ writes: [], reviews: [], excluded: [], outcomeSince: null }), stop, pickFolder: async () => pick.dir, detail } })
     cleanups.push(() => groups.shutdown())

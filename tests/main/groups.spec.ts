@@ -33,7 +33,7 @@ it('汇报取写给总指挥的那几句，没写的取第一段正文', () => {
 const run = (id: string, session: string, more: Partial<DispatchRun> = {}): DispatchRun => ({ id, agent: 'codex', role: 'write', model: '', title: '改查询', dir: '', session, state: 'running', startedAt: Date.now(), lastAt: Date.now(), steps: [], files: 0, ...more })
 
 it('说一句就开工：分工发到群里，Codex 做完用自己的名字汇报，最后收尾；自言自语不发', async () => {
-  const at = await setup(), groups = at.open()
+  const at = await setup(), groups = at.open(Date.now, undefined, undefined, 60)
   expect(await groups.say('cg-1', ' 开工 ')).toBe('ok')
   await until(async () => expect(await at.said(groups)).toEqual([['me', 'say', '开工'], ['claude', 'plan', '先改。']]))
   const [call] = await at.calls(), session = await at.session()
@@ -56,7 +56,7 @@ it('说一句就开工：分工发到群里，Codex 做完用自己的名字汇�
   expect(await at.texts()).toEqual(['开工', '交回'])
   // 没活了就收掉进程；再说话接着同一段对话。
   await until(() => expect(groups.count).toBe(0))
-  await new Promise(resolve => setTimeout(resolve, 300))
+  await until(() => expect(() => process.kill(call!.pid, 0)).toThrow(/ESRCH/u))
   expect(await groups.say('cg-1', '再来')).toBe('ok')
   await until(async () => expect((await at.said(groups)).at(-1)).toEqual(['claude', 'say', '答：再来']))
   expect((await at.calls()).at(-1)!.args.slice(-2)).toEqual(['--resume', session])
@@ -179,7 +179,7 @@ it('连续输入只补发日志缺的那句，旧的同文消息不能代替新�
 })
 
 it('上一轮的结束事件不能把还没记入日志的补充指令当成已完成', async () => {
-  const at = await setup(), groups = at.open()
+  const at = await setup(), groups = at.open(Date.now, undefined, undefined, 60)
   await groups.say('cg-1', '一直干')
   await until(async () => expect(await at.texts()).toHaveLength(1))
   const marker = join(at.dir, '暂停记录')
@@ -431,7 +431,7 @@ it('重启后分清还在跑和关着时交回的活，等原来的活结束只�
   expect((await at.entry()).interrupted.runs).toEqual([codex.id, agy.id])
   Object.assign(agy, { state: 'done', endedAt: now += 1000 })
   now += 1000
-  const again = at.open(() => now)
+  const again = at.open(() => now, undefined, undefined, 60)
   await again.resume()
   await until(async () => expect(await at.texts()).toHaveLength(2))
   expect((await at.calls())[1]!.args.slice(-2)).toEqual(['--resume', session])
@@ -2034,7 +2034,7 @@ it('换新对话时交接写明哪句是只看，旧记录没有这一项照样�
 })
 
 it('只看时派的子 Agent 换成动手做以后仍然只看，新派的照新的来', async () => {
-  const at = await setup(), groups = at.open(Date.now, undefined, undefined, 10_000)  // 几步要在同一个进程里走完，机器慢时别因空闲收起。
+  const at = await setup(), groups = at.open()
   const edit = (agent_id: string) => '动手：' + JSON.stringify({ tool_name: 'Edit', tool_input: {}, agent_id })
   const last = async (n: number) => { await until(async () => expect((await at.said(groups)).filter(([from]) => from === 'claude')).toHaveLength(n)); return (await at.said(groups)).at(-1)![2] }
   await groups.say('cg-1', edit('旧'), undefined, undefined, true)
@@ -2197,7 +2197,7 @@ it('只看和只看时派出的帮手直接拒绝，其他控制请求按各自�
 })
 
 it('等授权时保持忙碌，回答之前的普通问题不冒充同意，自己说话会拒绝全部', async () => {
-  const at = await setup(), groups = at.open()
+  const at = await setup(), groups = at.open(Date.now, undefined, undefined, 60)
   await groups.say('cg-1', events('【等你拍板】是否继续？\n- 继续', permission('甲'), permission('乙'), { type: 'result', subtype: 'success' }))
   await permits(groups, 2)
   await new Promise(resolve => setTimeout(resolve, 120))

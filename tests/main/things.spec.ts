@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { lstat, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import * as changes from '../../src/main/changes.ts'
 import type { Groups } from '../../src/main/groups.ts'
 import { setup, until } from './groups-fixture.ts'
 
@@ -107,6 +108,44 @@ it('四个同时开只放行三个，闲下来再同时发话也和原群共用�
   expect(await Promise.all([parent, ...keys].map(key => groups.say(key, '一直干')))).toEqual(['ok', 'ok', 'ok', 'full'])
   expect(await groups.halt(parent)).toBe(true)
   expect((await row(groups, keys[0]!)).busy).toBe(true)
+})
+
+it('同仓库同时开两件事并删除旧副本，工作树登记和删除都不重叠', async () => {
+  const at = await started(), { groups } = at
+  const { commands, trees } = changes
+  const order: string[] = []
+  const opened = Promise.withResolvers<void>()
+  const observe = (run: changes.Tree['git']): changes.Tree['git'] => async (args, options) => {
+    const action = args[args.indexOf('worktree') + 1]
+    if (!args.includes('worktree') || (action !== 'add' && action !== 'remove')) return run(args, options)
+    order.push(action + ' 开始')
+    // 让删除和两次创建都准备好，拖慢登记命令，直接检查它们是否重叠。
+    if (action === 'remove') await opened.promise
+    await new Promise(resolve => setTimeout(resolve, 150))
+    const output = await run(args, options)
+    order.push(action + ' 结束')
+    return output
+  }
+  const create = vi.spyOn(changes, 'commands').mockImplementation((dir, env) => observe(commands(dir, env)))
+  const remove = vi.spyOn(changes, 'trees').mockImplementation(async (dir, home) => {
+    const result = await trees(dir, home)
+    result.main.git = observe(result.main.git)
+    return result
+  })
+  try {
+    const dropped = groups.dropThing(at.key)
+    await until(() => expect(order[0]).toBe('remove 开始'))
+    const keys = await Promise.all(['甲', '乙'].map(text => open(groups, text)))
+    opened.resolve()
+    expect(await dropped).toBe(true)
+    await Promise.all(keys.map(key => idle(groups, key)))
+    expect(order).toEqual(['remove 开始', 'remove 结束', 'add 开始', 'add 结束', 'add 开始', 'add 结束'])
+    expect(await at.calls()).toHaveLength(3)
+  } finally {
+    opened.resolve()
+    create.mockRestore()
+    remove.mockRestore()
+  }
 })
 
 it('两件事同时发话，各用各的会话、目录和记录', async () => {
