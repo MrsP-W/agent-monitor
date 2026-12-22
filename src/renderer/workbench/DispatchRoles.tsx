@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { contextLimits, roleIds, type GroupSpeaker, type RoleId, type RoleModel, type RoleSetting, type RolesSnapshot } from '../../shared/dispatch.ts'
+import { contextLimits, isAgyReviewModel, roleIds, type GroupSpeaker, type RoleId, type RoleModel, type RoleSetting, type RolesSnapshot } from '../../shared/dispatch.ts'
 import { IconChevronLeftOutlineMedium } from '../primitives/icons/index.tsx'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import { agentInitials, agentKeys, countText, dispatchAgents, keepEffort, modelName } from './monitor/dispatch-view.ts'
@@ -11,6 +11,9 @@ export const ROLE_SAVED_MS = 2_500
 type Agent = Exclude<GroupSpeaker, 'me'>
 /** 改上限时才带 context；改模型或强度不带，上限不动。 */
 type Choice = { model: string; effort: string; context?: number }
+type ModelGroup = { label: string; models: readonly RoleModel[] }
+/** 角色固定归在原来那一组下面；codex-review 即使选了 Antigravity 模型，仍留在 Codex 组原来的位置。 */
+const roleGroup = (id: RoleId): Agent => id.startsWith('agy') ? 'antigravity' : id.startsWith('codex') ? 'codex' : 'claude'
 const effortKeys = { default: 'dispatch.roleEffort.default', low: 'dispatch.roleEffort.low', medium: 'dispatch.roleEffort.medium', high: 'dispatch.roleEffort.high', xhigh: 'dispatch.roleEffort.xhigh', max: 'dispatch.roleEffort.max', ultra: 'dispatch.roleEffort.ultra' } as const
 /** 不认识的强度照原样写。 */
 const effortText = (id: string, t: WorkbenchText) => id in effortKeys ? t(effortKeys[id as keyof typeof effortKeys]) : id || '—'
@@ -35,21 +38,31 @@ export function DispatchRoles({ snapshot, saving, t, onSave, onBack }: {
     </header>
     <div className={css.roles}>
       <p className={css.rIntro}>{t('dispatch.rolesIntro')}</p>
-      {!snapshot ? <p className={css.rWait}>{t('dispatch.detailLoading')}</p> : dispatchAgents.map(agent => {
+      {!snapshot ? <p className={css.rWait}>{t('dispatch.detailLoading')}</p> : (() => {
         // 「做界面」是分工那段对话里的帮手，上限跟着「分工和收尾」走；它有上限时才这么写。
         const shared = snapshot.roles.some(role => role.id === 'claude-lead' && role.context !== undefined)
-        const models = snapshot.models[agent], rows = roleIds.flatMap(id => snapshot.roles.filter(role => role.id === id && role.agent === agent))
-        return rows.length > 0 && <section key={agent} className={css.rGroup} data-agent={agent} aria-label={t(agentKeys[agent])}>
-          <h3><span className={css.ava} data-agent={agent} data-small="" aria-hidden="true">{agentInitials[agent]}</span>{t(agentKeys[agent])}</h3>
-          {models.length === 0 && <p className={css.rNone}>{t('dispatch.roleNoModels')}</p>}
-          <ul>{rows.map(role => <RoleRow key={role.id} role={role} models={models} shared={shared && role.id === 'claude-ui'} pending={saving?.has(role.id) === true} t={t} onSave={onSave} />)}</ul>
-        </section>
-      })}
+        const reviewGroups: ModelGroup[] = [
+          { label: t(agentKeys.codex), models: snapshot.models.codex.filter(item => !isAgyReviewModel(item.id)) },
+          { label: t(agentKeys.antigravity), models: snapshot.models.antigravity.filter(item => isAgyReviewModel(item.id)) },
+        ].filter(group => group.models.length > 0)
+        const reviewModels = reviewGroups.flatMap(group => group.models)
+        return dispatchAgents.map(agent => {
+          const models = snapshot.models[agent], rows = roleIds.flatMap(id => roleGroup(id) === agent ? snapshot.roles.filter(role => role.id === id) : [])
+          return rows.length > 0 && <section key={agent} className={css.rGroup} data-agent={agent} aria-label={t(agentKeys[agent])}>
+            <h3><span className={css.ava} data-agent={agent} data-small="" aria-hidden="true">{agentInitials[agent]}</span>{t(agentKeys[agent])}</h3>
+            {models.length === 0 && <p className={css.rNone}>{t('dispatch.roleNoModels')}</p>}
+            <ul>{rows.map(role => <RoleRow key={role.id} role={role}
+              models={role.id === 'codex-review' ? reviewModels : models}
+              groups={role.id === 'codex-review' ? reviewGroups : undefined}
+              shared={shared && role.id === 'claude-ui'} pending={saving?.has(role.id) === true} t={t} onSave={onSave} />)}</ul>
+          </section>
+        })
+      })()}
     </div>
   </section>
 }
 
-function RoleRow({ role, models, shared, pending, t, onSave }: { role: RoleSetting; models: readonly RoleModel[]; shared: boolean; pending: boolean; t: WorkbenchText; onSave: (id: RoleId, choice?: Choice) => Promise<boolean> }) {
+function RoleRow({ role, models, groups, shared, pending, t, onSave }: { role: RoleSetting; models: readonly RoleModel[]; groups?: readonly ModelGroup[] | undefined; shared: boolean; pending: boolean; t: WorkbenchText; onSave: (id: RoleId, choice?: Choice) => Promise<boolean> }) {
   /** 正在存的那一份：存的过程中先显示它，没存上就退回原值。 */
   const [saving, setSaving] = useState<{ choice?: Choice | undefined }>()
   const [note, setNote] = useState<'saved' | 'failed'>()
@@ -101,7 +114,11 @@ function RoleRow({ role, models, shared, pending, t, onSave }: { role: RoleSetti
       <select className={css.pick} value={model} disabled={busy || readOnly} data-readonly={readOnly ? '' : undefined} aria-label={t('dispatch.roleModelLabel', { role: name })}
         aria-invalid={(missing && !badEffort) || undefined} aria-describedby={alert ? noteId : undefined} onChange={event => pickModel(event.target.value)}>
         {!known && <option value={model} disabled={!readOnly}>{looseName(model, t)}</option>}
-        {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        {groups
+          ? groups.map(group => <optgroup key={group.label} label={group.label}>
+              {group.models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </optgroup>)
+          : models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
       {effortOptions.length > 0 && <label className={css.pick} data-slot="effort" data-readonly={readOnly ? '' : undefined} data-off={busy ? '' : undefined} data-bad={badEffort ? '' : undefined}><span aria-hidden="true">{t('dispatch.roleEffortShort')}</span>
         <select value={effort} disabled={busy || readOnly} aria-invalid={badEffort || undefined} aria-label={t('dispatch.roleEffortLabel', { role: name })} onChange={event => void save({ model, effort: event.target.value })}>

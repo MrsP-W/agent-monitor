@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatOutput, classify } from '../../src/main/chat-output.ts'
 import { classifyCommand, classifyDispatchReason, Dispatch, type DispatchProcessInfo } from '../../src/main/dispatch.ts'
+import { Groups } from '../../src/main/groups.ts'
 import { standaloneFixture } from './monitor-standalone-fixture.ts'
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -1600,6 +1601,131 @@ describe('Dispatch 派活记录与原生步骤', () => {
       }
     } finally {
       host.dispose()
+    }
+  })
+
+  it('codex-review 按 dispatch.json 里的 model 区分 Antigravity 与 Codex（缺 model 仍算 Codex），来源关闭同步过滤各入口', async () => {
+    const home = await makeTempHome()
+    const sec = (year: number, month: number, day: number, hour: number, minute = 0) =>
+      Math.floor(new Date(year, month - 1, day, hour, minute, 0).getTime() / 1000)
+    const now = new Date(2026, 4, 15, 18, 0, 0).getTime()
+
+    // 1. Antigravity 审查（gemini- 开头，今天，群内）
+    const agyGeminiId = 'codex-review/20260515-150000-401'
+    await createRun(home, 'codex-review', '20260515-150000-401', {
+      startedAt: sec(2026, 5, 15, 15, 0), pid: 401, dir: '/work/demo-app', session: 'sess-group', model: 'gemini-4-carbon-high',
+    }, {
+      'report.md': '审查通过。\n挡上线：0\n',
+      'events.jsonl': JSON.stringify({ step_update: { usage: { input_tokens: 100 } } }) + '\n',
+      'exit': `0 ${sec(2026, 5, 15, 15, 2)}`,
+    })
+    // 2. Antigravity 审查（claude- 开头，今天，群外，两轮未过退出码 3）
+    const agyClaudeId = 'codex-review/20260515-160000-402'
+    await createRun(home, 'codex-review', '20260515-160000-402', {
+      startedAt: sec(2026, 5, 15, 16, 0), pid: 402, dir: '/work/demo-app', session: 'sess-outside', model: 'claude-opus-4-6-high',
+    }, {
+      'report.md': '还有问题。\n挡上线：1\n',
+      'exit': `3 ${sec(2026, 5, 15, 16, 3)}`,
+    })
+    // 3. Codex 审查（gpt- 开头，昨天）
+    const codexId = 'codex-review/20260514-140000-403'
+    await createRun(home, 'codex-review', '20260514-140000-403', {
+      startedAt: sec(2026, 5, 14, 14, 0), pid: 403, dir: '/work/demo-app', session: 'sess-outside', model: 'gpt-6.3-astra',
+    }, {
+      'report.md': '发现问题。\n挡上线：2\n',
+      'exit': `2 ${sec(2026, 5, 14, 14, 2)}`,
+    })
+    // 4. 缺 model 的旧记录（前天）：仍算 Codex
+    const legacyId = 'codex-review/20260513-110000-404'
+    const legacyDir = join(home, 'agent-tools', 'runs', 'codex-review', '20260513-110000-404')
+    await mkdir(legacyDir, { recursive: true })
+    await writeFile(join(legacyDir, 'dispatch.json'), JSON.stringify({
+      script: 'codex-review', pid: 404, startedAt: sec(2026, 5, 13, 11, 0), session: 'sess-outside', dir: '/work/demo-app',
+    }))
+    await writeFile(join(legacyDir, 'exit'), `0 ${sec(2026, 5, 13, 11, 1)}`)
+
+    const disabled: string[] = []
+    const dispatch = new Dispatch({
+      home,
+      now: () => now,
+      disabled: () => disabled,
+      inspectProcesses: async () => new Map(),
+    })
+
+    // 未关来源：按模型分清两家，缺 model 仍算 Codex。
+    const allState = (await dispatch.state())!
+    const byId = new Map(allState.runs.map(r => [r.id, r]))
+    expect(byId.get(agyGeminiId)).toMatchObject({ agent: 'antigravity', role: 'review', model: 'gemini-4-carbon-high' })
+    expect(byId.get(agyClaudeId)).toMatchObject({ agent: 'antigravity', role: 'review', model: 'claude-opus-4-6-high' })
+    expect((await dispatch.runsOn('2026-05-14'))![0]).toMatchObject({ id: codexId, agent: 'codex', role: 'review' })
+    expect((await dispatch.runsOn('2026-05-13'))![0]).toMatchObject({ id: legacyId, agent: 'codex', role: 'review', model: '' })
+    expect((await dispatch.detail(agyGeminiId))!.run.agent).toBe('antigravity')
+    expect((await dispatch.detail(legacyId))!.run.agent).toBe('codex')
+    expect(await dispatch.days()).toEqual(['2026-05-13', '2026-05-14', '2026-05-15'])
+
+    // 关掉 Codex：保留 Antigravity 审查，过滤掉 Codex 与旧记录。
+    disabled.splice(0, disabled.length, 'codex')
+    expect((await dispatch.state())!.runs.map(r => r.id).sort()).toEqual([agyGeminiId, agyClaudeId])
+    expect(await dispatch.runsOn('2026-05-15')).toHaveLength(2)
+    expect(await dispatch.runsOn('2026-05-14')).toEqual([])
+    expect(await dispatch.days()).toEqual(['2026-05-15'])
+    expect((await dispatch.detail(agyGeminiId))!.run.agent).toBe('antigravity')
+    expect(await dispatch.detail(codexId)).toBeNull()
+    expect(await dispatch.detail(legacyId)).toBeNull()
+    expect((await dispatch.effectRuns(new Date(2026, 4, 10).getTime(), now))!.reviews.map(r => r.id).sort()).toEqual([agyGeminiId, agyClaudeId])
+    expect((await dispatch.usageLogs([agyGeminiId, codexId])).map(l => l.agent)).toEqual(['antigravity'])
+
+    // 关掉 Antigravity：保留 Codex 与旧记录，过滤掉 Antigravity 审查。
+    disabled.splice(0, disabled.length, 'antigravity')
+    expect((await dispatch.state())!.runs).toEqual([])
+    expect(await dispatch.runsOn('2026-05-15')).toEqual([])
+    expect((await dispatch.runsOn('2026-05-14'))!.map(r => r.id)).toEqual([codexId])
+    expect(await dispatch.days()).toEqual(['2026-05-13', '2026-05-14'])
+    expect(await dispatch.detail(agyGeminiId)).toBeNull()
+    expect((await dispatch.detail(codexId))!.run.agent).toBe('codex')
+    expect((await dispatch.detail(legacyId))!.run.agent).toBe('codex')
+    expect((await dispatch.effectRuns(new Date(2026, 4, 10).getTime(), now))!.reviews.map(r => r.id).sort()).toEqual([legacyId, codexId])
+    expect(await dispatch.usageLogs([agyGeminiId])).toEqual([])
+
+    // 两家都关掉：全部隐藏。
+    disabled.splice(0, disabled.length, 'codex', 'antigravity')
+    expect((await dispatch.state())!.runs).toEqual([])
+    expect(await dispatch.days()).toEqual([])
+    expect((await dispatch.effectRuns(new Date(2026, 4, 10).getTime(), now))!.reviews).toEqual([])
+
+    // 群里汇报、总看板、每日小结均按实际模型归属到 Antigravity。
+    disabled.length = 0
+    const storeDir = join(home, 'groups-store')
+    await mkdir(storeDir, { recursive: true })
+    await writeFile(join(storeDir, 'groups.json'), JSON.stringify({
+      'dir:/work/demo-app': { dir: '/work/demo-app', session: 'sess-group' },
+    }))
+    const groups = new Groups({
+      store: storeDir,
+      home,
+      now: () => now,
+      disabled: () => disabled,
+      projects: { read: async () => [{ key: 'dir:/work/demo-app', name: 'demo-app', chats: [{ dir: '/work/demo-app', hidden: false }] }] },
+      cli: { available: async () => ({ state: { agent: 'claude', available: true } }), root: async () => join(home, '.claude'), environment: () => ({}), refreshShellEnvironment: async () => ({}) },
+      roles: async () => ({ lead: { model: 'default', effort: '', context: 150_000 }, ui: { model: 'default', effort: '' } }),
+      configurable: async () => true,
+      notify: () => {},
+      dispatch,
+    })
+    try {
+      const chat = (await groups.chat('dir:/work/demo-app'))!
+      expect(chat.messages.find(m => m.run === agyGeminiId)).toMatchObject({ from: 'antigravity', kind: 'report' })
+      expect(chat.outside.find(r => r.id === agyClaudeId)).toMatchObject({ agent: 'antigravity', role: 'review' })
+      const board = (await groups.board())!
+      expect(board.items.find(item => item.source.type === 'run' && item.source.id === agyClaudeId)).toMatchObject({
+        from: 'antigravity', kind: 'blocked', outside: true,
+      })
+      const recap = (await groups.recap('2026-05-15'))!
+      expect(recap.todo.find(item => item.source.type === 'run' && item.source.id === agyClaudeId)).toMatchObject({
+        from: 'antigravity', kind: 'blocked', outside: true,
+      })
+    } finally {
+      await groups.shutdown()
     }
   })
 })

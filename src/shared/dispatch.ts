@@ -530,10 +530,13 @@ export type GroupSay = 'ok' | 'not-installed' | 'signed-out' | 'folder-missing' 
 /** 分工里的角色。名字和派活脚本读的 roles.json 里一致，改名要两边一起改。 */
 export const roleIds = ['claude-lead', 'claude-ui', 'codex-write', 'codex-read', 'codex-review', 'agy-write', 'agy-read', 'agy-plan', 'agy-copy'] as const
 export type RoleId = typeof roleIds[number]
+/** 审查代码（codex-review）按模型编号区分由哪一家审查：gemini- 或 claude- 开头由 Antigravity 审，其余由 Codex 审。 */
+export const isAgyReviewModel = (model: string): boolean => model.startsWith('gemini-') || model.startsWith('claude-')
 /** 可以选的模型。efforts 是能选的思考强度，由浅到深；空的表示这个模型不分强度。Claude 的第一项 default 表示跟着 Claude 自己的设置走。 */
 export interface RoleModel { id: string; name: string; efforts: string[] }
 export interface RoleSetting {
   id: RoleId
+  /** 当前由哪一家执行。codex-review 随所选模型可能是 codex 或 antigravity，其余角色固定为所属那一家。 */
   agent: Exclude<GroupSpeaker, 'me'>
   model: string
   /** 模型不分强度时为空。 */

@@ -350,7 +350,7 @@ export const zh = {
   'dispatch.role.codex-read.name': '跑代码查问题',
   'dispatch.role.codex-read.desc': '要跑代码、测数据才能查清的。',
   'dispatch.role.codex-review.name': '审查代码',
-  'dispatch.role.codex-review.desc': '上线前把关。碰到钱、登录权限、对外发消息的改动，强度自动至少「很深」。',
+  'dispatch.role.codex-review.desc': '上线前把关。用 Codex 审查时，碰到钱、登录权限、对外发消息的改动，强度自动至少「很深」。',
   'dispatch.role.agy-write.name': '写常规代码',
   'dispatch.role.agy-write.desc': '要求清楚、有现成测试的。',
   'dispatch.role.agy-read.name': '读文件查问题',

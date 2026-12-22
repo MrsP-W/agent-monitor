@@ -156,3 +156,65 @@ it('等清单的时候存了新的，读回来的也是新的；关掉来源就�
   expect(signal.aborted).toBe(true)
   expect((await reading)!.roles.find(role => role.id === 'claude-lead')!.model).toBe('opus')
 })
+
+it('codex-review 可选 Antigravity（gemini-/claude- 开头）或 Codex 模型并按各自格式读写', async () => {
+  const at = await setup()
+  const agyWithClaude = agyList + 'claude-opus-4-6-high\tClaude Opus 4.6 (High)\nclaude-sonnet-4-6\tClaude Sonnet 4.6\n'
+  at.agy.mockResolvedValue(agyWithClaude)
+
+  // 选 Antigravity 带强度模型：存成带强度后缀的一个 model，不留 effort。
+  const savedGemini = await at.roles.set('codex-review', 'gemini-4-carbon', 'high')
+  expect(savedGemini!.roles.find(role => role.id === 'codex-review')).toMatchObject({
+    agent: 'antigravity', model: 'gemini-4-carbon', effort: 'high', changed: true,
+  })
+  expect(savedGemini!.roles.find(role => role.id === 'codex-review')!.missing).toBeUndefined()
+  expect(await at.file()).toEqual({ version: 1, roles: { 'codex-review': { model: 'gemini-4-carbon-high' } } })
+
+  // 选 claude- 开头且不分强度的 Antigravity 模型：不拼后缀，也不留 effort。
+  const savedClaude = await at.roles.set('codex-review', 'claude-sonnet-4-6', '')
+  expect(savedClaude!.roles.find(role => role.id === 'codex-review')).toMatchObject({
+    agent: 'antigravity', model: 'claude-sonnet-4-6', effort: '', changed: true,
+  })
+  expect(savedClaude!.roles.find(role => role.id === 'codex-review')!.missing).toBeUndefined()
+  expect(await at.file()).toEqual({ version: 1, roles: { 'codex-review': { model: 'claude-sonnet-4-6' } } })
+
+  // 切回 Codex 模型：照旧写 model 和 effort。
+  const savedCodex = await at.roles.set('codex-review', 'gpt-6.3-astra', 'xhigh')
+  expect(savedCodex!.roles.find(role => role.id === 'codex-review')).toMatchObject({
+    agent: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh', changed: true,
+  })
+  expect(await at.file()).toEqual({ version: 1, roles: { 'codex-review': { model: 'gpt-6.3-astra', effort: 'xhigh' } } })
+
+  // 再切回 Antigravity，原来的 effort 要清掉；上下文上限也照常生效。
+  await writeFile(join(at.home, 'bin/_agent-common.sh'), 'role_setting() { :; }\nrole_context() { :; }\n')
+  await at.roles.set('codex-review', 'claude-opus-4-6', 'high', 200_000)
+  expect(await at.file()).toEqual({ version: 1, roles: { 'codex-review': { model: 'claude-opus-4-6-high', context: 200_000 } } })
+  expect(await at.row('codex-review')).toMatchObject({ agent: 'antigravity', model: 'claude-opus-4-6', effort: 'high', context: 200_000, changed: true })
+
+  // 恢复默认：清掉模型和上限。
+  const reset = await at.roles.set('codex-review', undefined, undefined)
+  expect(reset!.roles.find(role => role.id === 'codex-review')).toMatchObject({
+    agent: 'codex', model: 'gpt-6.3-astra', effort: 'high', context: defaultContextLimit, changed: false,
+  })
+  expect((await at.file()).roles).toEqual({})
+
+  // 其他角色仍然只能选自己那一家的模型。
+  expect(await at.roles.set('codex-write', 'gemini-4-carbon', 'high')).toBeNull()
+  expect(await at.roles.set('agy-write', 'gpt-6.3-astra', 'high')).toBeNull()
+})
+
+it('codex-review 选了 Antigravity 模型时按 Antigravity 清单判 missing，关来源或清单读不到不误报', async () => {
+  const at = await setup({ saved: JSON.stringify({ roles: { 'codex-review': { model: 'gemini-3-old-high', effort: 'low' } } }) })
+  // Antigravity 清单读到但模型下架：报 missing，且忽略手工残留的 effort。
+  expect(await at.row('codex-review')).toMatchObject({ agent: 'antigravity', model: 'gemini-3-old', effort: 'high', changed: true, missing: true })
+
+  // 关掉 Antigravity 来源：不误报 missing，也不能再存 Antigravity 模型，但可以切回 Codex 模型。
+  at.disabled.push('antigravity')
+  const offRow = await at.row('codex-review')
+  expect(offRow).toMatchObject({ agent: 'antigravity', model: 'gemini-3-old', effort: 'high', changed: true })
+  expect(offRow.missing).toBeUndefined()
+  expect(await at.roles.set('codex-review', 'gemini-4-carbon', 'high')).toBeNull()
+  expect((await at.roles.set('codex-review', 'gpt-6.3-astra', 'xhigh'))!.roles.find(role => role.id === 'codex-review')).toMatchObject({
+    agent: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh', changed: true,
+  })
+})

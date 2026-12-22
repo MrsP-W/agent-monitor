@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { completeUtf8Length } from '../shared/log-slice.ts'
 import {
+  isAgyReviewModel,
   outcomeResults,
   type DispatchDetail,
   type DispatchReason,
@@ -459,8 +460,15 @@ function roleFor(script: ScriptName, taskRaw: string): DispatchRun['role'] {
   }
 }
 
-function agentFor(script: ScriptName): DispatchRun['agent'] {
+function agentFor(script: ScriptName, model = ''): DispatchRun['agent'] {
+  if (script === 'codex-review') return isAgyReviewModel(model) ? 'antigravity' : 'codex'
   return script.startsWith('codex-') ? 'codex' : 'antigravity'
+}
+
+/** 某脚本目录是否可以整目录跳过：codex-review 既可能是 Codex 也可能是 Antigravity，两家都关掉才跳过。 */
+function scriptDisabled(script: ScriptName, disabled: readonly string[]): boolean {
+  if (script === 'codex-review') return disabled.includes('codex') && disabled.includes('antigravity')
+  return disabled.includes(agentFor(script))
 }
 
 function parseTimestamp(value: unknown): number | null {
@@ -1505,11 +1513,11 @@ export class Dispatch {
     if (!root) return []
     const logs = await mapLimited(ids, IO_CONCURRENCY, async (id): Promise<GroupLog | undefined> => {
       const run = await this.resolveRunDir(root, id)
-      if (!run || run.script.startsWith('agy-ask-')) return
-      const agent = agentFor(run.script)
-      if (this.disabled().includes(agent)) return
+      if (!run || run.script.startsWith('agy-ask-') || scriptDisabled(run.script, this.disabled())) return
       const meta = await this.readDispatch(run.dir, run.script)
       if (!meta) return
+      const agent = agentFor(meta.script, meta.model)
+      if (this.disabled().includes(agent)) return
       const exit = await this.readExit(run.dir)
       let path = join(run.dir, 'events.jsonl')
       if (agent === 'codex') {
@@ -1717,14 +1725,15 @@ export class Dispatch {
 
     let nativeLog: { path: string; root: string } | null = null
     let usage: DispatchRun['context']
-    const format: 'codex' | 'antigravity' = meta.script.startsWith('codex-') ? 'codex' : 'antigravity'
+    const agent = agentFor(meta.script, meta.model)
+    const format: 'codex' | 'antigravity' = agent
     if (format === 'codex') {
       nativeLog = { path: join(runDir, 'events.jsonl'), root: runDir }
     } else if (meta.script === 'agy-worker') {
       const events = await this.readSteps(join(runDir, 'events.jsonl'), runDir, 'agy-events')
       if (events?.used !== undefined) usage = { used: events.used, ...(events.checkpoints && { compactions: events.checkpoints }) }
       if (events?.thread) nativeLog = await this.findAgyWorkerTranscript(events.thread)
-    } else {
+    } else if (meta.script.startsWith('agy-ask-')) {
       const body = extractTaskBody(meta.script, taskRaw)
       nativeLog = this.matchAgyAskTranscript(id, meta.startedAt, body, brainCandidates)
     }
@@ -1743,7 +1752,7 @@ export class Dispatch {
 
     return {
       id,
-      agent: agentFor(meta.script),
+      agent,
       role: roleFor(meta.script, taskRaw),
       model: meta.model,
       ...(usage && { context: { ...usage, ...(meta.limit !== undefined && { limit: meta.limit }) } }),
@@ -1776,7 +1785,7 @@ export class Dispatch {
     const dirs: RunDirEntry[] = []
     const disabled = this.disabled()
     for (const script of scripts) {
-      if (disabled.includes(agentFor(script))) continue
+      if (scriptDisabled(script, disabled)) continue
       const scriptDir = join(runsReal, script)
       const sInfo = await lstat(scriptDir).catch(() => null)
       if (!sInfo || sInfo.isSymbolicLink() || !sInfo.isDirectory()) continue
@@ -1795,7 +1804,7 @@ export class Dispatch {
   ): Promise<{ id: string; runDir: string; meta: ParsedDispatch; exit: ParsedExit | null } | null> {
     if (!await this.verifyRunDir(runsReal, entry.runDir)) return null
     const meta = await this.readDispatch(entry.runDir, entry.script)
-    if (!meta || (filterMeta && !filterMeta(meta))) return null
+    if (!meta || this.disabled().includes(agentFor(meta.script, meta.model)) || (filterMeta && !filterMeta(meta))) return null
     const exit = await this.readExit(entry.runDir)
     return { id: entry.id, runDir: entry.runDir, meta, exit }
   }
@@ -1987,7 +1996,7 @@ export class Dispatch {
     const outcomeCacheKey = activeWriteScripts.join(',')
     const needOutcomeSince = activeWriteScripts.length > 0 && !this.earliestOutcomeCache.has(outcomeCacheKey)
     for (const script of EFFECT_SCRIPTS) {
-      if (disabled.includes(agentFor(script))) continue
+      if (scriptDisabled(script, disabled)) continue
       const scriptDir = join(runsReal, script)
       const sInfo = await lstat(scriptDir).catch(() => null)
       if (!sInfo || sInfo.isSymbolicLink() || !sInfo.isDirectory()) continue
@@ -2006,7 +2015,7 @@ export class Dispatch {
     const limitedBackfill = backfillDirs.sort(newestDir).slice(0, this.effectScanLimit)
 
     const scanned = await mapLimited(limitedWindow, IO_CONCURRENCY, async entry => {
-      const base = await this.readCandidate(runsReal, entry, meta => meta.startedAt <= now)
+      const base = await this.readCandidate(runsReal, entry, meta => !disabled.includes(agentFor(meta.script, meta.model)) && meta.startedAt <= now)
       if (!base) return null
       if (base.meta.script === 'codex-review') {
         if (isTempDir(base.meta.dir) || base.meta.startedAt < since) return null
@@ -2206,7 +2215,7 @@ export class Dispatch {
     const disabled = this.disabled()
     const found = new Set<string>()
     for (const script of KNOWN_SCRIPTS) {
-      if (disabled.includes(agentFor(script))) continue
+      if (scriptDisabled(script, disabled)) continue
       const scriptDir = join(runsReal, script)
       const sInfo = await lstat(scriptDir).catch(() => null)
       if (!sInfo || sInfo.isSymbolicLink() || !sInfo.isDirectory()) continue
@@ -2217,9 +2226,14 @@ export class Dispatch {
         // 派活脚本最长跑 90 分钟，22:30 以后开工的可能第二天才交回，交回那天也要翻得到。
         const late = runName.slice(9, 13) >= '2230'
         const parsed = !found.has(day) || late ? parseDay(day) : null
-        if (!parsed || !await this.verifyRunDir(runsReal, join(scriptDir, runName))) continue
+        const runDir = join(scriptDir, runName)
+        if (!parsed || !await this.verifyRunDir(runsReal, runDir)) continue
+        if (script === 'codex-review' && (disabled.includes('codex') || disabled.includes('antigravity'))) {
+          const meta = await this.readDispatch(runDir, script)
+          if (!meta || disabled.includes(agentFor(meta.script, meta.model))) continue
+        }
         found.add(day)
-        const exit = late ? await this.readExit(join(scriptDir, runName)) : null
+        const exit = late ? await this.readExit(runDir) : null
         if (exit && exit.endedAt > parsed.end) found.add(dayKeyOf(new Date(exit.endedAt)))
       }
     }
@@ -2231,9 +2245,9 @@ export class Dispatch {
     const runsReal = await this.resolvedRunsRoot()
     if (!runsReal) return null
     const resolved = await this.resolveRunDir(runsReal, id)
-    if (!resolved || this.disabled().includes(agentFor(resolved.script))) return null
+    if (!resolved || scriptDisabled(resolved.script, this.disabled())) return null
     const meta = await this.readDispatch(resolved.dir, resolved.script)
-    if (!meta) return null
+    if (!meta || this.disabled().includes(agentFor(meta.script, meta.model))) return null
     const exit = await this.readExit(resolved.dir)
     const processMap = exit
       ? new Map<number, DispatchProcessInfo>()

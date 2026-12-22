@@ -1423,6 +1423,60 @@ it('恢复默认还没存完时离开分工页再进来，那一行仍然不能�
   expect([shown(modelBox('跑代码查问题')), shown(contextBox('跑代码查问题')), modelBox('跑代码查问题').disabled, contextBox('跑代码查问题')!.disabled]).toEqual(['GPT-6.3 Astra', '15万', false, false])
 })
 
+it('审查代码留在 Codex 组原位置，模型下拉按 Codex 和 Antigravity 分组，选 Antigravity 不误报且说明只对 Codex 升强度', async () => {
+  const { api } = await openRoles(snap => ({
+    ...snap,
+    roles: snap.roles.map(item => item.id === 'codex-review' ? { ...item, agent: 'antigravity', model: 'gemini-4-argon', effort: 'high', changed: true } : item),
+  }))
+
+  // 仍在 Codex 组原来的第三个位置，不会挪到 Antigravity 组。
+  const codexSection = screen.getByRole('region', { name: 'Codex' })
+  const agySection = screen.getByRole('region', { name: 'Antigravity' })
+  expect([...codexSection.querySelectorAll('li[data-role]')].map(el => el.getAttribute('data-role'))).toEqual(['codex-write', 'codex-read', 'codex-review'])
+  expect([...agySection.querySelectorAll('li[data-role]')].map(el => el.getAttribute('data-role'))).toEqual(['agy-write', 'agy-read', 'agy-plan', 'agy-copy'])
+
+  // 说明文字明确「碰到钱……强度自动至少很深」只对 Codex 成立。
+  const desc = within(rowOf('审查代码')).getByText(/上线前把关/u).textContent
+  expect(desc).toContain('用 Codex')
+  expect(desc).toContain('很深')
+
+  // 下拉按家分组（optgroup 写「Codex」「Antigravity」），选了 Antigravity 模型不误报「选不到了」。
+  const select = modelBox('审查代码')
+  const groups = [...select.querySelectorAll('optgroup')]
+  expect(groups.map(group => group.label)).toEqual(['Codex', 'Antigravity'])
+  expect([...groups[0]!.querySelectorAll('option')].map(option => option.textContent)).toEqual(['GPT-6.3 Astra', 'GPT-6.3 Mini'])
+  expect([...groups[1]!.querySelectorAll('option')].map(option => option.textContent)).toEqual(['Gemini 4 Neon', 'Gemini 4 Argon', 'Gemini 4 Carbon'])
+  expect([shown(select), shown(effortBox('审查代码'))]).toEqual(['Gemini 4 Argon', '深'])
+  expect(within(rowOf('审查代码')).queryByRole('alert')).toBeNull()
+
+  // 切到不分强度的 Antigravity 模型，再切回 Codex 模型。
+  await act(async () => { fireEvent.change(select, { target: { value: 'gemini-4-carbon' } }) })
+  expect(api.setRole).toHaveBeenLastCalledWith('codex-review', { model: 'gemini-4-carbon', effort: '' })
+  expect(effortBox('审查代码')).toBeNull()
+  await act(async () => { fireEvent.change(select, { target: { value: 'gpt-6.3-astra' } }) })
+  expect(api.setRole).toHaveBeenLastCalledWith('codex-review', { model: 'gpt-6.3-astra', effort: 'medium' })
+  expect([shown(select), shown(effortBox('审查代码'))]).toEqual(['GPT-6.3 Astra', '中'])
+})
+
+it('Antigravity 清单读不到时审查代码仍可选 Codex；两家都读不到才只读', async () => {
+  await openRoles(snap => ({
+    roles: snap.roles.map(item => item.id === 'codex-review' ? { ...item, agent: 'antigravity', model: 'gemini-4-carbon', effort: 'high', changed: true } : item),
+    models: { ...snap.models, antigravity: [] },
+  }))
+  const select = modelBox('审查代码')
+  expect(select.disabled).toBe(false)
+  expect([...select.querySelectorAll('optgroup')].map(group => group.label)).toEqual(['Codex'])
+  expect(shown(select)).toBe('Gemini 4 Carbon')
+  expect(within(rowOf('审查代码')).queryByRole('alert')).toBeNull()
+  cleanup()
+  resetDispatchMemory()
+  entered = false
+
+  await openRoles(snap => ({ ...snap, models: { ...snap.models, codex: [], antigravity: [] } }))
+  expect(modelBox('审查代码').disabled).toBe(true)
+  expect(within(rowOf('审查代码')).queryByRole('button')).toBeNull()
+})
+
 it('离开页面期间过期的压缩提示，回来时一下也不显示；没过期的还在', async () => {
   const api = bridge([group('网店')], { 网店: { context: ctx(363_400) } })
   const view = () => render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} />)

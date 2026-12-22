@@ -1,7 +1,7 @@
 import { copyFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { contextLimits, defaultContextLimit, roleIds, type RoleId, type RoleModel, type RoleSetting, type RolesSnapshot } from '../shared/dispatch.ts'
+import { contextLimits, defaultContextLimit, isAgyReviewModel, roleIds, type RoleId, type RoleModel, type RoleSetting, type RolesSnapshot } from '../shared/dispatch.ts'
 
 /** effort 为空表示模型不分强度；default 表示跟着 Claude 自己的设置走。 */
 export interface RoleChoice { model: string; effort: string }
@@ -77,18 +77,20 @@ export class Roles {
     const saved = record((await this.saved().catch(() => ({ file: {} as Record<string, unknown> }))).file.roles)
     return Object.fromEntries(roleIds.map(id => {
       const row = record(saved[id]), fallback = roleDefaults[id], context = validContext(row.context) ? row.context : defaultContextLimit
+      const rawModel = word(row.model) ? row.model : undefined
+      const agent = id === 'codex-review' ? (rawModel && isAgyReviewModel(rawModel) ? 'antigravity' as const : 'codex' as const) : agentOf(id)
       // 脚本是一项一项取的，没写或写坏的那一项用默认值，这里也一样。
-      if (agentOf(id) !== 'antigravity') return [id, { context, model: word(row.model) ? row.model : fallback.model, effort: word(row.effort) ? row.effort : fallback.effort }]
-      if (!word(row.model)) return [id, { ...fallback, context }]
-      return [id, { context, model: row.model.replace(agySuffix, ''), effort: agySuffix.exec(row.model)?.[1] ?? '' }]
-    })) as Record<RoleId, RoleChoice & { context: number }>
+      if (agent !== 'antigravity') return [id, { agent, context, model: rawModel ?? fallback.model, effort: word(row.effort) ? row.effort : fallback.effort }]
+      if (!rawModel) return [id, { ...fallback, agent, context }]
+      return [id, { agent, context, model: rawModel.replace(agySuffix, ''), effort: agySuffix.exec(rawModel)?.[1] ?? '' }]
+    })) as Record<RoleId, RoleChoice & { agent: ReturnType<typeof agentOf>; context: number }>
   }
 
   /** 派活脚本还不会读分工配置时页面上改不了，群里也就全跟 Claude 的设置走。 */
   async claude() {
     if (!await this.supported()) return { lead: { ...roleDefaults['claude-lead'], context: defaultContextLimit }, ui: roleDefaults['claude-lead'] }
-    const all = await this.choices(), { model, effort } = all['claude-ui']
-    return { lead: all['claude-lead'], ui: { model, effort } }
+    const all = await this.choices(), lead = all['claude-lead'], { model, effort } = all['claude-ui']
+    return { lead: { model: lead.model, effort: lead.effort, context: lead.context }, ui: { model, effort } }
   }
 
   private async codexModels(): Promise<RoleModel[]> {
@@ -128,7 +130,7 @@ export class Roles {
     // 清单可能要等几秒，选了什么放到最后读，免得把等的时候刚存的又显示成旧的。
     const models = { claude: claudeModels, codex, antigravity }, choices = await this.choices()
     return { models, roles: roleIds.map((id): RoleSetting => {
-      const agent = agentOf(id), { model } = choices[id], known = models[agent].find(item => item.id === model)
+      const { agent, model } = choices[id], known = models[agent].find(item => item.id === model)
       const effort = known && !known.efforts.length ? '' : choices[id].effort
       const context = hasContext(id, script) ? choices[id].context : undefined
       return { id, agent, model, effort, ...(context !== undefined && { context }),
@@ -140,9 +142,12 @@ export class Roles {
   async set(id: unknown, model: unknown, effort: unknown, context?: unknown): Promise<RolesSnapshot | null> {
     const script = await this.script()
     if (!roleIds.includes(id as RoleId) || !script) return null
-    const role = id as RoleId, agent = agentOf(role), first = roleDefaults[role]
+    const role = id as RoleId, first = roleDefaults[role]
     if (context !== undefined && (!hasContext(role, script) || !validContext(context))) return null
     const clear = model === undefined && effort === undefined && context === undefined, reset = clear || (model === first.model && effort === first.effort)
+    const agent = !clear && role === 'codex-review'
+      ? (typeof model === 'string' && isAgyReviewModel(model) ? 'antigravity' as const : 'codex' as const)
+      : agentOf(role)
     if (!clear) {
       const known = (agent === 'claude' ? claudeModels : agent === 'codex' ? await this.codexModels() : await this.antigravityModels()).find(item => item.id === model)
       if (!known || (known.efforts.length ? !known.efforts.includes(effort as string) : effort !== '')) return null
