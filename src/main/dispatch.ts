@@ -38,10 +38,12 @@ type ScriptName = (typeof KNOWN_SCRIPTS)[number]
 
 const SCRIPT_SET = new Set<string>(KNOWN_SCRIPTS)
 const EFFECT_SCRIPTS = ['codex-worker', 'agy-worker', 'codex-review'] as const
+const WRITE_EFFECT_SCRIPTS = ['codex-worker', 'agy-worker'] as const
 const OUTCOME_RESULT_SET = new Set<string>(outcomeResults)
 const TRY_DIR_PATTERN = /^try-[1-9]\d*$/u
 const MAX_TRY_DIRS = 50
 const MAX_EFFECT_SCAN_DIRS = 2000
+const MAX_CHECKED_NO_OUTCOME = 20_000
 const OUTCOME_MAX_BYTES = 4096
 const RUN_DIR_PATTERN = /^\d{8}-\d{6}-\d+$/u
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -236,6 +238,8 @@ export interface EffectRunsData {
   writes: EffectWriteRun[]
   reviews: EffectReviewRun[]
   excluded: EffectExcludedWindow[]
+  /** 历史上最早一条有效 outcome.json 的写代码派活时间（毫秒），没有为 null。 */
+  outcomeSince: number | null
 }
 
 /** 临时目录（/tmp、/private/tmp 下）不计入成效。 */
@@ -729,6 +733,14 @@ function evictOld<K, V>(map: Map<K, V>, max = MAX_CACHE_ENTRIES): void {
   }
 }
 
+/** 按目录名里的「年月日-时分秒」从旧到新排序，同秒按编号兜底。 */
+function compareRunDirOldest(a: RunDirEntry, b: RunDirEntry): number {
+  const stampA = basename(a.runDir).slice(0, 15)
+  const stampB = basename(b.runDir).slice(0, 15)
+  if (stampA !== stampB) return stampA < stampB ? -1 : 1
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
 export class Dispatch {
   private readonly home: string
   private readonly now: () => number
@@ -754,6 +766,10 @@ export class Dispatch {
   private readonly nativeLogCache = new Map<string, NativeLogState>()
   private readonly reading = new Map<string, Promise<NativeLogState | undefined>>()
   private readonly brainHeaderCache = new Map<string, BrainHeader>()
+  /** 按启用的写代码脚本集合记住历史上最早一条有效 outcome.json 的派活时间，找到后不再重找。 */
+  private readonly earliestOutcomeCache = new Map<string, number>()
+  /** 已查过且已结束、确认无有效 outcome.json 的派活目录编号，避免反复扫描旧目录。 */
+  private readonly checkedNoOutcomeDirs = new Set<string>()
 
   constructor(options: DispatchOptions = {}) {
     this.home = options.home ?? homedir()
@@ -1896,6 +1912,64 @@ export class Dispatch {
     })
   }
 
+  private markCheckedNoOutcome(id: string): void {
+    if (this.checkedNoOutcomeDirs.size < MAX_CHECKED_NO_OUTCOME) {
+      this.checkedNoOutcomeDirs.add(id)
+    }
+  }
+
+  /** 检查单个写代码派活目录是否有有效 outcome.json（排除临时目录、只读派活、软链与正在跑的活）。 */
+  private async inspectOutcomeEntry(runsReal: string, entry: RunDirEntry, now: number): Promise<number | null> {
+    if (!await this.verifyRunDir(runsReal, entry.runDir)) return null
+    const outcome = await this.readOutcome(entry.runDir)
+    if (!outcome) {
+      const exit = await this.readExit(entry.runDir)
+      if (exit) this.markCheckedNoOutcome(entry.id)
+      return null
+    }
+    const [meta, exit] = await Promise.all([
+      this.readDispatch(entry.runDir, entry.script),
+      this.readExit(entry.runDir),
+    ])
+    if (!meta) {
+      if (exit) this.markCheckedNoOutcome(entry.id)
+      return null
+    }
+    if (meta.startedAt > now) return null
+    if (isTempDir(meta.dir)) {
+      if (exit) this.markCheckedNoOutcome(entry.id)
+      return null
+    }
+    if (entry.script === 'codex-worker') {
+      const taskRaw = await this.readTaskText(entry.runDir, entry.script, SMALL_FILE_BYTES)
+      if (roleFor(entry.script, taskRaw) !== 'write') {
+        if (exit) this.markCheckedNoOutcome(entry.id)
+        return null
+      }
+    }
+    if (!exit) {
+      const procMap = await this.inspectProcesses([meta.pid])
+      if (this.isProcessAliveForRun(procMap.get(meta.pid), meta)) return null
+    }
+    return meta.startedAt
+  }
+
+  /** 按记录目录名从旧到新找历史上第一条有效 outcome.json 的派活时间，遵守并发与目录数上限。 */
+  private async findEarliestOutcome(runsReal: string, dirs: readonly RunDirEntry[], now: number): Promise<number | null> {
+    const pending = dirs
+      .filter(entry => !this.checkedNoOutcomeDirs.has(entry.id))
+      .sort(compareRunDirOldest)
+      .slice(0, this.effectScanLimit)
+    for (let i = 0; i < pending.length; i += IO_CONCURRENCY) {
+      const batch = pending.slice(i, i + IO_CONCURRENCY)
+      const results = await Promise.all(batch.map(entry => this.inspectOutcomeEntry(runsReal, entry, now)))
+      for (const startedAt of results) {
+        if (startedAt !== null) return startedAt
+      }
+    }
+    return null
+  }
+
   /** 按时间范围扫描写代码派活（codex-worker 写模式、agy-worker）与审查记录（codex-review 退出码 0/2/3），排除临时目录，并追齐选中会话更早的派活。 */
   async effectRuns(since: number, now = this.now()): Promise<EffectRunsData | null> {
     const runsReal = await this.resolvedRunsRoot()
@@ -1906,7 +1980,11 @@ export class Dispatch {
 
     const windowDirs: RunDirEntry[] = []
     const backfillDirs: RunDirEntry[] = []
+    const allWriteDirs: RunDirEntry[] = []
     const disabled = this.disabled()
+    const activeWriteScripts = WRITE_EFFECT_SCRIPTS.filter(script => !disabled.includes(agentFor(script)))
+    const outcomeCacheKey = activeWriteScripts.join(',')
+    const needOutcomeSince = activeWriteScripts.length > 0 && !this.earliestOutcomeCache.has(outcomeCacheKey)
     for (const script of EFFECT_SCRIPTS) {
       if (disabled.includes(agentFor(script))) continue
       const scriptDir = join(runsReal, script)
@@ -1916,6 +1994,7 @@ export class Dispatch {
       for (const runName of names) {
         const prefix = runName.slice(0, 8)
         const entry: RunDirEntry = { id: `${script}/${runName}`, script, runDir: join(scriptDir, runName) }
+        if (needOutcomeSince && script !== 'codex-review' && prefix <= newestDay) allWriteDirs.push(entry)
         if (prefix >= oldestDay && prefix <= newestDay) windowDirs.push(entry)
         else if (script !== 'codex-review' && prefix < oldestDay) backfillDirs.push(entry)
       }
@@ -2102,7 +2181,21 @@ export class Dispatch {
       }
     }
 
-    return { writes, reviews, excluded }
+    let outcomeSince: number | null = null
+    if (activeWriteScripts.length) {
+      const cached = this.earliestOutcomeCache.get(outcomeCacheKey)
+      if (cached !== undefined) {
+        outcomeSince = cached
+      } else {
+        const found = await this.findEarliestOutcome(runsReal, allWriteDirs, now)
+        if (found !== null) {
+          this.earliestOutcomeCache.set(outcomeCacheKey, found)
+          outcomeSince = found
+        }
+      }
+    }
+
+    return { writes, reviews, excluded, outcomeSince }
   }
 
   /** 按派活目录名列出有合法记录的日期（YYYY-MM-DD，升序）。 */

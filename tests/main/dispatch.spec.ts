@@ -1365,6 +1365,200 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect(capped.writes.length + capped.reviews.length).toBeLessThanOrEqual(2)
   })
 
+  it('effectRuns 的 outcomeSince 取历史上最早一条有效 outcome.json，跳过坏文件/软链/临时目录/只读/运行中，找到后不重复扫描', async () => {
+    const home = await makeTempHome()
+    const sec = (year: number, month: number, day: number, hour: number, minute: number) =>
+      Math.floor(new Date(year, month - 1, day, hour, minute, 0).getTime() / 1000)
+    const now = new Date(2026, 4, 20, 18, 0, 0).getTime()
+    const since7 = new Date(2026, 4, 14, 0, 0, 0).getTime()
+    const since30 = new Date(2026, 3, 21, 0, 0, 0).getTime()
+
+    // 更早的各种无效记录（都在 30 天窗口外），必须全部跳过。
+    const badBrokenDir = await createRun(home, 'codex-worker', '20260201-090000-401', {
+      startedAt: sec(2026, 2, 1, 9, 0), pid: 401, dir: '/work/demo-app',
+    }, {
+      'task.md': '坏 JSON',
+      'exit': `0 ${sec(2026, 2, 1, 9, 2)}`,
+      'outcome.json': '{broken',
+    })
+    await createRun(home, 'codex-worker', '20260201-090100-402', {
+      startedAt: sec(2026, 2, 1, 9, 1), pid: 402, dir: '/work/demo-app',
+    }, {
+      'task.md': '错版本',
+      'exit': `0 ${sec(2026, 2, 1, 9, 2)}`,
+      'outcome.json': JSON.stringify({ version: 2, result: 'passed', retries: 0 }),
+    })
+    await createRun(home, 'codex-worker', '20260201-090200-403', {
+      startedAt: sec(2026, 2, 1, 9, 2), pid: 403, dir: '/work/demo-app',
+    }, {
+      'task.md': '超大小',
+      'exit': `0 ${sec(2026, 2, 1, 9, 3)}`,
+      'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0, pad: 'x'.repeat(5000) }),
+    })
+    const outsideOutcome = join(home, 'outside-early-outcome.json')
+    await writeFile(outsideOutcome, JSON.stringify({ version: 1, result: 'passed', retries: 0 }))
+    const symRun = await createRun(home, 'agy-worker', '20260201-090300-404', {
+      startedAt: sec(2026, 2, 1, 9, 3), pid: 404, dir: '/work/demo-app',
+    }, {
+      'task.md': '软链 outcome',
+      'exit': `0 ${sec(2026, 2, 1, 9, 4)}`,
+    })
+    await symlink(outsideOutcome, join(symRun, 'outcome.json'))
+    await createRun(home, 'codex-worker', '20260201-090400-405', {
+      startedAt: sec(2026, 2, 1, 9, 4), pid: 405, dir: '/tmp/scratch',
+    }, {
+      'task.md': '临时目录',
+      'exit': `0 ${sec(2026, 2, 1, 9, 5)}`,
+      'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
+    })
+    await createRun(home, 'codex-worker', '20260201-090500-406', {
+      startedAt: sec(2026, 2, 1, 9, 5), pid: 406, dir: '/work/demo-app',
+    }, {
+      'task.md': '【只读任务】查日志\n\n细节',
+      'exit': `0 ${sec(2026, 2, 1, 9, 6)}`,
+      'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
+    })
+    const liveStarted = sec(2026, 2, 1, 9, 6)
+    await createRun(home, 'codex-worker', '20260201-090600-407', {
+      startedAt: liveStarted, pid: 407, dir: '/work/demo-app',
+    }, {
+      'task.md': '还在跑的活',
+      'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
+    })
+
+    // 窗口外最早的一条有效 outcome.json（2 月 10 号）。
+    const earliestAt = sec(2026, 2, 10, 10, 0) * 1000
+    const earliestDir = await createRun(home, 'agy-worker', '20260210-100000-408', {
+      startedAt: sec(2026, 2, 10, 10, 0), pid: 408, dir: '/work/demo-app',
+    }, {
+      'task.md': '最早有效记录',
+      'exit': `0 ${sec(2026, 2, 10, 10, 5)}`,
+      'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
+    })
+
+    // 比最早有效记录更晚的一批窗口外目录（超过并发批大小 8），找到第一条有效的就停，不应扫到末尾的目录。
+    let laterOutsideDir = ''
+    for (let i = 1; i <= 10; i++) {
+      const pid = 410 + i
+      const dir = await createRun(home, 'codex-worker', `2026030${Math.min(i, 9)}-100${i < 10 ? '0' + i : i}00-${pid}`, {
+        startedAt: sec(2026, 3, Math.min(i, 9), 10, i), pid, dir: '/work/demo-app',
+      }, {
+        'task.md': `更晚的旧记录 ${i}`,
+        'exit': `0 ${sec(2026, 3, Math.min(i, 9), 10, i + 1)}`,
+        'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
+      })
+      if (i === 10) laterOutsideDir = dir
+    }
+
+    // 7 天窗口内的记录。
+    await createRun(home, 'codex-worker', '20260519-100000-430', {
+      startedAt: sec(2026, 5, 19, 10, 0), pid: 430, dir: '/work/demo-app',
+    }, {
+      'task.md': '窗口内记录',
+      'exit': `0 ${sec(2026, 5, 19, 10, 3)}`,
+      'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
+    })
+
+    const dispatch = new Dispatch({
+      home,
+      now: () => now,
+      inspectProcesses: async pids => {
+        const map = new Map<number, DispatchProcessInfo>()
+        if (pids.includes(407)) map.set(407, { startedAt: liveStarted * 1000, command: `/bin/bash ${join(home, 'bin', 'codex-worker')}` })
+        return map
+      },
+    })
+
+    const earliestReal = await realpath(earliestDir)
+    const badBrokenReal = await realpath(badBrokenDir)
+    const laterOutsideReal = await realpath(laterOutsideDir)
+
+    vi.mocked(lstat).mockClear()
+    vi.mocked(open).mockClear()
+    const first = (await dispatch.effectRuns(since7, now))!
+    expect(first.outcomeSince).toBe(earliestAt)
+    // 找到 2 月 10 号第一条有效的就停，后续更晚批次的窗口外目录不该被查 outcome.json。
+    const laterTouched = vi.mocked(lstat).mock.calls.some(call => String(call[0]).startsWith(laterOutsideReal))
+    expect(laterTouched).toBe(false)
+
+    // 找到后记住，切换 30 天窗口或再次调用时都不再重复扫描旧目录。
+    vi.mocked(lstat).mockClear()
+    vi.mocked(open).mockClear()
+    const second = (await dispatch.effectRuns(since30, now))!
+    expect(second.outcomeSince).toBe(earliestAt)
+    expect(vi.mocked(lstat).mock.calls.some(call => String(call[0]).startsWith(earliestReal))).toBe(false)
+    expect(vi.mocked(lstat).mock.calls.some(call => String(call[0]).startsWith(badBrokenReal))).toBe(false)
+    expect(vi.mocked(open).mock.calls.some(call => String(call[0]).startsWith(earliestReal))).toBe(false)
+  })
+
+  it('effectRuns 未找到有效 outcome.json 时记住已查过且已结束的旧目录，未结束目录完成后可被找到', async () => {
+    const home = await makeTempHome()
+    const sec = (year: number, month: number, day: number, hour: number, minute: number) =>
+      Math.floor(new Date(year, month - 1, day, hour, minute, 0).getTime() / 1000)
+    const now = new Date(2026, 4, 20, 18, 0, 0).getTime()
+    const since = new Date(2026, 4, 14, 0, 0, 0).getTime()
+
+    // 窗口外已结束且无有效 outcome.json 的旧目录。
+    const oldNoOutcome = await createRun(home, 'codex-worker', '20260301-100000-501', {
+      startedAt: sec(2026, 3, 1, 10, 0), pid: 501, dir: '/work/demo-app',
+    }, {
+      'task.md': '旧无结果',
+      'exit': `0 ${sec(2026, 3, 1, 10, 2)}`,
+    })
+    const oldBadOutcome = await createRun(home, 'agy-worker', '20260302-100000-502', {
+      startedAt: sec(2026, 3, 2, 10, 0), pid: 502, dir: '/work/demo-app',
+    }, {
+      'task.md': '旧坏文件',
+      'exit': `0 ${sec(2026, 3, 2, 10, 2)}`,
+      'outcome.json': '{not-json',
+    })
+    // 正在跑、尚未写 exit 的目录，不能被记为已结束。
+    const pendingStarted = sec(2026, 3, 5, 10, 0)
+    const pendingDir = await createRun(home, 'codex-worker', '20260305-100000-503', {
+      startedAt: pendingStarted, pid: 503, dir: '/work/demo-app',
+    }, {
+      'task.md': '尚未结束的活',
+    })
+
+    const oldNoReal = await realpath(oldNoOutcome)
+    const oldBadReal = await realpath(oldBadOutcome)
+    const pendingReal = await realpath(pendingDir)
+
+    const dispatch = new Dispatch({
+      home,
+      now: () => now,
+      inspectProcesses: async () => new Map(),
+    })
+
+    const round1 = (await dispatch.effectRuns(since, now))!
+    expect(round1.outcomeSince).toBeNull()
+
+    // 第二轮扫描：已结束的两个旧目录不再触发 lstat/open，未结束目录仍会被检查。
+    vi.mocked(lstat).mockClear()
+    vi.mocked(open).mockClear()
+    const round2 = (await dispatch.effectRuns(since, now))!
+    expect(round2.outcomeSince).toBeNull()
+    expect(vi.mocked(lstat).mock.calls.some(call => String(call[0]).startsWith(oldNoReal))).toBe(false)
+    expect(vi.mocked(lstat).mock.calls.some(call => String(call[0]).startsWith(oldBadReal))).toBe(false)
+    expect(vi.mocked(open).mock.calls.some(call => String(call[0]).startsWith(oldNoReal))).toBe(false)
+    expect(vi.mocked(open).mock.calls.some(call => String(call[0]).startsWith(oldBadReal))).toBe(false)
+    expect(vi.mocked(lstat).mock.calls.some(call => String(call[0]).startsWith(pendingReal))).toBe(true)
+
+    // 未结束目录跑完写下 exit 和有效 outcome.json 后，第三轮应立刻找到并记住。
+    await writeFile(join(pendingDir, 'exit'), `0 ${sec(2026, 3, 5, 10, 5)}`)
+    await writeFile(join(pendingDir, 'outcome.json'), JSON.stringify({ version: 1, result: 'passed', retries: 0 }))
+    const round3 = (await dispatch.effectRuns(since, now))!
+    expect(round3.outcomeSince).toBe(pendingStarted * 1000)
+
+    // 第四轮命中内存缓存，不再访问该目录。
+    vi.mocked(lstat).mockClear()
+    vi.mocked(open).mockClear()
+    const round4 = (await dispatch.effectRuns(since, now))!
+    expect(round4.outcomeSince).toBe(pendingStarted * 1000)
+    expect(vi.mocked(lstat).mock.calls.some(call => String(call[0]).startsWith(pendingReal))).toBe(false)
+    expect(vi.mocked(open).mock.calls.some(call => String(call[0]).startsWith(pendingReal))).toBe(false)
+  })
+
   it('主进程 IPC 接线支持 effect(7/30) 并拒绝非法参数与伪造来源', async () => {
     const home = await makeTempHome()
     const host = await standaloneFixture(home)

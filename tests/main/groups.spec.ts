@@ -3871,8 +3871,8 @@ it('effect 跨窗口追齐同一会话给出一致统计、归属按最后一次
     rework: 4,
     result: 'passed',
   })
-  // outcomeSince 只取各自窗口内的派活：7 天取 5 月 19 号，30 天取 5 月 10 号。
-  expect(snap7.outcomeSince).toBe(sec(19, 10, 0) * 1000)
+  // outcomeSince 取历史上最早一条有效 outcome.json，与所选 7 天/30 天无关，两者相同（5 月 10 号）。
+  expect(snap7.outcomeSince).toBe(sec(10, 10, 0) * 1000)
   expect(snap30.outcomeSince).toBe(sec(10, 10, 0) * 1000)
 
   // 偶数时长小数均值也不四舍五入。
@@ -3891,6 +3891,7 @@ it('effect 跨窗口追齐同一会话给出一致统计、归属按最后一次
       ],
       reviews: [],
       excluded: [],
+      outcomeSince: null,
     }),
   }
   const fracGroups = at.open(() => now, fracDispatch as unknown as Dispatch)
@@ -3903,7 +3904,7 @@ it('effect 跨窗口追齐同一会话给出一致统计、归属按最后一次
     effectRuns: async () => {
       calls++
       if (calls === 1) at.disabled.push('claude')
-      return { writes: [], reviews: [], excluded: [] }
+      return { writes: [], reviews: [], excluded: [], outcomeSince: null }
     },
   }
   const raceGroups = at.open(() => now, raceDispatch as unknown as Dispatch)
@@ -4021,4 +4022,64 @@ it('effect 校验 7 天/30 天边界、top 8 截断、30 秒缓存、空 outcome
   const noDispatch = new Dispatch({ home: emptyHome, now: () => now, inspectProcesses: async () => new Map() })
   const groupsWithoutScript = at.open(() => now, noDispatch)
   expect(await groupsWithoutScript.effect(7)).toBeNull()
+})
+
+it('effect 的 outcomeSince 包含 30 天窗口外更早的有效记录，跳过坏文件/临时目录/只读，且 7 天与 30 天一致', async () => {
+  const shopDir = '/work/shop'
+  const at = await setup([{ key: 'cg-1', name: '网店', chats: [{ dir: shopDir, hidden: false }] }])
+  await mkdir(join(at.home, 'bin'), { recursive: true })
+  await writeFile(join(at.home, 'bin', 'codex-worker'), '#!/bin/sh\n')
+
+  const now = new Date(2026, 4, 30, 12, 0, 0).getTime()
+  const sec = (year: number, month: number, day: number, hour: number, minute: number) =>
+    Math.floor(new Date(year, month - 1, day, hour, minute, 0).getTime() / 1000)
+
+  // 窗口外更早的坏文件、临时目录与只读记录，均应跳过。
+  await writeEffectRun(at.home, 'codex-worker', '20260301-090000-701', {
+    startedAt: sec(2026, 3, 1, 9, 0), pid: 701, dir: shopDir,
+  }, {
+    'task.md': '坏 outcome',
+    'exit': `0 ${sec(2026, 3, 1, 9, 2)}`,
+    'outcome.json': '{broken',
+  })
+  await writeEffectRun(at.home, 'codex-worker', '20260302-090000-702', {
+    startedAt: sec(2026, 3, 2, 9, 0), pid: 702, dir: '/tmp/scratch',
+  }, {
+    'task.md': '临时目录',
+    'exit': `0 ${sec(2026, 3, 2, 9, 2)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
+  })
+  await writeEffectRun(at.home, 'codex-worker', '20260303-090000-703', {
+    startedAt: sec(2026, 3, 3, 9, 0), pid: 703, dir: shopDir,
+  }, {
+    'task.md': '【只读任务】查记录',
+    'exit': `0 ${sec(2026, 3, 3, 9, 2)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
+  })
+
+  // 30 天窗口外最早一条有效记录（3 月 10 号）。
+  const earliestAt = sec(2026, 3, 10, 10, 0) * 1000
+  await writeEffectRun(at.home, 'agy-worker', '20260310-100000-704', {
+    startedAt: sec(2026, 3, 10, 10, 0), pid: 704, dir: shopDir,
+  }, {
+    'task.md': '更早的有效记录',
+    'exit': `0 ${sec(2026, 3, 10, 10, 5)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
+  })
+
+  // 7 天窗口内只有一条没有 outcome.json 的活。
+  await writeEffectRun(at.home, 'codex-worker', '20260529-100000-705', {
+    startedAt: sec(2026, 5, 29, 10, 0), pid: 705, dir: shopDir,
+  }, {
+    'task.md': '窗口内无 outcome 的活',
+    'exit': `0 ${sec(2026, 5, 29, 10, 3)}`,
+  })
+
+  const dispatch = new Dispatch({ home: at.home, now: () => now, inspectProcesses: async () => new Map() })
+  const groups = at.open(() => now, dispatch)
+
+  const snap7 = (await groups.effect(7))!
+  const snap30 = (await groups.effect(30))!
+  expect(snap7.outcomeSince).toBe(earliestAt)
+  expect(snap30.outcomeSince).toBe(earliestAt)
 })

@@ -517,7 +517,7 @@ export interface EffectReviewSummary {
 export interface EffectSnapshot {
   days: EffectDays
   at: number
-  /** 窗口内最早一条有效 outcome.json 的时间（毫秒），没有为 null。 */
+  /** 历史上最早一条有效 outcome.json 的派活时间（毫秒），与所选 7 天或 30 天无关，没有为 null。 */
   outcomeSince: number | null
   agents: Record<'codex' | 'antigravity', EffectAgentSummary>
   reviews: EffectReviewSummary

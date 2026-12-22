@@ -2067,7 +2067,6 @@ export class Groups {
     if (this.closed || this.options.disabled().includes('claude')) return null
 
     const incompleteJobs = new Set(usageResult?.incomplete ?? [])
-    let outcomeSince: number | null = null
     const ranked: EffectJob[] = []
     const buckets: Record<'codex' | 'antigravity', {
       jobs: number
@@ -2102,11 +2101,6 @@ export class Groups {
       const runs = chains[i]!
       const first = runs[0]!
       const last = runs[runs.length - 1]!
-      for (const run of runs) {
-        if (run.outcome && run.startedAt >= since && run.startedAt <= now) {
-          outcomeSince = outcomeSince === null ? run.startedAt : Math.min(outcomeSince, run.startedAt)
-        }
-      }
 
       const assigned = runOwner.get(last.id)
       const resolvedDir = last.dir ? resolve(last.dir) : ''
@@ -2194,7 +2188,7 @@ export class Groups {
     return {
       days,
       at: now,
-      outcomeSince,
+      outcomeSince: data.outcomeSince,
       agents: {
         codex: toSummary('codex'),
         antigravity: toSummary('antigravity'),
