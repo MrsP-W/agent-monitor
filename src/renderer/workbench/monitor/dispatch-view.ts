@@ -130,6 +130,7 @@ export function groupOfDir(groups: readonly Pick<GroupInfo, 'key' | 'dir'>[], cw
 /** 总览里数出来的原生待决定（点过「不用处理」的、归属没核实的已经去掉），归到各个群，新的在前。 */
 export function nativeAsks(points: readonly StuckPoint[], groups: readonly Pick<GroupInfo, 'key' | 'dir'>[]): NativeAsk[] {
   return points.flatMap(point => point.session ? [{ id: `native:${point.key}`, project: groupOfDir(groups, point.session.verifiedCwd || point.session.cwd), at: point.at ?? point.session.activityAt ?? 0, session: point.session, text: point.text }] : [])
+    .filter(ask => ask.project !== undefined)
     .sort((a, b) => b.at - a.at)
 }
 
@@ -191,10 +192,12 @@ export function groupTurns(messages: readonly GroupMessage[]): GroupTurn[] {
 export const taskTag = { running: 'run', waiting: 'ask', blocked: 'error', done: 'done', idle: 'stopped' } as const satisfies Record<GroupTask['state'], string>
 /** 用户动过的展开或收起：只对同一件事、同一种完成状态有效。 */
 export interface CardChoice { readonly id: string; readonly done: boolean; readonly open: boolean }
-/** 任务卡展开没有：做完的默认收成一行，没做完的默认展开；换了一件事或这件事有了新动静（做完了、又做起来了）就回到默认。 */
-export function cardOpen(task: Pick<GroupTask, 'id' | 'state'>, choice?: CardChoice): boolean {
+/** 任务卡展开没有：做完的默认收成一行（有标准没做到或没法核对的除外），没做完的默认展开；换了一件事或这件事有了新动静（做完了、又做起来了）就回到默认。 */
+export function cardOpen(task: Pick<GroupTask, 'id' | 'state' | 'acceptance'>, choice?: CardChoice): boolean {
   const done = task.state === 'done'
-  return choice && choice.id === task.id && choice.done === done ? choice.open : !done
+  // 做完了但有标准没做到或没法核对：照样展开，一眼看得到是哪条。
+  const failing = task.acceptance?.items.some(item => item.state === 'unmet' || item.state === 'unsure') === true
+  return choice && choice.id === task.id && choice.done === done ? choice.open : !done || failing
 }
 /** 三家合计花了多少；还没统计出来或是零时为空，不显示。 */
 export function tokenSum(tokens: GroupTokens | undefined): number | undefined {

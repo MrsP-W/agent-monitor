@@ -675,16 +675,6 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect(signals).toEqual([[801, 'SIGTERM'], [804, 'SIGTERM']])
   })
 
-  it('pickFolder 只认真实存在的文件夹，取消时为空', async () => {
-    const home = await makeTempHome()
-    const picked = join(home, 'my project space')
-    await Promise.all([mkdir(picked), writeFile(join(home, 'plain.txt'), 'x')])
-    let reply: string | null = picked
-    const dispatch = new Dispatch({ home, pickFolder: async () => reply })
-    expect(await dispatch.pickFolder()).toBe(await realpath(picked))
-    for (const bad of [null, 'relative/dir', join(home, 'missing'), join(home, 'plain.txt')]) { reply = bad; expect(await dispatch.pickFolder()).toBeNull() }
-  })
-
   it('派活和快捷回复只认明确的额度错误，登录错误优先', () => {
     const both = (stderr: string) => [classifyDispatchReason({ state: 'failed', exitCode: 1, stderr }), classify(stderr)]
     for (const text of ['Error: ENOENT open /project/quota.ts', 'Error: ENOENT open /project/429.ts', 'quota', 'rate limit', 'usage_limit', 'context limit reached', 'You have hit your context limit']) {
@@ -848,17 +838,17 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect(classifyCommand('pnpm build')).toBe('command')
   })
 
-  it('主进程 IPC 接线校验来源窗口和参数，加过的文件夹成为一个群', async () => {
+  it('主进程 IPC 接线校验来源窗口和参数，读取已立项的群', async () => {
     const home = await makeTempHome()
     const picked = join(home, 'picked-repo')
     await mkdir(picked)
+    const key = 'dir:' + picked
+    await mkdir(join(home, 'groups'), { recursive: true })
+    await writeFile(join(home, 'groups/groups.json'), JSON.stringify({ [key]: { dir: picked, models: {} } }))
     const host = await standaloneFixture(home)
     try {
       const bridge = host.bridge.dispatch!
-      expect((await bridge.groups())!.groups).toEqual([])
-      host.chooseRoot.mockResolvedValueOnce({ canceled: false, filePaths: [picked] })
-      const key = (await bridge.addFolder())!
-      expect((await bridge.groups())!.groups).toEqual([{ key, name: 'picked-repo', dir: await realpath(picked), waiting: false, busy: false }])
+      expect((await bridge.groups())!.groups).toEqual([{ key, name: 'picked-repo', dir: picked, waiting: false, busy: false }])
       expect(await bridge.chat(key)).toEqual({ key, messages: [], runs: [], outside: [], tasks: [] })
       expect(await bridge.chat(key, 'msg-1')).toEqual({ key, messages: [], runs: [], outside: [], tasks: [] })
       expect((await bridge.board())!.items).toEqual([])
@@ -894,7 +884,7 @@ describe('Dispatch 派活记录与原生步骤', () => {
       const handler = host.handlers.get('monitor:dispatch')!
       const forged = { ...host.event, sender: {} }
       for (const [args, refused] of [[['groups'], null], [['board'], null], [['decisions'], null], [['recap'], null], [['recap', '2026-04-10'], null], [['effect', 7], null], [['effect', 30], null],
-        [['chat', key], null], [['chat', key, 'msg-1'], null], [['say', key, '你好'], 'failed'], [['halt', key], false], [['add-folder'], null],
+        [['chat', key], null], [['chat', key, 'msg-1'], null], [['say', key, '你好'], 'failed'], [['halt', key], false],
         [['attach', key, { path: localImg }], 'failed'], [['preview', fromDisk.id], null], [['open-file', fromDisk.id], false], [['open-result', key, '消息', 0], false],
         [['detail', 'codex-worker/20251009-000001-1'], null], [['stop', 'codex-worker/20251009-000001-1'], 'failed']] as const) expect(await handler(forged, ...args)).toBe(refused)
       for (const [args, refused] of [
@@ -1698,7 +1688,7 @@ describe('Dispatch 派活记录与原生步骤', () => {
     const storeDir = join(home, 'groups-store')
     await mkdir(storeDir, { recursive: true })
     await writeFile(join(storeDir, 'groups.json'), JSON.stringify({
-      'dir:/work/demo-app': { dir: '/work/demo-app', session: 'sess-group' },
+      'dir:/work/demo-app': { models: {}, dir: '/work/demo-app', session: 'sess-group' },
     }))
     const groups = new Groups({
       store: storeDir,
@@ -1728,4 +1718,12 @@ describe('Dispatch 派活记录与原生步骤', () => {
       await groups.shutdown()
     }
   })
+})
+
+it('核对专用的只读记录不列作新派活', async () => {
+  const home = await makeTempHome(), id = '20251009-085320-123'
+  await createRun(home, 'codex-worker', id, { session: 'acceptance:核对' }, { 'task.md': '【只读任务】核对', exit: '0 ' + BASE_SEC })
+  const dispatch = new Dispatch({ home, now: () => BASE_MS })
+  expect((await dispatch.state())?.runs).toEqual([])
+  expect(await dispatch.detail('codex-worker/' + id)).toBeNull()
 })

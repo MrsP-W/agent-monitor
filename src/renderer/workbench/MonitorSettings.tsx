@@ -297,9 +297,11 @@ function ExplainSettingsGroup({ t, preferences }: { t: WorkbenchText; preference
  * @param props - Unfiltered local source facts, saved settings and the host's model settings group.
  * @returns The standalone settings page.
  */
-export function MonitorSettings({ t, preferences, sessions, health, widgetUpdatedAt, now, autoloopConfigured, children }: {
+export function MonitorSettings({ t, preferences, sessions, health, widgetUpdatedAt, now, autoloopConfigured, onDefaultRoles, children }: {
   t: WorkbenchText; preferences: Preferences; sessions: readonly MonitorSession[]; health: MonitorSnapshot['health']
-  widgetUpdatedAt: number | undefined; now: number; autoloopConfigured: boolean; children: ReactNode
+  widgetUpdatedAt: number | undefined; now: number; autoloopConfigured: boolean
+  /** 打开默认分工；本机不能派活时不给，这一组不出现。 */
+  onDefaultRoles?: (() => void) | undefined; children: ReactNode
 }) {
   const { openExternalLink } = useMarkdownDelegate()
   const updated = widgetUpdatedAt !== undefined && new Date(widgetUpdatedAt).toLocaleString()
@@ -346,6 +348,11 @@ export function MonitorSettings({ t, preferences, sessions, health, widgetUpdate
         {widgetUpdatedAt !== undefined && now - widgetUpdatedAt > 300_000 && ` · ${t('monitor.olderThanFive')}`}
       </small></span></div>
     </section>
+    {onDefaultRoles && <section className={css.settingsGroup} aria-label={t('monitor.defaultRoles')}>
+      <h3>{t('monitor.defaultRoles')}</h3>
+      <div className={css.settingRow}><span>{t('monitor.defaultRoles.help')}</span>
+        <button type="button" className={css.settingsButton} data-default-roles="" aria-label={t('monitor.defaultRoles.openLabel')} onClick={onDefaultRoles}>{t('monitor.defaultRoles.open')}</button></div>
+    </section>}
     <ExplainSettingsGroup t={t} preferences={preferences} />
     {children}
     <section className={css.settingsGroup}>

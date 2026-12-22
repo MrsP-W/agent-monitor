@@ -201,7 +201,7 @@ export class Automations {
       const jobs: AutoJob[] = [], interrupted: Stored[] = []
       if (!this.recovered) for (const row of rows) {
         const last = row.rule.last
-        if (last && ongoing(last.state) && !this.jobs.has(row.rule.id)) {
+        if (last && ongoing(last.state) && !this.jobs.has(row.rule.id) && await this.exists(row.parent)) {
           row.rule.last = { ...last, state: 'failed', text: '上次自动开工时监控台退出了，没有自动继续。' }
           interrupted.push(row)
         }

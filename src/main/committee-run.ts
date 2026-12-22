@@ -1,13 +1,13 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { CommitteeAgent, CommitteeCase } from '../shared/committee.ts'
 import type { RolesSnapshot } from '../shared/dispatch.ts'
 import { stopGroup } from './chat.ts'
 import { outputLimit } from './chat-cli.ts'
 import { accountError } from './chat-output.ts'
-import { readDispatchTail } from './dispatch.ts'
+import { checkSession, readDispatchTail } from './dispatch.ts'
 import type { GroupsOptions } from './groups.ts'
 import type { Reports } from './committee-proposal.ts'
 
@@ -41,15 +41,19 @@ reason 第一句是不超过30字的结论，单独成句；全文不超过120�
 }
 
 /** 模型常在 JSON 外面包代码围栏或加一句前言，为这个重答一遍要多等几分钟。 */
-function body(raw: string) {
+export function body(raw: string) {
   const from = raw.indexOf('{'), to = raw.lastIndexOf('}')
   return from < 0 || to < from ? raw : raw.slice(from, to + 1)
 }
 
-type Host = Pick<GroupsOptions, 'home' | 'cli' | 'disabled'>
+type Host = Pick<GroupsOptions, 'home' | 'cli' | 'disabled'> & { rolesFile?: string }
 
-export class MeetingProcess {
-  private stopped = false
+const recordDirectory = (output: string) => /^记录目录：(.+?)(?:（已开始.*)?$/mu.exec(output)?.[1]?.trim()
+export type CheckCost = { id: string; at: number; agent: CommitteeAgent; tokens?: number; run?: string }
+
+/** 委员会和核对共用同一套只读启动、额度识别和整组停止。 */
+export class ReadOnlyProcess {
+  protected stopped = false
   private children = new Set<() => Promise<unknown>>()
 
   async stop() {
@@ -57,7 +61,11 @@ export class MeetingProcess {
     await Promise.all([...this.children].map(stop => stop()))
   }
 
-  private async run(host: Host, work: string, agent: CommitteeAgent, task: string, settings: RolesSnapshot, deadline: number) {
+  async run(host: Host, work: string, agent: CommitteeAgent, task: string, options: {
+    settings?: RolesSnapshot; deadline?: number; account?: (cost: CheckCost) => void
+  }) {
+    const { settings, deadline = performance.now() + limit, account } = options
+    const id = randomUUID()
     const { cli } = host
     let binary: string, args: string[], env: NodeJS.ProcessEnv
     if (agent === 'claude') {
@@ -65,19 +73,22 @@ export class MeetingProcess {
       if (!found.binary || !found.state.available || !found.env) throw new Error('Claude 不可用')
       binary = found.binary.path
       env = { ...found.env }
-      const lead = settings.roles.find(role => role.id === 'claude-lead')!
-      const { model, effort } = task.startsWith(prepare) ? lead : { model: 'fable', effort: '' }
+      const lead = settings?.roles.find(role => role.id === 'claude-lead')
+      const { model, effort } = lead && task.startsWith(prepare) ? lead : { model: 'fable', effort: '' }
       args = ['-p', ...model === 'default' ? [] : ['--model', model], ...effort && effort !== 'default' ? ['--effort', effort] : [],
         '--output-format', 'json', '--no-session-persistence', '--strict-mcp-config', '--tools', 'Read,Grep,Glob']
     } else {
       await cli.refreshShellEnvironment()
       const codex = agent === 'codex'
       binary = join(host.home, 'bin', codex ? 'codex-worker' : 'agy-ask')
-      args = codex ? ['--read', work, task] : ['--model', carbon, work, task]
+      args = codex ? ['--read', work, task] : [...account ? ['--read'] : [], ...host.rolesFile ? [] : ['--model', carbon], work, task]
       env = { ...cli.environment(codex ? 'codex' : 'agy', await cli.root('codex')),
         ...codex ? { REPORT_DIGEST: '0' } : { AGY_SKIP_FAMILIES: skipped } }
     }
+    if (host.rolesFile) env.AGENT_ROLES_FILE = host.rolesFile
+    if (account) env.CLAUDE_CODE_SESSION_ID = checkSession + id
     delete env.CLAUDECODE
+    if (host.disabled().includes(agent)) throw new Error('设置里已关闭 ' + agent)
     const remaining = deadline - performance.now()
     if (this.stopped || remaining <= 0) throw new Error('已停止或超时')
     const child = spawn(binary, args, { cwd: work, detached: true, env, stdio: 'pipe' })
@@ -100,12 +111,17 @@ export class MeetingProcess {
       if (agent === 'claude') {
         if (code !== 0 && accountError(error + '\n' + output) === 'quota') throw new Exhausted()
         const result = JSON.parse(output)
+        if (account && result.usage) {
+          const tokens = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens']
+            .reduce((n, key) => n + (Number.isSafeInteger(result.usage[key]) ? result.usage[key] : 0), 0)
+          account({ id, agent, at: Date.now(), tokens })
+        }
         if (result.is_error && accountError([result.result, result.error].join('\n')) === 'quota') throw new Exhausted()
         if (code !== 0 || result.is_error || typeof result.result !== 'string') throw new Error('Claude 未交回答案')
         return result.result as string
       }
       // 脚本一开始就报一行带「（已开始…）」的，跑完再报一行，取的是同一个目录。
-      const dir = /^记录目录：(.+?)(?:（已开始.*)?$/mu.exec(output)?.[1]?.trim()
+      const dir = recordDirectory(output)
       if (!dir || !isAbsolute(dir)) throw new Error('未交回记录目录')
       if (code !== 0) {
         // 只读派活透传 codex exec 的退出码，额度错误可能只写在事件里。
@@ -117,11 +133,17 @@ export class MeetingProcess {
       }
       return await readFile(join(dir, agent === 'codex' ? 'report.md' : 'answer.md'), 'utf8')
     } finally {
+      if (account && agent !== 'claude') {
+        const dir = recordDirectory(output)
+        if (dir) account({ id, agent, at: Date.now(), run: basename(dirname(dir)) + '/' + basename(dir) })
+      }
       clearTimeout(timer)
       this.children.delete(stop)
     }
   }
+}
 
+export class MeetingProcess extends ReadOnlyProcess {
   async ask<T>(host: Host, work: string, agent: CommitteeAgent, settings: RolesSnapshot, instruction: string,
     save: (raw: string) => Promise<void>, parse: (value: unknown) => T): Promise<T> {
     // 开会要几分钟，中途关掉的也算；每次真要调用前再看一眼。
@@ -132,7 +154,7 @@ export class MeetingProcess {
     for (let attempt = 0; ; attempt++) {
       if (this.stopped || performance.now() >= deadline) throw new Error('评估已停止或超时')
       let raw: string
-      try { raw = await this.run(host, work, agent, prompt + feedback, settings, deadline) }
+      try { raw = await this.run(host, work, agent, prompt + feedback, { settings, deadline }) }
       catch (error) {
         if (error instanceof Exhausted || attempt || this.stopped) throw error
         continue

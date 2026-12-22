@@ -115,7 +115,7 @@ export async function validTree({ main, id, git, common }: Tree) {
     line(await git(['rev-parse', '--show-toplevel'])) === id)
 }
 
-function secret(path: string) {
+export function secret(path: string) {
   const name = basename(path)
   if (/^\.env\.(?:example|sample|template)$/iu.test(name)) return false
   if (/^(?:\.env(?:\..*)?|\.netrc|\.npmrc|id_(?:rsa|dsa|ecdsa|ed25519))$/iu.test(name)) return true
@@ -202,6 +202,77 @@ async function workingFiles({ git, head, scope }: Tree, ancestor?: string) {
   for (const path of untracked) byPath.set(path, file(path, byPath.has(path) ? 'edited' : 'added'))
   const all = [...byPath.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
   return { raw, others, base, untracked, all }
+}
+
+const acceptanceHashes = new Map<string, { size: number; mtime: number; ino: number; hash: string }>()
+
+/** 提交前的防误操作仍用 pending。验收只比内容，从开工时的树取未变文件的摘要，
+ * 再用磁盘内容覆盖改过的路径。暂存、提交和时间戳都不参与比较。 */
+export async function acceptanceState({ git, id, head, scope }: Tree, start?: string) {
+  const origin = start ?? head ?? line(await git(['hash-object', '-t', 'tree', '--stdin']))
+  const [tree, changed, others] = await Promise.all([
+    git(['ls-tree', '-rz', origin, '--', ...scope]),
+    git(['diff', ...comparison, '--no-renames', '--name-only', '-z', origin, '--', ...scope]),
+    git(['ls-files', '--others', '--exclude-standard', '-z', '--', ...scope]),
+  ])
+  const files = new Map<string, string>()
+  for (const row of tree.split('\0')) {
+    if (!row) continue
+    const tab = row.indexOf('\t'), [mode, , hash] = row.slice(0, tab).split(' ')
+    files.set(row.slice(tab + 1), (mode === '120000' ? 'link:' : '') + hash)
+  }
+  const paths = [...new Set((changed + others).split('\0').filter(name => name && !name.endsWith('/')))]
+  let last = 0
+  for (let i = 0; i < paths.length; i += 16) {
+    await Promise.all(paths.slice(i, i + 16).map(async name => {
+      try {
+        const path = join(id, name)
+        const parent = dirname(path)
+        const actual = await realpath(parent).catch(error => {
+          if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+          return ''
+        })
+        if (actual !== parent) { files.delete(name); return }
+        const info = await lstat(path).catch(error => {
+          if (error.code !== 'ENOENT') throw error
+        })
+        if (!info) {
+          files.delete(name)
+          last = Math.max(last, (await lstat(parent)).mtimeMs)
+          return
+        }
+        last = Math.max(last, info.mtimeMs)
+        const hash = createHash(origin.length === 64 ? 'sha256' : 'sha1')
+        if (info.isSymbolicLink()) {
+          const target = await readlink(path, 'buffer')
+          files.set(name, 'link:' + hash.update('blob ' + target.length + '\0').update(target).digest('hex'))
+        } else if (info.isFile()) {
+          const cached = acceptanceHashes.get(path)
+          if (cached && cached.size === info.size && cached.mtime === info.mtimeMs && cached.ino === info.ino &&
+            cached.hash.length === origin.length) {
+            files.set(name, cached.hash)
+            return
+          }
+          const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+          try {
+            hash.update('blob ' + info.size + '\0')
+            for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk)
+            const digest = hash.digest('hex')
+            files.set(name, digest)
+            if (acceptanceHashes.size >= 20000) acceptanceHashes.delete(acceptanceHashes.keys().next().value!)
+            acceptanceHashes.set(path, { size: info.size, mtime: info.mtimeMs, ino: info.ino, hash: digest })
+          } finally { await file.close() }
+        }
+      } catch {
+        // 无法读取的路径也参与比较，恢复可读时重新计算。
+        files.set(name, 'unreadable')
+        last = Infinity
+      }
+    }))
+  }
+  const hash = createHash('sha256')
+  for (const name of [...files.keys()].sort()) hash.update(name + '\0' + files.get(name) + '\0')
+  return { origin, paths, last, stamp: hash.digest('hex') }
 }
 
 export async function pending(tree: Tree, count = true, ancestor?: string) {

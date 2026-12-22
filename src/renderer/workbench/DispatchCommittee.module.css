@@ -130,6 +130,16 @@
 .bots .alert { grid-column: 2 / -1; margin: 0; }
 .botPick { display: grid; grid-template-columns: 168px 118px 26px; gap: 8px; align-items: center; }
 .botPick > button { grid-column: 3; }
+/* 开工后的项目不能移除岗位，那一格留给总负责的上限；各行的框对齐。 */
+.bots[data-fixed] .botPick { grid-template-columns: 168px 118px 112px; }
+.bots[data-fixed] .botPick > [data-slot='context'] { grid-column: 3; }
+/* 「Codex · GPT Astra · 思考 深」：这一行写明现在是谁。 */
+.bots li > div > .who { color: var(--s-ink); font: 12px/19px var(--mono); }
+/* 「已保存」写在刚改的岗位名后面。 */
+.bots h4 > [role='status'] { display: inline-flex; align-self: center; }
+.bots h4 > [role='status'] > span { font: 600 10.5px/16px var(--mono); }
+/* 上限是什么意思，写在上限那一格下面；不把右边那一栏撑宽。 */
+.bots .limit { grid-column: 3; width: 0; min-width: 100%; color: var(--s-dim); font-size: 12px; line-height: 18px; text-wrap: pretty; }
 .fixed { color: var(--s-dim); font: 11.5px/18px var(--mono); }
 .spares { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; }
 .bots + .dim { padding-top: 10px; }
@@ -166,6 +176,12 @@
   .bots li { grid-template-columns: 18px minmax(0, 1fr); }
   .bots li > :is(.botPick, .fixed) { grid-column: 2; }
   .botPick { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 26px; }
+  .bots[data-fixed] .botPick { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .9fr); }
+  .bots .limit { grid-column: 2; width: auto; min-width: 0; }
+}
+@container (max-width: 440px) {
+  .bots[data-fixed] .botPick { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+  .bots[data-fixed] .botPick > [data-slot='context'] { grid-column: 1; }
 }
 @container (max-width: 560px) {
   .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }

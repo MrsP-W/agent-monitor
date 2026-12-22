@@ -91,22 +91,17 @@ ipcMain.handle('monitor:autoloop', (event, refresh: unknown, subscribed: unknown
 ipcMain.handle('monitor:autoloop-answer', (event, id: unknown, choice: unknown, text: unknown, serviceId: unknown, version: unknown, digest: unknown) =>
   allowed(event) ? autoloop.answer(id, choice, text, serviceId, version, digest) : { ok: false, reason: 'unavailable' } as const)
 
-const dispatch = new Dispatch({
-  disabled: () => settings.disabled,
-  pickFolder: async () => {
-    if (!mainWindow) return null
-    const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'], message: '选择项目文件夹，也可以新建一个' })
-    return result.canceled ? null : result.filePaths[0] ?? null
-  },
-})
+const dispatch = new Dispatch({ disabled: () => settings.disabled })
 const roles = new Roles(homedir(), () => settings.disabled, controller => runAgy(chatCli, ['models'], controller))
 const notices = new Set<Notification>()
 const groups: Groups = new Groups({
+  forGroup: key => committee.forGroup(key),
   stopPreview: key => previews.stop(key),
   store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled, roles: () => roles.claude(), configurable: () => roles.supported(),
   usage: request => usage.group(request),
   effectUsage: request => usage.effect(request),
-  quotas: async () => agentQuotas(await usage.read(undefined, false), Date.now()),
+  quotas: async group => agentQuotas(await usage.read(undefined, false), Date.now(), group),
+  sensitiveWords: () => settings.currentExplain().sensitiveWords,
   previewImage: filePath => renderPreviewImage(nativeImage, filePath),
   openExternal: target => shell.openExternal(target),
   showItemInFolder: target => shell.showItemInFolder(target),
@@ -193,18 +188,19 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
       case 'committee-carry-on': return args.length === 2 && committee.carryOn(id)
       case 'committee-drop': return args.length === 2 && committee.drop(id)
       case 'committee-pick': return args.length === 4 && committee.pick(id, text, ask)
+      case 'committee-set-project-bot': return args.length === 4 && committee.setProjectBot(id, text, ask)
       case 'committee-set-bot': return args.length === 4 && committee.setBot(id, text, ask)
       case 'committee-revise': return args.length === 3 && committee.revise(id, text)
       case 'committee-shelve': return args.length === 2 && committee.shelve(id)
-      case 'committee-check-name': return args.length === 2 ? committee.checkName(id) : 'taken'
+      case 'committee-check-name': return args.length === 3 ? committee.checkName(id, text) : 'taken'
       case 'committee-approve': return args.length === 4 && committee.approve(id, text, ask)
       case 'committee-resume': return args.length === 2 ? committee.resume(id) : args.length === 3 && text === 'back' && committee.back(id)
       default: return null
     }
   }
-  const refused = action === 'commit-changes' || action === 'open-thing' || action === 'merge-thing' ? { state: 'failed' } : action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'drop-thing' || action === 'open-file' || action === 'open-result' ? false : null
+  const refused = action === 'commit-changes' || action === 'open-thing' || action === 'merge-thing' ? { state: 'failed' } : action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'judge' || action === 'halt' || action === 'drop-thing' || action === 'open-file' || action === 'open-result' ? false : null
   if (!allowed(event)) return refused
-  if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'decisions' ? groups.decisions() : action === 'recap' ? groups.recap() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
+  if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'decisions' ? groups.decisions() : action === 'recap' ? groups.recap() : action === 'roles' ? roles.read() : refused
   if (action === 'set-role') return args.length === 5 ? roles.set(id, text, ask, args[4]) : refused
   if (action === 'effect') return args.length === 2 && (id === 7 || id === 30) ? groups.effect(id) : refused
   if (typeof id !== 'string') return refused
@@ -217,6 +213,8 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
     if (action === 'preview-file' && typeof text === 'number') return previews.openFile(id, text)
     if (action === 'preview-capture' && text && typeof text === 'object' && !Array.isArray(text)) return previews.capture(id, text as Electron.Rectangle)
   }
+  if (action === 'judge') return !quitting && args.length === 5 && typeof text === 'string' && typeof ask === 'string' &&
+    (files === 'met' || files === 'unmet') && groups.judge(id, text, ask, files)
   if (action === 'rules') return args.length === 2 ? groups.rules(id) : null
   if (action === 'save-rule') return !quitting && (args.length === 3 || args.length === 4) && validDraft(text) && (ask === undefined || typeof ask === 'string') ? groups.saveRule(id, text, ask) : null
   if (action === 'pause-rule') return !quitting && args.length === 4 && typeof text === 'string' && typeof ask === 'boolean' ? groups.pauseRule(id, text, ask) : null
@@ -265,8 +263,8 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   if (action === 'drop-thing') return quitting ? false : groups.dropThing(id)
   if (action === 'preview') return groups.preview(id)
   if (action === 'open-file') return groups.openFile(id)
-  if (action === 'detail') return dispatch.detail(id)
-  if (action === 'stop') return dispatch.stop(id)
+  if (action === 'detail') return groups.detail(id)
+  if (action === 'stop') return groups.stop(id)
   return refused
 })
 
@@ -664,8 +662,7 @@ else {
     } catch { /* no tray: window close remains a normal quit */ }
     tray?.applySettings(settings.disabled, settings.options)
     autoloop.start()
-    void committee.initialize().catch(() => {})
-    void groups.resume().catch(() => {})
+    void committee.initialize().catch(() => {}).then(() => groups.resume()).catch(() => {})
     openWindow(!launchHidden)
     void settings.refreshCodexHomes(() => !quitting)
     app.on('activate', () => { if (!mainWindow) openWindow(); else showWindow() })

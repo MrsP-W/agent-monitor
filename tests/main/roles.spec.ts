@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { parseAgyModels, parseCodexModels, Roles } from '../../src/main/roles.ts'
+import { parseAgyModels, parseCodexModels, projectRoles, Roles } from '../../src/main/roles.ts'
 import { defaultContextLimit, roleIds } from '../../src/shared/dispatch.ts'
 
 const homes: string[] = []
@@ -217,4 +217,21 @@ it('codex-review 选了 Antigravity 模型时按 Antigravity 清单判 missing�
   expect((await at.roles.set('codex-review', 'gpt-6.3-astra', 'xhigh'))!.roles.find(role => role.id === 'codex-review')).toMatchObject({
     agent: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh', changed: true,
   })
+})
+
+it('项目交换开发和审查时使用各自的脚本角色，没有专用角色的岗位不覆盖默认分工', async () => {
+  const base = { version: 1, roles: { 'claude-ui': { model: 'fable' }, 'agy-copy': { model: '原文案' }, 'codex-write': { model: '原开发' } } }
+  const at = await setup({ saved: JSON.stringify(base) })
+  const bot = { name: '示例', duty: '核对', write: true, effort: 'medium' }
+  const file = await projectRoles(at.home, [
+    { ...bot, kind: 'ui', agent: 'codex', model: '界面' },
+    { ...bot, kind: 'backend', agent: 'antigravity', model: 'gemini-demo' },
+    { ...bot, kind: 'review', agent: 'codex', model: 'review', write: false },
+    { ...bot, kind: 'copy', agent: 'codex', model: '文案', write: false },
+    { ...bot, kind: 'test', agent: 'claude', model: 'opus' },
+  ])
+  expect(JSON.parse(file)).toEqual({ version: 1, roles: {
+    ...base.roles, 'agy-write': { model: 'gemini-demo-medium' }, 'codex-review': { model: 'review', effort: 'medium' },
+  } })
+  expect(await at.file()).toEqual(base)
 })

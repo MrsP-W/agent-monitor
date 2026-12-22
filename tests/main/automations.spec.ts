@@ -170,6 +170,7 @@ it('等拍板不能重开，点选项仍受限，自己打字才换普通进程�
   await at.last('done')
   expect((await at.thing(key)).thing?.auto).toBe(at.id)
   const first = (await at.calls())[0]!
+  expect(first.rolesFile.startsWith(at.store + '/')).toBe(true)
   expect(first.args.join(' ')).toContain('--permission-mode default')
   expect(await at.groups.say(key, '接着做')).toBe('ok')
   await at.last('stopped')
@@ -283,7 +284,7 @@ it('普通的事仍沿用 Claude 权限，自动开工选只看也不额外放�
     type: 'control_request', request_id: String(i), request: { subtype: 'hook_callback',
       input: { hook_event_name: 'PreToolUse', tool_name, tool_input: { command: 'pwd', file_path: '.claude/settings.json' } } },
   }))
-  await at.groups.openThing(parent, '事件：' + JSON.stringify(events))
+  await at.groups.openThing(parent, '事件：' + JSON.stringify(['【标准】\n- 显示首页', ...events]))
   await until(async () => {
     const dir = (await at.calls())[0]!.cwd
     const lines = (await readFile(join(dir, '答复'), 'utf8')).trim().split('\n')

@@ -47,7 +47,6 @@ function bridge(groups: GroupInfo[] = [group('网店'), group('知识库')], cha
     onHearing: vi.fn<DispatchBridge['onHearing']>(() => () => {}),
     halt: vi.fn<DispatchBridge['halt']>(async () => true),
     compact: vi.fn<DispatchBridge['compact']>(async () => 'ok'),
-    addFolder: vi.fn<DispatchBridge['addFolder']>(async () => null),
     roles: vi.fn<DispatchBridge['roles']>(async () => null),
     setRole: vi.fn<DispatchBridge['setRole']>(async () => null),
     changes: vi.fn<DispatchBridge['changes']>(async () => null),

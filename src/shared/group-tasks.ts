@@ -1,4 +1,4 @@
-import { openAsks, type DispatchRun, type GroupMessage, type GroupTask, type GroupTaskStep } from './dispatch.ts'
+import { openAsks, type DispatchRun, type GroupMessage, type GroupChat, type GroupTask, type GroupTaskStep } from './dispatch.ts'
 
 /** 把群消息按「一件事」归拢。只看消息和派活记录，旧记录也能归；不存第二份，也不调模型。 */
 
@@ -121,4 +121,11 @@ export function groupTasks(messages: readonly GroupMessage[], runs: readonly Pic
       ...(stuck && { blocked: { text: stuck.text, message: stuck.id } }), ...(summary && { summary }),
     }
   }).reverse()
+}
+
+/** 群和副本分别有自己的聊天记录。切换时上一群的记录不能带过来。 */
+export function currentTask(chat: GroupChat | undefined, key: string) {
+  if (chat?.key !== key) return
+  return chat.tasks.reduce<GroupTask | undefined>((latest, next) =>
+    !latest || next.startedAt > latest.startedAt ? next : latest, undefined)
 }

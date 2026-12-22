@@ -201,6 +201,11 @@ function hasBankCard(value: string) {
   return false
 }
 
+// 检查记录里可遮挡一般隐私，但含凭据时整条证据都不能用。
+export function hasExplainCredential(value: string): boolean {
+  return credential.test(value) || userinfo.test(value) || !credentialRanges(value).next().done || !jwtTokens(value).next().done
+}
+
 export function isExplainSensitive(value: string, sensitiveWords: readonly string[]): boolean {
   return hasExplainBusinessTerm(value, sensitiveWords) || !credentialRanges(value).next().done || patterns.some(pattern => pattern.test(value)) ||
     mainlandMobile.test(value) || internalIp(value) || !jwtTokens(value).next().done || hasIdentityNumber(value) || hasBankCard(value)

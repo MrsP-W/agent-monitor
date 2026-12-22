@@ -73,9 +73,9 @@ vi.mock('../../src/main/chat.ts', async importOriginal => ({
   ChatMonitor: class { get count() { return state.chats }; shutdown = state.stopChat },
 }))
 vi.mock('../../src/main/groups.ts', () => ({
-  Groups: class { get count() { return state.groups }; resume = state.resume; shutdown = state.save; stopAutomations = state.stopAutomations },
+  Groups: class { async judge() { return false }; get count() { return state.groups }; resume = state.resume; shutdown = state.save; stopAutomations = state.stopAutomations },
 }))
-vi.mock('../../src/main/committee.ts', () => ({ Committee: class { count = 0; async initialize() {} async shutdown() {} } }))
+vi.mock('../../src/main/committee.ts', () => ({ Committee: class { count = 0; forGroup() { return undefined }; async initialize() {} async shutdown() {} } }))
 vi.mock('../../src/main/autoloop.ts', () => ({ AutoloopMonitor: class { start() {} stop() {} } }))
 vi.mock('../../src/main/monitor-usage.ts', () => ({ MonitorUsageReader: class { async close() {} }, spawnSnapshotRead: async () => '' }))
 vi.mock('../../src/main/model-settings.ts', () => ({ createModelSettings: () => ({}) }))

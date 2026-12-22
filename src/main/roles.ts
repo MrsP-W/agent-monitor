@@ -1,3 +1,4 @@
+import { projectRole, invalidReview, type Bot } from '../shared/committee.ts'
 import { copyFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '../shared/atomic-write/index.ts'
@@ -51,7 +52,39 @@ export function parseAgyModels(text: string): RoleModel[] {
   return [...models.values()]
 }
 
-/** 分工配置：派活脚本和项目群都从 ~/agent-tools/roles.json 里读每个角色用哪个模型。 */
+/** 没有文件时为空；写坏时 broken 为真，显示按默认值，保存前要先留一份原样的。 */
+async function readRoles(path: string): Promise<{ file: Record<string, unknown>; broken: boolean }> {
+  let raw: string
+  try { raw = await readFile(path, 'utf8') } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { file: {}, broken: false }
+    throw error
+  }
+  try {
+    const value: unknown = JSON.parse(raw), file = record(value)
+    return { file, broken: file !== value || (file.roles !== undefined && record(file.roles) !== file.roles) }
+  } catch { return { file: {}, broken: true } }
+}
+
+/** 从此刻的默认分工生成项目副本，不回写默认文件。 */
+export async function projectRoles(home: string, bots: readonly Bot[]) {
+  const { file } = await readRoles(join(home, 'agent-tools/roles.json'))
+  const roles = { ...record(file.roles) }
+  for (const bot of bots) {
+    const id = projectRole(bot)
+    if (!id || invalidReview(bot)) continue
+    const row = { ...record(roles[id]) }
+    delete row.effort
+    row.model = bot.model
+    if (bot.agent === 'antigravity') {
+      if (bot.effort) row.model = bot.model + '-' + bot.effort
+    } else if (bot.effort) row.effort = bot.effort
+    if (bot.kind === 'lead') row.context = bot.context ?? defaultContextLimit
+    roles[id] = row
+  }
+  return JSON.stringify({ ...file, version: 1, roles }, null, 2) + '\n'
+}
+
+/** 默认分工保存在全局文件中，项目修改只写自己的副本。 */
 export class Roles {
   private readonly path: string
   private agy: { at: number; models: Promise<RoleModel[]>; controller: AbortController } | undefined
@@ -59,22 +92,9 @@ export class Roles {
     this.path = join(home, 'agent-tools/roles.json')
   }
 
-  /** 没有文件时为空；写坏时 broken 为真，显示按默认值，保存前要先留一份原样的。 */
-  private async saved(): Promise<{ file: Record<string, unknown>; broken: boolean }> {
-    let raw: string
-    try { raw = await readFile(this.path, 'utf8') } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { file: {}, broken: false }
-      throw error
-    }
-    try {
-      const value: unknown = JSON.parse(raw), file = record(value)
-      return { file, broken: file !== value || (file.roles !== undefined && record(file.roles) !== file.roles) }
-    } catch { return { file: {}, broken: true } }
-  }
-
   private async choices() {
     // 读不了时和派活脚本一样用默认值，不连累群聊；保存时会再读一次，读不了就不写。
-    const saved = record((await this.saved().catch(() => ({ file: {} as Record<string, unknown> }))).file.roles)
+    const saved = record((await readRoles(this.path).catch(() => ({ file: {} as Record<string, unknown> }))).file.roles)
     return Object.fromEntries(roleIds.map(id => {
       const row = record(saved[id]), fallback = roleDefaults[id], context = validContext(row.context) ? row.context : defaultContextLimit
       const rawModel = word(row.model) ? row.model : undefined
@@ -154,7 +174,7 @@ export class Roles {
     }
     try {
       await withFileLock(this.path, async () => {
-        const { file, broken } = await this.saved(), roles = { ...record(file.roles) }
+        const { file, broken } = await readRoles(this.path), roles = { ...record(file.roles) }
         if (broken) await copyFile(this.path, `${this.path}.broken-${Date.now()}`)
         // 手工写在旁边的别的内容留着。
         const row = { ...record(roles[role]) }

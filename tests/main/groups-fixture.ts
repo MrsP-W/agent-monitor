@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,7 +20,7 @@ afterEach(() => { chosen.lead = follow })
 /** 假的 Claude 命令行：按收到的话回一段事先写好的事件。 */
 const cli = `#!/usr/bin/env node
 const fs = require('node:fs'), args = process.argv.slice(2)
-fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, limit: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW }) + '\\n')
+fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, rolesFile: process.env.AGENT_ROLES_FILE, cwd: process.cwd(), pid: process.pid, limit: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW }) + '\\n')
 const out = row => process.stdout.write(JSON.stringify(row) + '\\n')
 const logRow = row => fs.appendFileSync(project + '/' + session + '.jsonl', JSON.stringify(row) + '\\n')
 const say = text => {
@@ -150,19 +151,30 @@ async function setup(projects?: DispatchProjectSource[]) {
   const available = vi.fn(async () => ({ state: { agent: 'claude' as const, available: true } as { agent: 'claude'; available: boolean; problem?: 'signed-out' | 'not-installed' }, binary: { path: bin, revision: '', directories: [] }, env: { HOME: home, PATH: process.env.PATH, CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000', FAKE_LOG: log, FAKE_INPUT: inputLog, FAKE_PROJECT: project } as NodeJS.ProcessEnv }))
   const quotas = vi.fn(async (): Promise<AgentQuota[]> => [])
   const source = projects ?? [{ key: 'cg-1', name: '网店', chats: [{ dir, hidden: false }] }]
-  const pick = { dir }
+
   const open = (now = Date.now, dispatch?: Dispatch, shutdownMs = 2_000, idleMs = 10_000, reader?: MonitorUsageReader) => {
+    // 默认模拟已立项的群。升级、恢复测试自己提供完整登记。
+    const path = join(store, 'groups.json')
+    if (!existsSync(path)) {
+      const entries = source.flatMap(({ key, chats }) => {
+        const locations = chats.filter(chat => !chat.hidden).map(chat => chat.dir)
+        const first = locations.sort((a, b) => locations.filter(d => d === b).length - locations.filter(d => d === a).length)[0]
+        return first ? [[key, { dir: key.startsWith('dir:') ? key.slice(4) : first, models: {} }]] : []
+      })
+      mkdirSync(store, { recursive: true })
+      writeFileSync(path, JSON.stringify(Object.fromEntries(entries)))
+    }
     const groups = new Groups({ now, store, home, quotas, idleMs, lostMs: 200, shutdownMs, notify, previewImage, openPath, showItemInFolder, openExternal, ...(reader && { usage: reader.group.bind(reader), effectUsage: reader.effect.bind(reader) }), disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, refreshShellEnvironment: async () => ({}), environment: () => ({ HOME: home, PATH: home + ':' + process.env.PATH }), root: async () => join(home, '.claude') },
-      onAsks, dispatch: dispatch ?? { available: async () => true, state, runsOn: async () => [], days: async () => [], effectRuns: async () => ({ writes: [], reviews: [], excluded: [], outcomeSince: null }), stop, pickFolder: async () => pick.dir, detail } })
+      onAsks, dispatch: dispatch ?? { available: async () => true, state, runsOn: async () => [], days: async () => [], effectRuns: async () => ({ writes: [], reviews: [], excluded: [], outcomeSince: null }), stop, detail } })
     cleanups.push(() => groups.shutdown())
     return groups
   }
   const said = async (groups: Groups, key = 'cg-1') => (await groups.chat(key))!.messages.map(message => [message.from, message.kind, message.text])
-  const calls = async () => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { args: string[]; cwd: string; pid: number; limit?: string })
+  const calls = async () => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { args: string[]; rolesFile: string; cwd: string; pid: number; limit?: string })
   const inputs = async () => (await readFile(inputLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { type: string; message: { role: string; content: ({ type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } })[] } })
   const texts = async () => (await inputs()).map(row => (row.message.content[0] as { text: string }).text)
   const entry = async () => JSON.parse(await readFile(join(store, 'groups.json'), 'utf8'))['cg-1']
   const session = async () => (await entry()).session as string
-  return { home, dir, store, project, quotas, pick, source, runs, reports, state, detail, onAsks, disabled, notify, stop, previewImage, openPath, openExternal, showItemInFolder, available, open, said, calls, inputs, texts, entry, session }
+  return { home, dir, store, project, quotas, source, runs, reports, state, detail, onAsks, disabled, notify, stop, previewImage, openPath, openExternal, showItemInFolder, available, open, said, calls, inputs, texts, entry, session }
 }
 export { chosen, cleanups, follow, setup, until }

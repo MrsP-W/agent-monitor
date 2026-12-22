@@ -124,7 +124,9 @@ it('启动时窗口未打开调度也有未答题，菜单显示项目和首句�
   await mkdir(join(home, 'bin'))
   await mkdir(join(home, 'agent-tools/runs'), { recursive: true })
   await writeFile(join(home, 'bin/codex-worker'), '')
-  await writeFile(join(store, 'groups.json'), JSON.stringify({ [key]: { dir: home, added: '商城' } }))
+  await writeFile(join(store, 'groups.json'), JSON.stringify({ [key]: { dir: home, models: {}, added: '商城' }, old: { dir: join(home, '旧群'), added: '旧群' } }))
+  await writeFile(join(store, createHash('sha256').update('old').digest('hex').slice(0, 24) + '.jsonl'),
+    JSON.stringify({ id: '旧', kind: 'ask', from: 'claude', at: Date.now(), text: '旧群未答' }) + '\n')
   const hash = createHash('sha256').update(key).digest('hex').slice(0, 24)
   await writeFile(join(store, hash + '.jsonl'), JSON.stringify({ id: 'q', kind: 'ask', from: 'claude', at: Date.now(), text: '确定上线吗？建议先等等。\n后文' }) + '\n')
   const host = await standaloneFixture(home)
