@@ -604,6 +604,8 @@ it('gives the view to a reader who drags an overlay scrollbar during the return,
 
 it('shows a source whose long history loads late in place, with the reader still at the top', () => {
   motion(false)
+  // 三家的消息都在半小时内，「全部」才会一起列出。
+  vi.spyOn(Date, 'now').mockReturnValue(1000)
   const sessions = [session('a'), session('b', { agent: 'codex' })]
   const first = conversation('a', 10)
   const view = mount({ running: 0, sessions, conversations: { [first.sessionId]: first } })

@@ -535,6 +535,51 @@ describe('WorkbenchShell', () => {
     vi.useRealTimers()
   })
 
+  it('「全部」是最近半小时的一条时间线：按消息时间截，到点自己退出，翻着看时不动，提醒还在', () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    installMeasurement()
+    const now = Date.now(), minute = 60_000
+    const session = (id: string, agent: 'codex' | 'claude' | 'antigravity', minutes: number, extra = {}) => ({ id: agent + ':' + id, agent, surface: 'cli' as const, title: '任务' + id,
+      cwd: '/demo/同一项目', startedAt: now - 36_000_000, lastRecordedAt: now - minutes * minute, status: 'done' as const, prompt: '', files: [], steps: [], ...extra })
+    const conversation = (sessionId: string, ...rows: [string, number][]) => ({ sessionId, limited: false, messages: rows.map(([text, minutes]) => ({ id: text, role: 'assistant' as const, text, at: now - minutes * minute })) })
+    const monitor: MonitorSnapshot = { running: 0, ready: true, sessions: [
+      session('上午', 'codex', 370, { decisionMessage: { id: '上午说的，要继续吗？', role: 'assistant' as const, text: '上午说的，要继续吗？', at: now - 370 * minute } }),
+      session('甲', 'claude', 1), session('乙', 'claude', 2)],
+      conversations: { 'codex:上午': conversation('codex:上午', ['上午说的，要继续吗？', 370]), 'claude:甲': conversation('claude:甲', ['甲一小时前说的', 60], ['甲刚满说的', 29], ['甲刚说的', 1]), 'claude:乙': conversation('claude:乙', ['乙刚说的', 2]) } }
+    const streams: string[][] = []
+    const listener = (event: Event) => streams.push((event as CustomEvent<string[]>).detail)
+    window.addEventListener('dsh:monitor-streams', listener)
+    onTestFinished(() => window.removeEventListener('dsh:monitor-streams', listener))
+    const view = render(<WorkbenchShell t={t} useActivity={selector => selector(idle)} useMonitor={selector => selector(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
+    const log = () => view.getByRole('log')
+    const reminder = () => view.container.querySelector('[data-monitor-region="conversation"]')!.textContent
+    // 同一项目的两个会话交错，每段都写明是哪个会话。
+    expect(log().textContent).toMatch(/任务甲.*甲刚说的.*任务乙.*乙刚说的.*任务甲.*甲刚满说的/u)
+    expect(log().textContent).not.toMatch(/一小时前|上午/u)
+    expect(reminder()).toContain('等你回答')
+    expect(streams.at(-1)).toEqual(expect.arrayContaining(['claude:甲', 'claude:乙']))
+    // 往下翻着看时，到点也不把正在看的抽走；回到最上面再收。
+    log().scrollTop = 300
+    fireEvent.scroll(log())
+    act(() => { vi.advanceTimersByTime(3 * minute) })
+    expect(log().textContent).toContain('甲刚满说的')
+    log().scrollTop = 0
+    fireEvent.scroll(log())
+    expect(log().textContent).not.toContain('甲刚满说的')
+    // 没有新消息，只是时间到了。
+    act(() => { vi.advanceTimersByTime(26 * minute) })
+    expect(log().textContent).toContain('甲刚说的')
+    expect(log().textContent).not.toContain('乙刚说的')
+    // 都没说话了，留最近的一个会话。
+    act(() => { vi.advanceTimersByTime(10 * minute) })
+    expect(log().textContent).toContain('甲刚说的')
+    expect(reminder()).toContain('等你回答')
+    // 单独看一家时能看到更早的。
+    fireEvent.click(within(view.getByRole('group', { name: zh['monitor.filter'] })).getByRole('button', { name: /^Codex/u }))
+    expect(log().textContent).toContain('上午说的')
+  })
+
   it('会话清单列出同一家的多个会话，点开较早的一个只看它的对话，搜索到会话也直达对话', () => {
     installPointerCapture()
     installMeasurement()

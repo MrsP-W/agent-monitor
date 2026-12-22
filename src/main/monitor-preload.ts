@@ -2,6 +2,7 @@ import { addFailedSession, attentionSources, type DiscoveryHealth, limitFailedSe
 import { hashContent } from '../shared/chat-decision.ts'
 import { revokedCodexSession } from '../shared/codex-records.ts'
 import { maxGroupFileBytes } from '../shared/dispatch.ts'
+import { maxStreams } from '../shared/log-slice.ts'
 import { ipcRenderer, webUtils } from 'electron'
 import type { AddExplainProjectResult, LocalMonitorSettings, MonitorProductApi } from './ipc.ts'
 import { createListingDecoder, type ListingReply } from './listing-delta.ts'
@@ -31,7 +32,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
   })
   window.addEventListener('dsh:monitor-streams', event => {
     const ids: unknown = (event as CustomEvent).detail
-    streamIds = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string').slice(0, 4) : []
+    streamIds = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string').slice(0, maxStreams) : []
   })
   let lastUsage: { signature: string; recheckAt: number; result: Promise<boolean> } | undefined
   let accepted: string | undefined

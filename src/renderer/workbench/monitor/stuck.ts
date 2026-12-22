@@ -1,4 +1,5 @@
 import { newerSession, questionOptions, sessionDecisionExpired } from '../../../shared/chat-decision.ts'
+import { maxStreams } from '../../../shared/log-slice.ts'
 import { nativeLabels, type NativeDecision } from '../../../shared/native-decision.ts'
 import { currentSessionIssues } from './model.ts'
 import type { ChatTask } from '../../../shared/chat.ts'
@@ -7,10 +8,49 @@ import { decisionMessage, matchingAutoloopCards, parseAutoloopAsks, waitingQuest
 import { streamId, timelineStream } from './stream.ts'
 import { isDismissed } from './dismissed.ts'
 
+const at = (s: MonitorSession) => s.lastRecordedAt ?? s.steps.at(-1)?.at ?? s.startedAt
+
+/** 对话栏留着多久以内有动静的会话。 */
+export const RECENT_CHAT_MS = 30 * 60_000
+/** 给三家各自最新的和正在看的那个留出位置。 */
+export const MAX_SHOWN = maxStreams - 4
+const OLDER_SHOWN = 3
+
+type ChatSource = 'all' | MonitorSession['agent']
+/** 可以进对话栏的会话，新的在前。子 Agent 的过程算在派它的会话里，不单独列。只随会话清单变，单独算是为了不在每次重画时重排。 */
+export function chatSessions(sessions: readonly MonitorSession[], agent: ChatSource) {
+  const own = sessions.filter(session => agent === 'all' || session.agent === agent), main = own.filter(isMainSession)
+  return (main.length ? main : own).sort((a, b) => at(b) - at(a))
+}
+
+/**
+ * 对话栏要读哪些会话的正文：最近半小时有动静的；都没有时读最近的一个。
+ * 单独看一家时，另外带上它更早的几个。newest 来自 chatSessions。
+ */
+export function shownSessions(newest: readonly MonitorSession[], now: number, agent: ChatSource) {
+  const cut = newest.findIndex(session => now - at(session) >= RECENT_CHAT_MS), recent = cut < 0 ? newest.length : cut
+  return newest.slice(0, Math.min(MAX_SHOWN, agent !== 'all' ? recent + OLDER_SHOWN : Math.max(1, recent)))
+}
+
+/**
+ * 「全部」是一条时间线，只留 since 之后说的话，按每条消息自己的时间算，不看它属于哪个会话。
+ * 这段时间谁都没说话时，留最近说话的那个会话，不留空白。rows 来自 mergedOutput，旧的在前。
+ */
+export function recentOutput(rows: ReturnType<typeof mergedOutput>, since: number) {
+  const start = rows.findIndex(row => row.order > since)
+  if (start >= 0) return start ? rows.slice(start) : rows
+  const last = rows.at(-1)?.sessionId
+  return rows.filter(row => row.sessionId === last)
+}
+
+/** 下一个会话满半小时、不用再读它正文的时刻。 */
+export function nextChatExpiry(sessions: readonly MonitorSession[], now: number) {
+  return Math.min(Infinity, ...sessions.map(session => at(session) + RECENT_CHAT_MS).filter(time => time > now))
+}
+
 /** Take one recent transcript per enabled source. Recorded activity outranks session creation time. */
 export function recentSessions(sessions: readonly MonitorSession[]) {
   const latest = new Map<MonitorSession['agent'], MonitorSession>()
-  const at = (s: MonitorSession) => s.lastRecordedAt ?? s.steps.at(-1)?.at ?? s.startedAt
   for (const session of sessions) {
     const prior = latest.get(session.agent)
     if (!prior || at(session) > at(prior)) latest.set(session.agent, session)

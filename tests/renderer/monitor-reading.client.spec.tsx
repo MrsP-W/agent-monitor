@@ -86,15 +86,15 @@ it('only groups data needed by the current page for 500 sessions and 400 visible
   view.publish({ ...snapshot, conversations: { [appended.sessionId]: { ...appended } }, unread: { s0: 1 } })
   const unchanged = counts()
   const noWork = { events: 0, parents: 0, repos: 0, stream: 0 }
-  expect({ switched, added, unchanged }).toEqual({ switched: { ...noWork, events: 1, parents: 1, stream: 1 }, added: { ...noWork, stream: 1 }, unchanged: noWork })
+  expect({ switched, added, unchanged }).toEqual({ switched: { ...noWork, events: 1, parents: 2, stream: 1 }, added: { ...noWork, stream: 1 }, unchanged: noWork })
 
   reset()
   fireEvent.click(nav.getByRole('button', { name: zh['monitor.sources'] }))
   view.publish({ ...snapshot, sessions: [...sessions], conversations: { [appended.sessionId]: appended } })
   fireEvent.click(nav.getByRole('button', { name: zh['rail.settings'] }))
   view.publish({ ...snapshot, sessions: [...sessions], conversations: { [first.sessionId]: first } })
-  // 顶部的会话数在每一页都显示，清单每换一次数一遍。
-  expect(counts()).toEqual({ ...noWork, parents: 2 })
+  // 顶部的会话数和对话栏的排序各随清单数一遍，换两次共四遍；清单没变时一遍也不数。
+  expect(counts()).toEqual({ ...noWork, parents: 4 })
 })
 
 it('rebuilds recent events when a future step becomes visible or the catalog changes', () => {

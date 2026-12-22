@@ -1,3 +1,6 @@
+/** 窗口同时跟读几个会话的正文。对话栏显示几个由它推出来，单独放宽一边，多出来的会一直停在「正在读取」。 */
+export const maxStreams = 32
+
 /** 截到最后一个完整 UTF-8 字符的字节数，之后追加的字节可以补全被截断的字符。 */
 export function completeUtf8Length(bytes: Uint8Array, length = bytes.length): number {
   let lead = length - 1

@@ -54,7 +54,7 @@ import { projectPath } from './monitor/project-usage.ts'
 import { AwaySummary } from './AwaySummary.tsx'
 import { ProjectUsagePage } from './ProjectUsagePage.tsx'
 import { DispatchPage } from './DispatchPage.tsx'
-import { mergedOutput, streamRowId, sessionIssues, nativePoints, recentSessions, sessionRequests, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
+import { chatSessions, mergedOutput, streamRowId, sessionIssues, nativePoints, nextChatExpiry, RECENT_CHAT_MS, recentOutput, recentSessions, sessionRequests, shownSessions, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
 import {
   AutoloopConfirm, AutoloopCount, DecisionMark, useAutoloop,
   type AutoloopBridge, type AutoloopState,
@@ -787,6 +787,9 @@ type ToolGroupProps = {
   flagged: boolean
   /** 这一行是否是某个会话一段连续内容的第一行。 */
   start: boolean
+  /** 这一行排在一段最前面时，写出是哪个会话。 */
+  from?: MonitorSession | undefined
+  title?: string | undefined
 }
 /** 一行上方的分界：run 是换了会话，turn 是同一会话里更早的一轮。 */
 type StreamEdge = 'run' | 'turn' | undefined
@@ -794,11 +797,12 @@ type StreamEdge = 'run' | 'turn' | undefined
 /** Grouping rebuilds the item list on every read; the records inside keep their identity. */
 function sameToolGroup(before: ToolGroupProps, after: ToolGroupProps): boolean {
   return before.t === after.t && before.focus === after.focus && before.streamId === after.streamId && before.flagged === after.flagged && before.start === after.start &&
+    before.title === after.title && before.from?.id === after.from?.id && before.from?.cwd === after.from?.cwd &&
     before.items.length === after.items.length &&
     before.items.every((item, index) => item.call === after.items[index]!.call && item.result === after.items[index]!.result)
 }
 
-const ToolGroup = memo(function ToolGroup({ items, t, focus, streamId, flagged, start }: ToolGroupProps) {
+const ToolGroup = memo(function ToolGroup({ items, t, focus, streamId, flagged, start, from, title }: ToolGroupProps) {
   const group = useRef<HTMLDetailsElement>(null)
   useLayoutEffect(() => {
     const target = group.current?.querySelector<HTMLDetailsElement>('[data-focus-message="true"]')
@@ -809,7 +813,7 @@ const ToolGroup = memo(function ToolGroup({ items, t, focus, streamId, flagged, 
   const state = items.some(item => (item.result?.status ?? item.call?.status) === 'running') ? 'status.active'
     : items.some(item => !item.result && !failed(item) && item.call?.status !== 'done') ? 'monitor.streamAwaiting' : 'monitor.streamReturned'
   return <details className={css.toolGroup} ref={group} data-stream-id={streamId} data-edge={start ? 'run' : undefined}>
-    <summary><span className={css.toolGroupTitle}>{t('monitor.streamSteps', { count: items.length })} · {failures > 0
+    <summary>{from && <SourceLabel session={from} cwd={from.cwd} title={title} t={t} />}<span className={css.toolGroupTitle}>{t('monitor.streamSteps', { count: items.length })} · {failures > 0
       ? <b data-error="">{t('monitor.streamFailed', { count: failures })}</b> : t(state)}</span>
       {flagged && <b className={css.stuckFlag}>▲ 停在这里等你</b>}
     </summary>
@@ -850,10 +854,10 @@ function messageNote(message: MonitorMessage, agent: MonitorSession['agent']) {
   return injectedNotes.get(message)
 }
 
-const ChatMessage = memo(function ChatMessage({ message, session, rowId, waiting, focused, t, head, edge, live, isAnchor }: {
+const ChatMessage = memo(function ChatMessage({ message, session, rowId, waiting, focused, t, head, title, edge, live, isAnchor }: {
   message: MonitorMessage; session: MonitorSession; rowId: string; waiting: boolean; focused: boolean; t: WorkbenchText
   /** 一段里第一条消息写出处，同一会话接着的消息只写时间。 */
-  edge: StreamEdge; head: boolean
+  edge: StreamEdge; head: boolean; title: string | undefined
   /** 对话区最顶上的一条，或正在运行的会话最新的一条：保持完整。 */
   live: boolean; isAnchor: (id: string) => boolean
 }) {
@@ -874,7 +878,7 @@ const ChatMessage = memo(function ChatMessage({ message, session, rowId, waiting
   const time = message.at === null ? t('monitor.timeMissing') : eventClock(message.at)
   return <article className={css.chatMessage} data-stream-id={rowId} data-role={message.role} data-edge={edge}
     data-injected={note && text === '' ? note.kind : undefined} data-focus-message={focused ? 'true' : undefined}>
-    <header>{head && <SourceLabel session={session} cwd={session?.cwd} t={t} />}
+    <header>{head && <SourceLabel session={session} cwd={session?.cwd} title={title} t={t} />}
       {user && text !== '' && <span className={css.chatWho}><strong>{t('monitor.chatUser')}</strong></span>}
       <time>{time}</time>
       {waiting && <b className={css.stuckFlag}>▲ 停在这里等你</b>}</header>
@@ -888,7 +892,7 @@ const ChatMessage = memo(function ChatMessage({ message, session, rowId, waiting
     {note?.additional?.filter(part => part.kind !== 'handoff').map((part, index) => <InjectedNote key={index} note={part} t={t} />)}
   </article>
 }, (a, b) => a.message === b.message && a.session.id === b.session.id && a.session.cwd === b.session.cwd && a.session.agent === b.session.agent
-  && a.rowId === b.rowId && a.t === b.t && a.waiting === b.waiting && a.focused === b.focused && a.head === b.head && a.edge === b.edge && a.live === b.live && a.isAnchor === b.isAnchor)
+  && a.rowId === b.rowId && a.t === b.t && a.waiting === b.waiting && a.focused === b.focused && a.head === b.head && a.title === b.title && a.edge === b.edge && a.live === b.live && a.isAnchor === b.isAnchor)
 
 const receiptBindingsKey = 'dsh-monitor-autoloop-bindings'
 
@@ -924,14 +928,31 @@ type Reading = {
   unseen: Map<string, number>
   paused: Map<string, Map<string, ReturnType<typeof streamIdentities>>>
 }
-function ConversationPanel({ runningState, catalog, filter, conversations, focus, onClearFocus, onOpenDetail, restore, onRestored, onFilter, t, now, agents,
-  autoloop, chat, openSession, processes, reading, points, resume, noAssistants, notice }: Pick<MonitorBoardProps, 'runningState' | 'catalog' | 'filter' | 'conversations' | 'focus' | 'onClearFocus' | 'onOpenDetail' | 'restore' | 'onRestored' | 'onFilter' | 't' | 'now' | 'agents' | 'autoloop' | 'chat' | 'openSession' | 'processes' | 'noAssistants'> & {
+function ConversationPanel({ runningState, catalog, shown, filter, conversations, focus, onClearFocus, onOpenDetail, restore, onRestored, onFilter, t, now, agents,
+  autoloop, chat, openSession, processes, reading, points, resume, noAssistants, notice }: Pick<MonitorBoardProps, 'runningState' | 'catalog' | 'shown' | 'filter' | 'conversations' | 'focus' | 'onClearFocus' | 'onOpenDetail' | 'restore' | 'onRestored' | 'onFilter' | 't' | 'now' | 'agents' | 'autoloop' | 'chat' | 'openSession' | 'processes' | 'noAssistants'> & {
   reading: Reading; points: readonly StuckPoint[]; resume: ReturnType<typeof useResume>; notice?: ReactNode
 }) {
   const selectedId = focus ? focus.sessionId : filter
-  const visible = useMemo(() => focus ? catalog.filter(s => s.id === focus.sessionId) : recentSessions(catalog.filter(s => filter === 'all' || s.agent === filter)), [catalog, filter, focus])
+  const visible = useMemo(() => focus ? catalog.filter(s => s.id === focus.sessionId) : shown, [catalog, shown, focus])
   const views = useMemo(() => visible.flatMap(s => conversations?.[s.id] ?? []), [visible, conversations])
-  const entries = useMemo(() => mergedOutput(views), [views])
+  const merged = useMemo(() => mergedOutput(views), [views])
+  /** 「全部」只看最近半小时说的话。往下翻着看时起点停住，正在看的内容不会因为到点而消失。 */
+  const timeline = !focus && filter === 'all'
+  const [following, setFollowing] = useState(true)
+  const since = useRef(0)
+  if (following || !since.current) since.current = Date.now() - RECENT_CHAT_MS
+  const latest = timeline ? recentOutput(merged, since.current) : merged
+  // 时间一直在走，留下的还是那几条时沿用上一份，免得整栏重画。
+  const entries = useMemo(() => latest, [merged, timeline, latest[0]?.id, latest.length])
+  const [, setExpired] = useState(0)
+  const foreground = useForeground()
+  const due = timeline && following && entries[0] ? entries[0].order + RECENT_CHAT_MS : Infinity
+  useEffect(() => {
+    if (!foreground || !Number.isFinite(due) || due < Date.now()) return
+    // 没有新消息时也按点退出；几条挨得近的一起退。
+    const timer = setTimeout(() => setExpired(Date.now()), due - Date.now() + 5_000)
+    return () => clearTimeout(timer)
+  }, [due, foreground])
   const ordered = useMemo(() => newestFirst(entries), [entries])
   const waiting = points.filter(point => isWaiting(point, resume, autoloop))
   const waitingMessages = new Set<string>()
@@ -962,7 +983,8 @@ function ConversationPanel({ runningState, catalog, filter, conversations, focus
     let asked = false
     for (const row of ordered) {
       if (row.sessionId !== session) { session = row.sessionId; unnamed = true; asked = false; edges.set(row.id, 'run') }
-      if (row.entry.kind !== 'message') continue
+      // 几个会话交错时，工具行也可能排在一段的最前面，由它标出处。
+      if (row.entry.kind !== 'message') { if (unnamed && timeline) { heads.add(row.id); unnamed = false } continue }
       if (unnamed) { heads.add(row.id); unnamed = false }
       if (messageNote(row.entry.message, visible.find(item => item.id === row.sessionId)!.agent)?.body === '') continue
       top ??= row.id
@@ -971,7 +993,9 @@ function ConversationPanel({ runningState, catalog, filter, conversations, focus
       if (!latest.has(row.sessionId)) latest.set(row.sessionId, row.id)
     }
     return { edges, heads, latest, top }
-  }, [ordered, visible])
+  }, [ordered, visible, timeline])
+  /** 同一项目常有几个会话同时在跑，交错时光写项目名分不清。 */
+  const titleOf = (session: MonitorSession) => timeline ? redactText(displayName(session, catalog)).text : undefined
   const viewport = useRef<HTMLDivElement>(null)
   const positions = reading.positions
   const isAnchor = useCallback((id: string) => {
@@ -979,7 +1003,6 @@ function ConversationPanel({ runningState, catalog, filter, conversations, focus
     return anchor?.id === id && anchor.offset <= 0
   }, [positions, selectedId])
   const followingRef = useRef(true)
-  const [following, setFollowing] = useState(true)
   /** Entries that arrived while the reader was away from the newest end. */
   const [unseen, setUnseen] = useState(0)
   const reduced = useReducedMotion()
@@ -1267,11 +1290,11 @@ function ConversationPanel({ runningState, catalog, filter, conversations, focus
         const session = visible.find(item => item.id === sessionId)!
         if (entry.kind === 'tools') {
           const flagged = entry.items.some(item => item.call?.callId && waitingCalls.has(streamRowId(sessionId, item.call.callId)))
-          return <ToolGroup key={id} streamId={id} items={entry.items} t={t} focus={focus} flagged={flagged} start={runs.edges.get(id) === 'run'} />
+          return <ToolGroup key={id} streamId={id} items={entry.items} t={t} focus={focus} flagged={flagged} start={runs.edges.get(id) === 'run'} from={runs.heads.has(id) ? session : undefined} title={runs.heads.has(id) ? titleOf(session) : undefined} />
         }
         const message = entry.message
         return <ChatMessage key={id} rowId={id} session={session} message={message} t={t}
-          isAnchor={isAnchor} waiting={waitingMessages.has(id)} edge={runs.edges.get(id)} head={runs.heads.has(id)}
+          isAnchor={isAnchor} waiting={waitingMessages.has(id)} edge={runs.edges.get(id)} head={runs.heads.has(id)} title={runs.heads.has(id) ? titleOf(session) : undefined}
           live={id === runs.top || (runs.latest.get(sessionId) === id && runningState.ids.has(sessionId))}
           focused={!!focus && (message.id === exact?.id || message.id === user?.id || message.id === assistant?.id
             || (focusedNotification !== undefined && message.notificationOffset === focusedNotification))} />
@@ -1360,6 +1383,8 @@ type MonitorBoardProps = {
   t: WorkbenchText
   sessions: readonly MonitorSession[]
   catalog: readonly MonitorSession[]
+  /** 对话栏显示的会话，跟读哪些正文也以它为准。 */
+  shown: readonly MonitorSession[]
   selected: MonitorSession | undefined
   filter: 'all' | 'codex' | 'antigravity' | 'claude'
   /** Identifies the source filter, search and enabled sources that chose `sessions`. */
@@ -1668,7 +1693,7 @@ function AttentionMenu({ attentionItems, cards, openCard, catalog, t, onFocus }:
 }
 
 function MonitorBoard({
-  t, sessions, catalog, selected, filter, page, file, now, night, conversations, runningState,
+  t, sessions, catalog, shown, selected, filter, page, file, now, night, conversations, runningState,
   ioPage, onIoPage, processes, focus, ready, restore, health, onFilter, onOpenFile, onBack, onFocus, onClearFocus, onOpenSession, onOpenDetail, onRestored, preferences,
   noAssistants, agents, allSessions, resumeTasks, widgetUpdatedAt, openHarness, renderModelSettings, eventScope, autoloop, chat, openSession, layout, onLayout, projectUsage, dispatch, usage,
 }: MonitorBoardProps) {
@@ -1817,7 +1842,7 @@ function MonitorBoard({
           focusedAgent={focus ? catalog.find(item => item.id === focus.sessionId)?.agent : undefined} />
         <ConversationPanel notice={away.period && !focus && <AwaySummary period={away.period} items={awayRows} shown={away.shown} t={t} time={at => activityTime(at, now)}
           nameOf={session => redactText(displayName(session, catalog)).text} projectOf={session => pathTail(projectPath(session.completion?.sourceCwd || session.cwd))} onDismiss={away.dismiss}
-          onOpen={({ session, point }) => { if (session) onOpenSession(session); else if (point?.card) autoloop?.reveal(point.card.id) }} />} noAssistants={noAssistants} runningState={runningState} catalog={catalog} filter={filter} conversations={conversations} focus={focus} restore={restore} onRestored={onRestored}
+          onOpen={({ session, point }) => { if (session) onOpenSession(session); else if (point?.card) autoloop?.reveal(point.card.id) }} />} noAssistants={noAssistants} runningState={runningState} catalog={catalog} shown={shown} filter={filter} conversations={conversations} focus={focus} restore={restore} onRestored={onRestored}
           onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
           reading={reading.current} points={retained.length ? [...points, ...retained].sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity)) : points} resume={resume} />
         <RecentEvents runningState={runningState} filter={filter} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
@@ -1833,18 +1858,20 @@ function MonitorBoard({
 }
 
 /** 后台继续跟读最新会话，托盘能核对新题和回执。 */
-function MonitorStreams({ useMonitor, agents, focusId }: {
+function MonitorStreams({ useMonitor, agents, focusId, shown }: {
   useMonitor: NonNullable<WorkbenchShellProps['useMonitor']>
   agents: readonly MonitorSession['agent'][]
   focusId: string | undefined
+  shown: readonly MonitorSession[]
 }) {
   const sessions = useMonitor(snapshot => snapshot.sessions)
   const streamIds = useMemo(() => {
     const catalog = sessions.filter(session => agents.includes(session.agent))
-    const ids = new Set(recentSessions(catalog).map(session => session.id))
-    if (focusId && catalog.some(session => session.id === focusId)) ids.add(focusId)
+    // 正在看的排最前，超出同时跟读的上限时先保住它和对话栏里显示的。
+    const ids = new Set(focusId && catalog.some(session => session.id === focusId) ? [focusId] : [])
+    for (const session of [...shown, ...recentSessions(catalog)]) ids.add(session.id)
     return JSON.stringify([...ids])
-  }, [sessions, agents, focusId])
+  }, [sessions, agents, focusId, shown])
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('dsh:monitor-streams', { detail: JSON.parse(streamIds) }))
   }, [streamIds])
@@ -1942,6 +1969,7 @@ export function WorkbenchShell({
         if (issue.timeRecorded !== false && issue.at > 0) expires(issue.at + sessionDecisionLifetime + 1)
       }
     }
+    expires(nextChatExpiry(monitor.sessions, timeNow))
     for (const task of monitor.resumeTasks ?? []) if (task.endedAt) expires(task.endedAt + sessionDecisionLifetime + 1)
     if (!Number.isFinite(next)) return
     const timer = setTimeout(() => setDeadline(Date.now()), Math.min(2_147_483_647, next - timeNow))
@@ -1954,6 +1982,12 @@ export function WorkbenchShell({
     antigravity: agents.includes('antigravity') ? monitor.processes.antigravity : [],
     claude: agents.includes('claude') ? monitor.processes.claude : [],
   }, timeNow, monitor?.resumeTasks)
+  const newestChats = useMemo(() => chatSessions(catalog, filter), [catalog, filter])
+  const shownKey = JSON.stringify(shownSessions(newestChats, timeNow, filter).map(session => session.id))
+  const shown = useMemo(() => {
+    const byId = new Map(catalog.map(session => [session.id, session]))
+    return (JSON.parse(shownKey) as string[]).flatMap(id => byId.get(id) ?? [])
+  }, [catalog, shownKey])
   const chooseFilter: MonitorBoardProps['onFilter'] = value => {
     setFilter(value); setQuery(''); setFocus(undefined); setRestore(undefined)
   }
@@ -2120,7 +2154,7 @@ export function WorkbenchShell({
       data-theme={night ? 'night' : undefined}
       style={widthStyle}
     >
-      {useMonitor && <MonitorStreams useMonitor={useMonitor} agents={agents} focusId={focus?.sessionId} />}
+      {useMonitor && <MonitorStreams useMonitor={useMonitor} agents={agents} focusId={focus?.sessionId} shown={shown} />}
       {monitor !== undefined && <div className={css.monitorDragStrip} data-window-drag aria-hidden="true" />}
       <nav className={css.rail} aria-label={t('rail.label')}>
         <div className={css.railGroup}>
@@ -2243,6 +2277,7 @@ export function WorkbenchShell({
             t={t}
             sessions={visibleSessions}
             catalog={catalog}
+            shown={shown}
             allSessions={monitor.sessions}
             agents={agents}
             widgetUpdatedAt={monitor.usage?.widgetUpdatedAt}

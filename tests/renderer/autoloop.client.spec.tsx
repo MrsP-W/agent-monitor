@@ -237,7 +237,9 @@ it('marks the pending tool group and reveals its full path', async () => {
   expect(view.getByText('▲ 等你选择')).toBeTruthy()
   const tools = view.getByRole('log').querySelector<HTMLElement>('[data-stream-id]')!
   expect(tools.querySelector('summary')?.textContent).toContain('▲ 停在这里等你')
-  expect(tools.querySelector('summary [data-agent], footer, time')).toBeNull()
+  // 「全部」里几个会话交错，工具行排在一段最前面时也写明是哪家、哪个会话。
+  expect(tools.querySelector('summary [data-agent]')?.getAttribute('data-agent')).toBe('claude')
+  expect(tools.querySelector('footer, time')).toBeNull()
   // A tool row shows the file name; the whole path is the hover title.
   const target = tools.querySelector<HTMLElement>('[data-full-path]')!
   expect(target.textContent).toBe('build.ts')

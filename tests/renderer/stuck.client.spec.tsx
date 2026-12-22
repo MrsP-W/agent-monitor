@@ -10,7 +10,7 @@ import { WorkbenchShell, type WorkbenchText } from '../../src/renderer/workbench
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { MonitorConversation, MonitorMessage, MonitorSession, MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
 import { createDraft, ingestLines, publishDrafts } from '../../src/renderer/workbench/monitor/parse.ts'
-import { mergedOutput, nativePoints, recentSessions, sessionRequests, stuckPoints } from '../../src/renderer/workbench/monitor/stuck.ts'
+import { chatSessions, mergedOutput, MAX_SHOWN, nativePoints, nextChatExpiry, RECENT_CHAT_MS, recentOutput, recentSessions, sessionRequests, shownSessions, stuckPoints } from '../../src/renderer/workbench/monitor/stuck.ts'
 
 // jsdom has no SubtleCrypto. Use the platform SHA-256 for the same on-click contract.
 beforeEach(() => {
@@ -101,6 +101,32 @@ it('Claude 下一步显示题干和标签，只能跳回原会话', async () => 
   expect(service.send).not.toHaveBeenCalled()
 })
 
+const chatAt = (id: string, minutes: number, extra: Partial<MonitorSession> = {}): MonitorSession => ({ ...snapshot.sessions[0]!, id, agent: 'codex', parentId: undefined, surface: 'cli', lastRecordedAt: now - minutes * 60_000, ...extra } as MonitorSession)
+
+it('只读最近半小时有动静的会话，都没有时读最近的一个，单独看一家时带上更早的', () => {
+  const list = [chatAt('上午', 370), chatAt('刚说完', 1, { agent: 'claude' }), chatAt('快到点', 29), chatAt('一小时前', 60, { agent: 'antigravity' }),
+    chatAt('子', 0, { parentId: '刚说完', surface: 'subagent' })]
+  const ids = (agent: Parameters<typeof shownSessions>[2], at = now) => shownSessions(chatSessions(list, agent), at, agent).map(session => session.id)
+  expect(ids('all')).toEqual(['刚说完', '快到点'])
+  expect(nextChatExpiry(list, now)).toBe(now + 60_000)
+  expect(ids('all', now + 60_000)).toEqual(['刚说完'])
+  expect(ids('all', now + 40 * 60_000)).toEqual(['刚说完'])
+  expect(shownSessions([], now, 'all')).toEqual([])
+  expect(ids('codex')).toEqual(['快到点', '上午'])
+  expect(ids('antigravity')).toEqual(['一小时前'])
+  expect(shownSessions(Array.from({ length: 60 }, (_, index) => chatAt('会话' + index, index / 4)), now, 'all')).toHaveLength(MAX_SHOWN)
+})
+
+it('时间线按每条消息自己的时间截半小时，同一会话更早的话不带出来；都没说话时留最近的会话', () => {
+  const minute = 60_000
+  const rows = mergedOutput([view('甲', message('甲上午', '一', now - 370 * minute), message('甲刚才', '二', now - 5 * minute)),
+    view('乙', message('乙早', '三', now - 40 * minute), message('乙新', '四', now - 3 * minute)), view('丙', message('丙', '五', now - 60 * minute))])
+  const ids = (since: number) => recentOutput(rows, since).map(row => decodeURIComponent(row.id))
+  expect(ids(now - RECENT_CHAT_MS)).toEqual(['甲#甲刚才', '乙#乙新'])
+  expect(recentOutput(rows, now).map(row => row.sessionId)).toEqual(['乙', '乙'])
+  expect(recentOutput([], now)).toEqual([])
+})
+
 it('按最后活动取每家一个会话，同名工具调用先在各自会话折叠再混排', () => {
   const [a, b, old] = snapshot.sessions
   expect(recentSessions([a!, b!, { ...old!, lastRecordedAt: now }]).map(s => s.id)).toEqual(['old', 'notes'])
@@ -111,15 +137,16 @@ it('按最后活动取每家一个会话，同名工具调用先在各自会话�
 })
 
 it('全部视图的晚到工具及回执始终跟随本会话原消息', async () => {
-  const tools: MonitorMessage = { ...message('tool', '读取', 12, 'tool'), kind: 'call', callId: '文件' }
-  const receipt = message('receipt', '```agent-autoloop\n{"ask":[]}\n```', 11)
-  const a = [message('msg', '正在读取', 10), receipt, tools]
-  const data = { ...snapshot, conversations: { build: view('build', ...a), notes: view('notes', message('msg', '另一会话', 11)) } }
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const tools: MonitorMessage = { ...message('tool', '读取', now - 60 + 12, 'tool'), kind: 'call', callId: '文件' }
+  const receipt = message('receipt', '```agent-autoloop\n{"ask":[]}\n```', now - 60 + 11)
+  const a = [message('msg', '正在读取', now - 60 + 10), receipt, tools]
+  const data = { ...snapshot, conversations: { build: view('build', ...a), notes: view('notes', message('msg', '另一会话', now - 60 + 11)) } }
   const shell = await mount(fakeChat().bridge, data)
   const ids = () => [...shell.getByRole('log').children].map(el => el.getAttribute('data-stream-id'))
   expect.soft(ids()).toEqual(['notes#msg', 'build#msg', 'build#tool'])
-  const result: MonitorMessage = { ...tools, id: 'result', kind: 'result', at: 14 }
-  shell.update({ ...data, conversations: { ...data.conversations, build: view('build', ...a, message('later', '稍后补充', 13), result) } })
+  const result: MonitorMessage = { ...tools, id: 'result', kind: 'result', at: now - 60 + 14 }
+  shell.update({ ...data, conversations: { ...data.conversations, build: view('build', ...a, message('later', '稍后补充', now - 60 + 13), result) } })
   expect(ids()).toEqual(['build#later', 'notes#msg', 'build#msg', 'build#tool'])
 })
 
@@ -127,7 +154,7 @@ it('同名消息按时间混排，按来源筛选，卡片和停点跟着切换'
   vi.spyOn(Date, 'now').mockReturnValue(now)
   const shell = await mount(fakeChat().bridge)
   const log = shell.getByRole('log')
-  expect([...log.children].map(row => row.getAttribute('data-stream-id'))).toEqual(['build#a', 'notes#a', 'build#q', 'notes#q'])
+  expect([...log.children].map(row => row.getAttribute('data-stream-id'))).toEqual(['build#a', 'notes#a', 'build#q', 'notes#q', 'old#q'])
   expect(log.querySelector('[data-stream-id="notes#a"] header')?.textContent).toMatch(/Claude Code.*notes.*停在这里等你/u)
   expect(shell.deck().getByText('已等 1 分钟')).toBeTruthy()
   fireEvent.click(within(shell.deck().getByText('重试 3 次还是 5 次？').closest('article')!).getByRole('button', { name: '展开原文' }))
@@ -267,7 +294,7 @@ it('同一日志快照跨过 24 小时后，回合末提问和批准一起退出
   const at = now - 24 * 60 * 60_000
   const m = message('question', '要发布吗？', at)
   const a = { ...session('a', 'antigravity', at), decisionMessage: m, lastRecordedAt: now }
-  const b = { ...session('b', 'claude', at), attentions: [{ id: 'approval:ask', kind: 'approval' as const, at }] }
+  const b = { ...session('b', 'claude', at), attentions: [{ id: 'approval:ask', kind: 'approval' as const, at }], lastRecordedAt: now }
   const data = { sessions: [a, b], running: 0, conversations: {
     a: view('a', m), b: view('b', { id: 'tool', kind: 'call' as const, callId: 'ask', role: 'tool' as const, text: '批准', at }),
   } }
@@ -275,7 +302,10 @@ it('同一日志快照跨过 24 小时后，回合末提问和批准一起退出
   expect(shell.filter(/^全部 2/u)).toBeTruthy()
   expect(shell.filter(/^Antigravity 1/u)).toBeTruthy()
   expect(shell.filter(/^Claude Code 1/u)).toBeTruthy()
-  expect(within(shell.getByRole('log')).getAllByText('▲ 停在这里等你')).toHaveLength(2)
+  for (const source of [/^Claude Code 1/u, /^Antigravity 1/u]) {
+    fireEvent.click(shell.filter(source)!)
+    expect(within(shell.getByRole('log')).getAllByText('▲ 停在这里等你')).toHaveLength(1)
+  }
   vi.mocked(Date.now).mockReturnValue(now + 1)
   shell.update(data)
   expect(shell.queryByRole('region', { name: '卡点提醒' })).toBeNull()
@@ -497,7 +527,7 @@ it.each(['/demo/制作台', ''])('Antigravity 从记录取工作目录，只在�
   const shell = await mount(fakeChat().bridge, { running: 0, sessions: [s], conversations: { [s.id]: view(s.id, message('a', '已整理', now)) } })
   const footer = shell.getByRole('log').querySelector('article > header')!
   expect(footer.querySelector('b')?.textContent).toBe('Antigravity')
-  expect(footer.querySelector('span > span')?.textContent ?? '').toBe(cwd ? '· 制作台' : '')
+  expect(footer.querySelector('span > span:not([data-title])')?.textContent ?? '').toBe(cwd ? '· 制作台' : '')
   expect(footer.textContent).not.toContain('项目未知')
 })
 

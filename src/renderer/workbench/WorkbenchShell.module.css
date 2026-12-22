@@ -2729,6 +2729,7 @@
 .shell[data-monitor] .conversation .toolGroup { margin: 5px 0 8px; border: 0; border-radius: 0; background: none; color: var(--dsh-scope-dim); font: 11.5px/20px var(--chat-mono); }
 .shell[data-monitor] .conversation .toolGroup > summary { display: block; padding: 0; list-style: none; cursor: pointer; }
 .shell[data-monitor] .conversation .toolGroup summary::-webkit-details-marker { display: none; }
+.shell[data-monitor] .conversation .toolGroup > summary .sourceLabel { margin-right: 10px; color: var(--dsh-scope-ink); font-size: 12px; line-height: 18px; vertical-align: top; }
 .shell[data-monitor] .conversation .toolGroupTitle { color: inherit; font-weight: 400; }
 .shell[data-monitor] .conversation .toolGroupTitle::before { content: '[+] ' / ''; }
 .shell[data-monitor] .conversation .toolGroup[open] > summary .toolGroupTitle::before { content: '[−] ' / ''; }
@@ -2786,6 +2787,8 @@
 .sourceLabel[data-agent='claude'] { --agent-color: var(--agent-claude); }
 .sourceLabel[data-agent='antigravity'] { --agent-color: var(--agent-ag); }
 .sourceLabel b { color: var(--agent-color, currentColor); }
+/* 会话名常是整句提问，只占一行。 */
+.sourceLabel [data-title] { max-width: 28em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sourceLabel[data-agent]::before { content: ''; width: 8px; height: 8px; background: var(--agent-color); }
 .stuckDeck {
   display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: min(54%, 540px); box-sizing: border-box;
