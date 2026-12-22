@@ -25,12 +25,13 @@ const tighter = (a: AgentQuota, b: AgentQuota) => rank[b.state] - rank[a.state] 
  * 三家还能不能接活。读不到、太旧的那一家不在结果里，当作不知道。
  * Antigravity 两组模型的派活脚本会互相顶上，有一组能用就算能用；Codex 套餐用完后接着扣点数余额，有余额就还能接。
  */
-export function agentQuotas(snapshot: LocalUsageSnapshot, now: number): AgentQuota[] {
+export function agentQuotas(snapshot: LocalUsageSnapshot, now: number, agyGroup?: LocalQuota['group']): AgentQuota[] {
   return (['claude', 'codex', 'antigravity'] as const).flatMap(agent => {
     const usage = snapshot[agent]
     if (!usage || usage.state === 'error') return []
     const groups = new Map<string, AgentQuota[]>()
     for (const quota of usage.quotas ?? []) {
+      if (agent === 'antigravity' && agyGroup && quota.group !== agyGroup) continue
       const item = reading(agent, quota, now)
       if (item) groups.set(quota.group ?? '', [...groups.get(quota.group ?? '') ?? [], item])
     }

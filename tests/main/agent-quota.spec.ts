@@ -43,3 +43,11 @@ it('权限询问失效后，这件事照样能做完，下一句算新的一件'
     message('失效', 3, { kind: 'status', expired: '询问' }), message('做完了', 4, { kind: 'summary' }), message('再改登录页', 5, { from: 'me' })]
   expect(taskParts(list).map(part => part.goal)).toEqual(['改首页', '再改登录页'])
 })
+
+it('指定 Gemini 时其他组不能代答，没有该组的读数就留空，点数仍能供 Codex 使用', () => {
+  const other = quota(0, { group: 'Claude/GPT' })
+  expect(agentQuotas({ antigravity: { quotas: [other, quota(100)] } }, now, 'Gemini')).toEqual([])
+  expect(agentQuotas({ antigravity: { quotas: [other, quota(100, { group: 'Gemini' })] },
+    codex: { creditsRemaining: 2, quotas: [quota(100)] } }, now, 'Gemini').map(q => [q.agent, q.state]))
+    .toEqual([['codex', 'ok'], ['antigravity', 'out']])
+})

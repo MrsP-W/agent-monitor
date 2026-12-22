@@ -100,6 +100,10 @@ const receive = msg => {
   else if (text === '崩了') process.exit(3)
   else if (text === '一直干') {}
   else if (text.startsWith('动手：')) out({ type: 'control_request', request_id: 'r', request: { subtype: 'hook_callback', callback_id: 'look', input: JSON.parse(text.slice(3)) } })
+  else if (text === '制作样稿' || text === '汇总样稿') {
+    out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{}] })
+    say(text === '汇总样稿' ? '【总结】样稿正在制作' : '样稿正在制作'); done()
+  }
   else if (text === '启动后台脚本') {
     require('node:child_process').spawn(process.execPath, ['-e', \`
       const fs = require('node:fs')

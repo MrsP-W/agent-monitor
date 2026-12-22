@@ -7,6 +7,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { types } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
 import { Automations, runCheck, type AutoJob } from './automations.ts'
+import { charterPrefix } from '../shared/committee.ts'
 import { maxFixes, type AutoDraft, type AutoResult, askOutcomes, type AgentQuota, type DayRecap, type Decision, type DecisionsSnapshot, dayTokenLine, taskTokenLine, type EffectAgentSummary, type EffectDays, type EffectJob, type EffectResult, type EffectReviewSummary, type EffectSnapshot, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, maxThings, lookAt, lookOf, openAsks, type OutcomeResult, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot, type GroupThing, type OpenThing, type RecapDone, type RecapTodo, type ThingRef } from '../shared/dispatch.ts'
 import { groupTasks, partOf, sameText, taskClosed, taskParts } from '../shared/group-tasks.ts'
 import { dayKeyOf } from './monitor-usage.ts'
@@ -614,6 +615,13 @@ function boardMessages(messages: readonly GroupMessage[], today: string) {
 }
 /** Claude 正在干的那件事，从看板点过来停在哪条消息上。 */
 const speaking = (messages: readonly GroupMessage[]) => messages.findLast(message => !message.query && message.kind !== 'note' && message.kind !== 'status' && (message.from === 'me' || message.from === 'claude'))
+/** Claude 是不是正在做：在说话，或只说了句话、分了工，就把活留给自己的后台任务。
+ * 已经总结、汇报、出错或在等拍板的照那句话算，后台留着网页服务也不改；群里有派出去的活在跑时，后台任务等的是那些活。 */
+function acting(live: Live | undefined, messages: readonly GroupMessage[], runs: readonly Pick<DispatchRun, 'state'>[]) {
+  if (!live || live.turn) return !!live
+  const last = speaking(messages)
+  return live.tasks > 0 && !runs.some(run => run.state === 'running') && last?.from === 'claude' && (last.kind === 'say' || last.kind === 'plan')
+}
 
 function progressQuery(text: string) {
   const clean = text.replace(/[\s\p{P}]/gu, '')
@@ -623,8 +631,8 @@ function progressQuery(text: string) {
   return /^(?:现在)?(?:进度(?:怎么样|如何)|什么进度|到哪一步|做到哪(?:里)?|怎么样)$/u.test(words)
 }
 
-function progress(messages: GroupMessage[], runs: DispatchRun[], turn: Live['turn'], now: number) {
-  const task = groupTasks(messages, runs, !!turn, 1)[0]
+function progress(messages: GroupMessage[], runs: DispatchRun[], live: Live | undefined, now: number) {
+  const doing = acting(live, messages, runs), task = groupTasks(messages, runs, doing, 1)[0]
   if (!task) return
   const names = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
   const states = { waiting: '还没交回', running: '正在做', done: '已完成', failed: '没做完' }
@@ -633,9 +641,9 @@ function progress(messages: GroupMessage[], runs: DispatchRun[], turn: Live['tur
   for (const run of here) {
     if (run.state === 'running' && !task.steps.some(s => s.from === run.agent)) steps.push(names[run.agent] + '正在做「' + boardText(run.title, '派给它的活') + '」')
   }
-  if (turn && !task.steps.some(s => s.from === 'claude')) steps.push('Claude Code 正在处理')
+  if (doing && !task.steps.some(s => s.from === 'claude')) steps.push('Claude Code 正在处理')
   const state = { waiting: '在等你拍板', running: '还在做', done: '已经做完了', blocked: '还没做完', idle: '还没做完，现在没人动手' }
-  const last = Math.max(task.lastAt, turn?.lastAt ?? 0, ...here.map(run => run.lastAt))
+  const last = Math.max(task.lastAt, live?.turn?.lastAt ?? 0, ...here.map(run => run.lastAt))
   const seconds = Math.max(0, Math.floor((now - last) / 1000))
   const ago = seconds < 60 ? '刚刚' : seconds < 3600 ? Math.floor(seconds / 60) + ' 分钟前' : Math.floor(seconds / 3600) + ' 小时前'
   if (task.blocked) steps.push('卡在「' + firstSentence(task.blocked.text) + '」')
@@ -751,6 +759,8 @@ export class Groups {
   private saving: Promise<unknown> = Promise.resolve()
   private focused: { key: string; at: number } | undefined
   private closed = false
+  /** 退出时等刚说的话送到的期限已过，不能再启动 Claude：没人接它的输出，也来不及记下中断。 */
+  private expired = false
   private readonly now: () => number
   private readonly quota: GroupQuota
   private readonly automation: Automations
@@ -985,7 +995,7 @@ export class Groups {
     return entry?.added ?? basename(entry?.dir ?? '')
   }
 
-  private async post(key: string, message: Omit<GroupMessage, 'id' | 'at'> & { at?: number }, notifyStatus = false) {
+  private async post(key: string, message: Omit<GroupMessage, 'id' | 'at'> & { id?: string; at?: number }, notifyStatus = false) {
     const full: GroupMessage = { id: randomUUID(), at: this.now(), ...message }
     const list = await this.log(key)
     try {
@@ -1043,6 +1053,17 @@ export class Groups {
     return groups
   }
 
+  /** 现有项目群的文件夹。只读登记，不查派活和额度。 */
+  async folders() {
+    return (await this.list()).filter(group => !group.thing).map(group => group.dir)
+  }
+
+  /** 这个位置有没有建过群。左栏里已经不显示的也算，再用会接进以前的对话。 */
+  async registered(dir: string) {
+    const plain = (text: string) => text.normalize().toLowerCase()
+    return Object.values(await this.index()).some(entry => plain(entry.dir) === plain(dir))
+  }
+
   /** 启动时就接回被打断的群，不用先打开调度页。 */
   async resume() {
     if (this.closed) return
@@ -1083,14 +1104,16 @@ export class Groups {
     const interrupted = Object.entries(await this.index()).filter(([key, entry]) => !entry.thing?.auto && entry.interrupted && entry.session && !this.live.get(key)?.replaying)
     if (!interrupted.length) return
     const snapshot = this.sweep()
-    await Promise.all(interrupted.map(([key, entry]) => this.enqueue(key, async () => {
-      const recovery = (await snapshot).recovery.get(key)
-      if (!recovery || this.closed || !entry.interrupted || this.options.disabled().includes('claude')) return 'failed'
-      const live = this.live.get(key) ?? await this.start(key, entry.dir)
-      if (typeof live === 'string') return live
-      if (!entry.interrupted || live.halted) return 'failed'
-      return this.recover(key, entry, live, recovery)
-    })))
+    await Promise.all(interrupted.map(([key, entry]) => this.enqueue(key, () => this.reconnect(key, entry, snapshot))))
+  }
+
+  private async reconnect(key: string, entry: Entry, snapshot: ReturnType<Groups['sweep']>): Promise<GroupSay> {
+    const recovery = (await snapshot).recovery.get(key)
+    if (!recovery || this.closed || !entry.interrupted || this.options.disabled().includes('claude')) return 'failed'
+    const live = this.live.get(key) ?? await this.start(key, entry.dir)
+    if (typeof live === 'string') return live
+    if (!entry.interrupted || live.halted) return 'failed'
+    return this.recover(key, entry, live, recovery)
   }
 
   /** 自动接回和登录后手动接回用同一份清单。手动发话时以新指令为准。 */
@@ -1483,12 +1506,12 @@ export class Groups {
       .map(entry => entry.value)
     const todayUsage = todayUsages.length ? mergeToday(todayUsages) : undefined
     const inside = runs.filter(run => group.sessions?.includes(run.session))
-    const tasks = groupTasks(messages, inside, !!turn)
+    const doing = acting(live, messages, inside), tasks = groupTasks(messages, inside, doing)
     for (const task of tasks) {
       const tokens = cache?.value?.tasks.get(task.id)
       if (tokens) task.tokens = tokens
     }
-    const anchor = turn && speaking(messages)
+    const anchor = doing && speaking(messages)
     // 总看板上列着的，不管多久以前都要带上，点了才跳得过去；没答的问题在群里也才有选项可点。
     const oldest = messages.findIndex(message => open.has(message.id) || shown.has(message) || message === anchor || (upto !== undefined && message.id === upto)), from = Math.max(0, messages.length - KEEP)
     return { key, ...(await hasRepository(group.dir) && { repo: true }), ...(context && { context }), messages: messages.slice(oldest < 0 ? from : Math.min(oldest, from)),
@@ -1598,6 +1621,8 @@ export class Groups {
       const owner = itemOwner(key, name, thing)
       const messages = await this.sorted(key), runs = byGroup.get(key) ?? []
       items.push(...questions(key, name, messages, thing))
+      const live = this.live.get(key), turn = live?.turn
+      const anchor = acting(live, messages, runs.filter(run => sessions?.includes(run.session))) && speaking(messages)
       for (const message of boardMessages(messages, today)) {
         const blocked = message.kind === 'failed'
         if (blocked && thingClosed(thing)) continue
@@ -1606,10 +1631,8 @@ export class Groups {
           text: boardText(message.text, blocked ? '出错停下了。' : '这件事做完了。'), from: message.from,
           at: message.at, source: { type: 'message', id: message.id } })
       }
-      const turn = this.live.get(key)?.turn
-      const anchor = turn && speaking(messages)
-      if (turn && anchor) items.push({ id: `turn:${key}:${turn.startedAt}`, ...owner, kind: 'running',
-        text: boardText(turn.text, '正在处理这件事。'), from: 'claude', at: turn.startedAt, source: { type: 'message', id: anchor.id } })
+      if (anchor) items.push({ id: `turn:${key}:${turn?.startedAt ?? anchor.id}`, ...owner, kind: 'running',
+        text: boardText(turn?.text ?? anchor.text, '正在处理这件事。'), from: 'claude', at: turn?.startedAt ?? anchor.at, source: { type: 'message', id: anchor.id } })
 
       const successes = succeededByTitle(runs)
       for (const run of runs) {
@@ -1656,7 +1679,7 @@ export class Groups {
             from: message.from,
             at: reply.at,
           })
-        } else if (message.kind === 'note') {
+        } else if (message.kind === 'note' && !message.id.startsWith(charterPrefix)) {
           items.push({
             id: message.id,
             ...owner,
@@ -1759,8 +1782,8 @@ export class Groups {
 
       const live = this.live.get(key)
       // 现在这一轮从那天就开始了，那天结束时也在干。
-      const claudeSpeaking = !!live?.turn && live.turn.startedAt <= end
-      const tasksAtEnd = groupTasks(messagesAtEnd, insideAtEnd, claudeSpeaking, Math.max(partsAtEnd.length, 1))
+      const claudeWorking = isToday ? acting(live, allMessages, insideAtEnd) : !!live?.turn && live.turn.startedAt <= end
+      const tasksAtEnd = groupTasks(messagesAtEnd, insideAtEnd, claudeWorking, Math.max(partsAtEnd.length, 1))
       const taskById = new Map(tasksAtEnd.map(task => [task.id, task]))
 
       // 群内 done：在那一刻已做完，且最后收尾的 summary / report 落在这一天；纯 say 闲聊不列。
@@ -1843,10 +1866,10 @@ export class Groups {
               if (lastTask.state === 'running') {
                 const activeRuns = insideAtEnd.filter(run => run.state === 'running' && partOf(partsAtEnd, run.startedAt) === lastPart)
                 const latestRun = activeRuns.reduce<DispatchRun | undefined>((best, run) => !best || run.lastAt > best.lastAt ? run : best, undefined)
-                from = claudeSpeaking ? 'claude' : latestRun?.agent ?? 'claude'
+                from = claudeWorking ? 'claude' : latestRun?.agent ?? 'claude'
                 at = Math.max(
                   lastTask.lastAt,
-                  claudeSpeaking && live?.turn ? Math.min(live.turn.lastAt, end) : 0,
+                  claudeWorking && live?.turn ? Math.min(live.turn.lastAt, end) : 0,
                   latestRun ? Math.min(latestRun.lastAt, end) : 0,
                 )
               } else {
@@ -2209,13 +2232,30 @@ export class Groups {
 
   async addFolder(): Promise<string | null> {
     const picked = await this.options.dispatch.pickFolder()
-    if (!picked) return null
+    return picked ? this.registerFolder(picked) : null
+  }
+
+  private async registerFolder(dir: string) {
     // 选的就是要开工的地方，工作树也照选的来，不并到主项目。
-    const dir = picked, key = 'dir:' + dir
+    const key = 'dir:' + dir
     if (!(await this.list()).some(group => group.key === key)) {
       const index = await this.index()
-      index[key] = { ...index[key], dir, added: basename(dir) || dir }
-      await this.save()
+      const previous = index[key]
+      index[key] = { ...previous, dir, added: basename(dir) || dir }
+      try { await this.save() } catch (error) {
+        if (previous) index[key] = previous
+        else delete index[key]
+        throw error
+      }
+    }
+    return key
+  }
+
+  /** 只由主进程在立项后调用。登记和写入长期要求之间退出时，只补缺少的记录。 */
+  async registerProject(dir: string, caseId: string, text: string) {
+    const key = await this.registerFolder(dir), id = charterPrefix + caseId
+    if (!(await this.log(key)).some(message => message.id === id)) {
+      await this.post(key, { id, from: 'claude', kind: 'note', text })
     }
     return key
   }
@@ -2502,7 +2542,7 @@ export class Groups {
     finally { this.closingThings.delete(key) }
   }
 
-  say(key: string, text: string, ask?: string, files?: readonly string[], look = false, named = text): Promise<GroupSay> {
+  say(key: string, text: string, ask?: string, files?: readonly string[], look = false, named = text, firstId?: string): Promise<GroupSay> {
     const words = text.trim()
     const fileIds = files ?? []
     if (this.closed) return Promise.resolve('failed')
@@ -2520,7 +2560,22 @@ export class Groups {
     const admitted = this.admission(key, undefined, ask !== undefined || (!fileIds.length && progressQuery(words))).catch(() => 'failed' as const)
     return this.enqueue(key, async () => {
       const state = await admitted
-      return state === 'ok' ? this.deliver(key, text, ask, fileIds, look, generation, named) : state
+      // 立项编号也是首条任务的消息编号。应用可能在管道写完和保存创建进度之间退出。
+      if (firstId) {
+        const entry = (await this.index())[key]
+        // 退出时没送到、留着补发的，要真补发出去才算下达。补发时会记进群里，不会再发一遍。
+        if (entry?.interrupted?.delivery?.inputs.some(input => input.message.id === firstId) && !this.live.get(key)?.replaying) return this.reconnect(key, entry, this.sweep())
+        if ((await this.log(key)).some(message => message.id === firstId)) return 'ok'
+        const message: GroupMessage = { id: firstId, at: this.now(), from: 'me', kind: 'say', text }
+        for (const session of entry ? sessionsOf(entry) : []) {
+          const missing = await this.unrecorded(session, { offset: 0, inputs: [{ message, words: text }] })
+          if (!missing.inputs.length) {
+            await this.post(key, message)
+            return 'ok'
+          }
+        }
+      }
+      return state === 'ok' ? this.deliver(key, text, ask, fileIds, look, generation, named, firstId) : state
     })
   }
 
@@ -2579,7 +2634,7 @@ export class Groups {
     return { files, images, text: paths.length ? '附件：\n' + paths.join('\n') : '' }
   }
 
-  private async deliver(key: string, raw: string, ask: string | undefined, fileIds: readonly string[], look: boolean, generation: number, named = raw): Promise<GroupSay> {
+  private async deliver(key: string, raw: string, ask: string | undefined, fileIds: readonly string[], look: boolean, generation: number, named = raw, firstId?: string): Promise<GroupSay> {
     const text = raw.trim()
     if (this.options.disabled().includes('claude')) return 'failed'
     const group = (await this.list()).find(item => item.key === key)
@@ -2605,7 +2660,7 @@ export class Groups {
     if (!takeover && ask === undefined && !fileIds.length && progressQuery(text)) {
       const runs = (await this.options.dispatch.state())?.runs.filter(run => group.sessions?.includes(run.session)) ?? []
       if (entry?.direct) this.direct.pending(entry, runs)
-      const answer = progress(await this.sorted(key), runs, this.live.get(key)?.turn, this.now())
+      const answer = progress(await this.sorted(key), runs, this.live.get(key), this.now())
       if (answer) {
         await this.post(key, { from: 'me', kind: 'say', text, query: true })
         await this.post(key, { from: 'claude', kind: 'status', text: answer })
@@ -2638,7 +2693,7 @@ export class Groups {
     const chose = look ? '（这句选的是「只看不改」：只查只答，什么都不改。）' : wasLooking ? '（这句选的是「动手做」：可以改了。）' : ''
     const attached = await this.attachmentsFor(key, fileIds)
     if (!attached) return 'failed'
-    const message: GroupMessage = { id: randomUUID(), at: this.now(), from: 'me', kind: 'say', text,
+    const message: GroupMessage = { id: firstId ?? randomUUID(), at: this.now(), from: 'me', kind: 'say', text,
       ...(ask !== undefined && { answer: ask }), ...(attached.files.length && { files: attached.files }), ...(look && { look }) }
     const quotas = await this.quota.current(), targets = entry?.thing?.auto || takeover ? [] : mentions(named)
     let available: Availability | undefined
@@ -2820,7 +2875,11 @@ export class Groups {
     const log = !rotate && entry.session ? await this.sessionLog(entry.session) : undefined
     const fresh = !log && !entry.interrupted
     const history = fresh ? await this.sorted(key) : []
-    const brief = history.length ? handoff(history, { historyPath: this.logPath(key), dir }) : undefined
+    // 立项要求不受普通交接最近十二条和篇幅的限制。
+    const charter = history.find(m => m.kind === 'note' && m.id.startsWith(charterPrefix))
+    const brief = history.length ? [charter?.text,
+      handoff(charter ? history.filter(m => m !== charter) : history, { historyPath: this.logPath(key), dir }),
+    ].filter(Boolean).join('\n\n') : undefined
     const roles = await this.options.roles(), models = modelArgs(roles), limit = roles.lead.context
     const args = [...models]
     if (entry.thing) {
@@ -2857,6 +2916,7 @@ export class Groups {
         entry.dir = dir
         await this.save()
       }
+      if (this.expired) throw new Error('应用正在退出')
       child = spawn(binary.path, ['-p', '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
         ...args, '--disallowedTools', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', log ? '--resume' : '--session-id', entry.session!], { cwd: dir, env, stdio: 'pipe', detached: true })
       await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
@@ -3145,6 +3205,7 @@ export class Groups {
     const interrupted = new Set<Live>()
     try {
       await Promise.race([Promise.allSettled(this.turns.values()), deadline])
+      this.expired = true
       await Promise.race([Promise.all([...this.live.values()].map(live => live.permits.cancel(undefined, true))), deadline])
       if (!this.live.size) { clearInterval(this.timer); return }
       const index = await this.index()
@@ -3178,7 +3239,7 @@ export class Groups {
         if (old) entry.interrupted = old
         else delete entry.interrupted
       }
-      this.closed = false
+      this.closed = this.expired = false
       throw error
     } finally { clearTimeout(timeout) }
     clearInterval(this.timer)

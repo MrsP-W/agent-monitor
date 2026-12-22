@@ -1,4 +1,5 @@
 import type { ChangesSnapshot, ChangeText, CommitResult, MergeResult } from './changes.ts'
+import type { CommitteeBridge } from './committee.ts'
 import type { PreviewBridge } from './preview.ts'
 
 /** 派活脚本留下的一条运行记录。脚本是使用者本机的工具，没装时整页不出现。 */
@@ -629,4 +630,6 @@ export interface DispatchBridge {
   runRule(key: string, id: string): Promise<AutoRule[] | null>
   detail(id: string): Promise<DispatchDetail | null>
   stop(id: string): Promise<DispatchStop>
+  /** 项目成立委员会。后台还不会时不带，入口不出现。 */
+  committee?: CommitteeBridge
 }

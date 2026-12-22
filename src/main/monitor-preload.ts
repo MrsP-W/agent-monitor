@@ -1,7 +1,7 @@
 import { addFailedSession, attentionSources, type DiscoveryHealth, limitFailedSessions, type FailedSessions } from '../shared/native-decision.ts'
 import { hashContent } from '../shared/chat-decision.ts'
 import { revokedCodexSession } from '../shared/codex-records.ts'
-import { maxGroupFileBytes } from '../shared/dispatch.ts'
+import { maxGroupFileBytes, type GroupAttach } from '../shared/dispatch.ts'
 import { maxStreams } from '../shared/log-slice.ts'
 import { ipcRenderer, webUtils } from 'electron'
 import type { AddExplainProjectResult, LocalMonitorSettings, MonitorProductApi } from './ipc.ts'
@@ -16,6 +16,7 @@ type Channels = Record<'generationAttention' | 'generationFocus' | 'generationFi
   autoloop?: { state: string; answer: string; changed: string; focus: string }
   dispatch?: string
   voice: { listen: string; hearing: string }
+  committeeChanged: string
 }
 
 /**
@@ -53,7 +54,18 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
   const openSession = channels.openSession
   const chat = channels.chat
   const autoloop = channels.autoloop
-  const { dispatch, voice } = channels
+  const { dispatch, voice, committeeChanged } = channels
+  async function attach(file: File, send: (input: unknown) => Promise<GroupAttach>) {
+    if (!file || typeof file !== 'object' || typeof file.name !== 'string' || typeof file.size !== 'number' || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size) || file.size < 0) return 'failed' as const
+    if (file.size > maxGroupFileBytes) return 'too-big' as const
+    let path = ''
+    try { path = webUtils.getPathForFile(file) } catch { path = '' }
+    if (path) return send({ path })
+    let bytes: Uint8Array
+    try { bytes = new Uint8Array(await file.arrayBuffer()) } catch { return 'failed' as const }
+    if (bytes.byteLength > maxGroupFileBytes) return 'too-big' as const
+    return send({ name: file.name, bytes })
+  }
   function subscribeFocus<T>(channel: string, request: string, listener: (item: T) => void) {
     const handle = (_event: Electron.IpcRendererEvent, item: T) => listener(item)
     ipcRenderer.on(channel, handle)
@@ -90,6 +102,29 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       onFocus: listener => subscribeFocus(autoloop.focus, autoloop.state, listener),
     } }),
     ...(dispatch && { dispatch: {
+      committee: {
+        read: () => ipcRenderer.invoke(dispatch, 'committee-read'),
+        onChange(listener) {
+          const handle = () => listener()
+          ipcRenderer.on(committeeChanged, handle)
+          return () => { ipcRenderer.off(committeeChanged, handle) }
+        },
+        attach: file => attach(file, input => ipcRenderer.invoke(dispatch, 'committee-attach', input)),
+        discard: file => ipcRenderer.invoke(dispatch, 'committee-discard', file),
+        begin: (text, files) => ipcRenderer.invoke(dispatch, 'committee-begin', text, files),
+        meet: (id, answers) => ipcRenderer.invoke(dispatch, 'committee-meet', id, answers),
+        settle: (id, how) => ipcRenderer.invoke(dispatch, 'committee-settle', id, how),
+        carryOn: id => ipcRenderer.invoke(dispatch, 'committee-carry-on', id),
+        drop: id => ipcRenderer.invoke(dispatch, 'committee-drop', id),
+        pick: (id, dispute, option) => ipcRenderer.invoke(dispatch, 'committee-pick', id, dispute, option),
+        setBot: (id, kind, change) => ipcRenderer.invoke(dispatch, 'committee-set-bot', id, kind, change),
+        revise: (id, text) => ipcRenderer.invoke(dispatch, 'committee-revise', id, text),
+        shelve: id => ipcRenderer.invoke(dispatch, 'committee-shelve', id),
+        checkName: name => ipcRenderer.invoke(dispatch, 'committee-check-name', name),
+        approve: (id, name, home) => ipcRenderer.invoke(dispatch, 'committee-approve', id, name, home),
+        back: id => ipcRenderer.invoke(dispatch, 'committee-resume', id, 'back'),
+        resume: id => ipcRenderer.invoke(dispatch, 'committee-resume', id),
+      },
       previews: {
         read: key => ipcRenderer.invoke(dispatch, 'preview-read', key),
         start: key => ipcRenderer.invoke(dispatch, 'preview-start', key),
@@ -111,17 +146,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       effect: days => ipcRenderer.invoke(dispatch, 'effect', days),
       chat: (key, upto) => upto === undefined ? ipcRenderer.invoke(dispatch, 'chat', key) : ipcRenderer.invoke(dispatch, 'chat', key, upto),
       say: (key, text, ask, files, look, named) => named === undefined ? ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look) : ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look, named),
-      async attach(key, file) {
-        if (!file || typeof file !== 'object' || typeof file.name !== 'string' || typeof file.size !== 'number' || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size) || file.size < 0) return 'failed' as const
-        if (file.size > maxGroupFileBytes) return 'too-big' as const
-        let path = ''
-        try { path = webUtils.getPathForFile(file) } catch { path = '' }
-        if (path) return ipcRenderer.invoke(dispatch, 'attach', key, { path })
-        let bytes: Uint8Array
-        try { bytes = new Uint8Array(await file.arrayBuffer()) } catch { return 'failed' as const }
-        if (bytes.byteLength > maxGroupFileBytes) return 'too-big' as const
-        return ipcRenderer.invoke(dispatch, 'attach', key, { name: file.name, bytes })
-      },
+      attach: (key, file) => attach(file, input => ipcRenderer.invoke(dispatch, 'attach', key, input)),
       preview: id => ipcRenderer.invoke(dispatch, 'preview', id),
       openResult: (key, message, index) => ipcRenderer.invoke(dispatch, 'open-result', key, message, index),
       openFile: id => ipcRenderer.invoke(dispatch, 'open-file', id),

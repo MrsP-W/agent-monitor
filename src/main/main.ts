@@ -31,6 +31,8 @@ import { Previews } from './preview.ts'
 import { previewFrames, previewRequest, secureSession } from './preview-frame.ts'
 import { Groups, renderPreviewImage, type GroupAttachInput } from './groups.ts'
 import { GroupSpeech } from './group-speech.ts'
+import { Committee } from './committee.ts'
+import { committeeFocus } from '../shared/committee.ts'
 import { Roles } from './roles.ts'
 import { ClaudeProjects } from './claude-projects.ts'
 
@@ -122,6 +124,22 @@ const groups: Groups = new Groups({
     notice.show()
   },
 })
+const committee = new Committee({
+  home: homedir(), store: join(app.getPath('userData'), 'committee'), cli: chatCli, roles, groups, disabled: () => settings.disabled,
+  quotas: async () => agentQuotas(await usage.read(undefined, false), Date.now(), 'Gemini'),
+  folders: async () => groups.folders(),
+  changed() {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:committee-changed')
+  },
+  notify(id, kind, title, body) {
+    if ((kind === 'done' ? !settings.options.done : settings.disabled.includes(kind)) || monitorForeground() || !Notification.isSupported()) return
+    const notice = new Notification({ title, body })
+    notices.add(notice)
+    notice.on('click', () => { notices.delete(notice); groups.focus(kind === 'done' ? id : committeeFocus + id); showWindow() })
+    notice.on('close', () => notices.delete(notice))
+    notice.show()
+  },
+})
 const previews = new Previews({
   store: join(app.getPath('userData'), 'preview-processes'), home: homedir(),
   directory: key => groups.previewDirectory(key),
@@ -158,6 +176,32 @@ async function parseAttachInput(input: unknown): Promise<GroupAttachInput | null
 
 ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   const [action, id, text, ask, files, look, named] = args
+  if (typeof action === 'string' && action.startsWith('committee-')) {
+    const denied = action === 'committee-attach' ? 'failed' : action === 'committee-read' || action === 'committee-begin' ? null
+      : action === 'committee-check-name' ? 'taken' : false
+    if (!allowed(event) || quitting || settings.disabled.includes('claude')) return denied
+    switch (action) {
+      case 'committee-read': return args.length === 1 ? committee.read() : null
+      case 'committee-attach': {
+        const source = args.length === 2 ? await parseAttachInput(id) : null
+        return source ? committee.attach(source) : 'failed'
+      }
+      case 'committee-discard': return args.length === 2 && committee.discard(id)
+      case 'committee-begin': return args.length === 3 ? committee.begin(id, text) : null
+      case 'committee-meet': return args.length === 3 && committee.meet(id, text)
+      case 'committee-settle': return args.length === 3 && committee.settle(id, text)
+      case 'committee-carry-on': return args.length === 2 && committee.carryOn(id)
+      case 'committee-drop': return args.length === 2 && committee.drop(id)
+      case 'committee-pick': return args.length === 4 && committee.pick(id, text, ask)
+      case 'committee-set-bot': return args.length === 4 && committee.setBot(id, text, ask)
+      case 'committee-revise': return args.length === 3 && committee.revise(id, text)
+      case 'committee-shelve': return args.length === 2 && committee.shelve(id)
+      case 'committee-check-name': return args.length === 2 ? committee.checkName(id) : 'taken'
+      case 'committee-approve': return args.length === 4 && committee.approve(id, text, ask)
+      case 'committee-resume': return args.length === 2 ? committee.resume(id) : args.length === 3 && text === 'back' && committee.back(id)
+      default: return null
+    }
+  }
   const refused = action === 'commit-changes' || action === 'open-thing' || action === 'merge-thing' ? { state: 'failed' } : action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'drop-thing' || action === 'open-file' || action === 'open-result' ? false : null
   if (!allowed(event)) return refused
   if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'decisions' ? groups.decisions() : action === 'recap' ? groups.recap() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
@@ -254,8 +298,9 @@ const chat = new ChatMonitor(sessions, chatCli, task => {
 })
 // 退出时等群聊存好中断记录、预览收掉进程组。只有快捷回复需要确认。
 const quitTasks = {
-  get count() { return chat.count + groups.count + previews.count },
-  shutdown: () => Promise.all([previews.shutdown(), chat.shutdown(), groups.shutdown().catch(error => console.error('保存项目群中断记录失败', error))]),
+  get count() { return chat.count + groups.count + previews.count + committee.count },
+  shutdown: () => Promise.all([previews.shutdown(), chat.shutdown(), committee.shutdown().catch(error => console.error('保存立项中断记录失败', error)),
+    groups.shutdown().catch(error => console.error('保存项目群中断记录失败', error))]),
 }
 const allowQuit = chatQuit(quitTasks, () => !chat.count || dialog.showMessageBoxSync({
   type: 'question', message: `还有 ${chat.count} 条快捷回复指令在运行。退出会停下它们，已经改的文件留着。`,
@@ -619,6 +664,7 @@ else {
     } catch { /* no tray: window close remains a normal quit */ }
     tray?.applySettings(settings.disabled, settings.options)
     autoloop.start()
+    void committee.initialize().catch(() => {})
     void groups.resume().catch(() => {})
     openWindow(!launchHidden)
     void settings.refreshCodexHomes(() => !quitting)
@@ -627,6 +673,7 @@ else {
   app.on('before-quit', event => {
     if (!allowQuit(event)) return
     quitting = true
+    void committee.shutdown().catch(() => {})
     groups.stopAutomations()
     speech.dispose()
     recovery?.dispose()
