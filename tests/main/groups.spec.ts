@@ -340,7 +340,7 @@ it('旧任务已经报过中断，重启不把它当作在跑，也不再通知�
   at.runs.push(lost)
   await groups.chat('cg-1')
   now += 2000
-  expect((await at.said(groups)).at(-1)![1]).toBe('failed')
+  await until(async () => expect((await at.said(groups)).at(-1)![1]).toBe('failed'))
   await groups.shutdown()
   const again = at.open(() => now)
   await again.resume()
