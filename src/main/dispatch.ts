@@ -1109,8 +1109,9 @@ export class Dispatch {
       let info
       try {
         info = await lstat(source.path, { bigint: true })
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') incomplete = true
+      } catch {
+        // 少了任何一次的日志，剩下的加起来都偏少，不能当成整件活的用量。
+        incomplete = true
         continue
       }
       if (info.isSymbolicLink() || !info.isFile()) {

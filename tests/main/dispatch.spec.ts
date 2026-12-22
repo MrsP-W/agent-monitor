@@ -1,4 +1,4 @@
-import { appendFile, lstat, mkdir, mkdtemp, open, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1210,6 +1210,15 @@ describe('Dispatch 派活记录与原生步骤', () => {
       ['codex-review/20260510-123100-215', 2],
       ['codex-review/20260510-123200-216', 3],
     ])
+
+    // 少了其中一次的日志（打回的或主日志），整件活标不完整，不拿剩下的凑数。
+    for (const lost of ['try-1/events.jsonl', 'events.jsonl']) {
+      const file = join(agyRun, lost), kept = await readFile(file, 'utf8')
+      await rm(file)
+      const again = await new Dispatch({ home, now: () => now, inspectProcesses: async () => new Map() }).effectRuns(since, now)
+      expect(again!.writes.find(run => run.id === agyItem.id)).toMatchObject({ logsIncomplete: true })
+      await writeFile(file, kept)
+    }
 
     // 没装派活脚本时返回 null。
     const emptyHome = await makeTempHome(false)
