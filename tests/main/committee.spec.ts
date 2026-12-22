@@ -561,17 +561,34 @@ it('关着一家时写的立项书，岗位和备选岗位都不配给它', () =
   expect(p.bots.map(b => b.agent)).toEqual(['claude', 'antigravity', 'claude'])
 })
 
-it('批准时选的总负责和界面模型带进新项目群', async () => {
+it('修改立项书的途中关掉一家，改好的这一版不再把岗位配给它；批准途中关掉也不放行', async () => {
+  const { c, state, wait } = await fixture({ 汇总立项书: { ...book, disputes: [] }, 修改立项书: { ...book, disputes: [], changes: ['改'] } })
+  const id = (await c.begin('资料册', []))!
+  await wait(id, 'ready')
+  const home = (await c.read())!.home
+  // 批准时要先看文件夹，就在这一步关掉。
+  const folders = vi.spyOn(state, 'folders', 'get').mockImplementation(() => { state.closed = ['codex']; return [] })
+  expect(await c.approve(id, '资料册', home)).toBe(false)
+  expect(folders).toHaveBeenCalled()
+  folders.mockRestore()
+  state.closed = []
+  expect(await c.revise(id, '改一下')).toBe(true)
+  state.closed = ['codex']
+  const after = await wait(id, item => item.proposal?.version === 2)
+  expect([...after.proposal!.bots, ...after.proposal!.spares].filter(b => b.agent === 'codex')).toEqual([])
+})
+
+it.each([['claude', 'opus', 'default', 'model 填 opus'], ['codex', 'alpha', 'high', undefined]])('批准时选的总负责和界面模型带进新项目群（界面用 %s）', async (agent, model, effort, told) => {
   const { c, id, name, dir, host, key, wait } = await building()
   expect(await c.setBot(id, 'lead', { agent: 'claude', model: 'fable', effort: 'default' })).toBe(true)
   expect(await c.setBot(id, 'ui', 'add')).toBe(true)
-  expect(await c.setBot(id, 'ui', { agent: 'claude', model: 'opus', effort: 'default' })).toBe(true)
+  expect(await c.setBot(id, 'ui', { agent: agent as 'claude', model, effort })).toBe(true)
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
   await wait(id, 'started')
   const { args } = await until(async () => (await host.calls())[0]!)
   expect(args[args.indexOf('--model') + 1]).toBe('fable')
-  expect(args[args.indexOf('--append-system-prompt') + 1]).toContain('model 填 opus')
-  expect(JSON.parse(await readFile(join(host.store, 'groups.json'), 'utf8'))[key].models).toEqual({ lead: { model: 'fable', effort: 'default' }, ui: { model: 'opus', effort: 'default' } })
+  expect(/model 填 \w+/u.exec(args[args.indexOf('--append-system-prompt') + 1]!)?.[0]).toBe(told)
+  expect(JSON.parse(await readFile(join(host.store, 'groups.json'), 'utf8'))[key].models).toEqual({ lead: { model: 'fable', effort: 'default' }, ui: agent === 'claude' ? { model, effort } : { model: 'default', effort: 'default' } })
 })
 
 it('同一笔费用或同一段等待写进两处分歧时要求合并，不让改选多算', () => {

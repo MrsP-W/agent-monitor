@@ -2258,13 +2258,13 @@ export class Groups {
   /** 只由主进程在立项后调用。登记和写入长期要求之间退出时，只补缺少的记录。 */
   async registerProject(dir: string, caseId: string, text: string, models: ProjectModels) {
     const key = await this.registerFolder(dir), id = charterPrefix + caseId
-    const entry = (await this.index())[key]!
-    if (!isDeepStrictEqual(entry.models, models)) {
-      const previous = entry.models
-      entry.models = models
+    // 建到一半时他可能已经在 Claude 里打开过这个文件夹，群有了，这里还没有登记。
+    const index = await this.index(), previous = index[key]
+    if (!isDeepStrictEqual(previous?.models, models)) {
+      index[key] = { ...(previous ?? { dir }), models }
       try { await this.save() } catch (error) {
-        if (previous) entry.models = previous
-        else delete entry.models
+        if (previous) index[key] = previous
+        else delete index[key]
         throw error
       }
     }

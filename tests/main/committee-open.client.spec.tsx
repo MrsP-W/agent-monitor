@@ -127,6 +127,21 @@ it('提交到一半换页再回来，不能再交一遍，收下后输入框清�
   expect(bridge.begin).toHaveBeenCalledTimes(1)
 })
 
+it('说话还没收尾就换页再回来，收完之前不能改字和提交，最后那段不盖掉新写的', async () => {
+  let stopped!: (heard: { text: string }) => void
+  const voice = { onHearing: () => () => {}, listen: async () => 'ok', stopListening: () => new Promise(resolve => { stopped = resolve }) }
+  const bridge = { begin: vi.fn(async () => 'x') }
+  const first = render(home(bridge, voice))
+  fireEvent.change(idea(), { target: { value: '原稿' } })
+  fireEvent.click(screen.getByLabelText(t('dispatch.mic.start')))
+  await screen.findByLabelText(t('dispatch.mic.stop'))
+  first.unmount()
+  render(home(bridge, voice))
+  expect([begin().disabled, idea().readOnly]).toEqual([true, true])
+  stopped({ text: '最终语音' })
+  await waitFor(() => expect([idea().value, idea().readOnly, begin().disabled]).toEqual(['原稿最终语音', false, false]))
+})
+
 it('岗位用的助手关掉后，写明是哪一家，点批准带到那个岗位，不进确认', () => {
   const at = Date.now(), bot = { duty: '核对', effort: '', write: true }
   const item = { id: '关', at, idea: '整理', stage: 'ready', questions: [], answers: [], seats: [], merger: 'claude', picks: {},
@@ -135,9 +150,15 @@ it('岗位用的助手关掉后，写明是哪一家，点批准带到那个岗�
       milestones: [{ id: '一', title: '样稿', day: 1, see: '页面', pass: ['能打开'] }], spares: [], changes: [], absent: [], opinions: [] } } as unknown as CommitteeCase
   Element.prototype.scrollIntoView = vi.fn()
   openCase('关')
-  render(<DispatchCommittee bridge={{} as CommitteeBridge} voice={{} as DispatchBridge}
-    snapshot={{ home: '/项目', cases: [item], busy: false, members: [{ agent: 'codex', model: '甲模型', off: true }], models: { claude: [{ id: 'opus', name: 'Opus', efforts: [] }], codex: [], antigravity: [] } }}
-    t={t} now={at} hasGroup={() => false} onBack={vi.fn()} onOpenGroup={vi.fn()} />)
+  const page = (off: boolean) => <DispatchCommittee bridge={{ checkName: async () => 'ok' } as unknown as CommitteeBridge} voice={{} as DispatchBridge}
+    snapshot={{ home: '/项目', cases: [item], busy: false, members: [{ agent: 'codex', model: '甲模型', ...(off && { off }) }], models: { claude: [{ id: 'opus', name: 'Opus', efforts: [] }], codex: off ? [] : [{ id: 'alpha', name: '甲模型', efforts: [] }], antigravity: [] } }}
+    t={t} now={at} hasGroup={() => false} onBack={vi.fn()} onOpenGroup={vi.fn()} />
+  const { rerender } = render(page(false))
+  fireEvent.click(screen.getByText('批准并开工'))
+  expect(screen.getByLabelText('项目名称')).toBeTruthy()
+  // 停在确认这一步时关掉，退回立项书。
+  rerender(page(true))
+  expect(screen.queryByLabelText('项目名称')).toBeNull()
   expect(screen.getByRole('alert').textContent).toBe('Codex 已在设置中关闭。请更换模型，或移除这个岗位。')
   const select = screen.getByLabelText<HTMLSelectElement>(t('dispatch.roleModelLabel', { role: '功能开发' }))
   expect(select.selectedOptions[0]!.textContent).toBe('alpha')

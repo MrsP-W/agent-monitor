@@ -12,7 +12,7 @@ import own from './DispatchCommittee.module.css'
 type Waiting = { local: string; name: string; file?: GroupFile }
 /** 换群、换页再回来还停在原处：正在看哪一份、是不是停在批准前确认、写了一半的想法和项目名。 */
 const memory: { open?: string | undefined; /** 刚建好、正要进群：进去后焦点放在群头下面那一条上。 */ arriving?: boolean; confirming: boolean; names: Map<string, string> } = { confirming: false, names: new Map() }
-export function resetCommitteeMemory(draft = '') { memory.open = undefined; memory.arriving = false; memory.confirming = false; memory.names = new Map(); idea = { draft, files: [], sending: false } }
+export function resetCommitteeMemory(draft = '') { memory.open = undefined; memory.arriving = false; memory.confirming = false; memory.names = new Map(); idea = { draft, files: [], sending: false, mic: 'off' } }
 /** 点了系统通知：下次打开委员会这一页时直接到那一次立项。 */
 export function openCase(id: string) { memory.open = id; memory.confirming = false }
 let serial = 0
@@ -87,7 +87,10 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, hasGroup, o
   /** 做一件事，没做成就说一声。 */
   const act = async (work: Promise<boolean>) => { setFailed(false); const ok = await work.catch(() => false); if (!ok) setFailed(true); return ok }
   const item = snapshot?.cases.find(entry => entry.id === open)
-  const sure = confirming && item?.proposal !== undefined && (item.stage === 'ready' || item.stage === 'shelved')
+  // 停在确认这一步时关掉了岗位用的助手：退回立项书，先换掉。填好的项目名还在。
+  const off = snapshot?.members.filter(member => member.off).map(member => member.agent) ?? [], gone = item?.proposal?.bots.some(bot => off.includes(bot.agent)) === true
+  useEffect(() => { if (gone && confirming) setConfirming(false) }, [gone, confirming])
+  const sure = !gone && confirming && item?.proposal !== undefined && (item.stage === 'ready' || item.stage === 'shelved')
   const screen = !item ? 'home' : sure ? 'confirm' : item.stage
 
   // 换了一屏：刚才点的按钮没了，焦点放到这一屏的标题上，键盘接着往下走。人在别处就不抢。
@@ -121,7 +124,7 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, hasGroup, o
         if (await act(bridge.approve(item.id, name, snapshot.home))) setConfirming(false)
         else watched.current = undefined
       }} />
-    const key = item.approved?.key, off = snapshot.members.filter(member => member.off).map(member => member.agent)
+    const key = item.approved?.key
     return <ProposalView item={item} proposal={item.proposal} models={snapshot.models} off={off} t={t} now={now} readOnly={item.stage === 'started'}
       onPick={(dispute, option) => void act(bridge.pick(item.id, dispute, option))} onBot={(kind, change) => act(bridge.setBot(item.id, kind, change))}
       foot={item.stage === 'started' ? key !== undefined && hasGroup(key) && <div className={own.foot}><button type="button" className={css.btn} data-solid="" onClick={() => onOpenGroup(key)}>{t('dispatch.committee.toGroup')}</button></div>
@@ -213,8 +216,8 @@ function Home({ snapshot, bridge, voice, t, now, onOpen }: { snapshot: Committee
 }
 
 /** 首页写到一半的想法。传附件、说话、提交都可能在换页以后才有结果，所以放在页面外面，回来的那一页也跟着更新。 */
-interface Idea { draft: string; files: readonly Waiting[]; sending: boolean; error?: string | undefined }
-let idea: Idea = { draft: '', files: [], sending: false }
+interface Idea { draft: string; files: readonly Waiting[]; sending: boolean; mic: 'off' | 'starting' | 'on' | 'closing'; error?: string | undefined }
+let idea: Idea = { draft: '', files: [], sending: false, mic: 'off' }
 const ideaViews = new Set<() => void>()
 const watchIdea = (view: () => void) => { ideaViews.add(view); return () => { ideaViews.delete(view) } }
 const setIdea = (change: Partial<Idea>) => { idea = { ...idea, ...change }; for (const view of ideaViews) view() }
@@ -224,11 +227,11 @@ const setFiles = (change: (files: readonly Waiting[]) => readonly Waiting[]) => 
 
 /** 说想法的输入框：样子和群聊的一样，字多所以单独占一行。 */
 function IdeaBox({ bridge, voice, busy, t, onBegun }: { bridge: CommitteeBridge; voice: DispatchBridge; busy: boolean; t: WorkbenchText; onBegun: (id: string) => void }) {
-  const { draft, files, sending, error } = useSyncExternalStore(watchIdea, () => idea)
+  const { draft, files, sending, mic, error } = useSyncExternalStore(watchIdea, () => idea)
   const input = useRef<HTMLTextAreaElement>(null), picker = useRef<HTMLInputElement>(null)
   // 离开时把提示收掉，回来不再看到旧的；离开后才出的错，回来还能看到。
   useEffect(() => () => setError(undefined), [])
-  const speech = useSpeech(voice, setDraft, text => setError(text), t)
+  const speech = useSpeech(voice, t)
   useLayoutEffect(() => { const box = input.current; if (box) { box.style.height = 'auto'; box.style.height = `${box.scrollHeight}px` } }, [draft])
   const attach = (list: readonly File[]) => {
     if (sending) return
@@ -247,7 +250,7 @@ function IdeaBox({ bridge, voice, busy, t, onBegun }: { bridge: CommitteeBridge;
   }
   const remove = (item: Waiting) => { setFiles(now => now.filter(other => other.local !== item.local)); if (item.file) void bridge.discard(item.file.id).catch(() => false); input.current?.focus({ preventScroll: true }) }
   const length = draft.trim().length, tooLong = length > maxGroupText
-  const ready = length > 0 && !tooLong && !sending && speech.state === 'off' && files.every(item => item.file)
+  const ready = length > 0 && !tooLong && !sending && mic === 'off' && files.every(item => item.file)
   const submit = async () => {
     if (!ready || busy) return
     setIdea({ sending: true, error: undefined })
@@ -264,12 +267,12 @@ function IdeaBox({ bridge, voice, busy, t, onBegun }: { bridge: CommitteeBridge;
       {files.length > 0 && <ul className={css.tray} aria-label={t('dispatch.attach.list')}>{files.map(item => <li key={item.local} className={css.chip} data-wait={item.file ? undefined : ''}><IconDeliverDocMedium size={14} /><span><b>{item.name}</b></span>
         <button type="button" className={css.x} aria-label={t('dispatch.attach.remove', { name: item.name })} onClick={() => remove(item)}><IconCloseOutlineMedium size={10} /></button></li>)}</ul>}
       <input ref={picker} type="file" multiple hidden tabIndex={-1} onChange={event => { attach(Array.from(event.target.files ?? [])); event.target.value = '' }} />
-      <textarea ref={input} rows={3} aria-label={t('dispatch.committee.idea')} placeholder={t(speech.state === 'on' ? 'dispatch.mic.placeholder' : 'dispatch.committee.placeholder')} value={draft} readOnly={sending || speech.state !== 'off'}
+      <textarea ref={input} rows={3} aria-label={t('dispatch.committee.idea')} placeholder={t(mic === 'on' ? 'dispatch.mic.placeholder' : 'dispatch.committee.placeholder')} value={draft} readOnly={sending || mic !== 'off'}
         onChange={event => { setDraft(event.target.value); setError(undefined) }} onKeyDown={keydown} onPaste={event => { const list = Array.from(event.clipboardData.files); if (list.length > 0 && !event.clipboardData.types.includes('text/html')) { event.preventDefault(); attach(list) } }} />
       <button type="button" className={css.tool} aria-label={t('dispatch.attach')} title={t('dispatch.attach')} disabled={sending || files.length >= maxGroupFiles} onClick={() => picker.current?.click()}><IconPaperclipOutlineMedium size={16} /></button>
-      {speech.state === 'on'
+      {mic === 'on'
         ? <button type="button" className={css.tool} data-on="" aria-label={t('dispatch.mic.stop')} title={t('dispatch.mic.stop')} onClick={() => void speech.stop()}><IconStopFillMedium size={12} /></button>
-        : <button type="button" className={css.tool} aria-label={t('dispatch.mic.start')} title={t('dispatch.mic.start')} disabled={sending || speech.state !== 'off'} onClick={() => void speech.start()}><IconMicrophoneOutlineMedium size={16} /></button>}
+        : <button type="button" className={css.tool} aria-label={t('dispatch.mic.start')} title={t('dispatch.mic.start')} disabled={sending || mic !== 'off'} onClick={() => void speech.start()}><IconMicrophoneOutlineMedium size={16} /></button>}
       <button type="submit" className={css.btn} data-solid="" disabled={!ready || busy}>{t('dispatch.committee.begin')}<kbd aria-hidden="true">↵</kbd></button>
     </form>
     {alert ? <p className={own.alert} role="alert">{alert}</p> : busy && <p className={own.alert} role="status">{t('dispatch.committee.busy')}</p>}
@@ -277,29 +280,28 @@ function IdeaBox({ bridge, voice, busy, t, onBegun }: { bridge: CommitteeBridge;
 }
 
 /** 说话输入：边说边出字，接在原来写的后面；停下或离开这一页就收尾。 */
-function useSpeech(voice: DispatchBridge, write: (text: string) => void, warn: (text: string) => void, t: WorkbenchText) {
-  const [state, setState] = useState<'off' | 'starting' | 'on' | 'closing'>('off')
+function useSpeech(voice: DispatchBridge, t: WorkbenchText) {
   const live = useRef<{ base: string; heard: string; off: () => void } | null>(null), alive = useRef(true)
   const stop = useCallback(async () => {
     const now = live.current
     if (!now) return
     live.current = null; now.off()
-    if (alive.current) setState('closing')
+    // 收尾要等一会儿，这期间换页回来也不能改字或提交，免得被最后这段盖掉。
+    setIdea({ mic: 'closing' })
     const heard = await voice.stopListening().catch(() => 'failed' as const)
-    write(now.base + (heard === 'failed' ? now.heard : heard.text || now.heard))
-    if (alive.current) setState('off')
-  }, [voice, write])
+    setIdea({ mic: 'off', draft: now.base + (heard === 'failed' ? now.heard : heard.text || now.heard) })
+  }, [voice])
   const start = async () => {
     const now = { base: idea.draft, heard: '', off: () => {} }
-    setState('starting')
-    now.off = voice.onHearing((text, done) => { if (done) { void stop(); return } now.heard = text; write(now.base + text) })
+    setIdea({ mic: 'starting' })
+    now.off = voice.onHearing((text, done) => { if (done) { void stop(); return } now.heard = text; setDraft(now.base + text) })
     const result = await voice.listen().catch(() => 'failed' as const)
-    if (result !== 'ok') { now.off(); if (alive.current) { setState('off'); warn(t(`dispatch.mic.${result}`)) } return }
+    if (result !== 'ok') { now.off(); setIdea({ mic: 'off', error: t(`dispatch.mic.${result}`) }); return }
     live.current = now
-    if (alive.current) setState('on'); else void stop()
+    if (alive.current) setIdea({ mic: 'on' }); else void stop()
   }
   useEffect(() => { alive.current = true; return () => { alive.current = false; void stop() } }, [stop])
-  return { state, start, stop }
+  return { start, stop }
 }
 
 function Questions({ item, busy, t, onGo }: { item: CommitteeCase; busy: boolean; t: WorkbenchText; onGo: (answers: Record<string, string>) => void }) {

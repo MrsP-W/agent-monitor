@@ -223,7 +223,8 @@ export async function buildStep(step: BuildStep, home: string, groups: ProjectGr
     case 'rules': await rules(home, approval, p, item.picks, signal); break
     case 'list': await projectList(approval, p.goal); break
     case 'group': {
-      const pick = (kind: Bot['kind']) => { const bot = p.bots.find(b => b.kind === kind && b.agent === 'claude'); return bot && { model: bot.model, effort: bot.effort } }
+      // 界面交给了另外两家时，不再叫 Claude 开子 Agent 做。
+      const pick = (kind: Bot['kind']) => { const bot = p.bots.find(b => b.kind === kind); return bot && (bot.agent === 'claude' ? { model: bot.model, effort: bot.effort } : { model: 'default', effort: 'default' }) }
       const lead = pick('lead'), ui = pick('ui')
       approval.key = await groups.registerProject(dir, item.id,
         `本项目以「产品说明.md」为依据。\n岗位分工\n${duties(p)}\n本期不做\n${bullets(p.skip)}`,

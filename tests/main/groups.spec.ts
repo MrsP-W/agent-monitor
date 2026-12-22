@@ -4239,6 +4239,8 @@ it('立项的项目用批准时的模型，改分工页不影响它；上下文�
   const at = await setup(), groups = at.open(), id = '12345678-0000-4000-8000-000000000002'
   const other = join(at.home, '资料册')
   await mkdir(other)
+  // 左栏里已经有这个文件夹的群，这里还没有登记过。
+  at.source.push({ key: 'dir:' + other, name: '资料册', chats: [{ dir: other, hidden: false }] })
   const key = await groups.registerProject(other, id, '岗位分工', { lead: { model: 'opus', effort: 'high' } })
   chosen.lead = { ...follow, model: 'sonnet', effort: 'low', context: 200000 }
   for (const group of [key, 'cg-1']) {

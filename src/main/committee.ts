@@ -486,7 +486,7 @@ export class Committee {
   approve(id: unknown, name: unknown, shownHome: unknown) {
     return this.change(id, async item => {
       const p = item.proposal
-      if (!editable(item) || !p || clashes(p.bots) || p.bots.some(bot => this.off(bot.agent)) || typeof name !== 'string' || name.length > 40 || nameProblem(name) ||
+      if (!editable(item) || !p || clashes(p.bots) || typeof name !== 'string' || name.length > 40 || nameProblem(name) ||
         p.disputes.some(d => !d.options.some(o => o.id === item.picks[d.id])) || !await this.supported()) return false
       const location = await this.location(), { home } = location
       if (home !== shownHome) {
@@ -495,7 +495,8 @@ export class Committee {
       }
       if (await this.taken(location, name)) return false
       const settings = this.seen?.[0] ?? await this.options.roles.read()
-      if (!settings) return false
+      // 前面几步要等，等的时候也可能刚关掉一家。
+      if (!settings || p.bots.some(bot => this.off(bot.agent))) return false
       for (const bot of p.bots) bot.modelName = modelText(settings.models, bot)
       item.approved = { at: this.now(), name, dir: join(home, name), step: 0 }
       item.build = { done: 0 }
@@ -641,7 +642,7 @@ export class Committee {
       if (!item || this.jobs.get(id) !== job || !(item.merging || item.revising)) return
       speaker = this.off('codex') ? 'claude' : merger(item)
       const write = (agent: Agent) => ask(agent, item.revising ? 'revision' : 'merge', synthesis(item, item.reports, item.revision),
-        value => proposal(value, settings, item.reports, item.proposal))
+        value => proposal(value, { ...settings, models: this.models(settings) }, item.reports, item.proposal))
       const next = await write(speaker).catch(error => {
         if (item.revising && speaker === 'claude' && error instanceof Exhausted && !this.off('codex')) return write('codex')
         throw error
