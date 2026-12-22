@@ -15,6 +15,8 @@ export const RECENT_CHAT_MS = 30 * 60_000
 /** 给三家各自最新的和正在看的那个留出位置。 */
 export const MAX_SHOWN = maxStreams - 4
 const OLDER_SHOWN = 3
+/** 半小时内没人说话时，多读几个再挑最近说过话的：最近有动静的那个可能只有工具记录。 */
+const FALLBACK_READ = 3
 
 type ChatSource = 'all' | MonitorSession['agent']
 /** 可以进对话栏的会话，新的在前。子 Agent 的过程算在派它的会话里，不单独列。只随会话清单变，单独算是为了不在每次重画时重排。 */
@@ -24,22 +26,29 @@ export function chatSessions(sessions: readonly MonitorSession[], agent: ChatSou
 }
 
 /**
- * 对话栏要读哪些会话的正文：最近半小时有动静的；都没有时读最近的一个。
+ * 对话栏要读哪些会话的正文：最近半小时有动静的；不够时补到最近的几个。
  * 单独看一家时，另外带上它更早的几个。newest 来自 chatSessions。
  */
 export function shownSessions(newest: readonly MonitorSession[], now: number, agent: ChatSource) {
   const cut = newest.findIndex(session => now - at(session) >= RECENT_CHAT_MS), recent = cut < 0 ? newest.length : cut
-  return newest.slice(0, Math.min(MAX_SHOWN, agent !== 'all' ? recent + OLDER_SHOWN : Math.max(1, recent)))
+  return newest.slice(0, Math.min(MAX_SHOWN, agent !== 'all' ? recent + OLDER_SHOWN : Math.max(FALLBACK_READ, recent)))
 }
 
 /**
  * 「全部」是一条时间线，只留 since 之后说的话，按每条消息自己的时间算，不看它属于哪个会话。
+ * 只在动手、没说话的会话不列工具行，它在顶部有「正在执行」。
  * 这段时间谁都没说话时，留最近说话的那个会话，不留空白。rows 来自 mergedOutput，旧的在前。
+ * held 是往下翻着看时已经在屏幕上的行：各会话从其中最早的一行起都留着，后面新来的也接得上。
  */
-export function recentOutput(rows: ReturnType<typeof mergedOutput>, since: number) {
-  const start = rows.findIndex(row => row.order > since)
-  if (start >= 0) return start ? rows.slice(start) : rows
-  const last = rows.at(-1)?.sessionId
+export function recentOutput(rows: ReturnType<typeof mergedOutput>, since: number, held?: ReadonlySet<string>) {
+  const spoke = new Set(rows.flatMap(row => row.order > since && row.entry.kind === 'message' ? [row.sessionId] : []))
+  const reading = new Set<string>()
+  const kept = rows.filter(row => {
+    if (held?.has(row.id)) reading.add(row.sessionId)
+    return reading.has(row.sessionId) || (row.order > since && spoke.has(row.sessionId))
+  })
+  if (kept.length) return kept
+  const last = (rows.findLast(row => row.entry.kind === 'message') ?? rows.at(-1))?.sessionId
   return rows.filter(row => row.sessionId === last)
 }
 

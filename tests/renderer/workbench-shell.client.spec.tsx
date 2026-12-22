@@ -562,8 +562,10 @@ describe('WorkbenchShell', () => {
     // 往下翻着看时，到点也不把正在看的抽走；回到最上面再收。
     log().scrollTop = 300
     fireEvent.scroll(log())
-    act(() => { vi.advanceTimersByTime(3 * minute) })
-    expect(log().textContent).toContain('甲刚满说的')
+    act(() => { vi.advanceTimersByTime(35 * minute) })
+    expect(log().textContent).toMatch(/甲刚说的.*乙刚说的.*甲刚满说的/u)
+    expect(streams.at(-1)).toEqual(expect.arrayContaining(['claude:甲', 'claude:乙']))
+    vi.setSystemTime(now + 3 * minute)
     log().scrollTop = 0
     fireEvent.scroll(log())
     expect(log().textContent).not.toContain('甲刚满说的')
@@ -586,10 +588,10 @@ describe('WorkbenchShell', () => {
     const now = Date.now()
     const session = (id: string, minutes: number, extra = {}) => ({ id: 'codex:' + id, agent: 'codex' as const, surface: 'cli' as const, title: '任务' + id,
       cwd: '/demo/项目' + id, startedAt: now - 3_600_000, lastRecordedAt: now - minutes * 60_000, status: 'done' as const, prompt: '', files: [], steps: [], ...extra })
-    const conversation = (id: string) => ({ sessionId: 'codex:' + id, limited: false, messages: [
-      { id: id + '-早', role: 'assistant' as const, text: '较早回复' + id, at: now - 900_000 }, { id: id + '-新', role: 'assistant' as const, text: '最新回复' + id + '，要继续吗？', at: now - 600_000 }] })
+    const conversation = (id: string, ago = 0) => ({ sessionId: 'codex:' + id, limited: false, messages: [
+      { id: id + '-早', role: 'assistant' as const, text: '较早回复' + id, at: now - ago - 900_000 }, { id: id + '-新', role: 'assistant' as const, text: '最新回复' + id + '，要继续吗？', at: now - ago - 600_000 }] })
     const monitor: MonitorSnapshot = { running: 0, ready: true, sessions: [session('旧', 30), session('新', 1), session('子', 2, { parentId: 'codex:新', surface: 'subagent' }), session('孤', 3, { surface: 'subagent' })],
-      conversations: { 'codex:旧': conversation('旧'), 'codex:新': conversation('新') } }
+      conversations: { 'codex:旧': conversation('旧', 1_800_000), 'codex:新': conversation('新') } }
     const streams: string[][] = []
     const listener = (event: Event) => streams.push((event as CustomEvent<string[]>).detail)
     window.addEventListener('dsh:monitor-streams', listener)

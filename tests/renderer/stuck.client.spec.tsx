@@ -107,10 +107,10 @@ it('只读最近半小时有动静的会话，都没有时读最近的一个，�
   const list = [chatAt('上午', 370), chatAt('刚说完', 1, { agent: 'claude' }), chatAt('快到点', 29), chatAt('一小时前', 60, { agent: 'antigravity' }),
     chatAt('子', 0, { parentId: '刚说完', surface: 'subagent' })]
   const ids = (agent: Parameters<typeof shownSessions>[2], at = now) => shownSessions(chatSessions(list, agent), at, agent).map(session => session.id)
-  expect(ids('all')).toEqual(['刚说完', '快到点'])
+  expect(ids('all')).toEqual(['刚说完', '快到点', '一小时前'])
   expect(nextChatExpiry(list, now)).toBe(now + 60_000)
-  expect(ids('all', now + 60_000)).toEqual(['刚说完'])
-  expect(ids('all', now + 40 * 60_000)).toEqual(['刚说完'])
+  // 不够三个时补到三个，好挑出最近真正说过话的那个。
+  expect(ids('all', now + 40 * 60_000)).toEqual(['刚说完', '快到点', '一小时前'])
   expect(shownSessions([], now, 'all')).toEqual([])
   expect(ids('codex')).toEqual(['快到点', '上午'])
   expect(ids('antigravity')).toEqual(['一小时前'])
@@ -125,6 +125,14 @@ it('时间线按每条消息自己的时间截半小时，同一会话更早的�
   expect(ids(now - RECENT_CHAT_MS)).toEqual(['甲#甲刚才', '乙#乙新'])
   expect(recentOutput(rows, now).map(row => row.sessionId)).toEqual(['乙', '乙'])
   expect(recentOutput([], now)).toEqual([])
+  // 只在动手、没说话的会话不列工具行；没人说话时也挑说过话的会话。
+  const tool = (at: number): MonitorMessage => ({ ...message('步骤', '读取', at, 'tool'), kind: 'call', callId: '步骤' })
+  const busy = mergedOutput([view('丁', message('丁早', '六', now - 60 * minute), tool(now - minute)), view('戊', message('戊', '七', now - 31 * minute))])
+  expect(new Set(recentOutput(busy, now - RECENT_CHAT_MS).map(row => row.sessionId))).toEqual(new Set(['戊']))
+  // 往下翻着看保底的会话时，来了新消息，屏幕上的都还在。
+  const shownRows = new Set(recentOutput(rows, now).map(row => row.id))
+  const later = mergedOutput([view('乙', message('乙早', '三', now - 40 * minute), message('乙新', '四', now - 3 * minute), message('乙再说', '八', now + 1))])
+  expect(recentOutput(later, now, shownRows).map(row => row.sessionId)).toHaveLength(3)
 })
 
 it('按最后活动取每家一个会话，同名工具调用先在各自会话折叠再混排', () => {
