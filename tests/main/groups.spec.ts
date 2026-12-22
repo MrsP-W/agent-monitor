@@ -2034,7 +2034,7 @@ it('换新对话时交接写明哪句是只看，旧记录没有这一项照样�
 })
 
 it('只看时派的子 Agent 换成动手做以后仍然只看，新派的照新的来', async () => {
-  const at = await setup(), groups = at.open()
+  const at = await setup(), groups = at.open(Date.now, undefined, undefined, 10_000)  // 几步要在同一个进程里走完，机器慢时别因空闲收起。
   const edit = (agent_id: string) => '动手：' + JSON.stringify({ tool_name: 'Edit', tool_input: {}, agent_id })
   const last = async (n: number) => { await until(async () => expect((await at.said(groups)).filter(([from]) => from === 'claude')).toHaveLength(n)); return (await at.said(groups)).at(-1)![2] }
   await groups.say('cg-1', edit('旧'), undefined, undefined, true)
