@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import fs, { mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises'
+import fs, { mkdir, readFile, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -544,6 +544,22 @@ it('副本重跑没通过不作证，派活正式检查没通过仍可证明没�
   await new TaskCheck().run(at.host, at.book, 'a', '重跑', 1, at.dir, at.dir)
   expect.soft(ask.mock.calls[1]![3]).not.toContain('重跑失败')
   expect(at.task.items[0]?.state).toBe('unsure')
+})
+
+it('改动和检查记录在同一时刻写下，记录仍然算数', async () => {
+  const at = await project(), page = join(at.dir, '页面'), record = join(at.home, 'agent-tools/runs/codex-worker/2')
+  await gateRecord(at, '通过')
+  // 找一个两种毫秒换算差出零头的时刻。
+  let time = 1_797_948_000.0001
+  for (;; time += 0.0137) {
+    await utimes(page, time, time)
+    if ((await stat(page)).mtimeMs > Number((await stat(page, { bigint: true })).mtimeNs) / 1e6) break
+  }
+  for (const name of ['gate-card.json', 'gate.log', 'gate.json']) await utimes(join(record, name), time, time)
+  const ask = vi.spyOn(ReadOnlyProcess.prototype, 'run').mockResolvedValue(answer(at))
+  await at.run('核对')
+  expect(ask.mock.calls[0]![3]).toContain('派活检查')
+  expect(at.task.items[0]?.state).toBe('met')
 })
 
 it('普通变量和本机地址可以作证，检查记录先遮挡，凭据值整条丢弃', async () => {

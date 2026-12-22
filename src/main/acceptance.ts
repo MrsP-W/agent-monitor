@@ -395,9 +395,9 @@ async function gate(host: GroupsOptions, task: RecordOfTask, code: Code): Promis
   if (worktree !== code.root || typeof command !== 'string' || !command.trim() ||
     /^(?:#.*|true|:|exit\s+0|echo(?:\s+[^;&|]*)?)$/u.test(command.trim())) return
   if (sensitive(command, host.sensitiveWords?.() ?? [])) return
-  // 第一次读记录时核实先后，绑定内容后只认摘要。
+  // 第一次读记录时核实先后，绑定内容后只认摘要。两边毫秒数的换算方式不同，同一时刻会差出不到千分之一毫秒的零头。
   if (result && log && card.mtimeMs <= log.mtimeMs && result.mtimeMs >= log.mtimeMs && log.mtimeMs >= write.startedAt && (task.gate?.id === write.id
-      ? task.gate.stamp === code.stamp : code.last <= log.mtimeMs)) {
+      ? task.gate.stamp === code.stamp : code.last - log.mtimeMs < 0.001)) {
     const { exit_code, passed } = JSON.parse(result.text)
     if (Number.isSafeInteger(exit_code) && exit_code >= 0 && exit_code < 124) {
       task.gate = { id: write.id, stamp: code.stamp }
