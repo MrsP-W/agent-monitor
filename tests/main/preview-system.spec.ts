@@ -31,7 +31,8 @@ it.skipIf(noPs)('真实进程恢复先拒绝过期记录，再按组长和时间
   await reapPreviews(home)
   expect(() => process.kill(pid, 0)).toThrow()
 })
-it('真实进程组监听两个端口，优先使用返回网页的那个', async context => {
+// 找端口用的是 macOS 自带的 /usr/sbin/lsof。
+it.runIf(process.platform === 'darwin')('真实进程组监听两个端口，优先使用返回网页的那个', async context => {
   const { child } = await fixture(`
     const {createServer} = require('node:http')
     const make = type => new Promise(resolve => {
