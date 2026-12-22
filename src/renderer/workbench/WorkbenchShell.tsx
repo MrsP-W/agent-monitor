@@ -55,6 +55,7 @@ import { AwaySummary } from './AwaySummary.tsx'
 import { ProjectUsagePage } from './ProjectUsagePage.tsx'
 import { DispatchPage } from './DispatchPage.tsx'
 import { chatSessions, MAX_SHOWN, mergedOutput, streamRowId, sessionIssues, nativePoints, nextChatExpiry, RECENT_CHAT_MS, recentOutput, recentSessions, sessionRequests, shownSessions, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
+import { whenText } from './monitor/auto-view.ts'
 import {
   AutoloopConfirm, AutoloopCount, DecisionMark, useAutoloop,
   type AutoloopBridge, type AutoloopState,
@@ -225,6 +226,12 @@ function eventClock(at: number): string {
   if (!Number.isFinite(at) || at <= 0) return '--:--:--'
   const date = new Date(at)
   return `${clock(at)}:${String(date.getSeconds()).padStart(2, '0')}`
+}
+
+/** 对话里会翻到前几天说的话，不是今天的写明哪一天，免得看着像排乱了。 */
+function messageClock(at: number, t: WorkbenchText): string {
+  const now = Date.now()
+  return at <= 0 || new Date(at).toDateString() === new Date(now).toDateString() ? eventClock(at) : whenText(at, now, t)
 }
 
 function monitorFile(file: MonitorSession['files'][number]): ActivityFile {
@@ -875,7 +882,7 @@ const ChatMessage = memo(function ChatMessage({ message, session, rowId, waiting
     if (!defaultOpen && expanded === undefined && isAnchor(rowId)) setExpanded(true)
   }
   const folded = cut !== undefined && !(expanded ?? defaultOpen)
-  const time = message.at === null ? t('monitor.timeMissing') : eventClock(message.at)
+  const time = message.at === null ? t('monitor.timeMissing') : messageClock(message.at, t)
   return <article className={css.chatMessage} data-stream-id={rowId} data-role={message.role} data-edge={edge}
     data-injected={note && text === '' ? note.kind : undefined} data-focus-message={focused ? 'true' : undefined}>
     <header>{head && <SourceLabel session={session} cwd={session?.cwd} title={title} t={t} />}

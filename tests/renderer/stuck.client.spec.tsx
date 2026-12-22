@@ -158,6 +158,16 @@ it('全部视图的晚到工具及回执始终跟随本会话原消息', async (
   expect(ids()).toEqual(['build#later', 'notes#msg', 'build#msg', 'build#tool'])
 })
 
+it('单独看一家翻到前几天说的话时写明哪一天，今天的只写时间', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const day = 86_400_000
+  const shell = await mount(fakeChat().bridge, { running: 0, sessions: [session('今', 'codex', now), session('昨', 'codex', now - day), session('前', 'codex', now - 3 * day)], conversations: {
+    今: view('今', message('a', '今天说的', now - 1000)), 昨: view('昨', message('a', '昨天说的', now - day)), 前: view('前', message('a', '前几天说的', now - 3 * day)) } })
+  fireEvent.click(shell.filter(/^Codex/u)!)
+  const times = [...shell.getByRole('log').querySelectorAll('time')].map(el => el.textContent)
+  expect(times).toEqual([expect.stringMatching(/^\d\d:\d\d:\d\d$/u), expect.stringMatching(/^昨天 \d\d:\d\d$/u), expect.stringMatching(/^\d+\/\d+ \d\d:\d\d$/u)])
+})
+
 it('同名消息按时间混排，按来源筛选，卡片和停点跟着切换', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(now)
   const shell = await mount(fakeChat().bridge)
