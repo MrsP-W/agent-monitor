@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { botAccess, buildSteps, modelText, canGoWithout, clashes, maxBots, maxName, milestoneDate, nameProblem, schedule, type Bot, type BotChange, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type Proposal } from '../../shared/committee.ts'
 import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type GroupFile } from '../../shared/dispatch.ts'
 import { IconCheckOutlineMedium, IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconMicrophoneOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
@@ -11,8 +11,8 @@ import own from './DispatchCommittee.module.css'
 
 type Waiting = { local: string; name: string; file?: GroupFile }
 /** 换群、换页再回来还停在原处：正在看哪一份、是不是停在批准前确认、写了一半的想法和项目名。 */
-const memory: { open?: string | undefined; /** 刚建好、正要进群：进去后焦点放在群头下面那一条上。 */ arriving?: boolean; confirming: boolean; draft: string; files: readonly Waiting[]; names: Map<string, string> } = { confirming: false, draft: '', files: [], names: new Map() }
-export function resetCommitteeMemory(draft = '') { memory.open = undefined; memory.arriving = false; memory.confirming = false; memory.draft = draft; memory.files = []; memory.names = new Map() }
+const memory: { open?: string | undefined; /** 刚建好、正要进群：进去后焦点放在群头下面那一条上。 */ arriving?: boolean; confirming: boolean; names: Map<string, string> } = { confirming: false, names: new Map() }
+export function resetCommitteeMemory(draft = '') { memory.open = undefined; memory.arriving = false; memory.confirming = false; memory.names = new Map(); idea = { draft, files: [], sending: false } }
 /** 点了系统通知：下次打开委员会这一页时直接到那一次立项。 */
 export function openCase(id: string) { memory.open = id; memory.confirming = false }
 let serial = 0
@@ -121,11 +121,11 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, hasGroup, o
         if (await act(bridge.approve(item.id, name, snapshot.home))) setConfirming(false)
         else watched.current = undefined
       }} />
-    const key = item.approved?.key
-    return <ProposalView item={item} proposal={item.proposal} models={snapshot.models} t={t} now={now} readOnly={item.stage === 'started'}
+    const key = item.approved?.key, off = snapshot.members.filter(member => member.off).map(member => member.agent)
+    return <ProposalView item={item} proposal={item.proposal} models={snapshot.models} off={off} t={t} now={now} readOnly={item.stage === 'started'}
       onPick={(dispute, option) => void act(bridge.pick(item.id, dispute, option))} onBot={(kind, change) => act(bridge.setBot(item.id, kind, change))}
       foot={item.stage === 'started' ? key !== undefined && hasGroup(key) && <div className={own.foot}><button type="button" className={css.btn} data-solid="" onClick={() => onOpenGroup(key)}>{t('dispatch.committee.toGroup')}</button></div>
-        : focusProblem => <Actions item={item} proposal={item.proposal!} t={t} onProblem={focusProblem} onApprove={() => setConfirming(true)}
+        : focusProblem => <Actions item={item} proposal={item.proposal!} off={off} t={t} onProblem={focusProblem} onApprove={() => setConfirming(true)}
             onRevise={text => act(bridge.revise(item.id, text))} onShelve={item.stage === 'ready' ? () => void act(bridge.shelve(item.id)).then(ok => { if (ok) setOpen(undefined) }) : undefined} />} />
   }
   const canDrop = item !== undefined && ['preparing', 'asking', 'short', 'waiting', 'meeting'].includes(item.stage)
@@ -212,18 +212,27 @@ function Home({ snapshot, bridge, voice, t, now, onOpen }: { snapshot: Committee
   </div>
 }
 
+/** 首页写到一半的想法。传附件、说话、提交都可能在换页以后才有结果，所以放在页面外面，回来的那一页也跟着更新。 */
+interface Idea { draft: string; files: readonly Waiting[]; sending: boolean; error?: string | undefined }
+let idea: Idea = { draft: '', files: [], sending: false }
+const ideaViews = new Set<() => void>()
+const watchIdea = (view: () => void) => { ideaViews.add(view); return () => { ideaViews.delete(view) } }
+const setIdea = (change: Partial<Idea>) => { idea = { ...idea, ...change }; for (const view of ideaViews) view() }
+const setDraft = (draft: string) => setIdea({ draft })
+const setError = (error: string | undefined) => setIdea({ error })
+const setFiles = (change: (files: readonly Waiting[]) => readonly Waiting[]) => setIdea({ files: change(idea.files) })
+
 /** 说想法的输入框：样子和群聊的一样，字多所以单独占一行。 */
 function IdeaBox({ bridge, voice, busy, t, onBegun }: { bridge: CommitteeBridge; voice: DispatchBridge; busy: boolean; t: WorkbenchText; onBegun: (id: string) => void }) {
-  const [draft, setDraftNow] = useState(memory.draft), [files, setFilesNow] = useState(memory.files)
-  const [error, setError] = useState<string>(), [sending, setSending] = useState(false)
+  const { draft, files, sending, error } = useSyncExternalStore(watchIdea, () => idea)
   const input = useRef<HTMLTextAreaElement>(null), picker = useRef<HTMLInputElement>(null)
-  const setDraft = useCallback((text: string) => { memory.draft = text; setDraftNow(text) }, [])
-  const setFiles = (change: (files: readonly Waiting[]) => readonly Waiting[]) => { memory.files = change(memory.files); setFilesNow(memory.files) }
+  // 离开时把提示收掉，回来不再看到旧的；离开后才出的错，回来还能看到。
+  useEffect(() => () => setError(undefined), [])
   const speech = useSpeech(voice, setDraft, text => setError(text), t)
   useLayoutEffect(() => { const box = input.current; if (box) { box.style.height = 'auto'; box.style.height = `${box.scrollHeight}px` } }, [draft])
   const attach = (list: readonly File[]) => {
     if (sending) return
-    const taken = list.slice(0, Math.max(0, maxGroupFiles - memory.files.length)), max = maxGroupFileBytes / 1024 / 1024
+    const taken = list.slice(0, Math.max(0, maxGroupFiles - idea.files.length)), max = maxGroupFileBytes / 1024 / 1024
     setError(taken.length < list.length ? t('dispatch.attach.tooMany', { max: maxGroupFiles }) : undefined)
     for (const file of taken) {
       if (file.size > maxGroupFileBytes) { setError(t('dispatch.attach.tooBig', { name: file.name, max })); continue }
@@ -231,7 +240,7 @@ function IdeaBox({ bridge, voice, busy, t, onBegun }: { bridge: CommitteeBridge;
       setFiles(now => [...now, { local, name: file.name }])
       void bridge.attach(file).catch(() => 'failed' as const).then(saved => {
         if (typeof saved === 'string') { setFiles(now => now.filter(item => item.local !== local)); setError(t(saved === 'too-big' ? 'dispatch.attach.tooBig' : 'dispatch.attach.failed', { name: file.name, max })) }
-        else if (memory.files.some(item => item.local === local)) setFiles(now => now.map(item => item.local === local ? { ...item, file: saved } : item))
+        else if (idea.files.some(item => item.local === local)) setFiles(now => now.map(item => item.local === local ? { ...item, file: saved } : item))
         else void bridge.discard(saved.id).catch(() => false)
       })
     }
@@ -241,11 +250,10 @@ function IdeaBox({ bridge, voice, busy, t, onBegun }: { bridge: CommitteeBridge;
   const ready = length > 0 && !tooLong && !sending && speech.state === 'off' && files.every(item => item.file)
   const submit = async () => {
     if (!ready || busy) return
-    setSending(true); setError(undefined)
+    setIdea({ sending: true, error: undefined })
     const id = await bridge.begin(draft.trim(), files.map(item => item.file!.id)).catch(() => null)
-    setSending(false)
-    if (id === null) { setError(t('dispatch.committee.failed')); return }
-    setDraft(''); setFiles(() => [])
+    if (id === null) { setIdea({ sending: false, error: t('dispatch.committee.failed') }); return }
+    setIdea({ sending: false, draft: '', files: [] })
     onBegun(id)
   }
   const keydown = (event: KeyboardEvent) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void submit() } }
@@ -282,7 +290,7 @@ function useSpeech(voice: DispatchBridge, write: (text: string) => void, warn: (
     if (alive.current) setState('off')
   }, [voice, write])
   const start = async () => {
-    const now = { base: memory.draft, heard: '', off: () => {} }
+    const now = { base: idea.draft, heard: '', off: () => {} }
     setState('starting')
     now.off = voice.onHearing((text, done) => { if (done) { void stop(); return } now.heard = text; write(now.base + text) })
     const result = await voice.listen().catch(() => 'failed' as const)
@@ -380,8 +388,8 @@ function DropBar({ t, onDrop }: { t: WorkbenchText; onDrop: () => void }) {
 
 type ChangeBot = (kind: BotKind, change: BotChange) => Promise<boolean>
 /** 立项书：先是结论和四个数，再是要他定的，细节往下排。 */
-function ProposalView({ item, proposal, models, t, now, readOnly, onPick, onBot, foot }: {
-  item: CommitteeCase; proposal: Proposal; models: CommitteeSnapshot['models']; t: WorkbenchText; now: number
+function ProposalView({ item, proposal, models, off = [], t, now, readOnly, onPick, onBot, foot }: {
+  item: CommitteeCase; proposal: Proposal; models: CommitteeSnapshot['models']; /** 设置里关掉的助手。 */ off?: readonly CommitteeAgent[]; t: WorkbenchText; now: number
   /** 已批准的只看不改。 */
   readOnly?: boolean
   onPick?: (dispute: string, option: string) => void; onBot?: ChangeBot
@@ -396,7 +404,8 @@ function ProposalView({ item, proposal, models, t, now, readOnly, onPick, onBot,
   const [, verdict, why] = /^([^。！？]*[。！？]?)(.*)$/su.exec(proposal.reason)!
   const focusProblem = () => {
     const open = proposal.disputes.find(dispute => item.picks[dispute.id] === undefined)
-    const target = body.current?.querySelector<HTMLElement>(open ? `[data-dispute="${open.id}"] input` : '[data-bot="review"] select')
+    const kind = proposal.bots.find(bot => off.includes(bot.agent))?.kind ?? 'review'
+    const target = body.current?.querySelector<HTMLElement>(open ? `[data-dispute="${open.id}"] input` : `[data-bot="${kind}"] select`)
     target?.scrollIntoView({ block: 'center' })
     target?.focus({ preventScroll: true })
   }
@@ -450,7 +459,7 @@ function ProposalView({ item, proposal, models, t, now, readOnly, onPick, onBot,
         <h3>{t('dispatch.committee.risks')}<span>{proposal.risks.length}</span></h3>
         <dl className={own.risks}>{proposal.risks.map(risk => <div key={risk.text}><dt>{risk.text}</dt><dd>{risk.plan}</dd></div>)}</dl>
       </section>
-      <Bots key={proposal.version} proposal={proposal} models={models} t={t} readOnly={readOnly === true} locked={item.revising === true} onBot={onBot} />
+      <Bots key={proposal.version} proposal={proposal} models={models} off={off} t={t} readOnly={readOnly === true} locked={item.revising === true} onBot={onBot} />
       <section className={own.opinions} data-open={opinions ? '' : undefined}>
         <button type="button" aria-expanded={opinions} aria-controls={opinionsId} onClick={() => setOpinions(!opinions)}><IconChevronRightOutlineMedium size={10} />{t(proposal.absent.length > 0 ? 'dispatch.committee.opinionsTwo' : 'dispatch.committee.opinions')}</button>
         {opinions && <ul id={opinionsId}>{proposal.opinions.map(opinion => <li key={opinion.agent} data-agent={opinion.agent}><Ava who={opinion.agent} small t={t} /><div><b>{t(agentKeys[opinion.agent])}</b><p>{opinion.text}</p></div></li>)}</ul>}
@@ -461,7 +470,7 @@ function ProposalView({ item, proposal, models, t, now, readOnly, onPick, onBot,
 }
 
 /** 岗位：换模型和深度、加、去掉。总负责只能换 Claude 的型号。 */
-function Bots({ proposal, models, t, readOnly, locked, onBot }: { proposal: Proposal; models: CommitteeSnapshot['models']; t: WorkbenchText; readOnly: boolean; /** 正在改立项书，先不让动。 */ locked: boolean; onBot: ChangeBot | undefined }) {
+function Bots({ proposal, models, off, t, readOnly, locked, onBot }: { proposal: Proposal; models: CommitteeSnapshot['models']; off: readonly CommitteeAgent[]; t: WorkbenchText; readOnly: boolean; /** 正在改立项书，先不让动。 */ locked: boolean; onBot: ChangeBot | undefined }) {
   // 存好再取回来要几秒，这期间先按他刚选的显示；接着换深度也要用新选的模型。
   const [picked, setPicked] = useState<Partial<Record<BotKind, Pick<Bot, 'agent' | 'model' | 'effort'>>>>({})
   const drop = (gone: (kind: BotKind) => boolean) => setPicked(now => Object.fromEntries(Object.entries(now).filter(([kind]) => !gone(kind as BotKind))))
@@ -480,20 +489,22 @@ function Bots({ proposal, models, t, readOnly, locked, onBot }: { proposal: Prop
   return <section ref={list} className={css.bSec}>
     <h3 tabIndex={-1}>{t('dispatch.committee.bots')}<span>{bots.length}</span></h3>
     <ul className={own.bots}>{bots.map(bot => {
-      const known = models[bot.agent].find(model => model.id === bot.model), bad = clash && (bot.kind === 'backend' || bot.kind === 'review')
+      const known = models[bot.agent].find(model => model.id === bot.model), gone = off.includes(bot.agent), bad = gone || clash && (bot.kind === 'backend' || bot.kind === 'review')
       const access = `dispatch.committee.bots.${botAccess(bot)}` as const
       return <li key={bot.kind} data-bot={bot.kind} data-agent={bot.agent}>
         <Ava who={bot.agent} small t={t} />
         <div><h4>{bot.name}<span>{t(access)}</span></h4><p>{bot.duty}</p></div>
         {readOnly ? <p className={own.fixed}>{t(agentKeys[bot.agent])} · {modelText(models, bot)}{bot.effort && ` · ${t('dispatch.roleEffortShort')} ${effortText(bot.effort, t)}`}</p> : <div className={own.botPick}>
-          <select className={css.pick} disabled={locked} value={bot.model} aria-label={t('dispatch.roleModelLabel', { role: bot.name })} aria-invalid={bad || undefined} aria-describedby={bad ? noteId : undefined} onChange={event => pickModel(bot, event.target.value)}>
+          <select className={css.pick} disabled={locked} value={bot.model} aria-label={t('dispatch.roleModelLabel', { role: bot.name })} aria-invalid={bad || undefined} aria-describedby={gone ? `${noteId}-${bot.kind}` : bad ? noteId : undefined} onChange={event => pickModel(bot, event.target.value)}>
+            {!known && <option value={bot.model} disabled>{modelText(models, bot)}</option>}
             {(bot.kind === 'lead' ? ['claude'] as const : dispatchAgents).map(agent => <optgroup key={agent} label={t(agentKeys[agent])}>{models[agent].map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</optgroup>)}
           </select>
           {known && known.efforts.length > 0 && <label className={css.pick}><span aria-hidden="true">{t('dispatch.roleEffortShort')}</span>
             <select disabled={locked} value={bot.effort} aria-label={t('dispatch.roleEffortLabel', { role: bot.name })} onChange={event => change(bot, { effort: event.target.value })}>{known.efforts.map(id => <option key={id} value={id}>{effortText(id, t)}</option>)}</select></label>}
           {bot.kind !== 'lead' && <button type="button" className={css.x} disabled={locked} aria-label={t('dispatch.committee.bots.remove', { name: bot.name })} title={t('dispatch.committee.bots.remove', { name: bot.name })} onClick={() => remove(bot)}><IconCloseOutlineMedium size={12} /></button>}
         </div>}
-        {bad && bot.kind === 'review' && <p id={noteId} className={own.alert} role="alert">{t('dispatch.committee.bots.clash')}</p>}
+        {gone && !readOnly && <p id={`${noteId}-${bot.kind}`} className={own.alert} role="alert">{t('dispatch.committee.bots.gone', { agent: t(agentKeys[bot.agent]) })}</p>}
+        {clash && bot.kind === 'review' && <p id={noteId} className={own.alert} role="alert">{t('dispatch.committee.bots.clash')}</p>}
       </li>
     })}</ul>
     {!readOnly && (bots.length >= maxBots ? <p className={own.dim}>{t('dispatch.committee.bots.full', { n: maxBots })}</p>
@@ -503,12 +514,12 @@ function Bots({ proposal, models, t, readOnly, locked, onBot }: { proposal: Prop
 }
 
 /** 立项书底部：批准、改一下、先放着。还有没定的时，点批准带他过去。 */
-function Actions({ item, proposal, t, onProblem, onApprove, onRevise, onShelve }: {
-  item: CommitteeCase; proposal: Proposal; t: WorkbenchText; onProblem: () => void; onApprove: () => void; onRevise: (text: string) => Promise<boolean>; onShelve: (() => void) | undefined
+function Actions({ item, proposal, off, t, onProblem, onApprove, onRevise, onShelve }: {
+  item: CommitteeCase; proposal: Proposal; off: readonly CommitteeAgent[]; t: WorkbenchText; onProblem: () => void; onApprove: () => void; onRevise: (text: string) => Promise<boolean>; onShelve: (() => void) | undefined
 }) {
   const [editing, setEditing] = useState(false), [text, setText] = useState(''), whyId = useId(), entry = useRef<HTMLButtonElement>(null)
   const left = proposal.disputes.filter(dispute => item.picks[dispute.id] === undefined).length
-  const why = left > 0 ? t('dispatch.committee.needPick', { n: left }) : clashes(proposal.bots) ? t('dispatch.committee.needSwap') : undefined
+  const why = left > 0 ? t('dispatch.committee.needPick', { n: left }) : proposal.bots.some(bot => off.includes(bot.agent)) ? t('dispatch.committee.needAgent') : clashes(proposal.bots) ? t('dispatch.committee.needSwap') : undefined
   const close = useReturn(entry, () => setEditing(false))
   if (item.revising) return <div className={own.foot}><p className={own.dim} role="status">{t('dispatch.committee.revising')}</p></div>
   if (editing) return <form className={own.foot} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); close() } }}

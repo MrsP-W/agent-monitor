@@ -75,14 +75,17 @@ export function assessment(value: unknown) {
 }
 export type Reports = Partial<Record<CommitteeAgent, ReturnType<typeof assessment>>>
 
-function defaultBot(kind: BotKind, settings: RolesSnapshot, role = templates[kind][0]): Bot {
-  const [, name, duty] = templates[kind]
-  const setting = settings.roles.find(row => row.id === role)!
+/** 按分工给岗位配一家。那一家没有可用的模型（在设置里关掉了，或没读到清单）就换成有的；avoid 是功能开发和审查里另一个岗位用的那一家。 */
+function defaultBot(kind: BotKind, settings: RolesSnapshot, avoid?: CommitteeAgent): Bot {
+  const [first, name, duty] = templates[kind], write = kind !== 'review' && kind !== 'copy'
+  const order: RoleId[] = kind === 'lead' ? [first] : [first, ...write ? ['codex-write', 'agy-write', 'claude-ui'] as const : ['agy-read', 'codex-read', 'claude-lead'] as const]
+  const rows = order.map(id => settings.roles.find(row => row.id === id)!), usable = rows.filter(row => settings.models[row.agent].length > 0)
+  const setting = usable.find(row => row.agent !== avoid) ?? usable[0] ?? rows[0]!
   const { agent } = setting, models = settings.models[agent]
-  const chosen = setting.missing ? roleDefaults[role] : setting
-  const known = models.find(item => item.id === chosen.model)
+  const chosen = setting.missing ? roleDefaults[setting.id] : setting
+  const known = models.find(item => item.id === chosen.model) ?? models[0]
   const effort = known ? known.efforts.includes(chosen.effort) ? chosen.effort : known.efforts[0] ?? '' : chosen.effort
-  return { kind, name, duty, agent, model: known?.id ?? chosen.model, effort, write: kind !== 'review' && kind !== 'copy' }
+  return { kind, name, duty, agent, model: known?.id ?? chosen.model, effort, write }
 }
 
 function staff(value: unknown, settings: RolesSnapshot) {
@@ -102,7 +105,7 @@ function staff(value: unknown, settings: RolesSnapshot) {
   check(assigned.has('lead'), '必须有总负责 lead')
   const review = bots.find(bot => bot.kind === 'review')
   if (review && clashes(bots)) {
-    const { agent, model, effort } = defaultBot('review', settings, review.agent === 'antigravity' ? 'codex-read' : 'agy-read')
+    const { agent, model, effort } = defaultBot('review', settings, review.agent)
     Object.assign(review, { agent, model, effort })
   }
   const spares = (Object.keys(templates) as BotKind[]).filter(kind => !assigned.has(kind)).map(kind => defaultBot(kind, settings))
@@ -114,7 +117,10 @@ export function changeBot({ bots, spares }: Proposal, kind: unknown, change: unk
   if (change === 'add') {
     const index = spares.findIndex(b => b.kind === kind)
     if (bot || index < 0 || bots.length >= maxBots) return false
-    bots.push(...spares.splice(index, 1))
+    // 写立项书以后设置可能变了，加进来时按现在的配。
+    spares.splice(index, 1)
+    const other = kind === 'review' ? 'backend' : kind === 'backend' ? 'review' : undefined
+    bots.push(defaultBot(kind as BotKind, settings, bots.find(b => b.kind === other)?.agent))
     return true
   }
   if (!bot) return false

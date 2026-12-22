@@ -538,6 +538,42 @@ it('设置里关掉的助手不参会、不收资料；开会中途关掉也不�
   expect((await calls('独立评估')).filter(row => row.agent === 'agy-ask')).toHaveLength(1)
 })
 
+it('岗位只配给开着的助手：立项书以后关掉的，不能再添加或改派，也不能带着批准', async () => {
+  const { c, state, wait } = await fixture({ 汇总立项书: { ...book, disputes: [] } })
+  const id = (await c.begin('资料册', []))!
+  const bots = (await wait(id, 'ready')).proposal!.bots
+  expect(bots.map(b => b.agent)).toEqual(['claude', 'codex', 'antigravity'])
+  state.closed = ['codex']
+  expect((await c.read())!.models.codex).toEqual([])
+  expect(await c.approve(id, '资料册', (await c.read())!.home)).toBe(false)
+  expect(await c.setBot(id, 'review', { agent: 'codex', model: 'alpha', effort: 'high' })).toBe(false)
+  // 功能开发换成 Antigravity 后，审查避开同一家；测试原来默认 Codex，也换成开着的。
+  for (const kind of ['backend', 'review']) expect(await c.setBot(id, kind, 'remove')).toBe(true)
+  for (const kind of ['backend', 'review', 'test']) expect(await c.setBot(id, kind, 'add')).toBe(true)
+  const after = (await c.read())!.cases.find(item => item.id === id)!.proposal!
+  expect(after.bots.map(b => [b.kind, b.agent, b.model])).toEqual([['lead', 'claude', 'opus'], ['backend', 'antigravity', 'gemini-4-carbon'], ['review', 'claude', 'opus'], ['test', 'antigravity', 'gemini-4-carbon']])
+})
+
+it('关着一家时写的立项书，岗位和备选岗位都不配给它', () => {
+  const closed = { ...settings, models: { ...settings.models, codex: [] } }
+  const p = proposal({ ...book, disputes: [] }, closed, { antigravity: {} } as never)
+  expect([...p.bots, ...p.spares].filter(b => b.agent === 'codex')).toEqual([])
+  expect(p.bots.map(b => b.agent)).toEqual(['claude', 'antigravity', 'claude'])
+})
+
+it('批准时选的总负责和界面模型带进新项目群', async () => {
+  const { c, id, name, dir, host, key, wait } = await building()
+  expect(await c.setBot(id, 'lead', { agent: 'claude', model: 'fable', effort: 'default' })).toBe(true)
+  expect(await c.setBot(id, 'ui', 'add')).toBe(true)
+  expect(await c.setBot(id, 'ui', { agent: 'claude', model: 'opus', effort: 'default' })).toBe(true)
+  expect(await c.approve(id, name, dirname(dir))).toBe(true)
+  await wait(id, 'started')
+  const { args } = await until(async () => (await host.calls())[0]!)
+  expect(args[args.indexOf('--model') + 1]).toBe('fable')
+  expect(args[args.indexOf('--append-system-prompt') + 1]).toContain('model 填 opus')
+  expect(JSON.parse(await readFile(join(host.store, 'groups.json'), 'utf8'))[key].models).toEqual({ lead: { model: 'fable', effort: 'default' }, ui: { model: 'opus', effort: 'default' } })
+})
+
 it('同一笔费用或同一段等待写进两处分歧时要求合并，不让改选多算', () => {
   const parse = (cost: number, wait: number, a: object, b = a) => proposal({ ...book, cost, milestones: [step, { ...step, title: '上线', wait, waitFor: '备案' }],
     disputes: [a, b].map((more, i) => ({ question: '分歧' + i, step: 2, options: [{ ...option, recommended: true, ...more }, { ...option, title: '其他' }] })) }, settings, { codex: {} } as never)

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { chmod, link, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { accessNames, agentNames, botAccess, costText, effortNames, milestoneDate, schedule, type BuildProblem, type BuildStep, type CommitteeCase, type Proposal } from '../shared/committee.ts'
+import { accessNames, agentNames, botAccess, costText, effortNames, milestoneDate, schedule, type Bot, type BuildProblem, type BuildStep, type CommitteeCase, type Proposal } from '../shared/committee.ts'
 import { commands, environment, GitError, hasIdentity } from './changes.ts'
 import type { Groups } from './groups.ts'
 
@@ -222,10 +222,14 @@ export async function buildStep(step: BuildStep, home: string, groups: ProjectGr
       break
     case 'rules': await rules(home, approval, p, item.picks, signal); break
     case 'list': await projectList(approval, p.goal); break
-    case 'group':
+    case 'group': {
+      const pick = (kind: Bot['kind']) => { const bot = p.bots.find(b => b.kind === kind && b.agent === 'claude'); return bot && { model: bot.model, effort: bot.effort } }
+      const lead = pick('lead'), ui = pick('ui')
       approval.key = await groups.registerProject(dir, item.id,
-        `本项目以「产品说明.md」为依据。\n岗位分工\n${duties(p)}\n本期不做\n${bullets(p.skip)}`)
+        `本项目以「产品说明.md」为依据。\n岗位分工\n${duties(p)}\n本期不做\n${bullets(p.skip)}`,
+        { ...(lead && { lead }), ...(ui && { ui }) })
       break
+    }
     case 'first': {
       // 第一件活叫 Claude 照着这份文件做，它被删掉或换成链接时先停下。
       if (!(await info(join(dir, '产品说明.md')))?.isFile()) throw new BuildError('occupied', '产品说明.md 不在项目文件夹里')

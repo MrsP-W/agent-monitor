@@ -4,7 +4,7 @@ import { constants } from 'node:fs'
 import { appendFile, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
-import { types } from 'node:util'
+import { isDeepStrictEqual, types } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
 import { Automations, runCheck, type AutoJob } from './automations.ts'
 import { charterPrefix } from '../shared/committee.ts'
@@ -346,6 +346,8 @@ interface Delivery {
   offset: number
   inputs: { message: GroupMessage; words: string }[]
 }
+/** 总负责和做界面的子 Agent 都由群里的 Claude 用，另外两家的模型写在岗位分工里。 */
+export interface ProjectModels { lead?: RoleChoice; ui?: RoleChoice }
 interface Entry {
   direct?: DirectJob[]
   dir: string
@@ -355,6 +357,8 @@ interface Entry {
   added?: string
   /** 退出时 Claude 还在干活，记下时间和当时等着交回的派活。 */
   interrupted?: { at: number; runs: string[]; delivery?: Delivery; look?: boolean }
+  /** 立项时批准的总负责和界面模型，只用在这个项目；没有就照分工页。 */
+  models?: ProjectModels
   /** 群里另开的一件事；dir 是副本里对应的文件夹。key 是「thing:编号」。 */
   thing?: ThingEntry
 }
@@ -2252,12 +2256,29 @@ export class Groups {
   }
 
   /** 只由主进程在立项后调用。登记和写入长期要求之间退出时，只补缺少的记录。 */
-  async registerProject(dir: string, caseId: string, text: string) {
+  async registerProject(dir: string, caseId: string, text: string, models: ProjectModels) {
     const key = await this.registerFolder(dir), id = charterPrefix + caseId
+    const entry = (await this.index())[key]!
+    if (!isDeepStrictEqual(entry.models, models)) {
+      const previous = entry.models
+      entry.models = models
+      try { await this.save() } catch (error) {
+        if (previous) entry.models = previous
+        else delete entry.models
+        throw error
+      }
+    }
     if (!(await this.log(key)).some(message => message.id === id)) {
       await this.post(key, { id, from: 'claude', kind: 'note', text })
     }
     return key
+  }
+
+  /** 立项的项目用批准时选的模型，另开的事跟着所属项目；上下文上限都照分工页。 */
+  private async roles(key: string) {
+    const roles = await this.options.roles(), index = await this.index()
+    const own = index[index[key]?.thing?.parent ?? key]?.models
+    return { lead: { ...roles.lead, ...own?.lead }, ui: own?.ui ?? roles.ui }
   }
 
   // 调用方在第一次等待之前就登记占位。只数排在自己前面的请求，避免同时来的四个互相挤掉。
@@ -2754,7 +2775,7 @@ export class Groups {
   private async ready(key: string, dir: string, rotate = false, available?: Availability) {
     const live = this.live.get(key)
     if (live && !busy(live) && !live.closing && !live.halted) {
-      const roles = rotate ? undefined : await this.options.roles()
+      const roles = rotate ? undefined : await this.roles(key)
       if (!busy(live) && (!roles || roles.lead.context !== live.limit || modelArgs(roles).join('\n') !== live.models.join('\n'))) {
         clearTimeout(live.idle)
         live.closing = true
@@ -2880,7 +2901,7 @@ export class Groups {
     const brief = history.length ? [charter?.text,
       handoff(charter ? history.filter(m => m !== charter) : history, { historyPath: this.logPath(key), dir }),
     ].filter(Boolean).join('\n\n') : undefined
-    const roles = await this.options.roles(), models = modelArgs(roles), limit = roles.lead.context
+    const roles = await this.roles(key), models = modelArgs(roles), limit = roles.lead.context
     const args = [...models]
     if (entry.thing) {
       const { root, base, projectBranch } = entry.thing

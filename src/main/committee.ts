@@ -170,7 +170,11 @@ export class Committee {
   /** 关掉的助手不给出模型，立项书就不会把岗位派给它。 */
   private async settings() {
     const settings = await this.options.roles.read()
-    return settings && { ...settings, models: Object.fromEntries(agents.map(agent => [agent, this.off(agent) ? [] : settings.models[agent]])) as RolesSnapshot['models'] }
+    return settings && { ...settings, models: this.models(settings) }
+  }
+
+  private models(settings: RolesSnapshot) {
+    return Object.fromEntries(agents.map(agent => [agent, this.off(agent) ? [] : settings.models[agent]])) as RolesSnapshot['models']
   }
 
   private async supported() {
@@ -243,7 +247,7 @@ export class Committee {
     const [[settings, out], { home }] = await Promise.all([this.context(), this.location()])
     if (!settings) return null
     const items = [...this.items.values()].reverse().sort((a, b) => b.at - a.at)
-    return { home, busy: this.full(), models: settings.models, cases: items.map(visible), members: members(settings).map(member => {
+    return { home, busy: this.full(), models: this.models(settings), cases: items.map(visible), members: members(settings).map(member => {
       const backAt = out.find(q => q.agent === member.agent)?.resetsAt
       return { ...member, ...(backAt !== undefined && { backAt }), ...(this.off(member.agent) && { off: true as const }) }
     }) }
@@ -461,7 +465,7 @@ export class Committee {
   setBot(id: unknown, kind: unknown, change: unknown) {
     return this.change(id, async item => {
       if (!editable(item) || !item.proposal) return false
-      const settings = await this.options.roles.read()
+      const settings = await this.settings()
       if (!settings || !changeBot(item.proposal, kind, change, settings)) return false
       await this.archive(item)
       return true
@@ -482,7 +486,7 @@ export class Committee {
   approve(id: unknown, name: unknown, shownHome: unknown) {
     return this.change(id, async item => {
       const p = item.proposal
-      if (!editable(item) || !p || clashes(p.bots) || typeof name !== 'string' || name.length > 40 || nameProblem(name) ||
+      if (!editable(item) || !p || clashes(p.bots) || p.bots.some(bot => this.off(bot.agent)) || typeof name !== 'string' || name.length > 40 || nameProblem(name) ||
         p.disputes.some(d => !d.options.some(o => o.id === item.picks[d.id])) || !await this.supported()) return false
       const location = await this.location(), { home } = location
       if (home !== shownHome) {

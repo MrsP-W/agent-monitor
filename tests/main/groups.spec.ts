@@ -4235,17 +4235,35 @@ it('effect 旧记录退出码 3 记为 returned 且不算没做完，143/124/1 �
   expect(resultByTitle.get('无卡退出码 3')).toBe('unfinished')
 })
 
+it('立项的项目用批准时的模型，改分工页不影响它；上下文上限和别的群仍照分工页', async () => {
+  const at = await setup(), groups = at.open(), id = '12345678-0000-4000-8000-000000000002'
+  const other = join(at.home, '资料册')
+  await mkdir(other)
+  const key = await groups.registerProject(other, id, '岗位分工', { lead: { model: 'opus', effort: 'high' } })
+  chosen.lead = { ...follow, model: 'sonnet', effort: 'low', context: 200000 }
+  for (const group of [key, 'cg-1']) {
+    expect(await groups.say(group, '问我')).toBe('ok')
+    await until(() => expect(groups.count).toBe(0))
+  }
+  // 空闲时再说一句，不会因为和分工页不同而重开。
+  expect(await groups.say(key, '问我')).toBe('ok')
+  await until(() => expect(groups.count).toBe(0))
+  const calls = await at.calls()
+  expect(calls.map(call => call.args.join(' ').match(/--model (\S+) --effort (\S+)/u)?.slice(1))).toEqual([['opus', 'high'], ['sonnet', 'low']])
+  expect(calls.map(call => call.limit)).toEqual(['200000', '200000'])
+})
+
 it('立项要求在后续新对话中保留，首项任务可从会话回执或群记录识别', async () => {
   const at = await setup([]), groups = at.open()
   const id = '12345678-0000-4000-8000-000000000001', note = '依据产品说明.md，' + '岗位分工'.repeat(800) + '本期不做推送'
-  const key = await groups.registerProject(at.dir, id, note)
+  const key = await groups.registerProject(at.dir, id, note, {})
   expect((await groups.decisions())!.items).toEqual([])
   await groups.shutdown()
   const file = join(at.store, createHash('sha256').update(key).digest('hex').slice(0, 24) + '.jsonl')
   const extra = Array.from({ length: 13 }, (_, i) => JSON.stringify({ id: String(i), kind: 'note', from: 'claude', text: '要求' + i, at: Date.now() + i }))
   await appendFile(file, extra.join('\n') + '\n')
   const next = at.open(), text = '先制作样稿'
-  expect(await next.registerProject(at.dir, id, note)).toBe(key)
+  expect(await next.registerProject(at.dir, id, note, {})).toBe(key)
   expect(await next.registered(at.dir)).toBe(true)
   expect(await next.registered(at.dir + '别处')).toBe(false)
   expect(await next.say(key, text, undefined, [], false, '', id)).toBe('ok')
