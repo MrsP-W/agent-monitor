@@ -10,7 +10,7 @@ import { Automations, runCheck, type AutoJob } from './automations.ts'
 import { maxFixes, type AutoDraft, type AutoResult, askOutcomes, type AgentQuota, type DayRecap, type Decision, type DecisionsSnapshot, dayTokenLine, taskTokenLine, type EffectAgentSummary, type EffectDays, type EffectJob, type EffectResult, type EffectReviewSummary, type EffectSnapshot, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, maxThings, lookAt, lookOf, openAsks, type OutcomeResult, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot, type GroupThing, type OpenThing, type RecapDone, type RecapTodo, type ThingRef } from '../shared/dispatch.ts'
 import { groupTasks, partOf, sameText, taskClosed, taskParts } from '../shared/group-tasks.ts'
 import { dayKeyOf } from './monitor-usage.ts'
-import { readCopyOrigins, startOfDay, type CopyOrigin, type EffectLog, type EffectUsageRequest, type GroupLog, type GroupUsage, type GroupUsageRequest, type UsageSource } from './log-usage.ts'
+import { readCopyOrigins, startOfDay, type CopyOrigin, type EffectLogWindow, type EffectUsageRequest, type EffectUsageResult, type GroupLog, type GroupUsage, type GroupUsageRequest, type UsageSource } from './log-usage.ts'
 import { handoff } from './handoff.ts'
 import { autoAnswer, lookAnswer, lookProfile, lookShell, protectedCopyPath } from './look-only.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
@@ -670,12 +670,12 @@ function median(values: readonly number[]): number | undefined {
   const sorted = [...values].sort((a, b) => a - b)
   const mid = Math.floor(sorted.length / 2)
   if (sorted.length % 2 === 1) return sorted[mid]!
-  return Math.round((sorted[mid - 1]! + sorted[mid]!) / 2)
+  return (sorted[mid - 1]! + sorted[mid]!) / 2
 }
 
 function isEffectUnfinished(result: EffectResult, lastExitCode: number | undefined): boolean {
-  if (result === 'unfinished' || result === 'not_run' || result === 'check_failed' || result === 'out_of_scope') return true
-  if (result === 'error' || result === 'no_card') return lastExitCode !== 0
+  if (result === 'unfinished' || result === 'not_run' || result === 'check_failed' || result === 'out_of_scope' || result === 'error') return true
+  if (result === 'no_card') return lastExitCode !== 0
   return false
 }
 
@@ -686,7 +686,7 @@ export interface GroupsOptions {
   home: string
   dispatch: Pick<Dispatch, 'available' | 'state' | 'runsOn' | 'days' | 'detail' | 'stop' | 'pickFolder'> & Partial<Pick<Dispatch, 'usageLogs' | 'effectRuns'>>
   usage?: (request: GroupUsageRequest) => Promise<GroupUsage | undefined>
-  effectUsage?: (request: EffectUsageRequest) => Promise<Record<string, number> | undefined>
+  effectUsage?: (request: EffectUsageRequest) => Promise<EffectUsageResult | undefined>
   /** 三家现在的额度；读数在别处缓存着，随时可以问。 */
   quotas?: () => Promise<AgentQuota[]>
   projects: Pick<ClaudeProjects, 'read'>
@@ -1967,7 +1967,9 @@ export class Groups {
 
     const now = this.now()
     const day = dayKeyOf(new Date(now))
-    const disabledKey = [...this.options.disabled()].sort().join(',')
+    const disabledStart = this.options.disabled()
+    if (this.closed || disabledStart.includes('claude')) return null
+    const disabledKey = [...disabledStart].sort().join(',')
     const cacheKey = `${days}\0${disabledKey}`
     const cached = this.effectCache.get(cacheKey)
     if (cached && cached.day === day && now >= cached.at && now - cached.at < EFFECT_CACHE_MS) {
@@ -1976,10 +1978,17 @@ export class Groups {
 
     const pendingKey = `${cacheKey}\0${day}`
     const inflight = this.effectPending.get(pendingKey)
-    if (inflight) return inflight
+    if (inflight) {
+      const value = await inflight
+      return this.closed || this.options.disabled().includes('claude') ? null : value
+    }
 
     const task = this.computeEffect(days, now).then(value => {
-      if (value && !this.closed) this.effectCache.set(cacheKey, { at: now, day, value })
+      const disabledNow = this.options.disabled()
+      if (this.closed || disabledNow.includes('claude')) return null
+      if (value && [...disabledNow].sort().join(',') === disabledKey) {
+        this.effectCache.set(cacheKey, { at: now, day, value })
+      }
       return value
     }).finally(() => {
       this.effectPending.delete(pendingKey)
@@ -1995,7 +2004,7 @@ export class Groups {
       this.list(),
       this.options.dispatch.effectRuns(since, now),
     ])
-    if (!data) return null
+    if (!data || this.closed || this.options.disabled().includes('claude')) return null
 
     const grouped = new Map<string, EffectWriteRun[]>()
     for (const run of data.writes) {
@@ -2014,8 +2023,9 @@ export class Groups {
       chains.push(runs)
     }
 
-    const includedRuns = chains.flat()
-    const byGroup = await this.projects.assign(groups, includedRuns)
+    // 项目归属按最后一次派活定，和总看板同一条记录一致。
+    const lastRuns = chains.map(runs => runs[runs.length - 1]!)
+    const byGroup = await this.projects.assign(groups, lastRuns)
     const runOwner = new Map<string, { project: string; projectName: string }>()
     for (const group of groups) {
       const owner = itemOwner(group.key, group.name, group.thing)
@@ -2024,26 +2034,41 @@ export class Groups {
       }
     }
 
-    const allLogs = new Map<string, EffectLog>()
-    const chainLogKeys: string[][] = []
-    for (const runs of chains) {
-      const keys = new Set<string>()
-      for (const run of runs) {
+    const chainIncomplete = chains.map(runs => runs.some(run => run.logsIncomplete))
+    const windows: EffectLogWindow[] = []
+    let needUsage = false
+    for (let i = 0; i < chains.length; i++) {
+      const job = chainIncomplete[i] ? undefined : String(i)
+      for (const run of chains[i]!) {
         for (const log of run.logs) {
-          const key = `${log.dev}:${log.ino}`
-          keys.add(key)
-          if (!allLogs.has(key)) allLogs.set(key, log)
+          if (job !== undefined) needUsage = true
+          windows.push({
+            ...log,
+            ...(job !== undefined && { job }),
+            startedAt: run.startedAt,
+            ...(run.endedAt !== undefined && { endedAt: run.endedAt }),
+          })
         }
       }
-      chainLogKeys.push([...keys])
+    }
+    for (const blocked of data.excluded ?? []) {
+      for (const log of blocked.logs) {
+        windows.push({
+          ...log,
+          startedAt: blocked.startedAt,
+          ...(blocked.endedAt !== undefined && { endedAt: blocked.endedAt }),
+        })
+      }
     }
 
-    const totals = allLogs.size && this.options.effectUsage
-      ? (await this.options.effectUsage({ logs: [...allLogs.values()] }).catch(() => undefined)) ?? {}
-      : {}
+    const usageResult = needUsage && this.options.effectUsage
+      ? await this.options.effectUsage({ logs: windows }).catch(() => undefined)
+      : undefined
+    if (this.closed || this.options.disabled().includes('claude')) return null
 
+    const incompleteJobs = new Set(usageResult?.incomplete ?? [])
     let outcomeSince: number | null = null
-    const jobs: EffectJob[] = []
+    const ranked: EffectJob[] = []
     const buckets: Record<'codex' | 'antigravity', {
       jobs: number
       unfinished: number
@@ -2078,14 +2103,13 @@ export class Groups {
       const first = runs[0]!
       const last = runs[runs.length - 1]!
       for (const run of runs) {
-        if (run.outcome) {
+        if (run.outcome && run.startedAt >= since && run.startedAt <= now) {
           outcomeSince = outcomeSince === null ? run.startedAt : Math.min(outcomeSince, run.startedAt)
         }
       }
 
-      const assigned = runs.map(run => runOwner.get(run.id)).find(Boolean)
-      const fallbackDir = runs.find(run => run.dir)?.dir ?? ''
-      const resolvedDir = fallbackDir ? resolve(fallbackDir) : ''
+      const assigned = runOwner.get(last.id)
+      const resolvedDir = last.dir ? resolve(last.dir) : ''
       const project = assigned ? assigned.project : (resolvedDir ? `dir:${resolvedDir}` : '')
       const projectName = assigned ? assigned.projectName : (resolvedDir ? (basename(resolvedDir) || resolvedDir) : '')
 
@@ -2098,35 +2122,31 @@ export class Groups {
         ? runs.reduce((sum, run) => sum + Math.max(0, run.endedAt! - run.startedAt), 0)
         : undefined
 
-      let tokenSum = 0
-      let hasTokens = false
-      for (const key of chainLogKeys[i]!) {
-        const value = totals[key]
-        if (typeof value === 'number' && value > 0) {
-          tokenSum += value
-          hasTokens = true
-        }
-      }
-      const tokens = hasTokens ? tokenSum : undefined
+      const jobKey = String(i)
+      const rawTokens = !chainIncomplete[i] && usageResult && !incompleteJobs.has(jobKey)
+        ? usageResult.totals[jobKey]
+        : undefined
+      const tokens = typeof rawTokens === 'number' && rawTokens > 0 ? rawTokens : undefined
       const rework = runs.reduce((sum, run) => sum + (run.outcome?.retries ?? 0), 0) + (runs.length - 1)
       const result: EffectResult = last.outcome
         ? last.outcome.result
         : (last.exitCode === 0 ? 'done' : 'unfinished')
 
-      const job: EffectJob = {
-        id: last.id,
-        title,
-        project,
-        projectName,
-        agent: first.agent,
-        model,
-        at: last.startedAt,
-        ...(durationMs !== undefined && { durationMs }),
-        ...(tokens !== undefined && { tokens }),
-        rework,
-        result,
+      if (tokens !== undefined) {
+        ranked.push({
+          id: last.id,
+          title,
+          project,
+          projectName,
+          agent: first.agent,
+          model,
+          at: last.startedAt,
+          ...(durationMs !== undefined && { durationMs }),
+          tokens,
+          rework,
+          result,
+        })
       }
-      jobs.push(job)
 
       const bucket = buckets[first.agent]
       bucket.jobs += 1
@@ -2147,9 +2167,7 @@ export class Groups {
       }
     }
 
-    jobs.sort((a, b) => b.at - a.at || b.id.localeCompare(a.id))
-    const top = jobs
-      .filter(job => job.tokens !== undefined && job.tokens > 0)
+    const top = ranked
       .sort((a, b) => b.tokens! - a.tokens! || b.at - a.at || b.id.localeCompare(a.id))
       .slice(0, EFFECT_TOP_LIMIT)
 
@@ -2183,7 +2201,6 @@ export class Groups {
       },
       reviews,
       top,
-      jobs,
     }
   }
 

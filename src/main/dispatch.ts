@@ -41,6 +41,7 @@ const EFFECT_SCRIPTS = ['codex-worker', 'agy-worker', 'codex-review'] as const
 const OUTCOME_RESULT_SET = new Set<string>(outcomeResults)
 const TRY_DIR_PATTERN = /^try-[1-9]\d*$/u
 const MAX_TRY_DIRS = 50
+const MAX_EFFECT_SCAN_DIRS = 2000
 const OUTCOME_MAX_BYTES = 4096
 const RUN_DIR_PATTERN = /^\d{8}-\d{6}-\d+$/u
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -149,6 +150,8 @@ export interface DispatchOptions {
   sleep?: (ms: number) => Promise<void>
   /** 「来源」里关掉的助手不读它的记录。 */
   disabled?: () => readonly string[]
+  /** 成效扫描每阶段最多扫描的派活目录数，默认 2000。 */
+  effectScanLimit?: number
 }
 
 export interface ParsedDay {
@@ -208,6 +211,8 @@ export interface EffectWriteRun {
   running: boolean
   outcome?: ParsedOutcome
   logs: EffectLog[]
+  /** 必要日志缺失、不可读或触到上限；有此标记时这件活不给用量。 */
+  logsIncomplete?: true
 }
 
 export interface EffectReviewRun {
@@ -218,9 +223,19 @@ export interface EffectReviewRun {
   exitCode: 0 | 2 | 3
 }
 
+/** 与入选写代码活共用会话或日志的排除时段（只读续接、临时目录、非同链派活），仅用于用量时间窗挡板。 */
+export interface EffectExcludedWindow {
+  agent: 'codex' | 'antigravity'
+  thread: string
+  startedAt: number
+  endedAt?: number
+  logs: EffectLog[]
+}
+
 export interface EffectRunsData {
   writes: EffectWriteRun[]
   reviews: EffectReviewRun[]
+  excluded: EffectExcludedWindow[]
 }
 
 /** 临时目录（/tmp、/private/tmp 下）不计入成效。 */
@@ -724,6 +739,7 @@ export class Dispatch {
   private readonly stopPollMs: number
   private readonly sleep: (ms: number) => Promise<void>
   private readonly disabled: () => readonly string[]
+  private readonly effectScanLimit: number
 
   private readonly dispatchCache = new Map<string, FileCache<ParsedDispatch | null>>()
   private readonly exitCache = new Map<string, FileCache<ParsedExit | null>>()
@@ -731,6 +747,7 @@ export class Dispatch {
   private readonly textCache = new Map<string, FileCache<string>>()
   private readonly stderrTailCache = new Map<string, FileCache<string>>()
   private readonly eventIdCache = new Map<string, FileCache<string | null>>()
+  private readonly effectEventIdCache = new Map<string, FileCache<{ thread: string | null; truncated: boolean }>>()
   private readonly nativePathCache = new Map<string, string>()
   private readonly rollouts = new Map<string, string | null>()
   private indexing: Promise<void> | undefined
@@ -748,6 +765,7 @@ export class Dispatch {
     this.stopPollMs = options.stopPollMs ?? 500
     this.sleep = options.sleep ?? (ms => delay(ms))
     this.disabled = options.disabled ?? (() => [])
+    this.effectScanLimit = Math.max(1, options.effectScanLimit ?? MAX_EFFECT_SCAN_DIRS)
   }
 
   private get runsDir(): string {
@@ -941,30 +959,57 @@ export class Dispatch {
     return parsed
   }
 
-  private async readEventSessionId(eventsPath: string, allowedDir: string, agent: 'codex' | 'antigravity'): Promise<string | null> {
+  private async readEventSessionId(
+    eventsPath: string,
+    allowedDir: string,
+    agent: 'codex' | 'antigravity',
+  ): Promise<{ thread: string | null; truncated: boolean } | null> {
+    const cacheKey = `${agent}\0${eventsPath}`
+    try {
+      const info = await lstat(eventsPath, { bigint: true })
+      if (info.isSymbolicLink() || !info.isFile()) {
+        this.effectEventIdCache.delete(cacheKey)
+        return null
+      }
+      const size = Number(info.size)
+      const mtimeMs = Number(info.mtimeNs) / 1e6
+      const cached = this.effectEventIdCache.get(cacheKey)
+      if (cached && cached.ino === info.ino && cached.size === size && cached.mtimeMs === mtimeMs) {
+        return cached.value
+      }
+    } catch {
+      this.effectEventIdCache.delete(cacheKey)
+      return null
+    }
     const read = await this.readSafeFile(eventsPath, allowedDir, SMALL_FILE_BYTES)
-    if (!read) return null
+    if (!read) {
+      this.effectEventIdCache.delete(cacheKey)
+      return null
+    }
+    let thread: string | null = null
     for (const line of read.text.split('\n')) {
       if (!line.trim()) continue
       let row: Record<string, unknown> | undefined
       try { row = asObject(JSON.parse(line)) } catch { continue }
       if (!row) continue
       if (agent === 'codex') {
-        if (row.type === 'thread.started' && uuid(row.thread_id)) return row.thread_id.toLowerCase()
+        if (row.type === 'thread.started' && uuid(row.thread_id)) {
+          thread = row.thread_id.toLowerCase()
+          break
+        }
       } else if (uuid(row.conversation_id)) {
-        return row.conversation_id.toLowerCase()
+        thread = row.conversation_id.toLowerCase()
+        break
       }
     }
-    return null
+    const value = { thread, truncated: read.size > SMALL_FILE_BYTES }
+    this.effectEventIdCache.set(cacheKey, { ino: read.ino, size: read.size, mtimeMs: read.mtimeMs, limit: SMALL_FILE_BYTES, value })
+    evictOld(this.effectEventIdCache)
+    return value
   }
 
-  /** 收集本次派活根目录和 try-1/、try-2/… 子目录中的会话编号与用量日志文件，拒绝符号链接并按文件身份去重。 */
-  private async collectEffectLogs(
-    runDir: string,
-    agent: 'codex' | 'antigravity',
-    endedAt: number | undefined,
-    needLogs: boolean,
-  ): Promise<{ thread: string; logs: EffectLog[] }> {
+  /** 仅从 events.jsonl（含 try-N 子目录）轻量提取会话编号，用于历史追齐和排除时段初筛，不触发 rollout 索引。 */
+  private async readRunThreads(runDir: string, agent: 'codex' | 'antigravity'): Promise<{ thread: string; threads: string[] }> {
     const entries = await readdir(runDir).catch(() => [])
     const tryNames = entries
       .filter(name => TRY_DIR_PATTERN.test(name))
@@ -985,47 +1030,136 @@ export class Dispatch {
     let rootThread = ''
     let fallbackThread = ''
     const threads = new Set<string>()
+    for (const source of sources) {
+      const info = await lstat(source.path).catch(() => null)
+      if (!info || info.isSymbolicLink() || !info.isFile()) continue
+      const real = await realpath(source.path).catch(() => null)
+      if (!real || real !== source.path || !isInsideRoot(real, source.dir)) continue
+      const found = await this.readEventSessionId(real, source.dir, agent)
+      if (found?.thread) {
+        threads.add(found.thread)
+        if (source.isRoot) rootThread = found.thread
+        else fallbackThread = found.thread
+      }
+    }
+    return { thread: rootThread || fallbackThread, threads: [...threads] }
+  }
+
+  /** 收集本次派活根目录和 try-1/、try-2/… 子目录中的会话编号与用量日志文件，拒绝符号链接并标记必要日志是否缺失或超限。 */
+  private async collectEffectLogs(
+    runDir: string,
+    agent: 'codex' | 'antigravity',
+    endedAt: number | undefined,
+    needLogs: boolean,
+    rolloutScan?: { indexed: boolean },
+  ): Promise<{ thread: string; threads: string[]; logs: EffectLog[]; incomplete: boolean }> {
+    let incomplete = false
+    let entries: string[]
+    try {
+      entries = await readdir(runDir)
+    } catch {
+      return { thread: '', threads: [], logs: [], incomplete: needLogs }
+    }
+    const allTryNames = entries
+      .filter(name => TRY_DIR_PATTERN.test(name))
+      .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)))
+    if (allTryNames.length > MAX_TRY_DIRS) incomplete = true
+    const tryNames = allTryNames.slice(0, MAX_TRY_DIRS)
+
+    const sources: { dir: string; path: string; isRoot: boolean }[] = []
+    for (const name of tryNames) {
+      const tryDir = join(runDir, name)
+      const dirInfo = await lstat(tryDir).catch(() => null)
+      if (!dirInfo || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+        incomplete = true
+        continue
+      }
+      const realDir = await realpath(tryDir).catch(() => null)
+      if (!realDir || realDir !== tryDir || !isInsideRoot(realDir, runDir)) {
+        incomplete = true
+        continue
+      }
+      sources.push({ dir: realDir, path: join(realDir, 'events.jsonl'), isRoot: false })
+    }
+    sources.push({ dir: runDir, path: join(runDir, 'events.jsonl'), isRoot: true })
+
+    let rootThread = ''
+    let fallbackThread = ''
+    const threads = new Set<string>()
     const logs: EffectLog[] = []
     const seenFiles = new Set<string>()
 
     for (const source of sources) {
-      const info = await lstat(source.path, { bigint: true }).catch(() => null)
-      if (!info || info.isSymbolicLink() || !info.isFile()) continue
+      let info
+      try {
+        info = await lstat(source.path, { bigint: true })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') incomplete = true
+        continue
+      }
+      if (info.isSymbolicLink() || !info.isFile()) {
+        incomplete = true
+        continue
+      }
       const real = await realpath(source.path).catch(() => null)
-      if (!real || real !== source.path || !isInsideRoot(real, source.dir)) continue
+      if (!real || real !== source.path || !isInsideRoot(real, source.dir)) {
+        incomplete = true
+        continue
+      }
 
-      const thread = await this.readEventSessionId(real, source.dir, agent)
-      if (thread) {
-        threads.add(thread)
-        if (source.isRoot) rootThread = thread
-        else fallbackThread = thread
+      const found = await this.readEventSessionId(real, source.dir, agent)
+      if (!found) {
+        incomplete = true
+        continue
+      }
+      if (found.thread) {
+        threads.add(found.thread)
+        if (source.isRoot) rootThread = found.thread
+        else fallbackThread = found.thread
+      } else if (agent === 'codex' && found.truncated) {
+        incomplete = true
       }
       if (needLogs && agent === 'antigravity') {
         const key = `${info.dev}:${info.ino}`
         if (!seenFiles.has(key)) {
           seenFiles.add(key)
-          logs.push({ agent: 'antigravity', path: real, dev: String(info.dev), ino: String(info.ino) })
+          logs.push({
+            agent: 'antigravity',
+            ...(found.thread && { session: found.thread }),
+            path: real,
+            dev: String(info.dev),
+            ino: String(info.ino),
+          })
         }
       }
     }
 
     if (needLogs && agent === 'codex') {
       for (const thread of threads) {
-        const log = await this.rollout(thread, endedAt)
-        if (!log) continue
+        const log = await this.rollout(thread, endedAt, rolloutScan)
+        if (!log) {
+          incomplete = true
+          continue
+        }
         const info = await lstat(log.path, { bigint: true }).catch(() => null)
-        if (!info || info.isSymbolicLink() || !info.isFile()) continue
+        if (!info || info.isSymbolicLink() || !info.isFile()) {
+          incomplete = true
+          continue
+        }
         const real = await realpath(log.path).catch(() => null)
-        if (!real || real !== log.path) continue
+        if (!real || real !== log.path) {
+          incomplete = true
+          continue
+        }
         const key = `${info.dev}:${info.ino}`
         if (!seenFiles.has(key)) {
           seenFiles.add(key)
-          logs.push({ agent: 'codex', path: real, dev: String(info.dev), ino: String(info.ino) })
+          logs.push({ agent: 'codex', session: thread, path: real, dev: String(info.dev), ino: String(info.ino) })
         }
       }
     }
 
-    return { thread: rootThread || fallbackThread, logs }
+    return { thread: rootThread || fallbackThread, threads: [...threads], logs, incomplete: needLogs && incomplete }
   }
 
   private async readTaskText(runDir: string, script: ScriptName, maxBytes: number): Promise<string> {
@@ -1331,16 +1465,17 @@ export class Dispatch {
     await visit(root, 0)
   }
 
-  private async rollout(thread: string, endedAt?: number) {
+  private async rollout(thread: string, endedAt?: number, scan?: { indexed: boolean }) {
     // 已结束的旧会话可能被清理了，只有正在跑的续接需要再找。
     if (endedAt !== undefined && this.rollouts.get(thread) === null) return
     const home = await realpath(this.home).catch(() => null)
     if (!home) return
     const root = join(home, 'agent-tools/codex-home/sessions')
     if (await realpath(root).catch(() => null) !== root) return
-    if (!this.rollouts.get(thread)) {
+    if (!this.rollouts.get(thread) && !scan?.indexed) {
       this.indexing ??= this.indexRollouts(root).finally(() => { this.indexing = undefined })
       await this.indexing
+      if (scan) scan.indexed = true
     }
     const path = this.rollouts.get(thread)
     if (path) return { path, root }
@@ -1747,24 +1882,55 @@ export class Dispatch {
     return runs
   }
 
-  /** 按时间范围扫描写代码派活（codex-worker 写模式、agy-worker）与审查记录（codex-review 退出码 0/2/3），排除临时目录。 */
+  /** 扫描时刚好结束的派活进程已经退出但 exit 刚落盘，重读一次避免误报没做完。 */
+  private async rereadExitedCandidates(
+    candidates: readonly { runDir: string; meta: ParsedDispatch; exit: ParsedExit | null }[],
+    processMap: ReadonlyMap<number, DispatchProcessInfo>,
+  ): Promise<void> {
+    const ended = candidates.filter(c => !c.exit && !this.isProcessAliveForRun(processMap.get(c.meta.pid), c.meta))
+    if (!ended.length) return
+    await mapLimited(ended, IO_CONCURRENCY, async item => {
+      this.exitCache.delete(join(item.runDir, 'exit'))
+      const exit = await this.readExit(item.runDir)
+      if (exit) item.exit = exit
+    })
+  }
+
+  /** 按时间范围扫描写代码派活（codex-worker 写模式、agy-worker）与审查记录（codex-review 退出码 0/2/3），排除临时目录，并追齐选中会话更早的派活。 */
   async effectRuns(since: number, now = this.now()): Promise<EffectRunsData | null> {
     const runsReal = await this.resolvedRunsRoot()
     if (!runsReal) return null
-    // 多往前留一天用于覆盖跨边界续接和时区差异，合并后由调用方按窗口精确过滤。
     const oldestDay = dayStamp(new Date(since - DAY_MS))
     const newestDay = dayStamp(new Date(now + DAY_MS))
-    const dirs = await this.scanRunDirs(runsReal, name => {
-      const prefix = name.slice(0, 8)
-      return prefix >= oldestDay && prefix <= newestDay
-    }, EFFECT_SCRIPTS)
+    const rolloutScan = { indexed: false }
 
-    const scanned = await mapLimited(dirs, IO_CONCURRENCY, async entry => {
-      const base = await this.readCandidate(runsReal, entry, meta => meta.startedAt <= now && !isTempDir(meta.dir))
+    const windowDirs: RunDirEntry[] = []
+    const backfillDirs: RunDirEntry[] = []
+    const disabled = this.disabled()
+    for (const script of EFFECT_SCRIPTS) {
+      if (disabled.includes(agentFor(script))) continue
+      const scriptDir = join(runsReal, script)
+      const sInfo = await lstat(scriptDir).catch(() => null)
+      if (!sInfo || sInfo.isSymbolicLink() || !sInfo.isDirectory()) continue
+      const names = (await readdir(scriptDir).catch(() => [])).filter(name => RUN_DIR_PATTERN.test(name))
+      for (const runName of names) {
+        const prefix = runName.slice(0, 8)
+        const entry: RunDirEntry = { id: `${script}/${runName}`, script, runDir: join(scriptDir, runName) }
+        if (prefix >= oldestDay && prefix <= newestDay) windowDirs.push(entry)
+        else if (script !== 'codex-review' && prefix < oldestDay) backfillDirs.push(entry)
+      }
+    }
+
+    const newestDir = (a: RunDirEntry, b: RunDirEntry) => basename(b.runDir).localeCompare(basename(a.runDir)) || b.id.localeCompare(a.id)
+    const limitedWindow = windowDirs.sort(newestDir).slice(0, this.effectScanLimit)
+    const limitedBackfill = backfillDirs.sort(newestDir).slice(0, this.effectScanLimit)
+
+    const scanned = await mapLimited(limitedWindow, IO_CONCURRENCY, async entry => {
+      const base = await this.readCandidate(runsReal, entry, meta => meta.startedAt <= now)
       if (!base) return null
       if (base.meta.script === 'codex-review') {
-        if (!base.exit || base.meta.startedAt < since) return null
-        if (base.exit.code !== 0 && base.exit.code !== 2 && base.exit.code !== 3) return null
+        if (isTempDir(base.meta.dir) || base.meta.startedAt < since) return null
+        if (base.exit && base.exit.code !== 0 && base.exit.code !== 2 && base.exit.code !== 3) return null
       }
       return base
     })
@@ -1772,9 +1938,10 @@ export class Dispatch {
     const candidates = scanned.filter((item): item is NonNullable<typeof item> => item !== null)
     const activePids = candidates.filter(c => !c.exit).map(c => c.meta.pid)
     const processMap = activePids.length ? await this.inspectProcesses(activePids) : new Map<number, DispatchProcessInfo>()
+    await this.rereadExitedCandidates(candidates, processMap)
 
     const reviews: EffectReviewRun[] = []
-    const writeCandidates: typeof candidates = []
+    const workCandidates: typeof candidates = []
     for (const item of candidates) {
       if (item.meta.script === 'codex-review') {
         const code = item.exit?.code
@@ -1788,40 +1955,154 @@ export class Dispatch {
           })
         }
       } else {
-        writeCandidates.push(item)
+        workCandidates.push(item)
       }
     }
 
-    const writeRows = await mapLimited(writeCandidates, IO_CONCURRENCY, async (item): Promise<EffectWriteRun | null> => {
+    type WorkItem = (typeof candidates)[number] & { taskRaw: string; validWrite: boolean }
+    const classifiedWork = await mapLimited(workCandidates, IO_CONCURRENCY, async (item): Promise<WorkItem> => {
       const taskRaw = await this.readTaskText(item.runDir, item.meta.script, SMALL_FILE_BYTES)
-      if (roleFor(item.meta.script, taskRaw) !== 'write') return null
-      const running = !item.exit && this.isProcessAliveForRun(processMap.get(item.meta.pid), item.meta)
-      const agent = agentFor(item.meta.script)
-      const beforeWindow = item.meta.startedAt < since
-      const { thread, logs } = await this.collectEffectLogs(item.runDir, agent, item.exit?.endedAt, !running)
-      // 窗口之前且无会话编号的记录不可能与窗口内续接合并，直接跳过。
-      if (beforeWindow && !thread) return null
-      const outcome = running ? null : await this.readOutcome(item.runDir)
-      return {
-        id: item.id,
-        agent,
-        model: item.meta.model,
-        title: extractTitle(item.meta.script, item.meta.dir, taskRaw),
-        dir: item.meta.dir,
-        session: item.meta.session,
-        thread,
-        startedAt: item.meta.startedAt,
-        ...(item.exit && { endedAt: item.exit.endedAt, exitCode: item.exit.code }),
-        running,
-        ...(outcome && { outcome }),
-        logs,
-      }
+      const validWrite = !isTempDir(item.meta.dir) && roleFor(item.meta.script, taskRaw) === 'write'
+      return { ...item, taskRaw, validWrite }
     })
 
-    return {
-      writes: writeRows.filter((item): item is EffectWriteRun => item !== null),
-      reviews,
+    const inWindowWrites: WorkItem[] = []
+    const preWindowWrites: WorkItem[] = []
+    const windowExcluded: WorkItem[] = []
+    for (const item of classifiedWork) {
+      if (!item.validWrite) windowExcluded.push(item)
+      else if (item.meta.startedAt >= since && item.meta.startedAt <= now) inWindowWrites.push(item)
+      else if (item.meta.startedAt < since) preWindowWrites.push(item)
     }
+
+    const toWriteRun = async (
+      item: { id: string; runDir: string; meta: ParsedDispatch; exit: ParsedExit | null; taskRaw: string },
+      procMap: ReadonlyMap<number, DispatchProcessInfo>,
+    ): Promise<{ run: EffectWriteRun; threads: string[] }> => {
+      const running = !item.exit && this.isProcessAliveForRun(procMap.get(item.meta.pid), item.meta)
+      const agent = agentFor(item.meta.script)
+      const { thread, threads, logs, incomplete } = await this.collectEffectLogs(item.runDir, agent, item.exit?.endedAt, !running, rolloutScan)
+      const outcome = running ? null : await this.readOutcome(item.runDir)
+      return {
+        run: {
+          id: item.id,
+          agent,
+          model: item.meta.model,
+          title: extractTitle(item.meta.script, item.meta.dir, item.taskRaw),
+          dir: item.meta.dir,
+          session: item.meta.session,
+          thread,
+          startedAt: item.meta.startedAt,
+          ...(item.exit && { endedAt: item.exit.endedAt, exitCode: item.exit.code }),
+          running,
+          ...(outcome && { outcome }),
+          logs,
+          ...(incomplete && { logsIncomplete: true as const }),
+        },
+        threads,
+      }
+    }
+
+    const windowBuilt = await mapLimited(inWindowWrites, IO_CONCURRENCY, item => toWriteRun(item, processMap))
+    const writes: EffectWriteRun[] = windowBuilt.map(item => item.run)
+    const excluded: EffectExcludedWindow[] = []
+
+    const runningThreads = new Set<string>()
+    for (const { run } of windowBuilt) {
+      if (run.running && run.thread) runningThreads.add(`${run.agent}:${run.thread}`)
+    }
+    const neededThreads = new Set<string>()
+    const neededLogThreads = new Set<string>()
+    for (const { run, threads } of windowBuilt) {
+      const chainKey = run.thread ? `${run.agent}:${run.thread}` : ''
+      if (run.running || (chainKey && runningThreads.has(chainKey))) continue
+      if (chainKey) neededThreads.add(chainKey)
+      for (const t of threads) neededLogThreads.add(`${run.agent}:${t}`)
+    }
+
+    if (neededThreads.size || neededLogThreads.size) {
+      const pushExcluded = async (item: { runDir: string; meta: ParsedDispatch; exit: ParsedExit | null }, thread: string) => {
+        const agent = agentFor(item.meta.script)
+        const { logs } = await this.collectEffectLogs(item.runDir, agent, item.exit?.endedAt, true, rolloutScan)
+        if (!logs.length) return
+        excluded.push({
+          agent,
+          thread,
+          startedAt: item.meta.startedAt,
+          ...(item.exit && { endedAt: item.exit.endedAt }),
+          logs,
+        })
+      }
+
+      if (preWindowWrites.length) {
+        await mapLimited(preWindowWrites, IO_CONCURRENCY, async item => {
+          const agent = agentFor(item.meta.script)
+          const info = await this.readRunThreads(item.runDir, agent)
+          if (info.thread && neededThreads.has(`${agent}:${info.thread}`)) {
+            const built = await toWriteRun(item, processMap)
+            writes.push(built.run)
+            for (const t of built.threads) neededLogThreads.add(`${agent}:${t}`)
+          } else if (info.threads.some(t => neededLogThreads.has(`${agent}:${t}`))) {
+            await pushExcluded(item, info.thread)
+          }
+        })
+      }
+
+      const neededAgents = new Set<'codex' | 'antigravity'>()
+      for (const key of [...neededThreads, ...neededLogThreads]) {
+        const agent = key.startsWith('codex:') ? 'codex' : 'antigravity'
+        neededAgents.add(agent)
+      }
+      const backfillTargets = limitedBackfill.filter(entry => neededAgents.has(agentFor(entry.script)))
+      if (backfillTargets.length) {
+        const matchedRaw = await mapLimited(backfillTargets, IO_CONCURRENCY, async entry => {
+          if (!await this.verifyRunDir(runsReal, entry.runDir)) return null
+          const agent = agentFor(entry.script)
+          const info = await this.readRunThreads(entry.runDir, agent)
+          const matchesChain = Boolean(info.thread) && neededThreads.has(`${agent}:${info.thread}`)
+          const matchesLog = info.threads.some(t => neededLogThreads.has(`${agent}:${t}`))
+          if (!matchesChain && !matchesLog) return null
+          const meta = await this.readDispatch(entry.runDir, entry.script)
+          if (!meta || meta.startedAt > now) return null
+          const [exit, taskRaw] = await Promise.all([
+            this.readExit(entry.runDir),
+            this.readTaskText(entry.runDir, entry.script, SMALL_FILE_BYTES),
+          ])
+          return { id: entry.id, runDir: entry.runDir, meta, exit, taskRaw, info }
+        })
+        const matched = matchedRaw.filter((item): item is NonNullable<typeof item> => item !== null)
+        const backfillPids = matched.filter(item => !item.exit).map(item => item.meta.pid)
+        const backfillProcessMap = backfillPids.length
+          ? await this.inspectProcesses(backfillPids)
+          : new Map<number, DispatchProcessInfo>()
+        await this.rereadExitedCandidates(matched, backfillProcessMap)
+
+        await mapLimited(matched, IO_CONCURRENCY, async item => {
+          const agent = agentFor(item.meta.script)
+          const validWrite = !isTempDir(item.meta.dir) && roleFor(item.meta.script, item.taskRaw) === 'write'
+          if (validWrite && item.info.thread && neededThreads.has(`${agent}:${item.info.thread}`)) {
+            const built = await toWriteRun(item, backfillProcessMap)
+            writes.push(built.run)
+            for (const t of built.threads) neededLogThreads.add(`${agent}:${t}`)
+          } else if (item.info.threads.some(t => neededLogThreads.has(`${agent}:${t}`))) {
+            await pushExcluded(item, item.info.thread)
+          }
+        })
+      }
+
+      const excludedTargets = windowExcluded.filter(item => neededAgents.has(agentFor(item.meta.script)))
+      if (excludedTargets.length) {
+        await mapLimited(excludedTargets, IO_CONCURRENCY, async item => {
+          const agent = agentFor(item.meta.script)
+          const info = await this.readRunThreads(item.runDir, agent)
+          if (info.threads.some(t => neededLogThreads.has(`${agent}:${t}`))) {
+            await pushExcluded(item, info.thread)
+          }
+        })
+      }
+    }
+
+    return { writes, reviews, excluded }
   }
 
   /** 按派活目录名列出有合法记录的日期（YYYY-MM-DD，升序）。 */
