@@ -2338,6 +2338,16 @@ it('直接派写只让一家改，Antigravity 用工作树根目录，外面派�
   await g.halt('cg-1')
 })
 
+it('从看改动、看效果发来的话只按他亲手写的点名，自动带上的路径里有 @ 某一家不派活，原文照发', async () => {
+  const at = await directSetup(), g = at.groups, text = '1. packages/@codex/ui/a.ts\n   意见：改掉'
+  await at.repo()
+  await g.say('cg-1', text, undefined, undefined, false, '改掉')
+  expect(await at.sent().catch(() => [])).toEqual([])
+  await g.say('cg-1', text + '，让 @codex 改', undefined, undefined, false, '改掉，让 @codex 改')
+  expect((await at.sent())[0]).toMatchObject({ script: 'codex-worker', args: [expect.any(String), expect.stringContaining('packages/@codex/ui/a.ts')] })
+  await g.halt('cg-1')
+})
+
 it('Claude 正在动手时不能再派写，能派只看，Antigravity 只看有附件时改请 Codex', async () => {
   const at = await directSetup(), g = at.groups
   await at.repo()

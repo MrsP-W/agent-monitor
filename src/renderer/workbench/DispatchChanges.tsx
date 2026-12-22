@@ -1,11 +1,11 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { maxChangeLines, maxCommitText, type ChangeCommit, type ChangeFile, type ChangeLine, type ChangePlace, type ChangesSnapshot, type ChangeText, type CommitResult, type MergeResult } from '../../shared/changes.ts'
-import { maxGroupText, type DispatchBridge, type GroupChat, type GroupInfo, type GroupSay, type GroupThing } from '../../shared/dispatch.ts'
+import { maxGroupText, type DispatchBridge, type GroupChat, type GroupInfo, type GroupThing } from '../../shared/dispatch.ts'
 import { languageForPath, useCodeHighlighter, type HighlightSpan } from '../primitives/code-highlighting.ts'
 import { IconBranchOutlineMedium, IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconFolderCloseMedium, IconRefreshOutlineMedium } from '../primitives/icons/index.tsx'
 import { useForeground } from './foreground.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
-import { conflictText, defaultSay, MERGE_PATHS, mergeRefusedText, saidGoal, fileKey, lineKey, notedPaths, noteFileKey, notesText, notesTooLong, pickedByDefault, pickedPaths, placeTitle, refusedText, sameLine, settleFiles, settleNotes, splitPath, type ChangeNote } from './monitor/changes-view.ts'
+import { conflictText, defaultSay, groupHeld, MERGE_PATHS, mergeRefusedText, saidGoal, fileKey, lineKey, notedPaths, noteFileKey, notesText, notesTooLong, ownWords, pickedByDefault, pickedPaths, placeTitle, refusedText, sameLine, settleFiles, settleNotes, splitPath, type AsideSay, type ChangeNote } from './monitor/changes-view.ts'
 import { clockText, dayText } from './monitor/dispatch-view.ts'
 import page from './DispatchPage.module.css'
 import css from './DispatchChanges.module.css'
@@ -96,6 +96,11 @@ function keptOf(key: string): Kept {
 export function resetChangesMemory() { memory.clear() }
 /** 某个群还没发出去的意见。 */
 export const pendingNotes = (key: string): readonly ChangeNote[] => memory.get(key)?.notes ?? []
+/** 没发出去的意见一共几条，写了一半没记下的也算。 */
+export function unsentChanges(key: string): number {
+  const kept = memory.get(key)
+  return kept ? kept.notes.length + [...kept.drafts.values()].filter(draft => draft.dirty && !kept.notes.some(note => note.id === draft.note?.id)).length : 0
+}
 
 const stampText = (at: number, now: number, t: WorkbenchText) => { const day = dayText(at, now, t), clock = clockText(at); return day === clock ? clock : `${day} ${clock}` }
 const withKey = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V | undefined) => { const next = new Map(map); if (value === undefined) next.delete(key); else next.set(key, value); return next }
@@ -150,7 +155,10 @@ export interface DispatchChangesProps {
   t: WorkbenchText
   now: number
   /** 以「动手做」发到这个群，不动输入框里的草稿；没发出去时返回原因。 */
-  onSend: (text: string) => Promise<GroupSay | undefined>
+  /** named 是他这次亲手写的话，点名派活只看它。 */
+  onSend: (text: string, named: string) => Promise<AsideSay | undefined>
+  /** 这一份在「看效果」里还有几条没发的意见：合回以后就找不回来，先不让合。点的那一刻再问一次。 */
+  previewUnsent?: () => number
   onBack: () => void
   /** 看的是另开的一件事：清单是它和项目相比的全部改动，不勾选、不提交，底下换成「合回项目」。 */
   thing?: GroupThing | undefined
@@ -161,7 +169,7 @@ export interface DispatchChangesProps {
 }
 
 /** 看改动：这个项目改了哪些文件、每个文件具体哪几行；在某一行上写意见发回群里改，满意了直接提交。另开的事看的是它和项目相比的全部改动，满意了合回项目。 */
-export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, thing, onMerged, onParent }: DispatchChangesProps) {
+export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, thing, onMerged, onParent, previewUnsent = () => 0 }: DispatchChangesProps) {
   const key = group.key
   const kept = keptOf(key)
   const [, redraw] = useReducer((count: number) => count + 1, 0)
@@ -340,11 +348,11 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
   const unsaved = [...kept.drafts.values()].filter(draft => draft.dirty)
   const sending = kept.sending
   const sendNotes = async () => {
-    if (kept.sending || kept.notes.length === 0 || tooLong || unsaved.length > 0) return
+    if (kept.sending || kept.notes.length === 0 || tooLong || held || unsaved.length > 0) return
     // 按编号和当时的原话记下发的是哪些：等结果期间意见可能被核对换了新的一份，也可能又写了新的。
     const sent = new Map(kept.notes.map(note => [note.id, note.text]))
     update(now => { now.sending = true; now.sendError = undefined })
-    const result = await onSend(message).catch(() => 'failed' as const)
+    const result = await onSend(message, ownWords(kept.notes)).catch(() => 'failed' as const)
     update(now => {
       now.sending = false
       if (result === 'ok') { now.notes = now.notes.filter(note => sent.get(note.id) !== note.text); now.notesOpen = false }
@@ -379,7 +387,7 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
     if (kept.fixing !== undefined || outcome?.result.state !== 'refused') return
     update(now => { now.fixing = place; now.fixError = undefined })
     // 位置和分支按提交那一刻的说，不按现在清单上的。
-    const result = await onSend(refusedText({ id: place, main: outcome.main, branch: outcome.branch }, outcome.result.detail, t)).catch(() => 'failed' as const)
+    const result = await onSend(refusedText({ id: place, main: outcome.main, branch: outcome.branch }, outcome.result.detail, t), '').catch(() => 'failed' as const)
     update(now => {
       now.fixing = undefined
       if (result === 'ok') { if (now.outcomes.get(place) === outcome) now.outcomes = withKey(now.outcomes, place, undefined) }
@@ -392,7 +400,7 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
   const merge = async (place: ChangePlace, secrets = false) => {
     const text = sayOf(place).trim()
     // 还有没发的意见、写了一半的意见时不合：先发回去改，或者删掉。
-    if (!thing || kept.merging || working || syncing(place) || !text || kept.notes.length > 0 || unsaved.length > 0) return
+    if (!thing || kept.merging || working || syncing(place) || !text || kept.notes.length > 0 || unsaved.length > 0 || previewUnsent() > 0) return
     // 「确认，一起合回」只认名单出来时的那一版清单：清单变过就得重新点合回、重新拿名单。
     if (secrets && !(kept.merge?.result.state === 'secret' && kept.merge.stamp === place.stamp)) return
     update(now => { now.merging = true; now.merge = undefined; now.fixError = undefined })
@@ -413,7 +421,7 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
     const text = result?.state === 'conflict' ? conflictText(result.paths, t) : result?.state === 'refused' ? mergeRefusedText(result.detail, t) : undefined
     if (kept.fixing !== undefined || text === undefined) return
     update(now => { now.fixing = place; now.fixError = undefined })
-    const said = await onSend(text).catch(() => 'failed' as const)
+    const said = await onSend(text, '').catch(() => 'failed' as const)
     update(now => {
       now.fixing = undefined
       if (said === 'ok') { if (now.merge === outcome) now.merge = undefined }
@@ -433,6 +441,9 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
   /** 别的文件里还有写了一半的，或者这里有意见等着发：都要让他知道为什么发不了。 */
   const draftAlert = unsaved.length > 0 && (notes.length > 0 || unsaved.some(item => item.file !== pickedKey))
   const draftWhy = useId()
+  const unshown = previewUnsent()
+  /** 群里有事等他定，这时发会被当成对那道题的回答：先不发。 */
+  const held = groupHeld(group, chat)
 
   return <section className={`${page.chat} ${css.changes}`} aria-label={t('dispatch.changes')}>
     <header className={page.cHead}>
@@ -451,9 +462,9 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
             const result = outcome && !mine && <Result outcome={outcome} fixing={kept.fixing === place.id} fixError={kept.fixError?.place === place.id ? kept.fixError.text : undefined} t={t} onFix={() => void fix(place.id)} />
             if (thing) return <Place key={place.id} place={place} thing={thing.title} picks={undefined} noted={noted} opened={kept.opened} current={picked?.place === place.id ? picked : undefined} counts={noteCounts} now={now} t={t}
               onPick={pick} onCheck={check} onToggle={toggleCommit} onCheckAll={() => {}}>
-              {(place.files.length > 0 || kept.merge) && <MergeBox bare={place.files.length === 0} say={sayOf(place)} working={working} syncing={syncing(place)} merging={kept.merging} notes={kept.notes.length > 0 || unsaved.length > 0} t={t}
+              {(place.files.length > 0 || kept.merge) && <MergeBox bare={place.files.length === 0} say={sayOf(place)} working={working} syncing={syncing(place)} merging={kept.merging} notes={kept.notes.length > 0 || unsaved.length > 0 ? 'here' : unshown > 0 ? 'preview' : undefined} t={t}
                 onSay={value => update(state => { state.says = new Map(state.says).set(place.id, value) })} onMerge={() => void merge(place)}>
-                {kept.merge && !kept.merging && (kept.merge.stamp === undefined || kept.merge.stamp === place.stamp || kept.merge.result.state === 'ok') && <MergeOutcome outcome={kept.merge.result} held={working || syncing(place) || !sayOf(place).trim() || kept.notes.length > 0 || unsaved.length > 0} fixing={kept.fixing === place.id} fixError={kept.fixError?.place === place.id ? kept.fixError.text : undefined} t={t}
+                {kept.merge && !kept.merging && (kept.merge.stamp === undefined || kept.merge.stamp === place.stamp || kept.merge.result.state === 'ok') && <MergeOutcome outcome={kept.merge.result} held={working || syncing(place) || !sayOf(place).trim() || kept.notes.length > 0 || unsaved.length > 0 || unshown > 0} fixing={kept.fixing === place.id} fixError={kept.fixError?.place === place.id ? kept.fixError.text : undefined} t={t}
                   onFix={() => void mergeFix(place.id)} onSecrets={() => void merge(place, true)} onParent={onParent} />}
               </MergeBox>}
             </Place>
@@ -493,11 +504,14 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
     </li>)}</ul>}
     {draftAlert && <p id={draftWhy} className={css.sendAlert} data-s="wait">{t('dispatch.changes.draft')}
       {unsaved.map(item => <button key={item.file} type="button" className={page.more} onClick={() => pick(item.place, item.path, item.commit)}>{splitPath(item.path).name}</button>)}</p>}
-    {(tooLong || kept.sendError) && <p className={css.sendAlert} role="alert">{tooLong ? t('dispatch.changes.tooLong', { n: message.length, max: maxGroupText }) : kept.sendError}</p>}
+    {held && (notes.length > 0 || kept.fixError) && <p className={css.sendAlert} data-s="wait" role="status">{notes.length > 0 ? t('dispatch.changes.sendKept', { reason: t('dispatch.say.held') }) : t('dispatch.say.held')}
+      <button type="button" className={page.more} onClick={onBack}>{t(thing ? 'dispatch.thing.changes.back' : 'dispatch.changes.back')}</button></p>}
+    {thing?.auto !== undefined && notes.length > 0 && <p className={`${css.sendAlert} ${css.auto}`} role="note">{t('dispatch.preview.autoNote')}</p>}
+    {(tooLong || (kept.sendError && !held)) && <p className={css.sendAlert} role="alert">{tooLong ? t('dispatch.changes.tooLong', { n: message.length, max: maxGroupText }) : kept.sendError}</p>}
     {(notes.length > 0 || (snapshot && !blank)) && <footer className={css.foot}>
       {notes.length > 0 ? <button type="button" className={`${page.btn} ${css.hBtn}`} data-quiet="" aria-expanded={kept.notesOpen} onClick={() => update(state => { state.notesOpen = !state.notesOpen })}>{t('dispatch.changes.notes', { n: notes.length })}</button>
         : <span className={css.fHint}>{t('dispatch.changes.note.none')}</span>}
-      <button type="button" className={`${page.btn} ${css.send}`} data-solid="" disabled={notes.length === 0 || tooLong || sending || unsaved.length > 0} aria-describedby={draftAlert ? draftWhy : undefined} onClick={() => void sendNotes()}>{t(sending ? 'dispatch.changes.sending' : 'dispatch.changes.send')}</button>
+      <button type="button" className={`${page.btn} ${css.send}`} data-solid="" disabled={notes.length === 0 || tooLong || held || sending || unsaved.length > 0} aria-describedby={draftAlert ? draftWhy : undefined} onClick={() => void sendNotes()}>{t(sending ? 'dispatch.changes.sending' : 'dispatch.changes.send')}</button>
     </footer>}
   </section>
 }
@@ -625,15 +639,15 @@ function CommitBox({ place, count, say, working, syncing, committing, t, childre
 function MergeBox({ bare, say, working, syncing, merging, notes, t, children, onSay, onMerge }: {
   /** 清单已经空了，只剩上一次的结果要看。 */
   bare: boolean; say: string; working: boolean; syncing: boolean; merging: boolean
-  /** 这件事还有没发的意见，或写了一半的意见。 */
-  notes: boolean; t: WorkbenchText
+  /** 这件事还有没发的意见，或写了一半的意见：here 是写在这一页的，preview 是写在「看效果」里的。 */
+  notes: 'here' | 'preview' | undefined; t: WorkbenchText
   /** 最近一次合回的结果。 */
   children: ReactNode
   onSay: (text: string) => void; onMerge: () => void
 }) {
   const why = useId()
   if (bare) return <div className={css.commit} data-bare="">{children}</div>
-  const reason = working ? t('dispatch.thing.merge.working') : syncing ? t('dispatch.changes.commit.syncing') : notes ? t('dispatch.thing.merge.notes') : !say.trim() ? t('dispatch.thing.merge.noText') : undefined
+  const reason = working ? t('dispatch.thing.merge.working') : syncing ? t('dispatch.changes.commit.syncing') : notes ? t(notes === 'here' ? 'dispatch.thing.merge.notes' : 'dispatch.thing.merge.previewNotes') : !say.trim() ? t('dispatch.thing.merge.noText') : undefined
   return <div className={css.commit}>
     <textarea rows={2} maxLength={maxCommitText} aria-label={t('dispatch.thing.merge.label')} placeholder={t('dispatch.thing.merge.placeholder')} value={say} disabled={merging} onChange={event => onSay(event.target.value)} />
     <div className={css.cRow}>
@@ -686,12 +700,14 @@ function Result({ outcome, fixing, fixError, t, onFix }: { outcome: CommitResult
 }
 
 /** 写意见的小框：回车记下，Shift 加回车换行，Esc 取消。框里的字每次变都交给外面记着，这个框被挪走重画时从那里接着写。 */
-function NoteEditor({ initial, saved, label, t, onType, onSave, onCancel }: {
+export function NoteEditor({ initial, saved, blank = false, label, placeholder, t, onType, onSave, onCancel }: {
   initial: string
   /** 已经记下的那句（新写的是空的）：清空再记下就是删掉它。 */
-  saved: string; label: string; t: WorkbenchText; onType: (text: string) => void; onSave: (text: string) => void; onCancel: () => void
+  saved: string
+  /** 不写字也能记下。 */
+  blank?: boolean; label: string; placeholder?: string; t: WorkbenchText; onType: (text: string) => void; onSave: (text: string) => void; onCancel: () => void
 }) {
-  const [text, setText] = useState(initial)
+  const [text, setText] = useState(initial), able = blank || text.trim() !== '' || saved !== ''
   const box = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { const input = box.current; if (!input) return; input.focus({ preventScroll: true }); input.setSelectionRange(input.value.length, input.value.length) }, [])
   const keydown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -699,11 +715,11 @@ function NoteEditor({ initial, saved, label, t, onType, onSave, onCancel }: {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     // 这一下 Esc 只收起编辑框，不让外面跟着退回群聊。
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCancel() }
-    else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (text.trim() || saved) onSave(text) }
+    else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); if (able) onSave(text) }
   }
-  return <form className={css.editor} onSubmit={event => { event.preventDefault(); if (text.trim() || saved) onSave(text) }}>
-    <textarea ref={box} rows={2} aria-label={label} placeholder={t('dispatch.changes.note.placeholder')} value={text} onChange={event => { setText(event.target.value); onType(event.target.value) }} onKeyDown={keydown} />
-    <div><button type="submit" className={page.btn} data-solid="" disabled={!text.trim() && !saved}>{t('dispatch.changes.note.save')}</button>
+  return <form className={css.editor} onSubmit={event => { event.preventDefault(); if (able) onSave(text) }}>
+    <textarea ref={box} rows={2} aria-label={label} placeholder={placeholder ?? t('dispatch.changes.note.placeholder')} value={text} onChange={event => { setText(event.target.value); onType(event.target.value) }} onKeyDown={keydown} />
+    <div><button type="submit" className={page.btn} data-solid="" disabled={!able}>{t('dispatch.changes.note.save')}</button>
       <button type="button" className={page.btn} data-quiet="" onClick={onCancel}>{t('dispatch.changes.note.cancel')}</button></div>
   </form>
 }

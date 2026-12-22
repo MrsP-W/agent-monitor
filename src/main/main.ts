@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, powerMonitor, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, powerMonitor, session, shell, webFrameMain } from 'electron'
 import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
@@ -27,6 +27,8 @@ import { maxGroupFiles } from '../shared/dispatch.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import { Dispatch } from './dispatch.ts'
 import { validDraft } from './automations.ts'
+import { Previews } from './preview.ts'
+import { previewFrames, previewRequest, secureSession } from './preview-frame.ts'
 import { Groups, renderPreviewImage, type GroupAttachInput } from './groups.ts'
 import { GroupSpeech } from './group-speech.ts'
 import { Roles } from './roles.ts'
@@ -97,7 +99,8 @@ const dispatch = new Dispatch({
 })
 const roles = new Roles(homedir(), () => settings.disabled, controller => runAgy(chatCli, ['models'], controller))
 const notices = new Set<Notification>()
-const groups = new Groups({
+const groups: Groups = new Groups({
+  stopPreview: key => previews.stop(key),
   store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled, roles: () => roles.claude(), configurable: () => roles.supported(),
   usage: request => usage.group(request),
   effectUsage: request => usage.effect(request),
@@ -119,6 +122,23 @@ const groups = new Groups({
     notice.show()
   },
 })
+const previews = new Previews({
+  store: join(app.getPath('userData'), 'preview-processes'), home: homedir(),
+  directory: key => groups.previewDirectory(key),
+  environment: async () => {
+    await chatCli.refreshShellEnvironment()
+    return chatCli.environment('claude', await chatCli.root('claude'))
+  },
+  imageFromPng: bytes => nativeImage.createFromBuffer(bytes),
+  window: () => mainWindow, openPath: path => shell.openPath(path),
+})
+previews.onChange(key => {
+  if (mainWindow && !mainWindow.isDestroyed() && !navigating) mainWindow.webContents.send('monitor:changed', undefined, key)
+})
+const running = (origin: string, localPort?: number) => previews.running(origin, localPort)
+const allowsPreview = (details: Parameters<typeof previewRequest>[0]) =>
+  !navigating && previewRequest(details, mainWindow?.webContents.mainFrame, rendererUrl, running)
+
 async function parseAttachInput(input: unknown): Promise<GroupAttachInput | null> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null
   const record = input as Record<string, unknown>
@@ -137,13 +157,22 @@ async function parseAttachInput(input: unknown): Promise<GroupAttachInput | null
 }
 
 ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
-  const [action, id, text, ask, files, look] = args
+  const [action, id, text, ask, files, look, named] = args
   const refused = action === 'commit-changes' || action === 'open-thing' || action === 'merge-thing' ? { state: 'failed' } : action === 'stop' || action === 'compact' || action === 'say' || action === 'attach' ? 'failed' : action === 'halt' || action === 'drop-thing' || action === 'open-file' || action === 'open-result' ? false : null
   if (!allowed(event)) return refused
   if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'decisions' ? groups.decisions() : action === 'recap' ? groups.recap() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
   if (action === 'set-role') return args.length === 5 ? roles.set(id, text, ask, args[4]) : refused
   if (action === 'effect') return args.length === 2 && (id === 7 || id === 30) ? groups.effect(id) : refused
   if (typeof id !== 'string') return refused
+  if (!quitting && args.length === 2) {
+    if (action === 'preview-read') return previews.read(id)
+    if (action === 'preview-start') return previews.start(id)
+    if (action === 'preview-stop') return previews.stop(id)
+  }
+  if (!quitting && args.length === 3) {
+    if (action === 'preview-file' && typeof text === 'number') return previews.openFile(id, text)
+    if (action === 'preview-capture' && text && typeof text === 'object' && !Array.isArray(text)) return previews.capture(id, text as Electron.Rectangle)
+  }
   if (action === 'rules') return args.length === 2 ? groups.rules(id) : null
   if (action === 'save-rule') return !quitting && (args.length === 3 || args.length === 4) && validDraft(text) && (ask === undefined || typeof ask === 'string') ? groups.saveRule(id, text, ask) : null
   if (action === 'pause-rule') return !quitting && args.length === 4 && typeof text === 'string' && typeof ask === 'boolean' ? groups.pauseRule(id, text, ask) : null
@@ -171,7 +200,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   }
   if (action === 'say') {
     const validFiles = files === undefined || (Array.isArray(files) && files.length <= maxGroupFiles && files.every(item => typeof item === 'string'))
-    return args.length <= 6 && typeof text === 'string' && (ask === undefined || typeof ask === 'string') && validFiles && (look === undefined || typeof look === 'boolean') && !quitting ? groups.say(id, text, ask, files, look) : refused
+    return args.length <= 7 && typeof text === 'string' && (named === undefined || typeof named === 'string') && (ask === undefined || typeof ask === 'string') && validFiles && (look === undefined || typeof look === 'boolean') && !quitting ? groups.say(id, text, ask, files, look, named) : refused
   }
   if (action === 'attach') {
     if (args.length !== 3 || quitting) return refused
@@ -223,10 +252,10 @@ ipcMain.handle('monitor:open-session', async (event, ...args: unknown[]) => {
 const chat = new ChatMonitor(sessions, chatCli, task => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:chat-changed', task)
 })
-// 群聊只需等中断记录存好，只有快捷回复会被停下、需要确认。
+// 退出时等群聊存好中断记录、预览收掉进程组。只有快捷回复需要确认。
 const quitTasks = {
-  get count() { return chat.count + groups.count },
-  shutdown: () => Promise.all([chat.shutdown(), groups.shutdown().catch(error => console.error('保存项目群中断记录失败', error))]),
+  get count() { return chat.count + groups.count + previews.count },
+  shutdown: () => Promise.all([previews.shutdown(), chat.shutdown(), groups.shutdown().catch(error => console.error('保存项目群中断记录失败', error))]),
 }
 const allowQuit = chatQuit(quitTasks, () => !chat.count || dialog.showMessageBoxSync({
   type: 'question', message: `还有 ${chat.count} 条快捷回复指令在运行。退出会停下它们，已经改的文件留着。`,
@@ -554,6 +583,7 @@ function openWindow(showOnReady = true): void {
   mainWindow.webContents.on('did-finish-load', sendFullscreen)
   // Shown after the renderer's first paint, so a dark-theme start never flashes the light backgroundColor.
   if (showOnReady) mainWindow.once('ready-to-show', showWindow)
+  previewFrames(win.webContents, rendererUrl, running, (processId, routingId) => webFrameMain.fromId(processId, routingId))
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   monitor = createMonitor()
   mainWindow.on('close', event => {
@@ -569,6 +599,8 @@ function openWindow(showOnReady = true): void {
 
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
+  previews.recover()
+  app.on('session-created', current => secureSession(current, allowsPreview))
   settings.loadCodexHomes()
   app.on('second-instance', showWindow)
   void app.whenReady().then(() => {
@@ -578,7 +610,7 @@ else {
     powerMonitor.on('suspend', () => { suspended = true; sendVisible(); sendForeground(false) })
     powerMonitor.on('resume', () => { suspended = false; sendForeground(true); sendVisible(); void groups.tick() })
     session.defaultSession.webRequest.onBeforeRequest((details, callback) =>
-      callback({ cancel: /^(?:https?|wss?):/iu.test(details.url) && !explainer.allowsRequest(details) }))
+      callback({ cancel: /^(?:https?|wss?):/iu.test(details.url) && !explainer.allowsRequest(details) && !allowsPreview(details) }))
     let launchHidden = false
     try {
       tray = new MonitorTray(join(__dirname, 'tray-icon.png'), showWindow, item => focusWindow({ channel: 'monitor:focus', item }), () => app.quit(),

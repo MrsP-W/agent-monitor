@@ -1,4 +1,5 @@
 import type { ChangesSnapshot, ChangeText, CommitResult, MergeResult } from './changes.ts'
+import type { PreviewBridge } from './preview.ts'
 
 /** 派活脚本留下的一条运行记录。脚本是使用者本机的工具，没装时整页不出现。 */
 export interface DispatchStep {
@@ -555,6 +556,8 @@ export interface RolesSnapshot {
 }
 
 export interface DispatchBridge {
+  /** 「看效果」；后台还没有这项能力时不带，入口不出现。 */
+  previews?: PreviewBridge
   /** 没装派活脚本或关掉了 Claude Code 时为 null，这一页不出现。 */
   groups(): Promise<GroupsSnapshot | null>
   /** 跨项目总看板；和 groups 一样，没装派活脚本或关掉 Claude Code 时为 null。 */
@@ -567,8 +570,8 @@ export interface DispatchBridge {
   effect(days: EffectDays): Promise<EffectSnapshot | null>
   /** upto 是某条消息的 id：那条再早也带上，从那条起的消息都有；找不到就当没带。 */
   chat(key: string, upto?: string): Promise<GroupChat | null>
-  /** 点拍板选项时带上那条 ask 的 id。files 是 attach 拿到的附件 id；带附件时 text 可以是空串。look 是「只看不改」，带 ask 时不看它，照问那一题时的来（lookOf）。 */
-  say(key: string, text: string, ask?: string, files?: string[], look?: boolean): Promise<GroupSay>
+  /** 点拍板选项时带上那条 ask 的 id。files 是 attach 拿到的附件 id；带附件时 text 可以是空串。look 是「只看不改」，带 ask 时不看它，照问那一题时的来（lookOf）。named 是整句里他亲手写的那部分，带了就只在里面找点名派活；不带就看整句。 */
+  say(key: string, text: string, ask?: string, files?: string[], look?: boolean, named?: string): Promise<GroupSay>
   /** 加一个附件（拖进来、粘贴、点按钮选的都走这里），发之前先存好。 */
   attach(key: string, file: File): Promise<GroupAttach>
   /** 图片附件的缩略图（data: 地址，长边不超过 480 像素）；不是图片或找不到时为 null。 */

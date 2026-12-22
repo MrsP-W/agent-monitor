@@ -87,7 +87,9 @@ cp "$runtime/LICENSES.chromium.html" "$appdir/licenses/Electron-LICENSES.chromiu
 # Check the staged IPC inventory before exercising its handlers and signed bundle.
 cp "$root/tests/fixtures/monitor-ipc.json" "$root/tests/security-test.cjs" "$root/tests/model-settings.test.cjs" "$appdir/"
 node -e 'const { requests, events } = require(process.argv[1])
-if (new Set(requests).size !== 21 || new Set(events).size !== 9) throw Error("IPC 清单应包含 21 个请求和 9 个推送")' "$appdir/monitor-ipc.json"
+if (new Set(requests).size !== 21 || new Set(events).size !== 9) throw Error("IPC 清单应包含 21 个请求和 9 个推送")
+const preview = require(process.argv[2])
+if (!requests.includes(preview.request) || !events.includes(preview.event) || new Set(preview.actions).size !== 5) throw Error("清单缺少看效果通道或动作")' "$appdir/monitor-ipc.json" "$src/preview-ipc.json"
 node --test "$root/tests/network-boundary.test.cjs" "$appdir/security-test.cjs"
 rm "$appdir/monitor-ipc.json" "$appdir/security-test.cjs" "$appdir/model-settings.test.cjs"
 /usr/bin/codesign --force --deep --sign - "$bundle"

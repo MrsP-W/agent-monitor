@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { request } from 'node:http'
+import { createServer, request } from 'node:http'
 import type { AutoloopAnswerResult, AutoloopCard, AutoloopDecision, AutoloopSnapshot } from './ipc.ts'
 
 const LOOPBACK_URL = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/iu
@@ -27,6 +27,12 @@ class DeliveryUnknown extends Error {}
 
 type Reply = { status: number; body: unknown }
 
+// 只有 localhost 需要解析。两种地址都固定为回环，不查询域名服务，也不使用环境代理。
+const loopbackLookup: NonNullable<import('node:http').RequestOptions['lookup']> = (_host, options, callback) => {
+  if (options.all) callback(null, [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }])
+  else callback(null, '127.0.0.1', 4)
+}
+
 function call(config: AutoloopConfig, signal: AbortSignal, method: 'GET' | 'POST', path: string, body?: unknown): Promise<Reply> {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
@@ -36,11 +42,7 @@ function call(config: AutoloopConfig, signal: AbortSignal, method: 'GET' | 'POST
     }
     const outgoing = request(config.base + path, {
       method, signal, agent: false,
-      // 只有 localhost 需要解析。两种地址都固定为回环，不查询 DNS，也不使用环境代理。
-      lookup(_host, options, callback) {
-        if (options.all) callback(null, [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }])
-        else callback(null, '127.0.0.1', 4)
-      },
+      lookup: loopbackLookup,
       headers: {
         authorization: `Bearer ${config.owner}`, accept: 'application/json',
         ...(payload && { 'content-type': 'application/json', 'content-length': String(payload.length) }),
@@ -252,4 +254,48 @@ export class AutoloopMonitor {
       this.answering.delete(id)
     }
   }
+}
+
+/** 本机 HTTP 出入口集中在这里。预览只绑定回环，探测不带卡片凭证、不跟随跳转。 */
+export function serveLoopback(handler: Parameters<typeof createServer>[1]) {
+  const server = createServer(handler)
+  return new Promise<{ url: string; close(): Promise<void> }>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (!address || typeof address === 'string') { server.close(); reject(new Error('没有监听地址')); return }
+      resolve({ url: 'http://127.0.0.1:' + address.port + '/', close: () => new Promise<void>(done => {
+        server.close(() => done())
+        server.closeAllConnections()
+      }) })
+    })
+  })
+}
+
+export function loopbackHtml(url: string, signal: AbortSignal): Promise<boolean> {
+  const target = new URL(url)
+  if (target.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || target.username || target.password) return Promise.resolve(false)
+  return new Promise(resolve => {
+    const outgoing = request(target, { signal, agent: false, lookup: loopbackLookup, headers: { accept: 'text/html' } }, response => {
+      const status = response.statusCode ?? 0
+      const type = response.headers['content-type'] ?? ''
+      if (status < 200 || status >= 300) { resolve(false); response.destroy(); return }
+      if (type) {
+        resolve(/^(?:text\/html|application\/xhtml\+xml)(?:[;\s]|$)/iu.test(type))
+        response.destroy()
+        return
+      }
+      // 简单的 Node 服务可能没写类型，只看开头一小段。
+      response.once('data', (chunk: Buffer) => {
+        resolve(/^\s*<(?:!doctype\s+html|html|head|body|title|div|main|h1|button)\b/iu.test(chunk.subarray(0, 1024).toString()))
+        response.destroy()
+      })
+      response.once('end', () => resolve(false))
+      response.once('error', () => resolve(false))
+    })
+    const timeout = setTimeout(() => outgoing.destroy(), 1500)
+    outgoing.on('error', () => resolve(false))
+    outgoing.once('close', () => { clearTimeout(timeout); resolve(false) })
+    outgoing.end()
+  })
 }

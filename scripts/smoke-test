@@ -127,6 +127,11 @@ def check(bundle):
     check_model_schemas(app / 'model-schemas.json')
     require((app / 'model-resolver.cjs').is_file(), '缺少离线模型解析器')
     preload = (app / 'preload.cjs').read_text()
+    preview = json.loads((source / 'scripts/preview-ipc.json').read_text())
+    require(preview['request'] in channels and preview['event'] in events, '清单缺少看效果通道')
+    for action in preview['actions']:
+        require(json.dumps(action) in main and json.dumps(action) in preload, f'缺少看效果动作 {action}')
+    require('did-frame-finish-load' in main and 'agent-monitor.preview' in main, '缺少看效果的页面脚本')
     literal = r"""["']monitor:([a-z-]+)["']"""
     require(set(re.findall(literal, preload)) == channels | events, 'preload.cjs 的 IPC 接口与清单不符')
     require(set(re.findall(r'\bipcMain\.handle\(\s*' + literal, main)) == channels, 'main.cjs 的 IPC 处理程序与清单不符')

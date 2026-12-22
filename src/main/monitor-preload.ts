@@ -89,13 +89,27 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       onFocus: listener => subscribeFocus(autoloop.focus, autoloop.state, listener),
     } }),
     ...(dispatch && { dispatch: {
+      previews: {
+        read: key => ipcRenderer.invoke(dispatch, 'preview-read', key),
+        start: key => ipcRenderer.invoke(dispatch, 'preview-start', key),
+        stop: key => ipcRenderer.invoke(dispatch, 'preview-stop', key),
+        openFile: (key, index) => ipcRenderer.invoke(dispatch, 'preview-file', key, index),
+        capture: (key, rect) => ipcRenderer.invoke(dispatch, 'preview-capture', key, rect),
+        onChange(listener) {
+          const handle = (_event: Electron.IpcRendererEvent, _revoked: unknown, key?: string) => {
+            if (typeof key === 'string') listener(key)
+          }
+          ipcRenderer.on(channels.generationChanged, handle)
+          return () => { ipcRenderer.off(channels.generationChanged, handle) }
+        },
+      },
       groups: () => ipcRenderer.invoke(dispatch, 'groups'),
       board: () => ipcRenderer.invoke(dispatch, 'board'),
       decisions: () => ipcRenderer.invoke(dispatch, 'decisions'),
       recap: day => day === undefined ? ipcRenderer.invoke(dispatch, 'recap') : ipcRenderer.invoke(dispatch, 'recap', day),
       effect: days => ipcRenderer.invoke(dispatch, 'effect', days),
       chat: (key, upto) => upto === undefined ? ipcRenderer.invoke(dispatch, 'chat', key) : ipcRenderer.invoke(dispatch, 'chat', key, upto),
-      say: (key, text, ask, files, look) => ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look),
+      say: (key, text, ask, files, look, named) => named === undefined ? ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look) : ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look, named),
       async attach(key, file) {
         if (!file || typeof file !== 'object' || typeof file.name !== 'string' || typeof file.size !== 'number' || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size) || file.size < 0) return 'failed' as const
         if (file.size > maxGroupFileBytes) return 'too-big' as const
@@ -224,7 +238,8 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
     read: (path, offset, max) => ipcRenderer.invoke(channels.generationRead, path, offset, max),
     readText,
     subscribe(listener) {
-      const handle = (_event: Electron.IpcRendererEvent, revoked?: readonly string[]) => {
+      const handle = (_event: Electron.IpcRendererEvent, revoked?: readonly string[], previewKey?: string) => {
+        if (previewKey !== undefined) return
         if (revoked) {
           approvals.set('codex', (approvals.get('codex') ?? []).filter(id => !revokedCodexSession(id, revoked)))
           invalidateReport()

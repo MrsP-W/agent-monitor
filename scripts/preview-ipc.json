@@ -1,0 +1,5 @@
+{
+  "request": "dispatch",
+  "actions": ["preview-read", "preview-start", "preview-stop", "preview-file", "preview-capture"],
+  "event": "changed"
+}

@@ -1,8 +1,15 @@
 import type { ChangeFile, ChangeLine, ChangePlace, ChangesSnapshot, ChangeText } from '../../../shared/changes.ts'
-import { maxGroupText } from '../../../shared/dispatch.ts'
+import { maxGroupText, openAsks, type GroupChat, type GroupInfo, type GroupSay } from '../../../shared/dispatch.ts'
 import { folderName, type DispatchText } from './dispatch-view.ts'
 
 type Text = DispatchText
+
+/** 从「看改动」「看效果」发话的结果：held 是群里有事等他定，这时发会被当成对那道题的回答，所以没发。 */
+export type AsideSay = GroupSay | 'held'
+/** 群里有等拍板或等授权的事。 */
+export const groupHeld = (group: Pick<GroupInfo, 'waiting'>, chat: Pick<GroupChat, 'messages'> | null | undefined) => group.waiting || (chat ? openAsks(chat.messages).size > 0 : false)
+/** 他这次亲手写的话，连同群里的整句一起交给后台：点名派活只看它，自动带上的代码、路径、报错和页面文字里碰巧有 @ 某一家的不算，原文也不改。 */
+export const ownWords = (notes: readonly { readonly text: string }[]) => notes.map(note => note.text).join('\n')
 
 /** 总指挥写在某一行或整个文件上、还没发回群里的一条意见。 */
 export interface ChangeNote {
@@ -50,9 +57,9 @@ export function notedPaths(place: string, notes: readonly ChangeNote[]): Readonl
 export function pickedPaths(place: Pick<ChangePlace, 'files'>, picks: ReadonlyMap<string, boolean> | undefined, noted?: ReadonlySet<string>): string[] {
   return place.files.filter(file => picks?.get(file.path) ?? pickedByDefault(file, noted?.has(file.path))).map(file => file.path)
 }
-/** 填提交说明用的目标：「发回去改」「让他们修」自己拼的话不算一件事，往前找总指挥原来说的那件。tasks 按新到旧排。 */
+/** 填提交说明用的目标：「看改动」「看效果」里「发回去改」「让他们修」自己拼的话不算一件事，往前找总指挥原来说的那件。tasks 按新到旧排。 */
 export function saidGoal(tasks: readonly { readonly goal: string }[], t: Text): string {
-  const ours = [t('dispatch.changes.say.head', { n: '\n' }), t('dispatch.changes.say.refused', { place: '', detail: '' })].map(text => text.split('\n')[0]!)
+  const ours = [t('dispatch.changes.say.head', { n: '\n' }), t('dispatch.changes.say.refused', { place: '', detail: '' }), t('dispatch.preview.say.head', { n: '\n' }), t('dispatch.preview.say.failed', { why: '', detail: '' })].map(text => text.split('\n')[0]!)
   return tasks.find(task => !ours.some(head => task.goal.trim().startsWith(head.trim())))?.goal ?? ''
 }
 /** 提交说明默认填现在这件事的目标；这个文件夹列出的提交里已经有同名的，就留空让他自己写，免得连着几次提交重名。 */

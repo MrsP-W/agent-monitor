@@ -4,9 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { maxChangeLines, type ChangeFile, type ChangeLine, type ChangePlace, type ChangesSnapshot, type ChangeText, type CommitResult, type MergeResult } from '../../src/shared/changes.ts'
 import { maxGroupText, type DispatchBridge, type DispatchRun, type GroupChat, type GroupInfo, type GroupSay } from '../../src/shared/dispatch.ts'
 import { pendingNotes } from '../../src/renderer/workbench/DispatchChanges.tsx'
+import { mentions } from '../../src/main/direct-dispatch.ts'
 import { DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { conflictText, mergeRefusedText, defaultSay, saidGoal, fileKey, notesText, notesTooLong, refusedText, settleFiles, settleNotes, type ChangeNote } from '../../src/renderer/workbench/monitor/changes-view.ts'
+import { conflictText, mergeRefusedText, defaultSay, saidGoal, fileKey, notesText, notesTooLong, refusedText, settleFiles, settleNotes, type ChangeNote, ownWords } from '../../src/renderer/workbench/monitor/changes-view.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
@@ -881,6 +882,8 @@ it('把意见或检查报错发回群里以后，提交说明仍默认填原来�
   const note: ChangeNote = { id: 'n', place: main, path: 'a.ts', text: '改' }
   const sent = notesText([note], t), refused = refusedText({ id: main, main: true }, '没过', t)
   expect(saidGoal([{ goal: refused }, { goal: sent }, { goal: '结算页支持优惠券' }], t)).toBe('结算页支持优惠券')
+  const seen = t('dispatch.preview.say.head', { n: 2 }), broken = t('dispatch.preview.say.failed', { why: '少装了东西', detail: '错' })
+  expect(saidGoal([{ goal: seen }, { goal: broken.split('\n')[0]! }, { goal: '结算页支持优惠券' }], t)).toBe('结算页支持优惠券')
   expect(saidGoal([{ goal: refused.split('\n')[0]! }, { goal: sent.split('\n')[0]! }], t)).toBe('')
   const task = (id: string, goal: string) => ({ id, goal, state: 'done' as const, steps: [], results: [], startedAt: now, lastAt: now })
   await open(bridge({ chat: { tasks: [task('t2', sent), task('t1', '结算页支持优惠券')] } }))
@@ -1058,7 +1061,7 @@ it('改到同一处：列出文件，点一下向这件事发一句话让它合�
   api.said = 'ok'
   fireEvent.click(fix()); await settle()
   const text = conflictText(['src/cart/price.ts'], t)
-  expect(api.say).toHaveBeenLastCalledWith('网店#1', text, undefined, undefined, false)
+  expect(api.say).toHaveBeenLastCalledWith('网店#1', text, undefined, undefined, false, '')
   expect(text).toContain('先把项目最新的改动合进来')
   expect(text).toContain('拿不准留哪边，先问我')
   expect(text).toContain('src/cart/price.ts')
@@ -1087,7 +1090,7 @@ it('项目自己的检查没过：原样给出检查的话，能一键发回这�
   fireEvent.click(mergeButton()); await settle()
   expect(outcome()!.querySelector('pre')!.textContent).toBe(detail)
   fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.thing.merge.refusedFix') })); await settle()
-  expect(api.say).toHaveBeenLastCalledWith('网店#1', mergeRefusedText(detail, t), undefined, undefined, false)
+  expect(api.say).toHaveBeenLastCalledWith('网店#1', mergeRefusedText(detail, t), undefined, undefined, false, '')
   expect(mergeRefusedText('x'.repeat(maxGroupText * 2), t).length).toBeLessThanOrEqual(maxGroupText)
   expect(screen.queryByRole('region', { name: t('dispatch.changes') })).toBeNull()
 })
@@ -1161,4 +1164,31 @@ it('发回去的冲突说明不超过一句话的上限：只列放得下的完�
   expect(conflictText(huge, t).endsWith('还有 2 个文件没列出来')).toBe(true)
   // 放得下的照旧全列。
   expect(conflictText(['a.ts', 'b.ts'], t)).toContain('- a.ts\n- b.ts')
+})
+
+it('代码、路径、提交标题和检查报错原样发出去，点名派活只看他亲手写的意见', async () => {
+  const line: ChangeLine = { kind: 'added', text: "import ui from '@codex/ui'", now: 3 }
+  const base: ChangeNote = { id: 'n', place: '/x/@codex', branch: '@antigravity', commit: { sha: 'a'.repeat(40), title: '给 @Codex 改' }, path: 'node_modules/@codex/a.ts', line, text: '改掉' }
+  for (const part of ['/x/@codex', '@antigravity', '给 @Codex 改', 'node_modules/@codex/a.ts', "import ui from '@codex/ui'"]) expect(notesText([base], t)).toContain(part)
+  expect(refusedText({ id: main, main: true }, "Cannot find '@codex/ui'", t)).toContain("'@codex/ui'")
+  expect(conflictText(['@codex/a.ts'], t)).toContain('- @codex/a.ts'); expect(mergeRefusedText('@antigravity 包', t)).toContain('@antigravity 包')
+  expect(mentions(ownWords([base]))).toEqual([]); expect(mentions(ownWords([base, { ...base, text: '让 @codex 改' }]))).toEqual(['codex'])
+  const api = bridge()
+  await open(api); fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  await writeNote('return cart.total - cart.coupon', '让 @codex 改'); fireEvent.click(sendButton()); await settle()
+  expect(api.say.mock.calls[0]![5]).toBe('让 @codex 改')
+})
+
+it('群里有事等他定时，「发回去改」不发，意见留着；答完就能发', async () => {
+  const api = bridge()
+  await open(api); fireEvent.click(fileButton('src/cart/price.ts')); await settle()
+  await writeNote('return cart.total - cart.coupon', '不能减成负数')
+  api.chats.get('网店')!.messages.push({ id: 'q', at: now, from: 'claude', kind: 'ask', text: '红还是蓝？', options: ['红', '蓝'] })
+  fireEvent.click(sendButton()); await settle()
+  expect(api.say).not.toHaveBeenCalled(); expect(pendingNotes('网店')).toHaveLength(1)
+  await tick(6000)
+  expect(sendButton().disabled).toBe(true); expect(within(card()).getByText(new RegExp(t('dispatch.say.held'), 'u'))).toBeTruthy()
+  api.chats.get('网店')!.messages.push({ id: 'a', at: now, from: 'me', kind: 'say', text: '红' }); await tick(6000)
+  fireEvent.click(sendButton()); await settle()
+  expect(api.say).toHaveBeenCalledTimes(1)
 })

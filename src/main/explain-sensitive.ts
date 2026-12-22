@@ -119,6 +119,12 @@ function internalIp(value: string) {
   return false
 }
 
+// 接受 URL.hostname 规范化后的主机名，包含 IPv4 映射的 IPv6 地址。
+export function localHostname(host: string) {
+  if (/^(?:.*\.)?localhost\.*$/iu.test(host)) return true
+  return /^(?:\d+(?:\.\d+){3}|\[[\da-f:]+\])$/iu.test(host) && internalIp(host)
+}
+
 export function redactExplainText(text: string): string {
   const hidden = '[已隐藏]'
   const mask = (value: string, rules: readonly RegExp[]) => rules.reduce((result, rule) =>

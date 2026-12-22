@@ -678,6 +678,7 @@ function isEffectUnfinished(result: EffectResult): boolean {
 }
 
 export interface GroupsOptions {
+  stopPreview?: (key: string) => Promise<boolean>
   /** 群聊记录放哪里。 */
   store: string
   copiesRoot?: string
@@ -1057,7 +1058,10 @@ export class Groups {
             await this.save()
           } else await this.failedCopy(key, thing, '建副本时监控台退出了。')
         }
-        if (thing.state === 'open' && thing.merging && await wasMerged(thing, this.options.home).catch(() => false)) await this.merged(key, thing)
+        if (thing.state === 'open' && thing.merging && await wasMerged(thing, this.options.home).catch(() => false)) {
+          await this.options.stopPreview?.(key)
+          await this.merged(key, thing)
+        }
       }
       const messages = await this.sorted(key), open = openAsks(messages)
       for (const m of messages) if (m.permit && open.has(m.id) && !this.live.get(key)?.permits.has(m.id)) await this.post(key, expiredPermit(m.id))
@@ -1492,6 +1496,13 @@ export class Groups {
       runs: inside.filter(run => run.state === 'running').map(recentSteps),
       outside: runs.filter(run => !group.sessions?.includes(run.session) && (run.state === 'running' || new Date(endTime(run)).toDateString() === today))
         .sort((a, b) => b.startedAt - a.startedAt).map(recentSteps), ...(turn && { claude: { ...turn, ...(live?.permits.waiting && { lastAt: this.now() }) } }) }
+  }
+
+  async previewDirectory(key: string): Promise<string | null> {
+    if (this.closed || this.options.disabled().includes('claude')) return null
+    const group = (await this.list()).find(item => item.key === key)
+    if (!group || this.closingThings.has(key) || (group.thing && group.thing.state !== 'open')) return null
+    return group.dir
   }
 
   private async changeProject(key: string): Promise<(Project & { thing?: ThingEntry }) | null> {
@@ -2466,6 +2477,7 @@ export class Groups {
         if ((await this.options.dispatch.state())?.runs.some(run => sessions.includes(run.session) && run.state === 'running')) return true
         return this.changing(thing.parent, thing.root, nested)
       }
+      await this.options.stopPreview?.(key)
       const result = await mergeCopy(thing, this.options.home, stamp, text, secrets, occupied, () => this.save())
       if (result.state === 'ok') await this.merged(key, thing)
       return result
@@ -2482,6 +2494,7 @@ export class Groups {
       if (thing.auto) await this.automation.stop(key)
       await this.turns.get(key)
       if (!await this.halt(key)) return false
+      await this.options.stopPreview?.(key)
       if (!await removeCopy(thing, this.options.home)) return false
       await this.closeThing(key, thing, 'dropped')
       return true
@@ -2489,7 +2502,7 @@ export class Groups {
     finally { this.closingThings.delete(key) }
   }
 
-  say(key: string, text: string, ask?: string, files?: readonly string[], look = false): Promise<GroupSay> {
+  say(key: string, text: string, ask?: string, files?: readonly string[], look = false, named = text): Promise<GroupSay> {
     const words = text.trim()
     const fileIds = files ?? []
     if (this.closed) return Promise.resolve('failed')
@@ -2507,7 +2520,7 @@ export class Groups {
     const admitted = this.admission(key, undefined, ask !== undefined || (!fileIds.length && progressQuery(words))).catch(() => 'failed' as const)
     return this.enqueue(key, async () => {
       const state = await admitted
-      return state === 'ok' ? this.deliver(key, text, ask, fileIds, look, generation) : state
+      return state === 'ok' ? this.deliver(key, text, ask, fileIds, look, generation, named) : state
     })
   }
 
@@ -2566,7 +2579,7 @@ export class Groups {
     return { files, images, text: paths.length ? '附件：\n' + paths.join('\n') : '' }
   }
 
-  private async deliver(key: string, raw: string, ask: string | undefined, fileIds: readonly string[], look: boolean, generation: number): Promise<GroupSay> {
+  private async deliver(key: string, raw: string, ask: string | undefined, fileIds: readonly string[], look: boolean, generation: number, named = raw): Promise<GroupSay> {
     const text = raw.trim()
     if (this.options.disabled().includes('claude')) return 'failed'
     const group = (await this.list()).find(item => item.key === key)
@@ -2627,7 +2640,7 @@ export class Groups {
     if (!attached) return 'failed'
     const message: GroupMessage = { id: randomUUID(), at: this.now(), from: 'me', kind: 'say', text,
       ...(ask !== undefined && { answer: ask }), ...(attached.files.length && { files: attached.files }), ...(look && { look }) }
-    const quotas = await this.quota.current(), targets = entry?.thing?.auto || takeover ? [] : mentions(text)
+    const quotas = await this.quota.current(), targets = entry?.thing?.auto || takeover ? [] : mentions(named)
     let available: Availability | undefined
     if (targets.length) {
       if (!(await stat(group.dir).catch(() => null))?.isDirectory()) return 'folder-missing'

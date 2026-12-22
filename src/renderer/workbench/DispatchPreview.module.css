@@ -1,0 +1,87 @@
+/* 看效果：和「看改动」同一张卡片、同一套按钮和意见的样子，这里只补页面框、标记和几种状态。 */
+.head { gap: 10px; }
+.head h2 { flex: none; min-width: 0; }
+.preview .place { flex: 0 1 auto; width: auto; max-width: 220px; min-width: 84px; height: 24px; font-size: 12px; }
+.placeOnly { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--s-dim); font: 11.5px/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.state { display: inline-flex; flex: none; }
+/* 电脑｜手机：和输入框旁的两段切换同一种样子。 */
+.width { display: inline-flex; flex: none; height: 24px; border: 1px solid var(--s-rule); }
+.preview .width button { padding: 0 9px; border: 0; background: transparent; color: var(--s-dim); font: 12px/18px var(--mono); white-space: nowrap; }
+.preview .width button[aria-checked='true'] { background: var(--s-ink); color: var(--s-bg); font-weight: 600; }
+.preview .width button:focus-visible { outline-offset: -2px; }
+:global([data-dsh-workbench][data-theme='night']) .preview .width { border-color: color-mix(in srgb, var(--s-ink) 55%, transparent); }
+:global([data-dsh-workbench][data-theme='night']) .preview .width button:not([aria-checked='true']) { color: var(--s-ink); }
+
+/* 还没跑、正在启动、没跑起来、不是网页 */
+.fill { display: flex; flex: 1; min-height: 0; padding: 24px 20px; overflow-y: auto; }
+.wide { width: 100%; }
+.acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
+.steps { display: grid; width: min(320px, 100%); margin: 8px auto 0; padding: 0; border-top: 1px solid var(--s-ink); list-style: none; text-align: start; }
+.steps li { display: grid; grid-template-columns: 10px minmax(0, 1fr) max-content; gap: 10px; align-items: center; min-height: 36px; border-bottom: 1px solid var(--edge); font-size: 13.5px; }
+.steps i { width: 8px; height: 8px; border: 1px solid var(--s-rule); }
+.steps b { color: var(--s-dim); font: 400 11.5px/18px var(--mono); }
+.steps li[data-state='done'] i { border-color: var(--s-ink); background: var(--s-ink); }
+.steps li[data-state='now'] { font-weight: 600; }
+.steps li[data-state='now'] i { border-color: var(--s-run); background: var(--s-run); }
+.steps li[data-state='now'] b { color: var(--s-ink); font-weight: 600; }
+.steps li[data-state='next'] { color: var(--s-dim); }
+.preview .why { justify-self: center; margin-top: 4px; }
+.why[aria-expanded='true'] svg { transform: rotate(90deg); }
+.detail, .output pre { margin: 0; padding: 8px 10px; border: 1px dashed var(--s-rule); background: var(--raised); color: var(--ink); font: 12px/19px var(--mono); text-align: start; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; text-wrap: wrap; }
+.detail { max-height: 180px; }
+.output { display: grid; gap: 8px; align-content: start; width: min(680px, 100%); margin: 0 auto; }
+.output h3 { display: flex; align-items: baseline; gap: 10px; padding-bottom: 6px; border-bottom: 1px solid var(--s-ink); font: 600 12px/18px var(--mono); letter-spacing: .08em; }
+.output h3:not(:first-child) { margin-top: 12px; }
+.output h3 time { color: var(--s-dim); font-weight: 400; letter-spacing: 0; }
+.output pre { max-height: 320px; }
+.output .acts { justify-content: flex-start; margin: 12px 0 0; }
+
+/* overflow 用 clip：页面里滚到某一处时，外面这两层不会被带着一起滚，标记才对得上。 */
+/* 做出来的页面：电脑宽度铺满，手机宽度居中、两边是斜线底。标记和小框盖在上面。 */
+.stage { position: relative; flex: 1; min-height: 120px; margin: 10px 20px 12px; border: 1px solid var(--s-rule); overflow: clip; }
+.stage[data-phone] { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--s-ink) 7%, transparent) 0 1px, transparent 1px 7px); }
+.stage[data-phone] .view { box-shadow: 0 0 0 1px var(--s-ink); }
+.stage[data-picking] { border-color: var(--amber); box-shadow: 0 0 0 2px var(--amber); }
+:global([data-dsh-workbench][data-theme='night']) .stage:not([data-picking]) { border-color: color-mix(in srgb, var(--s-ink) 45%, transparent); }
+.view { position: absolute; top: 0; background: #fff; overflow: clip; }
+.view iframe { display: block; border: 0; transform-origin: 0 0; }
+.num, .preview .pin { display: grid; flex: none; place-items: center; min-width: 20px; height: 20px; padding: 0 4px; border: 1px solid rgb(20,18,14); background: rgb(255,177,53); color: rgb(20,18,14); font: 600 11px/1 var(--mono); }
+/* 标记放在点的那一处的右上角，不盖住要说的东西。 */
+.preview .pin { position: absolute; z-index: 1; width: 22px; height: 22px; margin: -25px 0 0 3px; padding: 0; box-shadow: 0 0 0 2px #fff, 0 2px 6px rgb(0 0 0 / 35%); }
+/* 改好了等他看一眼的：空心。 */
+.num[data-check], .preview .pin[data-check] { background: #fff; }
+.preview .pin:disabled { opacity: 1; }
+.pin[data-on] { z-index: 2; }
+.editor { position: absolute; z-index: 3; box-shadow: 0 8px 22px rgb(0 0 0 / 26%); }
+/* 截图的一瞬间，写意见的小框和上次意见的标记让开；焦点还在，不打断打字。 */
+.stage[data-snapping] :is(.editor, .pin[data-check]) { opacity: 0; }
+.preview .editor textarea { min-height: 50px; resize: none; }
+
+/* 改好以后逐条看的、写了一半的、待发的：合起来最多占一半，超出的在里面滚，底部的发送一直看得见。 */
+.below { flex: 0 1 auto; min-height: 0; max-height: 50%; overflow-y: auto; overscroll-behavior: contain; }
+.below ul { max-height: none; overflow: visible; }
+.adrift { margin: 0 20px; padding: 6px 0 8px; border-top: 1px solid var(--s-ink); }
+.adrift p { color: var(--s-dim); font: 11.5px/18px var(--mono); }
+.checks { margin: 0 20px; border-top: 1px solid var(--s-ink); }
+.checks h4 { padding: 4px 0 0; color: var(--s-dim); font: 400 11.5px/18px var(--mono); }
+.checks h3 { padding: 7px 0 3px; font: 600 12px/18px var(--mono); }
+.below .checks ul { margin: 0; padding: 0 0 4px; border-top: 0; }
+.checks li { align-items: center; }
+.judge { display: inline-flex; gap: 6px; }
+.checks .doubt { grid-column: 1 / -1; margin: 4px 0 3px; }
+.preview .doubt textarea { min-height: 28px; resize: none; }
+.preview .acted { align-items: center; }
+.preview .judge button { height: 24px; padding: 0 10px; }
+.preview .foot { padding-bottom: 12px; }
+.preview .pick { height: 30px; padding: 0 10px; }
+.preview .foot > * { flex: none; }
+.preview .foot > span { flex: 1 1 0; }
+.preview .at:disabled { opacity: 1; }
+
+/* 卡片窄了：「重新打开页面」只留图标。 */
+@container (max-width: 680px) { .preview .reload { width: 26px; padding: 0; justify-content: center; } .reload span { display: none; } }
+@container (max-width: 480px) { .state { display: none; } .preview .foot > span { display: none; } }
+@media (max-width: 760px) { .stage, .checks, .adrift { margin-inline: 12px; } .below .checks ul { margin-inline: 0; } }
+@media (hover: hover) {
+  .preview .width button:not([aria-checked='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); color: var(--s-ink); }
+}

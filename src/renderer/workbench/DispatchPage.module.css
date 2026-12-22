@@ -134,6 +134,9 @@
 @container (max-width: 760px) { .members { display: none; } .cHead > .btn { margin-left: auto; } }
 /* 「看改动」跟在群名后面，不占右边那一排的位置；窄了只留图标，不挤掉用量和「都停下」。 */
 .dispatch .cHead > .btn:is([data-changes], [data-card]) { height: 24px; margin-left: 0; padding: 0 9px; }
+/* 「看效果」是新入口，卡片不太窄时一直带字；多了它以后，窄卡片先收起没超线的「今天」，「都停下」才放得下。 */
+@container (min-width: 721px) and (max-width: 880px) { .dispatch .cHead:has(> .ctx) > .btn[data-preview] { width: auto; padding: 0 9px; } .cHead:has(> .ctx) > .btn[data-preview] > span { display: inline; } }
+@container (max-width: 640px) { .cHead:has(> .btn[data-preview]):has(> .ctx) > .spent:not([data-over]) { display: none; } .cHead:has(> .btn[data-preview]):has(> .spent:not([data-over])) > .ctx { margin-left: auto; padding-left: 0; border-left: 0; } }
 /* 任务卡收走后留在群头的小按钮；这件事在等拍板或卡住时带一个色点、换边框色。 */
 .cHead > .btn[data-card] > i { flex: none; width: 7px; height: 7px; background: var(--s-run); }
 .cHead > .btn[data-card][data-state='blocked'] > i { background: var(--s-err); }
@@ -278,6 +281,8 @@
 .result svg { width: 14px; height: 14px; }
 .result span { min-width: 0; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; }
 .mBody > .results { margin-top: 2px; }
+/* 最近一条总结或汇报末尾的「看效果」。 */
+.dispatch .mLook { height: 24px; margin-top: 4px; padding: 0 10px; background: var(--raised); }
 /* 之前的事：一件两行，目标和状态、几点，下面是总结的一句和用了多少。 */
 .tPast { padding: 4px 0; }
 .dispatch .tOld { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 0 12px; align-items: center; width: 100%; padding: 5px 12px 5px 28px; border: 0; background: transparent; font-size: 13px; line-height: 20px; text-align: start; }
