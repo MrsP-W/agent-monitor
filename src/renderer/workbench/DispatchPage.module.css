@@ -318,7 +318,7 @@
 .bAsk { margin: -4px 6px 6px 34px; font-size: 13.5px; line-height: 21px; overflow-wrap: anywhere; }
 .bItem .choices { margin: 2px 0 8px 34px; }
 @container (max-width: 520px) { .bWho { display: none; } .bItem .choices { margin-left: 6px; } }
-/* 看板标题栏的三个视图：和输入框旁的两段切换同一种样子，选中的一段涂实。 */
+/* 看板标题栏的四个视图：和输入框旁的两段切换同一种样子，选中的一段涂实。 */
 .views { display: inline-flex; flex: none; height: 26px; margin-left: auto; border: 1px solid var(--s-rule); }
 .dispatch .views button { padding: 0 10px; border: 0; background: transparent; color: var(--s-dim); font: 12px/18px var(--mono); white-space: nowrap; }
 .dispatch .views button + button { border-left: 1px solid var(--s-rule); }
@@ -374,6 +374,24 @@
 .dAns span { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .bItem[data-kind='note'] .dAns { border-left-style: dashed; }
 .dRest { display: flex; justify-content: center; }
+/* 成效：两家并排的一张表，下面是最费的几件活，用量画成横条，都从同一条线起、按最费的那件比长短。 */
+.eTable { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.eTable :is(th, td) { padding: 7px 6px; border-bottom: 1px solid var(--edge); font-size: 13.5px; line-height: 21px; font-weight: 400; text-align: start; vertical-align: baseline; overflow-wrap: anywhere; }
+.eTable tbody th { color: var(--muted); }
+.eTable tbody td { font-weight: 600; font-variant-numeric: tabular-nums; }
+.eTable thead th { color: var(--c); font: 600 12px/18px var(--mono); }
+.eTable thead th > span { display: flex; align-items: center; gap: 8px; }
+.eTable small { margin-left: 8px; color: var(--muted); font-size: 12.5px; font-weight: 400; white-space: nowrap; }
+.eTable .eNone { color: var(--s-dim); font-weight: 400; }
+.eNote { padding: 8px 6px 0; color: var(--s-dim); font-size: 12.5px; line-height: 18px; }
+.eSay { padding: 8px 6px 0; font-size: 13.5px; line-height: 21px; }
+.eUse { display: grid; grid-template-columns: minmax(0, 1fr) 76px 72px; align-items: center; gap: 10px; margin-top: 2px; font: 12px/18px var(--mono); }
+.eUse > i { height: 8px; background: color-mix(in srgb, var(--s-ink) 8%, transparent); }
+.eUse > i > i { display: block; min-width: 2px; height: 100%; background: var(--c); }
+.eUse > b { font-weight: 600; text-align: end; white-space: nowrap; }
+.eUse > span { color: var(--s-dim); white-space: nowrap; }
+@container (max-width: 520px) { .eTable small { display: block; margin-left: 0; } }
+@container (max-width: 400px) { .eTable thead > tr > td { width: 30%; } .eTable thead th > span { gap: 4px; } }
 @container (max-width: 520px) { .dQ, .permit.dPermit, .dAns, .dRes { margin-left: 6px; } .dispatch .dMore { margin-left: 6px; } .dBar > .pick { flex-basis: 120px; } }
 .feedWrap { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
 /* 给读屏用的隐藏文字是绝对定位，以列表为准才跟着一起滚，不把外面的框撑高。 */

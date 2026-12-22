@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { Decision, RecapDone, RecapTodo } from '../../src/shared/dispatch.ts'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { dayKey, dayStart, dayTitle, decisionDays, decisionMatches, decisionProjects, doneGroups, filterDecisions, longQuestion, searchWords, todoGroups, whenText } from '../../src/renderer/workbench/monitor/days-view.ts'
+import { dayKey, dayStart, dayTitle, decisionDays, decisionMatches, decisionProjects, doneGroups, filterDecisions, longQuestion, passPercent, searchWords, sinceDay, todoGroups, whenText } from '../../src/renderer/workbench/monitor/days-view.ts'
 import type { DispatchText, NativeAsk } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
 import type { MonitorSession } from '../../src/renderer/workbench/monitor/model.ts'
 
@@ -61,4 +61,16 @@ it('决定按日期分组，新的在前；问题超过三行或很长才先收�
   const days = decisionDays([decision('old', 3 * 24 * 60), decision('a', 1), decision('y', 24 * 60), decision('b', 30)])
   expect(days.map(group => [group.day, group.items.map(item => item.id)])).toEqual([['2026-12-20', ['a', 'b']], ['2026-12-19', ['y']], ['2026-12-17', ['old']]])
   expect([longQuestion('要上线吗？'), longQuestion('一\n二\n三'), longQuestion('一\n二\n三\n四'), longQuestion('长'.repeat(121))]).toEqual([false, false, true, true])
+})
+
+it('成效：不到 5 件不给百分比，没全过不写成 100%，有过的不写成 0%', () => {
+  expect([[0, 0], [4, 4], [6, 8], [0, 5], [5, 5], [299, 300], [1, 300]].map(([passed, total]) => passPercent({ passed: passed!, total: total! }))).toEqual([undefined, undefined, 75, 0, 100, 99, 1])
+})
+
+it('成效：一次通过从哪天开始记；这段时间第一天就有的不说明', () => {
+  const since = (date: Date | null, days: 7 | 30) => sinceDay({ at: now, days, outcomeSince: date && date.getTime() })
+  expect(since(null, 7)).toBeNull()
+  expect(since(new Date(2026, 11, 14, 23), 7)).toBeUndefined()
+  expect(since(new Date(2026, 11, 15), 7)).toEqual({ m: 12, d: 15 })
+  expect(since(new Date(2026, 11, 14), 30)).toEqual({ m: 12, d: 14 })
 })
