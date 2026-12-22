@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -24,6 +25,8 @@ const save = (title = '起点') => { git('add', '-A'); git('commit', '-qm', titl
 
 function group(dir = root) {
   const state = vi.fn(async () => ({ at: Date.now(), runs: [] as DispatchRun[] }))
+  mkdirSync(join(home, '群'), { recursive: true })
+  writeFileSync(join(home, '群/groups.json'), JSON.stringify({ [key]: { dir, models: {} } }))
   const groups = new Groups({ home, store: join(home, '群'), disabled: () => [], dispatch: { state },
     projects: { read: async () => [{ key, name: key, chats: [{ dir, hidden: false }] }] } } as ConstructorParameters<typeof Groups>[0])
   const places = async () => (await groups.changes(key))!.places
@@ -372,11 +375,12 @@ it('跨天的事从起头算，做完后只列今天，历史的每个文件按�
 
 it('从预加载入口读、看、提交，主进程拒绝伪造窗口、多余参数和错误类型', async () => {
   await put('a')
+  const id = 'dir:' + root
+  await mkdir(join(home, 'groups'), { recursive: true })
+  await writeFile(join(home, 'groups/groups.json'), JSON.stringify({ [id]: { dir: root, models: {} } }))
   const host = await standaloneFixture(home)
   try {
     const bridge = host.bridge.dispatch!
-    host.chooseRoot.mockResolvedValueOnce({ canceled: false, filePaths: [root] })
-    const id = (await bridge.addFolder())!
     const view = (await bridge.changes(id))!.places[0]!
     expect((await bridge.changeText(id, root, 'a'))?.hunks[0]?.[0]?.text).toBe('一行')
     const handler = host.handlers.get('monitor:dispatch')!
@@ -548,6 +552,9 @@ it('别的群用同一个文件夹正在改时也不能提交；上层只是放�
   const { groups, main, commit } = group()
   const all = Reflect.get(groups, 'options') as { projects: { read: () => Promise<unknown> } }
   const chat = (name: string, dir: string) => ({ key: name, name, chats: [{ dir, hidden: false }] })
+  await writeFile(join(home, '群/groups.json'), JSON.stringify({
+    [key]: { dir: root, models: {} }, 别的群: { dir: root, models: {} }, 上层: { dir: home, models: {} },
+  }))
   all.projects.read = async () => [chat(key, root), chat('别的群', root), chat('上层', home)]
   const live = Reflect.get(groups, 'live'), starting = Reflect.get(groups, 'starting')
   const { stamp } = await main()

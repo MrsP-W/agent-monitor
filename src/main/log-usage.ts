@@ -21,7 +21,7 @@ export interface LogUsageRequest {
 }
 
 export type GroupLog = Pick<UsageLog, 'path' | 'dev' | 'ino'> & (
-  { agent: 'claude' } | { agent: 'codex' | 'antigravity'; session: string; startedAt: number; endedAt?: number }
+  { agent: 'claude' } | { agent: 'codex' | 'antigravity'; checkRun?: string; taskAt?: number; session: string; startedAt: number; endedAt?: number }
 )
 /** 成效统计用的一份派活日志（Codex 为 rollout，Antigravity 为 events.jsonl）。 */
 export interface EffectLog {
@@ -424,7 +424,7 @@ export class GroupLogUsage {
         if (!run) continue
         // Antigravity 的步骤没有时间时，按这件活派出的本地日期入账。
         const at = Number.isFinite(entry.at) ? entry.at : run.startedAt
-        add(sourceOf(path + ':' + run.startedAt), run.agent, { at, tokens: entry.tokens }, sessions.includes(run.session) ? run.startedAt : undefined)
+        add(sourceOf(path + ':' + run.startedAt), run.agent, { at, tokens: entry.tokens }, run.taskAt ?? (sessions.includes(run.session) ? run.startedAt : undefined))
       }
     }
     return result

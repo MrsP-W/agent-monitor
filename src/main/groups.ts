@@ -5,10 +5,14 @@ import { appendFile, lstat, mkdir, open, readdir, readFile, readlink, realpath, 
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual, types } from 'node:util'
-import { writeFileAtomic } from '../shared/atomic-write/index.ts'
+import { withFileLock, writeFileAtomic } from '../shared/atomic-write/index.ts'
 import { Automations, runCheck, type AutoJob } from './automations.ts'
-import { charterPrefix } from '../shared/committee.ts'
-import { maxFixes, type AutoDraft, type AutoResult, askOutcomes, type AgentQuota, type DayRecap, type Decision, type DecisionsSnapshot, dayTokenLine, taskTokenLine, type EffectAgentSummary, type EffectDays, type EffectJob, type EffectResult, type EffectReviewSummary, type EffectSnapshot, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, maxThings, lookAt, lookOf, openAsks, type OutcomeResult, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot, type GroupThing, type OpenThing, type RecapDone, type RecapTodo, type ThingRef } from '../shared/dispatch.ts'
+import { AcceptanceBook, TaskCheck, cleanAcceptanceCopies, codeState, edits, observeResult, verdict, toolWork, type CheckStart, type Edit } from './acceptance.ts'
+import { observedCommand } from './observed-command.ts'
+import type { Proof } from '../shared/acceptance.ts'
+import type { Committee } from './committee.ts'
+import { charterPrefix, type Bot } from '../shared/committee.ts'
+import { defaultContextLimit, maxFixes, type AutoDraft, type AutoResult, askOutcomes, type AgentQuota, type DayRecap, type Decision, type DecisionsSnapshot, dayTokenLine, taskTokenLine, type EffectAgentSummary, type EffectDays, type EffectJob, type EffectResult, type EffectReviewSummary, type EffectSnapshot, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, maxThings, lookAt, lookOf, openAsks, type OutcomeResult, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot, type GroupThing, type OpenThing, type RecapDone, type RecapTodo, type ThingRef } from '../shared/dispatch.ts'
 import { groupTasks, partOf, sameText, taskClosed, taskParts } from '../shared/group-tasks.ts'
 import { dayKeyOf } from './monitor-usage.ts'
 import { readCopyOrigins, startOfDay, type CopyOrigin, type EffectLogWindow, type EffectUsageRequest, type EffectUsageResult, type GroupLog, type GroupUsage, type GroupUsageRequest, type UsageSource } from './log-usage.ts'
@@ -26,7 +30,8 @@ import { changeText, commitChanges, hasRepository, readChanges, type Project } f
 import type { ChangesSnapshot, ChangeText, CommitResult, MergeResult } from '../shared/changes.ts'
 import { checkCopy, copyChanges, copyText, createCopy, mergeCopy, planCopy, removeCopy, wasMerged } from './things.ts'
 import { RunProjects, type ProjectGroup } from './run-projects.ts'
-import type { RoleChoice } from './roles.ts'
+import { charter, duties, projectModels } from './committee-build.ts'
+import { projectRoles, type RoleChoice } from './roles.ts'
 
 /** 全部说完、没有活在后台时，多等一会儿再收掉进程：总指挥接着说就不用重开。 */
 const IDLE_MS = 20_000
@@ -155,11 +160,13 @@ interface StoredFile {
 /** 群里的规矩。只补群聊怎么说话，怎么分工仍按总指挥自己的规则文件。 */
 const groupRules = `你在「Agent 监控台」的项目群里。群成员：总指挥（就是你的用户本人）、你（Claude Code，负责分工）、Codex、Antigravity。总指挥在群里说一句话，你按他的分工规则安排三家干活，谁做完谁自己汇报。
 
-只有以下面五种标签开头的话会发到群里，别的话总指挥看不到。标签单独起头，一次只发一条，用不懂技术也看得懂的大白话，不写文件名和命令：
+只有以下面六种标签开头的话会发到群里，别的话总指挥看不到。标签单独起头，一次只发一条，用不懂技术也看得懂的大白话，不写文件名和命令：
 【分工】动手前发一次。第一行写「目标：」加一句不超过 30 字的目标。他这句话是在补充或接着做同一件事，就照抄原来的目标，是另一件事才写新的。接着一句话说你的判断，然后每家一行，没活的不写：
 - Codex：做什么
 - Antigravity：做什么
 - Claude Code：你自己做什么
+- 标准：一句能核对的结果（要改文件才写，每次 1 至 5 条，每条不超过 60 字，来自立项书的行尾加「（立项书 1）」标明第几条成功标准）
+【标准】只查只答不列标准。不分工的小活，改项目文件前每行写「- 一句话」，第一次把这件事的要求列全，途中补充的也算在内。列好直接开工。已有标准用「- 加：…」，只有总指挥这轮亲口要求才能「- 改 2：…」「- 删 2」。立项书的阶段标准已列好，不重复写。收尾前把测试、构建这类检查在项目文件夹里各自单独跑一遍，不和别的命令连着写，时间长的把超时调长，不放后台，结果才能当核对的依据。
 【汇报】你自己那一份做完时发：做了什么、结果怎样，两三句。
 【等你拍板】有事非他定不可时发：第一行是问题，接着说清各选项的后果和你的建议，最后每个选项一行「- 选项」，推荐的放第一个，最多四个，每个不超过 12 个字。发完就结束这一回合，等他回话。不要用提问工具。
 【总结】全部做完后发一句：做成了什么、要不要他做什么。不重复各家说过的。
@@ -184,14 +191,15 @@ Codex 和 Antigravity 的汇报会自动以它们自己的名字发到群里，�
 动手改代码前，先看一眼这个项目的分支、工作树和最近提交；发现别人做到一半的同类改动，先发【等你拍板】说清，不要重做一遍。
 一句话就能答的问题，或你自己几步就能做完的小事，不发【分工】，做完直接发【汇报】。`
 
-/** 群里的规矩加上分工页选的界面模型。 */
+/** 群里的规矩加上这个项目的界面模型。 */
 export function rulesWith(ui: RoleChoice): string {
   const picks = [...ui.model === 'default' ? [] : [`model 填 ${ui.model}`], ...ui.effort === 'default' || !ui.effort ? [] : [`effort 填 ${ui.effort}`]]
   return picks.length ? `${groupRules}\n\n总指挥没点名让谁做时，做界面和视觉的活交给子 Agent（Agent 工具的 ${picks.join('，')}），你负责说清要求和验收。几行以内的样式小改自己做。` : groupRules
 }
 
-type Speech = Pick<GroupMessage, 'kind' | 'text' | 'tasks' | 'options' | 'goal' | 'results'>
-const KINDS = { 分工: 'plan', 汇报: 'report', 等你拍板: 'ask', 总结: 'summary', 记下: 'note' } as const
+const longStandard = '有标准超过 60 字，已略过。请缩短后再列。'
+type Speech = Pick<GroupMessage, 'kind' | 'text' | 'tasks' | 'options' | 'goal' | 'results'> & { standards?: Edit[]; tooLong?: true }
+const KINDS = { 分工: 'plan', 标准: 'status', 汇报: 'report', 等你拍板: 'ask', 总结: 'summary', 记下: 'note' } as const
 const bullet = /^\s*[-*•]\s+(.+?)\s*$/u
 const bare = (text: string) => text.replace(/\*\*/gu, '').trim()
 
@@ -222,21 +230,29 @@ function takeResults(lines: string[]) {
 
 /** 把 Claude 说的一段话按标签拆成群消息；标签前面的话不发。 */
 export function parseSpeech(text: string): Speech[] {
-  const parts = text.split(/^[ \t>*#]*【(分工|汇报|等你拍板|总结|记下)】(?:\*\*)?[ \t]*[：:]?/mu)
+  const parts = text.split(/^[ \t>*#]*【(分工|标准|汇报|等你拍板|总结|记下)】(?:\*\*)?[ \t]*[：:]?/mu)
   const speeches: Speech[] = []
   for (let i = 1; i < parts.length; i += 2) {
     const kind = KINDS[parts[i] as keyof typeof KINDS]
     const lines = parts[i + 1]!.trim().split('\n')
-    if (kind === 'plan') {
+    const skipped: { tooLong?: true } = {}
+    const tooLong = () => { skipped.tooLong = true }
+    if (kind === 'status') {
+      const standards = edits(lines.flatMap(line => bullet.test(line) ? [bare(bullet.exec(line)![1]!)] : []), false, tooLong)
+      if (standards.length || skipped.tooLong) speeches.push({ kind, text: '', standards, ...skipped })
+    } else if (kind === 'plan') {
       const goal = /^目标\s*[：:]\s*(.+)$/u.exec(bare(lines[0]!))?.[1]?.trim()
       if (goal) lines.shift()
-      const tasks: NonNullable<GroupMessage['tasks']> = [], rest: string[] = []
+      const tasks: NonNullable<GroupMessage['tasks']> = [], rest: string[] = [], criteria: string[] = []
       for (const line of lines) {
+        const standard = /^标准\s*[：:]\s*(.+)$/u.exec(bare(bullet.exec(line)?.[1] ?? ''))
+        if (standard) { criteria.push(standard[1]!); continue }
         const item = /^(Codex|Antigravity|Claude Code|Claude)\s*[：:]\s*(.+)$/iu.exec(bare(bullet.exec(line)?.[1] ?? ''))
         if (item) tasks.push({ from: item[1]!.toLowerCase().split(' ')[0] as 'codex' | 'antigravity' | 'claude', text: item[2]! })
         else rest.push(line)
       }
-      speeches.push({ kind, text: rest.join('\n').trim(), ...(goal && { goal }), ...(tasks.length && { tasks }) })
+      const standards = edits(criteria, true, tooLong)
+      speeches.push({ kind, ...skipped, ...(standards.length && { standards }), text: rest.join('\n').trim(), ...(goal && { goal }), ...(tasks.length && { tasks }) })
     } else if (kind === 'ask') {
       const options: string[] = []
       while (lines.length > 1) {
@@ -251,7 +267,7 @@ export function parseSpeech(text: string): Speech[] {
       speeches.push({ kind, text: lines.join('\n').trim(), ...(results.length && { results }) })
     }
   }
-  return speeches.filter(item => item.text || item.tasks || item.options || item.goal || item.results)
+  return speeches.filter(item => item.text || item.tasks || item.options || item.goal || item.results || item.standards || item.tooLong)
 }
 
 /** 报告里写给总指挥的那几句；没按要求写的取第一段。 */
@@ -352,12 +368,14 @@ interface Entry {
   direct?: DirectJob[]
   dir: string
   session?: string
+  /** 当前对话已收到的岗位分工，换对话时清除。 */
+  staff?: string
   past?: string[]
-  /** 在这里手动加的文件夹。 */
+  /** 登记文件夹时记下的群名。 */
   added?: string
   /** 退出时 Claude 还在干活，记下时间和当时等着交回的派活。 */
   interrupted?: { at: number; runs: string[]; delivery?: Delivery; look?: boolean }
-  /** 立项时批准的总负责和界面模型，只用在这个项目；没有就照分工页。 */
+  /** 立项时批准的总负责和界面模型。即使两者都没有，也用空对象标记立项。 */
   models?: ProjectModels
   /** 群里另开的一件事；dir 是副本里对应的文件夹。key 是「thing:编号」。 */
   thing?: ThingEntry
@@ -373,6 +391,12 @@ export interface ThingEntry extends GroupThing {
   branch: string
   base: string
 }
+/** 5.44.0 起只有委员会登记时才写 models。副本随所属项目。 */
+function projectKey(index: Record<string, Entry>, key: string) {
+  const owner = index[key]?.thing?.parent ?? key
+  return index[owner]?.models ? owner : undefined
+}
+
 const sessionsOf = (entry: Entry) => entry.session ? [...entry.past ?? [], entry.session] : []
 interface Recovery { pending: DispatchRun[]; ended: string[] }
 interface Sweep {
@@ -443,13 +467,18 @@ async function readContext(log: SessionLog): Promise<Usage | undefined> {
 
 type Availability = Awaited<ReturnType<ChatCli['available']>>
 interface Live {
+  checkStarts?: Map<string, CheckStart>
+  checks?: Map<string, { task: string; run: NonNullable<ReturnType<typeof observedCommand>> }>
+  named?: boolean
   auto?: { key: string; copy: string; pending: boolean }
   original?: string
   dir: string
   permits: Permits
   child: ChildProcessWithoutNullStreams
   delivery: Delivery
-  handoff?: string
+  handoff?: { text: string; staff?: string }
+  entry: Entry
+  owner: string
   /** 已经补发，等日志确认后才能清掉磁盘上的中断记录。 */
   replaying?: boolean
   /** 总指挥最近一句选了「只看不改」：它和子 Agent 每次动手前都照这个答。 */
@@ -461,7 +490,7 @@ interface Live {
   /** Claude 答应每次动手前先问监控台；没答应就不把只看的话交给它。 */
   guarded: Promise<boolean>
   guard: (ok: boolean) => void
-  /** 开起来时用的模型参数；分工页改了就不再一样。 */
+  /** 启动时的模型参数，空闲时与当前分工比较。 */
   models: string[]
   limit: number
   usage: Usage | undefined
@@ -690,20 +719,22 @@ function isEffectUnfinished(result: EffectResult): boolean {
 }
 
 export interface GroupsOptions {
+  forGroup?: Committee['forGroup']
   stopPreview?: (key: string) => Promise<boolean>
   /** 群聊记录放哪里。 */
   store: string
   copiesRoot?: string
   home: string
-  dispatch: Pick<Dispatch, 'available' | 'state' | 'runsOn' | 'days' | 'detail' | 'stop' | 'pickFolder'> & Partial<Pick<Dispatch, 'usageLogs' | 'effectRuns'>>
+  dispatch: Pick<Dispatch, 'available' | 'state' | 'runsOn' | 'days' | 'detail' | 'stop'> & Partial<Pick<Dispatch, 'usageLogs' | 'effectRuns'>>
   usage?: (request: GroupUsageRequest) => Promise<GroupUsage | undefined>
   effectUsage?: (request: EffectUsageRequest) => Promise<EffectUsageResult | undefined>
   /** 三家现在的额度；读数在别处缓存着，随时可以问。 */
-  quotas?: () => Promise<AgentQuota[]>
+  quotas?: (group?: 'Gemini') => Promise<AgentQuota[]>
+  sensitiveWords?: () => readonly string[]
   projects: Pick<ClaudeProjects, 'read'>
   cli: Pick<ChatCli, 'available' | 'root' | 'environment' | 'refreshShellEnvironment'>
   disabled: () => readonly string[]
-  /** 分工页里给分工和做界面选的模型。 */
+  /** 项目未单独指定时沿用的总负责和界面模型。 */
   roles: () => Promise<{ lead: RoleChoice & { context: number }; ui: RoleChoice }>
   /** 这台电脑的派活脚本会不会读分工配置。 */
   configurable: () => Promise<boolean>
@@ -726,6 +757,11 @@ export interface GroupsOptions {
 
 /** 项目群：一个项目按事换新的 Claude 对话，由它给三家分工；群聊记录自己存一份。 */
 export class Groups {
+  private readonly handwritten = new WeakSet<GroupMessage>()
+  private readonly books = new Map<string, Promise<AcceptanceBook>>()
+  private readonly checks = new Map<string, { check: TaskCheck; done: Promise<void> }>()
+  private readonly viewedVerdicts = new WeakMap<Proof, number>()
+  private readonly stoppedChecks = new Set<string>()
   private entries: Promise<Record<string, Entry>> | undefined
   private readonly messages = new Map<string, Promise<GroupMessage[]>>()
   private readonly live = new Map<string, Live>()
@@ -740,10 +776,11 @@ export class Groups {
   private readonly conclusions = new Map<string, Promise<string>>()
   /** 已经过去且没有在跑任务的日子，缓存那天的派活记录，翻页时不重复扫盘。 */
   private readonly dayRuns = new Map<string, DispatchRun[]>()
+  private emptyDays = { signature: '', days: new Set<string>() }
   /** 同一时间范围 30 秒内重复取成效时直接返回缓存，跨自然日失效。 */
   private readonly effectCache = new Map<string, { at: number; day: string; value: EffectSnapshot }>()
   private readonly effectPending = new Map<string, Promise<EffectSnapshot | null>>()
-  private readonly totals = new Map<string, { at: number; pending: boolean; value?: GroupUsage }>()
+  private readonly totals = new Map<string, { at: number; pending: boolean; value?: GroupUsage; refresh?: () => void }>()
   private readonly dayChecking = new Map<string, Promise<unknown>>()
   private readonly activeDay = new Map<string, string>()
   private usageSince?: Promise<number>
@@ -774,17 +811,19 @@ export class Groups {
     this.startedAt = this.now()
     this.quota = new GroupQuota(options.quotas, this.now)
     this.automation = new Automations(options.store, this.now,
-      () => this.autoEnabled(), async parent => (await this.list()).some(group => group.key === parent && !group.thing),
+      () => this.autoEnabled(), async parent => projectKey(await this.index(), parent) === parent,
       job => this.startAuto(job), (key, result) => this.autoNotice(key, result))
     this.direct = new DirectDispatch(options, {
+      rolesFile: key => this.rolesFile(key),
       now: this.now, active: () => !this.closed, save: () => this.save(),
       changed: () => { this.swept = 0; if (!this.closed) this.watch() },
       status: (key, text) => this.post(key, { from: 'claude', kind: 'status', text }),
+      writing: (key, agent, message, words) => this.directStandards(key, agent, message, words),
       claudeDirs: () => [...this.live.values()].filter(live => !live.look && (live.turn || live.tasks || live.permits.waiting)).map(live => live.dir),
     })
   }
 
-  get count() { return new Set([...this.starting, ...this.direct.keys, ...this.running.keys(), ...[...this.live].filter(([, item]) => busy(item)).map(([key]) => key)]).size }
+  get count() { return new Set([...this.checks.keys(), ...this.starting, ...this.direct.keys, ...this.running.keys(), ...[...this.live].filter(([, item]) => busy(item)).map(([key]) => key)]).size }
   /** 点了这个群的通知：页面下一次来取时带上，直接切过去。 */
   focus(key: string) { this.focused = { key, at: this.now() } }
 
@@ -816,6 +855,195 @@ export class Groups {
   }
   private keyHash(key: string) { return createHash('sha256').update(key).digest('hex').slice(0, 24) }
   private logPath(key: string) { return join(this.options.store, this.keyHash(key) + '.jsonl') }
+  private book(key: string) {
+    if (!this.books.has(key)) this.books.set(key, AcceptanceBook.load(join(this.options.store, this.keyHash(key) + '.acceptance.json'), this.options.sensitiveWords))
+    return this.books.get(key)!
+  }
+
+  private async baseline(key: string, id: string) {
+    const task = (await this.book(key)).get(id), entry = (await this.index())[key]
+    if (!entry || task.before !== undefined || !await hasRepository(entry.dir)) return
+    const code = await codeState(entry.dir, this.options.home).catch(() => undefined)
+    if (code) { task.before = code.stamp; task.origin = code.origin }
+  }
+
+  private async seed(key: string, message: GroupMessage) {
+    const entry = (await this.index())[key]
+    if (entry?.thing?.auto) return
+    const info = this.options.forGroup?.(entry?.thing?.parent ?? key)
+    const stage = info?.proposal.milestones[info.step]
+    if (!stage) return
+    const parts = taskParts(await this.sorted(key))
+    if (parts[0]?.id !== message.id) return
+    const book = await this.book(key)
+    if (book.view(message.id)) return
+    book.edit(message.id, stage.pass.map(text => ({ text })), false, [], stage)
+    await this.baseline(key, message.id)
+    await book.save()
+  }
+
+  private async standards(key: string, changes: Edit[], named: boolean, tooLong = false) {
+    const part = taskParts(await this.sorted(key)).at(-1)
+    if (!part) return
+    const book = await this.book(key), merged = book.merge(part)
+    if (tooLong) await this.post(key, { from: 'claude', kind: 'status', text: longStandard })
+    if (!changes.length) { if (merged) await book.save(); return }
+    const group = (await this.index())[key]?.thing?.parent ?? key
+    const text = book.edit(part.id, changes, named, this.options.forGroup?.(group)?.proposal.done.map(row => row.text))
+    if (text || merged) {
+      await this.baseline(key, part.id)
+      await book.save()
+    }
+    if (text) await this.post(key, { from: 'claude', kind: 'status', accept: part.id, text })
+  }
+
+  private async directStandards(key: string, agent: DispatchRun['agent'], message: string, named?: string) {
+    const part = taskParts(await this.sorted(key)).find(p => p.messages.some(m => m.id === message))
+    if (!part) return
+    const book = await this.book(key), task = book.get(part.id)
+    const words = named?.trim() || part.messages.find(m => m.id === message)!.text
+    if (!task.items.length) {
+      const speeches = parseSpeech(words)
+      if (speeches.some(speech => speech.tooLong)) await this.post(key, { from: 'claude', kind: 'status', text: longStandard })
+      const listed = speeches.flatMap(speech => speech.standards ?? [])
+      book.edit(part.id, listed.length ? listed : [{ text: [...words].slice(0, 60).join('') }], false)
+    }
+    if (!task.doer.includes(agent)) task.doer.push(agent)
+    await this.baseline(key, part.id)
+    await book.save()
+  }
+
+  private async beforeWrite(key: string, live: Live, row: any, { agents, remind }: ReturnType<typeof toolWork>) {
+    const input = row.request.input
+    if (live.halted || live.closing || this.closed) return this.answerTool(live, row.request_id, { deny: '已经停下。' })
+    if (live.look || live.lookers.has(input.agent_id)) { this.control(live, row); return }
+    if (live.original && input.tool_name !== 'Bash') {
+      const denied = await this.copyWrite(live, input)
+      if (denied) return this.answerTool(live, row.request_id, denied)
+    }
+    const part = taskParts(await this.sorted(key)).at(-1)
+    if (part) {
+      const book = await this.book(key), task = book.get(part.id)
+      if (remind && !task.items.length && !task.reminded) {
+        task.reminded = true
+        await book.save()
+        return this.answerTool(live, row.request_id, { deny: '这件事还没列标准。请先发【标准】，把原来的要求和途中补充的一次列全，每行「- 一句话」写清做到什么算完，再动手。' })
+      }
+      const added = agents.filter(agent => !task.doer.includes(agent))
+      if (added.length) {
+        await this.baseline(key, part.id)
+        task.doer.push(...added)
+        await book.save()
+      }
+    }
+    if (live.halted || live.closing || this.closed) return this.answerTool(live, row.request_id, { deny: '已经停下。' })
+    if (live.look) { this.control(live, row); return }
+    this.answerTool(live, row.request_id, undefined)
+  }
+
+  private async stopCheck(key: string, manual = false) {
+    const active = this.checks.get(key)
+    if (active) await Promise.all([active.check.stop(manual), active.done])
+  }
+
+  /** 沿用任务卡的归属和收尾判断。核对进程单独记，不能让合回以为还有人在改。 */
+  private async checkTask(key: string, entry: Entry, runs: DispatchRun[]) {
+    const book = await this.book(key)
+    if (!book.tasks.size || this.checks.has(key)) return
+    const messages = await this.sorted(key), parts = taskParts(messages)
+    let changed = false
+    for (const part of parts) if (book.merge(part)) changed = true
+    for (const run of runs) {
+      if (run.role !== 'write') continue
+      const part = parts.find(p => p.messages.some(m => m.run === run.id)) ?? partOf(parts, run.startedAt) ??
+        parts.find(p => p.startedAt - run.startedAt < 1000)
+      const task = part && book.tasks.get(part.id)
+      if (!task) continue
+      if (!task.doer.includes(run.agent)) { task.doer.push(run.agent); changed = true }
+      if (!run.id.startsWith('direct:') && (!task.write || task.write.startedAt < run.startedAt)) {
+        task.write = { id: run.id, dir: run.dir, startedAt: run.startedAt }
+        changed = true
+      }
+    }
+    if (changed) await book.save()
+    const live = this.live.get(key)
+    if (this.closed || this.options.disabled().includes('claude') || this.starting.has(key) || this.closingThings.has(key) || entry.interrupted || entry.direct?.length ||
+      this.stoppedChecks.has(key) || live && busy(live) || openAsks(messages).size || runs.some(run => run.state === 'running')) return
+    // 新的一件可能打断上一件的核对。按每件自己的最后一句补齐，核对通知不属于新一轮。
+    const rounds = new Map(parts.map(part => [part.id, part.messages.at(-1)!.id]))
+    const pending = groupTasks(messages, runs, acting(live, messages, runs), parts.length).filter(row => {
+      const task = book.tasks.get(row.id)
+      return row.state === 'done' && task?.items.length && task.round !== rounds.get(row.id)
+    })
+    const current = pending[0]
+    if (!current) return
+    const task = book.get(current.id)
+    // 只回答了问题，没派写活、没动手，收起助手多列的标准。立项书和分工里的标准保留。
+    if (!task.doer.length && !task.reminded && task.checkedAt === undefined && !Object.keys(task.original).length &&
+        !parts.find(part => part.id === current.id)?.messages.some(m => m.kind === 'plan')) {
+      task.items = []
+      await book.save()
+      if (pending.length > 1) this.swept = 0
+      return
+    }
+    const round = rounds.get(current.id)!
+    if (this.closed || this.checks.has(key) || this.starting.has(key) || this.stoppedChecks.has(key) || this.closingThings.has(key) || thingClosed(entry.thing)) return
+    const check = new TaskCheck()
+    const host = { ...this.options, disabled: () => this.quota.out ? [...this.options.disabled(), 'claude'] : this.options.disabled() }
+    const done = this.rolesFile(key).then(rolesFile =>
+      check.run({ ...host, rolesFile }, book, current.id, round, current.startedAt, entry.dir, entry.thing?.copy))
+      .then(async text => {
+        if (text && !this.closed) await this.post(key, { from: 'claude', kind: 'status', text, accept: current.id })
+        const cache = this.totals.get(key)
+        if (cache) cache.at = 0
+      }).catch(() => {}).finally(() => {
+        this.checks.delete(key)
+        if (!this.closed && (pending.length > 1 || !book.tasks.get(current.id)?.round)) this.swept = 0
+      })
+    this.checks.set(key, { check, done })
+  }
+
+  /** 总指挥也可能在群外继续改。只在查看最新那件事时复查代码状态，没变不再问助手；更早的事保留当时的结论，后来的改动属于后来的事。 */
+  private async revisit(key: string, id: string, book: AcceptanceBook) {
+    const task = book.tasks.get(id)
+    if (!task?.stamp || !task.round || this.checks.has(key) || this.stoppedChecks.has(key)) return
+    const seen = task.items.flatMap(item => item.state === 'met' || item.state === 'unmet' ? item.proof : []).find(p => p.kind === 'seen')
+    if (!seen || this.now() - (this.viewedVerdicts.get(seen) ?? -Infinity) < USAGE_MS) return
+    this.viewedVerdicts.set(seen, this.now())
+    const entry = (await this.index())[key], stamp = task.stamp
+    if (!entry || thingClosed(entry.thing) || this.closed) return
+    const code = await codeState(entry.dir, this.options.home, task.write?.dir, entry.thing?.copy, task.origin)
+    if (this.closed || task.stamp !== stamp || code.stamp === stamp || this.checks.has(key)) return
+    delete task.round
+    this.swept = 0
+    await this.sweep()
+  }
+
+  async judge(key: string, id: string, criterion: string, result: 'met' | 'unmet') {
+    if (!projectKey(await this.index(), key)) return false
+    if (this.closed || this.options.disabled().includes('claude')) return false
+    const entry = (await this.index())[key]
+    if (!entry || thingClosed(entry.thing)) return false
+    const book = await this.book(key), task = book.tasks.get(id)
+    if (!task) return false
+    const code = await codeState(entry.dir, this.options.home, task.write?.dir, entry.thing?.copy, task.origin).catch(() => undefined)
+    const current = taskParts(await this.sorted(key)).at(-1)
+    const historical = current?.id !== id
+    if (!code || !historical && task.stamp && code.stamp !== task.stamp) {
+      await this.post(key, { from: 'claude', kind: 'status', accept: id, text: code
+        ? '核对后内容又改了，这次结论没有保存。' : '现在读不到这件事的内容，这次结论没有保存。' })
+      if (code && !historical) {
+        delete task.round
+        this.swept = 0
+        await this.sweep()
+      }
+      return false
+    }
+    if (!await book.judge(id, criterion, result, code.stamp, this.now(), historical)) return false
+    await this.post(key, { from: 'claude', kind: 'status', accept: id, text: verdict(task.items) })
+    return true
+  }
+
   private get filesRoot() { return join(this.options.store, 'files') }
 
   private async inspectStoredFile(keyHash: string, id: string): Promise<StoredFile | null> {
@@ -858,10 +1086,15 @@ export class Groups {
 
   private async lookupFile(id: string, key?: string): Promise<StoredFile | null> {
     if (!FILE_ID.test(id)) return null
+    const index = await this.index()
+    if (key !== undefined && !projectKey(index, key)) return null
     const expectedHash = key === undefined ? undefined : this.keyHash(key)
+    // 预览和打开只有附件编号，磁盘查找和内存命中都要核对所属群。
+    const allowed = new Set(expectedHash === undefined
+      ? Object.keys(index).filter(k => projectKey(index, k)).map(k => this.keyHash(k)) : [expectedHash])
     const cached = this.attachments.get(id)
     if (cached) {
-      if (expectedHash !== undefined && cached.keyHash !== expectedHash) return null
+      if (!allowed.has(cached.keyHash)) return null
       const info = await lstat(cached.path).catch(() => null)
       if (info && !info.isSymbolicLink() && info.isFile() && info.size === cached.file.size) return cached
       this.attachments.delete(id)
@@ -870,7 +1103,7 @@ export class Groups {
     const rootInfo = await lstat(this.filesRoot).catch(() => null)
     if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) return null
     for (const hash of await readdir(this.filesRoot).catch(() => [])) {
-      if (!KEY_HASH.test(hash)) continue
+      if (!KEY_HASH.test(hash) || !allowed.has(hash)) continue
       const hashInfo = await lstat(join(this.filesRoot, hash)).catch(() => null)
       if (!hashInfo || hashInfo.isSymbolicLink() || !hashInfo.isDirectory()) continue
       const found = await this.inspectStoredFile(hash, id)
@@ -937,6 +1170,7 @@ export class Groups {
     }
   }
   async openResult(key: string, messageId: string, index: number): Promise<boolean> {
+    if (!projectKey(await this.index(), key)) return false
     if (this.closed || !Number.isInteger(index) || index < 0 || index >= 5) return false
     const message = (await this.log(key)).find(m => m.id === messageId)
     if (!message || (message.kind !== 'summary' && message.kind !== 'report')) return false
@@ -1010,6 +1244,10 @@ export class Groups {
       if (full.from !== 'me') throw error
     }
     list.push(full)
+    if (full.from === 'me' && !full.look && !full.query && this.options.forGroup) {
+      // 已经送达，标准存盘失败也不能让总指挥重复发送。
+      await this.seed(key, full).catch(() => this.post(key, { from: 'claude', kind: 'status', text: '话已送到，立项标准没能保存。' }).catch(() => {}))
+    }
     if (full.kind === 'plan' && full.goal) {
       const thing = (await this.index())[key]?.thing
       if (thing) { thing.title = full.goal; await this.save() }
@@ -1026,8 +1264,8 @@ export class Groups {
     this.options.onAsks(asks.flat())
   }
 
-  /** 左栏里的项目，加上在这里手动加的文件夹。 */
-  private async list(): Promise<ProjectGroup[]> {
+  /** 选址和查重仍需完整登记，不能用调度的可见清单。 */
+  private async catalog(): Promise<ProjectGroup[]> {
     const index = await this.index()
     const groups: ProjectGroup[] = []
     for (const project of await this.options.projects.read()) {
@@ -1041,8 +1279,10 @@ export class Groups {
       this.dirs.set(project.key, dir)
       groups.push({ key: project.key, name: project.name, dir, registered: [...new Set(project.chats.map(chat => chat.dir))] })
     }
-    for (const [key, entry] of Object.entries(index)) if (entry.added && !groups.some(group => group.key === key)) groups.push({ key, name: entry.added, dir: entry.dir, registered: [] })
-    // 项目从左栏消失时，它的事也跟着不显示，记录和副本都留着。
+    // 即使 Claude 左栏已没有这个群，委员会选址和查重也要看到它。
+    for (const [key, entry] of Object.entries(index)) if (!entry.thing && !groups.some(group => group.key === key))
+      groups.push({ key, name: entry.added ?? basename(entry.dir), dir: entry.dir, registered: [] })
+    // 副本跟着所属项目，用项目名和这件事的标题显示。
     for (const [key, entry] of Object.entries(index)) {
       const parent = entry.thing && groups.find(group => group.key === entry.thing!.parent)
       if (!parent) continue
@@ -1053,13 +1293,19 @@ export class Groups {
       const entry = index[group.key]
       if (entry?.session) group.sessions = sessionsOf(entry)
     }
+    return groups
+  }
+
+  private async list() {
+    const index = await this.index()
+    const groups = (await this.catalog()).filter(group => projectKey(index, group.key))
     this.meta = new Map(groups.map(group => [group.key, { name: group.name, ...(group.thing && { thing: group.thing }) }]))
     return groups
   }
 
   /** 现有项目群的文件夹。只读登记，不查派活和额度。 */
   async folders() {
-    return (await this.list()).filter(group => !group.thing).map(group => group.dir)
+    return (await this.catalog()).filter(group => !group.thing).map(group => group.dir)
   }
 
   /** 这个位置有没有建过群。左栏里已经不显示的也算，再用会接进以前的对话。 */
@@ -1068,12 +1314,18 @@ export class Groups {
     return Object.values(await this.index()).some(entry => plain(entry.dir) === plain(dir))
   }
 
+  private async projectEntries() {
+    const index = await this.index()
+    return Object.entries(index).filter(([key]) => projectKey(index, key))
+  }
+
   /** 启动时就接回被打断的群，不用先打开调度页。 */
   async resume() {
     if (this.closed) return
+    await cleanAcceptanceCopies(this.options.store).catch(() => {})
     await this.tick()
     if (this.options.disabled().includes('claude')) return
-    const entries = Object.entries(await this.index())
+    const entries = await this.projectEntries()
     for (const [key, entry] of entries) {
       const thing = entry.thing
       if (thing && !this.starting.has(key) && !this.closingThings.has(key)) {
@@ -1089,9 +1341,15 @@ export class Groups {
         }
       }
       const messages = await this.sorted(key), open = openAsks(messages)
+      if (!thing?.auto && !thingClosed(thing)) {
+        const book = await this.book(key)
+        const current = taskParts(messages).at(-1)
+        const task = current && book.tasks.get(current.id)
+        if (task && Object.keys(task.seen).length) delete task.round
+      }
       for (const m of messages) if (m.permit && open.has(m.id) && !this.live.get(key)?.permits.has(m.id)) await this.post(key, expiredPermit(m.id))
     }
-    if (entries.some(([, entry]) => entry.direct?.length)) {
+    if (entries.some(([, entry]) => entry.direct?.length) || (await Promise.all(this.books.values())).some(book => book.tasks.size)) {
       this.watch()
       await this.sweep()
     }
@@ -1105,7 +1363,7 @@ export class Groups {
         this.watch()
       }
     }
-    const interrupted = Object.entries(await this.index()).filter(([key, entry]) => !entry.thing?.auto && entry.interrupted && entry.session && !this.live.get(key)?.replaying)
+    const interrupted = entries.filter(([key, entry]) => !entry.thing?.auto && entry.interrupted && entry.session && !this.live.get(key)?.replaying)
     if (!interrupted.length) return
     const snapshot = this.sweep()
     await Promise.all(interrupted.map(([key, entry]) => this.enqueue(key, () => this.reconnect(key, entry, snapshot))))
@@ -1189,9 +1447,9 @@ export class Groups {
     const prior = this.sweeping
     return this.sweeping = (async () => {
       await prior?.catch(() => {})
-      const index = await this.index()
+      const entries = await this.projectEntries()
       const since = new Map<string, number>()
-      for (const [key, entry] of Object.entries(index)) {
+      for (const [key, entry] of entries) {
         const live = this.live.get(key)
         if (live?.replaying) await this.confirmDelivery(key, live)
         for (const job of entry.direct ?? []) since.set(job.session, Math.floor(Math.min(job.at, since.get(job.session) ?? Infinity) / 1000) * 1000)
@@ -1204,7 +1462,7 @@ export class Groups {
       const runs = snapshot?.runs.slice() ?? []
       const recovery: Sweep['recovery'] = new Map()
       const running = new Map<string, string[]>()
-      for (const [key, entry] of Object.entries(index)) {
+      for (const [key, entry] of entries) {
         if (!entry.session) continue
         const live = this.live.get(key), interrupted = live?.replaying ? undefined : entry.interrupted
         // 转派可能发生在退出期间，也可能发生在接回之后。先换成实际执行的编号，再补查缺的记录。
@@ -1251,6 +1509,11 @@ export class Groups {
             return sent
           })
         }
+      }
+      if (!this.closed) for (const [key, entry] of entries) {
+        if (!this.books.has(key) || entry.thing?.auto || thingClosed(entry.thing)) continue
+        const sessions = sessionsOf(entry)
+        await this.checkTask(key, entry, runs.filter(run => sessions.includes(run.session)))
       }
       for (const id of this.lost.keys()) if (!runs.some(run => run.id === id && run.state === 'lost')) this.lost.delete(id)
       const ids = new Set(runs.map(run => run.id))
@@ -1319,12 +1582,19 @@ export class Groups {
 
   private refreshUsage(group: ProjectGroup, runs: DispatchRun[], groups?: readonly ProjectGroup[], assigned?: ReadonlyMap<string, DispatchRun[]>) {
     const now = this.now(), prior = this.totals.get(group.key)
-    if (!this.options.usage || this.closed || prior?.pending || (prior && now - prior.at < USAGE_MS)) return
+    if (!this.options.usage || this.closed || (prior && now - prior.at < USAGE_MS)) return
+    if (prior?.pending) {
+      // 上次统计还没落盘，完成后再读最新一轮，避免漏计或两份结果相互覆盖。
+      prior.refresh = () => this.refreshUsage(group, runs, groups, assigned)
+      return
+    }
     const sameDay = prior && dayKeyOf(new Date(prior.at)) === dayKeyOf(new Date(now))
-    const cache: { at: number; pending: boolean; value?: GroupUsage } = { at: now, pending: true, ...(sameDay && prior.value && { value: prior.value }) }
+    const cache: { at: number; pending: boolean; value?: GroupUsage; refresh?: () => void } = { at: now, pending: true, ...(sameDay && prior.value && { value: prior.value }) }
     this.totals.set(group.key, cache)
     void this.measure(group, runs, now, cache, groups, assigned).catch(() => {}).then(async () => {
       cache.pending = false
+      cache.refresh?.()
+      delete cache.refresh
       // 同群的都算完才合计，最后算完的那个来查；没算成的也算完了，用它上次的数。
       const { parentKey, members } = this.familyOf(group, groups ?? await this.list())
       await this.checkDayLine(parentKey, members.map(member => member.key))
@@ -1428,14 +1698,34 @@ export class Groups {
     const { key, sessions = [] } = group
     const messages = await this.sorted(key), parts = taskParts(messages)
     const ids = new Set(runs.map(run => run.id))
+    const book = await this.book(key)
+    const checks = new Map<string, number>()
+    for (const part of parts) for (const cost of book.tasks.get(part.id)?.costs ?? []) {
+      if (cost.run) { ids.add(cost.run); checks.set(cost.run, part.startedAt) }
+    }
     for (const m of messages) if (m.run) ids.add(m.run)
     const [claude, dispatched, since] = await Promise.all([
       this.claudeLogs(sessions), this.options.dispatch.usageLogs?.([...ids]), this.alertStart(),
     ])
-    const value = await this.options.usage!({ key, now, sessions, logs: [...claude, ...dispatched ?? []],
+    const logs: GroupLog[] = [...claude, ...dispatched ?? []]
+    for (const log of logs) if (log.agent !== 'claude') {
+      const at = log.checkRun ? checks.get(log.checkRun) : undefined
+      if (at !== undefined) log.taskAt = at
+    }
+    const value = await this.options.usage!({ key, now, sessions, logs,
       parts: parts.map(({ id, startedAt }) => ({ id, startedAt })) })
     if (!value || this.closed) return
     const day = dayKeyOf(new Date(now))
+    for (const part of parts) for (const cost of book.tasks.get(part.id)?.costs ?? []) {
+      if (!cost.tokens) continue
+      const tokens = { [cost.agent]: cost.tokens }
+      const today = dayKeyOf(new Date(cost.at)) === day ? tokens : {}
+      value.sources.set('核对:' + cost.id, { today, tasks: { [part.id]: tokens } })
+      value.tasks.set(part.id, addTokens(value.tasks.get(part.id) ?? {}, tokens))
+      addTokens(value.today, today)
+      value.lastAt = Math.max(value.lastAt, cost.at)
+      value.last.set(part.id, Math.max(value.last.get(part.id) ?? 0, cost.at))
+    }
     await this.keepUsage(key, value, day)
     cache.value = value
     const posted = new Set((await this.log(key)).map(m => m.over))
@@ -1476,7 +1766,9 @@ export class Groups {
       return null
     }
     const { runs } = await this.sweep()
-    const rows = await Promise.all((await this.list()).map(async ({ key, name, dir, sessions, thing }) => {
+    const visible = await this.list(), index = await this.index()
+    const hidden = Object.entries(index).some(([key, entry]) => !entry.thing && !projectKey(index, key))
+    const rows = await Promise.all(visible.map(async ({ key, name, dir, sessions, thing }) => {
       const messages = await this.sorted(key), live = this.live.get(key)
       const asks = questions(key, name, messages, thing)
       const group: GroupInfo = { key, name, dir, ...(thing && { thing }), ...(sessions && { sessions }), ...(messages.length && { last: messages.at(-1)! }), waiting: asks.length > 0, ...(messages.findLast(m => m.from === 'me' && !m.query && m.answer === undefined)?.look && { look: true as const }),
@@ -1485,7 +1777,7 @@ export class Groups {
     }))
     this.options.onAsks?.(rows.flatMap(row => row.asks))
     const groups = rows.map(row => row.group)
-    return { at: this.now(), groups, ...(this.focused && this.now() - this.focused.at < FOCUS_MS && { focus: this.focused }), ...(await this.options.configurable() && { roles: true as const }) }
+    return { at: this.now(), groups, ...(hidden && { hidden: true as const }), ...(this.focused && this.now() - this.focused.at < FOCUS_MS && { focus: this.focused }), ...(await this.options.configurable() && { roles: true as const }) }
   }
 
   async chat(key: string, upto?: string): Promise<GroupChat | null> {
@@ -1496,7 +1788,7 @@ export class Groups {
     const runs = byGroup.get(key) ?? [], session = group.sessions?.at(-1)
     const live = this.live.get(key), turn = live?.turn
     const usage = live ? live.usage : session ? await this.savedContext(await this.sessionLog(session)) : undefined
-    const context: GroupContext | undefined = usage && { ...usage, limit: live?.limit ?? (await this.options.roles()).lead.context,
+    const context: GroupContext | undefined = usage && { ...usage, limit: live?.limit ?? (await this.roles(key)).lead.context,
       ...((live?.manual || live?.compacting) && { compacting: true }) }
     const today = new Date(this.now()).toDateString()
     const messages = await this.sorted(key), open = openAsks(messages), shown = new Set<GroupMessage>(boardMessages(messages, today))
@@ -1510,15 +1802,29 @@ export class Groups {
       .map(entry => entry.value)
     const todayUsage = todayUsages.length ? mergeToday(todayUsages) : undefined
     const inside = runs.filter(run => group.sessions?.includes(run.session))
-    const doing = acting(live, messages, inside), tasks = groupTasks(messages, inside, doing)
+    const doing = acting(live, messages, inside), tasks = groupTasks(messages, inside, doing, group.thing ? messages.length : undefined)
+    const book = await this.book(key)
+    const owners = new Map<string, string>()
+    for (const part of taskParts(messages)) for (const m of part.messages) if (m.from === 'me') owners.set(m.id, part.id)
     for (const task of tasks) {
+      const acceptance = book.view(task.id)
+      if (acceptance) task.acceptance = acceptance
       const tokens = cache?.value?.tasks.get(task.id)
       if (tokens) task.tokens = tokens
+    }
+    for (const task of tasks) {
+      if (task === tasks[0] && task.state === 'done' && task.acceptance && Object.keys(book.get(task.id).seen).length)
+        void this.revisit(key, task.id, book).catch(() => {})
     }
     const anchor = doing && speaking(messages)
     // 总看板上列着的，不管多久以前都要带上，点了才跳得过去；没答的问题在群里也才有选项可点。
     const oldest = messages.findIndex(message => open.has(message.id) || shown.has(message) || message === anchor || (upto !== undefined && message.id === upto)), from = Math.max(0, messages.length - KEEP)
-    return { key, ...(await hasRepository(group.dir) && { repo: true }), ...(context && { context }), messages: messages.slice(oldest < 0 ? from : Math.min(oldest, from)),
+    const current = this.options.forGroup?.(key)
+    return { key, ...(await hasRepository(group.dir) && { repo: true }), ...(context && { context }), messages: messages.slice(oldest < 0 ? from : Math.min(oldest, from))
+        .map(m => {
+          if (current && m.kind === 'note' && m.id.startsWith(charterPrefix)) return { ...m, text: charter(current.proposal) }
+          return m.accept && owners.has(m.accept) ? { ...m, accept: owners.get(m.accept)! } : m
+        }),
       tasks, ...(todayUsage && { today: todayUsage }),
       runs: inside.filter(run => run.state === 'running').map(recentSteps),
       outside: runs.filter(run => !group.sessions?.includes(run.session) && (run.state === 'running' || new Date(endTime(run)).toDateString() === today))
@@ -1589,13 +1895,29 @@ export class Groups {
     return { state: 'failed' }
   }
 
+  /** 旧会话的派活不能因工作目录碰巧落在新项目里而改归新群。 */
+  private async assign<T extends Pick<DispatchRun, 'session' | 'dir'>>(groups: ProjectGroup[], runs: readonly T[]) {
+    const index = await this.index()
+    const hidden = new Set(Object.entries(index).flatMap(([key, entry]) => projectKey(index, key) ? [] : sessionsOf(entry)))
+    return this.projects.assign(groups, runs.filter(run => !hidden.has(run.session)))
+  }
+
+  async detail(id: string) {
+    const detail = await this.options.dispatch.detail(id)
+    return detail && (await this.assign(await this.list(), [detail.run])).size ? detail : null
+  }
+
+  async stop(id: string) {
+    return await this.detail(id) ? this.options.dispatch.stop(id) : 'failed' as const
+  }
+
   private async byGroup(groups: ProjectGroup[]) {
     return this.assigned(groups, await this.sweep())
   }
 
   private assigned(groups: ProjectGroup[], sweep: Sweep) {
     const signature = JSON.stringify(groups)
-    if (sweep.byGroup?.signature !== signature) sweep.byGroup = { signature, result: this.projects.assign(groups, sweep.runs) }
+    if (sweep.byGroup?.signature !== signature) sweep.byGroup = { signature, result: this.assign(groups, sweep.runs) }
     return sweep.byGroup.result
   }
 
@@ -1698,10 +2020,11 @@ export class Groups {
     return { at: this.now(), items: items.sort((a, b) => b.at - a.at) }
   }
 
+  private dayCacheKey(day: string) { return day + '\0' + [...this.options.disabled()].sort().join(',') }
+
   private async runsForDay(day: string, today: string): Promise<DispatchRun[]> {
     if (day === today) return (await this.sweep()).runs
-    const disabledKey = [...this.options.disabled()].sort().join(',')
-    const cacheKey = `${day}\0${disabledKey}`
+    const cacheKey = this.dayCacheKey(day)
     const cached = this.dayRuns.get(cacheKey)
     if (cached) return cached
     const loaded = await this.options.dispatch.runsOn(day)
@@ -1742,7 +2065,7 @@ export class Groups {
     const allMessagesMap = new Map(messagesByGroup)
     const byGroup = sweep
       ? await this.assigned(groups, sweep)
-      : await this.projects.assign(groups, rawRuns)
+      : await this.assign(groups, rawRuns)
 
     const recordedDays = new Set<string>()
     for (const [, messages] of messagesByGroup) {
@@ -1750,7 +2073,26 @@ export class Groups {
         if (message.at <= now) recordedDays.add(dayKeyOf(new Date(message.at)))
       }
     }
-    for (const item of dispatchDays) if (item <= today) recordedDays.add(item)
+    // 空日期只记日期，不占整日派活的 64 个缓存位置。项目或可见助手变化后重新归属。
+    const signature = JSON.stringify([groups, this.dayCacheKey('')])
+    if (this.emptyDays.signature !== signature) this.emptyDays = { signature, days: new Set() }
+    const empty = this.emptyDays.days
+    // 目录里也有旧群的日期。只沿两个方向查到最近一个确有本项目记录的日子。
+    for (const direction of [-1, 1]) {
+      const nearby = [...new Set([...dispatchDays, ...recordedDays])].filter(day => day <= today && direction * day.localeCompare(targetDay) > 0)
+      nearby.sort((a, b) => direction * a.localeCompare(b))
+      for (const day of nearby) {
+        if (recordedDays.has(day)) break
+        if (!groups.length || empty.has(day)) continue
+        const runs = await this.runsForDay(day, today)
+        if ((await this.assign(groups, runs)).size) {
+          recordedDays.add(day)
+          break
+        }
+        // 今天、读取失败和仍在跑的日期都要重查。
+        if (this.dayRuns.get(this.dayCacheKey(day)) === runs) empty.add(day)
+      }
+    }
     const sortedDays = [...recordedDays].sort()
     const older = sortedDays.findLast(d => d < targetDay)
     let newer = isToday ? undefined : sortedDays.find(d => d > targetDay && d <= today)
@@ -1975,9 +2317,9 @@ export class Groups {
       checkMap(await this.byGroup(groups))
       if (unresolvedOutside.length) {
         for (const laterDay of dispatchDays) {
-          if (laterDay <= targetDay || laterDay >= today) continue
+          if (laterDay <= targetDay || laterDay >= today || empty.has(laterDay)) continue
           const laterRuns = await this.runsForDay(laterDay, today)
-          checkMap(await this.projects.assign(groups, laterRuns))
+          checkMap(await this.assign(groups, laterRuns))
           if (!unresolvedOutside.length) break
         }
       }
@@ -2036,14 +2378,18 @@ export class Groups {
   private async computeEffect(days: EffectDays, now: number): Promise<EffectSnapshot | null> {
     if (!this.options.dispatch.effectRuns) return null
     const since = startOfDay(now, days - 1)
-    const [groups, data] = await Promise.all([
-      this.list(),
-      this.options.dispatch.effectRuns(since, now),
-    ])
+    const groups = await this.list()
+    const data = await this.options.dispatch.effectRuns(since, now, {
+      signature: this.keyHash(JSON.stringify(groups)),
+      includes: async run => (await this.assign(groups, [run])).size > 0,
+    })
     if (!data || this.closed || this.options.disabled().includes('claude')) return null
 
+    const writes = await this.assign(groups, data.writes)
+    const reviewsByGroup = await this.assign(groups, data.reviews)
+    const includedReviews = [...reviewsByGroup.values()].flat()
     const grouped = new Map<string, EffectWriteRun[]>()
-    for (const run of data.writes) {
+    for (const run of [...writes.values()].flat()) {
       const groupKey = run.thread ? `${run.agent}:${run.thread}` : `run:${run.id}`
       const list = grouped.get(groupKey)
       if (list) list.push(run)
@@ -2059,13 +2405,10 @@ export class Groups {
       chains.push(runs)
     }
 
-    // 项目归属按最后一次派活定，和总看板同一条记录一致。
-    const lastRuns = chains.map(runs => runs[runs.length - 1]!)
-    const byGroup = await this.projects.assign(groups, lastRuns)
     const runOwner = new Map<string, { project: string; projectName: string }>()
     for (const group of groups) {
       const owner = itemOwner(group.key, group.name, group.thing)
-      for (const run of byGroup.get(group.key) ?? []) {
+      for (const run of writes.get(group.key) ?? []) {
         runOwner.set(run.id, { project: owner.project, projectName: owner.projectName })
       }
     }
@@ -2138,11 +2481,7 @@ export class Groups {
       const first = runs[0]!
       const last = runs[runs.length - 1]!
 
-      const assigned = runOwner.get(last.id)
-      const resolvedDir = last.dir ? resolve(last.dir) : ''
-      const project = assigned ? assigned.project : (resolvedDir ? `dir:${resolvedDir}` : '')
-      const projectName = assigned ? assigned.projectName : (resolvedDir ? (basename(resolvedDir) || resolvedDir) : '')
-
+      const { project, projectName } = runOwner.get(last.id)!
       const title = runs.find(run => run.title)?.title ?? ''
       let model = ''
       for (let j = runs.length - 1; j >= 0; j--) {
@@ -2217,8 +2556,8 @@ export class Groups {
     }
 
     const reviews: EffectReviewSummary = {
-      total: data.reviews.length,
-      blocked: data.reviews.filter(review => review.exitCode === 2 || review.exitCode === 3).length,
+      total: includedReviews.length,
+      blocked: includedReviews.filter(review => review.exitCode === 2 || review.exitCode === 3).length,
     }
 
     return {
@@ -2234,15 +2573,10 @@ export class Groups {
     }
   }
 
-  async addFolder(): Promise<string | null> {
-    const picked = await this.options.dispatch.pickFolder()
-    return picked ? this.registerFolder(picked) : null
-  }
-
   private async registerFolder(dir: string) {
-    // 选的就是要开工的地方，工作树也照选的来，不并到主项目。
+    // 立项登记保留工作树自己的路径。
     const key = 'dir:' + dir
-    if (!(await this.list()).some(group => group.key === key)) {
+    if (!(await this.catalog()).some(group => group.key === key)) {
       const index = await this.index()
       const previous = index[key]
       index[key] = { ...previous, dir, added: basename(dir) || dir }
@@ -2271,20 +2605,83 @@ export class Groups {
     if (!(await this.log(key)).some(message => message.id === id)) {
       await this.post(key, { id, from: 'claude', kind: 'note', text })
     }
+    this.effectCache.clear()
     return key
   }
 
-  /** 立项的项目用批准时选的模型，另开的事跟着所属项目；上下文上限都照分工页。 */
+  /** 退回立项书时保留目录、对话和消息，下次登记沿用同一个群。 */
+  async returnProject(dir: string) {
+    const entry = (await this.index())['dir:' + dir]
+    if (!entry?.models) return
+    const models = entry.models
+    delete entry.models
+    try { await this.save() } catch (error) {
+      entry.models = models
+      throw error
+    }
+    this.effectCache.clear()
+  }
+
+  private rolesPath(owner: string) { return join(this.options.store, this.keyHash(owner) + '.roles.json') }
+
+  private async rolesFile(key: string) {
+    const owner = projectKey(await this.index(), key)
+    if (!owner) throw new Error('项目未立项')
+    const file = this.rolesPath(owner)
+    // 启动和改分工共用一把锁，避免旧的清单最后才写回来。
+    return withFileLock(file, async () => {
+      const bots = this.options.forGroup?.(owner)?.proposal.bots
+      if (!bots && await lstat(file).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })) return file
+      await writeFileAtomic(file, await projectRoles(this.options.home, bots ?? []), { mode: 0o600 })
+      return file
+    })
+  }
+
+  async updateRoles(key: string, bots: Bot[], text: string, save: () => Promise<void>, restore: () => Promise<void>, publish: () => void) {
+    const index = await this.index()
+    if (projectKey(index, key) !== key) throw new Error('项目未立项')
+    const file = this.rolesPath(key)
+    await withFileLock(file, async () => {
+      const previous = await readFile(file).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+        return undefined
+      })
+      const next = await projectRoles(this.options.home, bots)
+      await save()
+      try {
+        await writeFileAtomic(file, next, { mode: 0o600 })
+        try {
+          await this.post(key, { from: 'claude', kind: 'status', text })
+        } catch (error) {
+          if (previous) await writeFileAtomic(file, previous, { mode: 0o600 })
+          else await rm(file)
+          throw error
+        }
+      } catch (error) {
+        await restore()
+        throw error
+      }
+      publish()
+    })
+  }
+
+  /** 5.44.0 已把总负责和界面模型写在登记里；改过分工后以项目当前岗位为准。 */
   private async roles(key: string) {
     const roles = await this.options.roles(), index = await this.index()
-    const own = index[index[key]?.thing?.parent ?? key]?.models
-    return { lead: { ...roles.lead, ...own?.lead }, ui: own?.ui ?? roles.ui }
+    const owner = projectKey(index, key)!, project = this.options.forGroup?.(owner)
+    const bots = project?.proposal.bots
+    const own = bots ? projectModels(bots) : index[owner]?.models
+    const context = own?.lead ? bots?.find(bot => bot.kind === 'lead')?.context ?? defaultContextLimit : roles.lead.context
+    return { lead: { ...roles.lead, ...own?.lead, context }, ui: own?.ui ?? roles.ui }
   }
 
   // 调用方在第一次等待之前就登记占位。只数排在自己前面的请求，避免同时来的四个互相挤掉。
   private async admission(key: string, parent?: string, exempt = false): Promise<GroupSay> {
     const earlier = [...this.starting]
     const entries = await this.index()
+    if (!projectKey(entries, parent ?? key)) return 'failed'
     const thing = entries[key]?.thing
     if (thing?.state === 'merged' || thing?.state === 'dropped') return 'closed'
     if ((thing && thing.state !== 'open') || this.closingThings.has(key)) return 'failed'
@@ -2363,7 +2760,7 @@ export class Groups {
       let words = '', text = '', fixes = job.result.fixes ?? 0
       if (rule.kind === 'check') {
         if (!first && !await this.automation.update(job, { state: 'checking' })) return 'failed'
-        const env = cli.environment('claude', await cli.root('claude'))
+        const env = { ...cli.environment('claude', await cli.root('claude')), AGENT_ROLES_FILE: await this.rolesFile(key) }
         const checked = await checkCopy(thing, home, !first, () => runCheck(rule.command, dir, thing.copy, env, controller.signal))
           .catch(error => ({ state: 'failed' as const, text: String(error) }))
         if (!this.automation.active(job)) return 'failed'
@@ -2504,6 +2901,7 @@ export class Groups {
   }
 
   private async closeThing(key: string, thing: ThingEntry, state: 'merged' | 'dropped') {
+    await this.stopCheck(key)
     if (thing.auto && state === 'merged') await this.automation.stop(key)
     thing.state = state
     thing.closedAt = this.now()
@@ -2525,12 +2923,14 @@ export class Groups {
   }
 
   async mergeThing(key: string, stamp: string, text: string, secrets = false): Promise<MergeResult> {
+    if (!projectKey(await this.index(), key)) return { state: 'failed' }
     if (this.closed) return { state: 'failed' }
     if (this.starting.has(key) || this.closingThings.has(key)) return { state: 'busy' }
     this.closingThings.add(key)
     try {
       const entry = (await this.index())[key], thing = entry?.thing
       if (!entry || thing?.state !== 'open') return { state: 'failed' }
+      await this.stopCheck(key)
       const occupied = async (nested: string[]) => {
         const live = this.live.get(key)
         if ((live && busy(live)) || this.starting.has(key) || this.direct.keys.includes(key) || entry.interrupted) return true
@@ -2547,6 +2947,7 @@ export class Groups {
   }
 
   async dropThing(key: string): Promise<boolean> {
+    if (!projectKey(await this.index(), key)) return false
     if (this.closed || this.closingThings.has(key)) return false
     this.closingThings.add(key)
     try {
@@ -2574,15 +2975,18 @@ export class Groups {
       if (!ask || !this.live.get(key)?.permits.has(ask)) return Promise.resolve('failed')
       text = ''
     }
+    const interrupt = !look && (ask !== undefined || fileIds.length > 0 || !progressQuery(words))
+    if (interrupt) void this.stopCheck(key).catch(() => {})
     const job = this.automation.job(key)
     // 复查也排在这件事的队里。先停检查，避免接手的话被它挡住十分钟。
     if (job?.result.state === 'checking' && job.result.fixes && ask === undefined && !look) void this.automation.stop(key)
     const generation = this.direct.generation(key)
     const admitted = this.admission(key, undefined, ask !== undefined || (!fileIds.length && progressQuery(words))).catch(() => 'failed' as const)
     return this.enqueue(key, async () => {
+      if (interrupt) this.stoppedChecks.delete(key)
       const state = await admitted
       // 立项编号也是首条任务的消息编号。应用可能在管道写完和保存创建进度之间退出。
-      if (firstId) {
+      if (firstId && state === 'ok') {
         const entry = (await this.index())[key]
         // 退出时没送到、留着补发的，要真补发出去才算下达。补发时会记进群里，不会再发一遍。
         if (entry?.interrupted?.delivery?.inputs.some(input => input.message.id === firstId) && !this.live.get(key)?.replaying) return this.reconnect(key, entry, this.sweep())
@@ -2732,7 +3136,7 @@ export class Groups {
         if (current?.permits.waiting && (ask === undefined || look)) await current.permits.cancel(undefined, true)
         await this.post(key, message)
         const work = assignment(message, before, group.dir, attached.text, reason)
-        await this.direct.dispatch(key, owner, work, targets, quotas, generation)
+        await this.direct.dispatch(key, owner, work, targets, quotas, generation, named)
         return 'ok'
       }
     }
@@ -2753,6 +3157,7 @@ export class Groups {
       const waiting = before.findLast(item => asks.has(item.id))
       if (!await this.automation.update(job, waiting ? { state: 'waiting', text: waiting.text } : { state: 'working' })) return 'failed'
     }
+    if (named.trim() && !ask) this.handwritten.add(message)
     if (entry?.interrupted && recovery) return this.recover(key, entry, live, recovery, { content, message, prefix })
     return this.send(key, live, content, message, prefix)
   }
@@ -2797,11 +3202,18 @@ export class Groups {
   private async send(key: string, live: Live, content: ClaudeInput[], message?: GroupMessage, prefix = ''): Promise<GroupSay> {
     clearTimeout(live.idle)
     const { owed, turn } = live, idle = !working(live)
+    let staff: string | undefined
     if (live.handoff && content[0]?.type === 'text') {
-      content[0].text = live.handoff + '\n\n总指挥现在说：\n' + content[0].text
-      delete live.handoff
+      staff = live.handoff.staff
+      content[0].text = live.handoff.text + '\n\n总指挥现在说：\n' + content[0].text
     }
     if (message && content[0]?.type === 'text') {
+      const project = this.options.forGroup?.(live.owner)
+      if (project?.changed) {
+        const current = duties(project.proposal)
+        if ((staff ?? live.entry.staff) !== current) prefix += '岗位分工已更新。以这份分工为准，替代立项时的安排：\n' + current + '\n\n'
+        staff = current
+      }
       content[0].text = prefix + content[0].text
       live.owed = true
       // 换成只看从这一刻起就不再改；换回动手做要等话真的送到。
@@ -2826,6 +3238,14 @@ export class Groups {
     if (live.permits.waiting && message && (!message.answer || message.look)) await live.permits.cancel(undefined, true)
     const sending = (async () => {
       const sent = await this.writeInput(live, content, message?.id)
+      if (sent) {
+        delete live.handoff
+        if (staff !== undefined && live.entry.staff !== staff) {
+          live.entry.staff = staff
+          // 话已经送到。没存上只会重开后多告诉一次，不能当成没送到。
+          await this.save().catch(() => {})
+        }
+      }
       if (message) {
         if (!sent) live.delivery.inputs = live.delivery.inputs.filter(input => input.message !== message)
         else {
@@ -2862,7 +3282,7 @@ export class Groups {
     return usage
   }
 
-  /** 管道写完不代表 Claude 已记下这句话。只认同一会话的用户记录，一条记录只抵一条指令。 */
+  /** 管道写完不代表 Claude 已记下这句话。只认同一会话的用户记录和途中并入的话，一条记录只抵一条指令。 */
   private async unrecorded(session: string, delivery: Delivery): Promise<Delivery> {
     const missing = delivery.inputs.slice()
     const log = await this.sessionLog(session)
@@ -2872,10 +3292,12 @@ export class Groups {
       for await (const line of file.readLines({ start: delivery.offset, end: log.size - 1 })) {
         let row
         try { row = JSON.parse(line) } catch { continue }
-        if (row?.type !== 'user' || row.isSidechain || row.isCompactSummary || row.isMeta || (row.sessionId && row.sessionId !== session)) continue
-        const content = row.message?.content
+        // 干活途中送到的话并进当前这一轮，记成附件，原来的编号在 source_uuid。
+        const queued = row?.type === 'attachment' && row.attachment?.type === 'queued_command' && row.attachment.commandMode === 'prompt' ? row.attachment : undefined
+        if ((row?.type !== 'user' && !queued) || row.isSidechain || row.isCompactSummary || row.isMeta || (row.sessionId && row.sessionId !== session)) continue
+        const content = queued ? queued.prompt : row.message?.content, uuid = queued ? queued.source_uuid : row.uuid
         const text = Array.isArray(content) ? content.find(block => block?.type === 'text')?.text : content
-        let i = missing.findIndex(input => input.message.id === row.uuid)
+        let i = missing.findIndex(input => input.message.id === uuid)
         if (i < 0) i = missing.findIndex(input => input.words === text)
         if (i >= 0) missing.splice(i, 1)
         if (!missing.length) break
@@ -2897,10 +3319,13 @@ export class Groups {
     const fresh = !log && !entry.interrupted
     const history = fresh ? await this.sorted(key) : []
     // 立项要求不受普通交接最近十二条和篇幅的限制。
-    const charter = history.find(m => m.kind === 'note' && m.id.startsWith(charterPrefix))
-    const brief = history.length ? [charter?.text,
-      handoff(charter ? history.filter(m => m !== charter) : history, { historyPath: this.logPath(key), dir }),
-    ].filter(Boolean).join('\n\n') : undefined
+    const owner = projectKey(index, key)!, project = this.options.forGroup?.(owner)
+    const original = history.find(m => m.kind === 'note' && m.id.startsWith(charterPrefix))
+    const proposal = fresh && (original || entry.thing || project?.changed) ? project?.proposal : undefined
+    const requirements = proposal ? charter(proposal) : original?.text
+    const brief = [requirements,
+      history.length && handoff(original ? history.filter(m => m !== original) : history, { historyPath: this.logPath(key), dir }),
+    ].filter(Boolean).join('\n\n')
     const roles = await this.roles(key), models = modelArgs(roles), limit = roles.lead.context
     const args = [...models]
     if (entry.thing) {
@@ -2917,7 +3342,7 @@ export class Groups {
       args.push('--permission-mode', 'default')
       args[1] += '\n这件事是自动开工，只由你自己做，不派活、不换人、不写【记下】。只能写副本，不能联网、合回、推送或发布。'
     }
-    const env = { ...inherited }, usage = await this.savedContext(log)
+    const env: NodeJS.ProcessEnv = { ...inherited, AGENT_ROLES_FILE: await this.rolesFile(key) }, usage = await this.savedContext(log)
     if (limit) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(limit)
     else delete env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
     const shell = [env.CLAUDE_CODE_SHELL, env.SHELL].find(path => path && /\/(?:zsh|bash)$/u.test(path)) ?? '/bin/zsh'
@@ -2934,6 +3359,7 @@ export class Groups {
       if (fresh) {
         if (entry.session) entry.past = sessionsOf(entry)
         entry.session = randomUUID()
+        delete entry.staff
         entry.dir = dir
         await this.save()
       }
@@ -2946,7 +3372,7 @@ export class Groups {
       return 'failed'
     }
     const { promise: guarded, resolve: guard } = Promise.withResolvers<boolean>()
-    const live: Live = { child, dir, ...(auto && { auto }), ...(entry.thing && { original: entry.thing.root }), permits: new Permits(child, message => this.post(key, message)), models, look: entry.interrupted?.look ?? lookAt(await this.sorted(key)), lookers: new Set(), guarded, guard, limit, usage, ...(brief && { handoff: brief }), delivery: { offset: log ? log.size : 0, inputs: [] },
+    const live: Live = { child, dir, owner, entry, ...(auto && { auto }), ...(entry.thing && { original: entry.thing.root }), permits: new Permits(child, message => this.post(key, message)), models, look: entry.interrupted?.look ?? lookAt(await this.sorted(key)), lookers: new Set(), guarded, guard, limit, usage, ...(brief && { handoff: { text: brief, ...(proposal && { staff: duties(proposal) }) } }), delivery: { offset: log ? log.size : 0, inputs: [] },
       owed: false, last: '', tasks: 0, waiting: new Set(), sending: Promise.resolve(), halted: false, closing: false, exited: new Promise(resolve => child.once('close', () => resolve())) }
     this.live.set(key, live)
     this.watch()
@@ -2967,6 +3393,29 @@ export class Groups {
         } else if (row?.type === 'control_cancel_request') {
           const cancelled = live.permits.cancel(row.request_id)
           queue = queue.then(() => cancelled).then(() => this.rest(live)).catch(() => {})
+        } else if (row?.request?.subtype === 'hook_callback' && row.request.input?.hook_event_name === 'UserPromptSubmit') {
+          // 发进管道时上一轮可能还没说完。按实际收到的顺序切换权限，通知和自动补发都不能借用。
+          const prompt = row.request.input.prompt
+          const input = typeof prompt === 'string' && !prompt.startsWith('<task-notification>') &&
+            live.delivery.inputs.find(item => this.handwritten.has(item.message) && prompt === item.words)
+          const named = !!input && this.handwritten.delete(input.message)
+          queue = queue.then(() => { live.named = named })
+          this.control(live, row)
+        } else if (row?.request?.subtype === 'hook_callback' && !live.auto) {
+          const input = row.request.input
+          if (input?.hook_event_name === 'PreToolUse' && input.tool_name === 'Bash' &&
+              typeof input.tool_use_id === 'string' && typeof input.cwd === 'string' && isAbsolute(input.cwd) &&
+              observedCommand(input.tool_input?.command)) {
+            // 询问可能先于调用事件到达。立即开始取摘要，等返回时再等它完成。
+            const starts = live.checkStarts ??= new Map()
+            if (starts.size >= 64) starts.delete(starts.keys().next().value!)
+            starts.set(input.tool_use_id, { cwd: input.cwd,
+              stamp: codeState(live.dir, this.options.home).then(code => code.stamp, () => undefined) })
+          }
+          const work = toolWork(input?.tool_name, input?.tool_input ?? {}, live.dir, input?.cwd)
+          if (!work.agents.length) { this.control(live, row); continue }
+          queue = queue.then(() => live.sending).then(() => this.beforeWrite(key, live, row, work))
+            .catch(() => this.answerTool(live, row.request_id, { deny: '没能记下标准，请再试一次。' }))
         } else if (!this.control(live, row)) queue = queue.then(() => this.event(key, live, row)).catch(() => {})
       }
     })
@@ -3020,22 +3469,26 @@ export class Groups {
       // 只看时派的子 Agent 不能在换成动手做以后再派人，免得绕开限制。
       : live.lookers.has(agent) ? lookAnswer(tool === 'Agent' || tool === 'Task' ? 'Write' : String(tool), input ?? {}, this.options.home) : undefined
     if (live.original && ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) {
-      const path = tool === 'NotebookEdit' ? input?.notebook_path : input?.file_path
-      const original = live.original
-      void writeTarget(row.request.input.cwd || live.dir, path, this.options.home).then(target => {
-        if (live.auto) {
-          const copy = live.auto.copy
-          const local = target.slice(copy.length)
-          if (!target.startsWith(copy + '/') || (answer && /^\/\.git(?:\/|$)/iu.test(local))) return { deny: '自动开工只能写副本内的文件，不能修改 .git。' }
-          if (!answer && protectedCopyPath.test(local)) return { deny: '自动开工不能修改副本各层的 .git、.claude 和 .mcp.json，沙箱外的程序会读取并执行其中的配置。' }
-        }
-        if (target === original || target.startsWith(original + '/')) return { deny: '不能写项目原文件夹，请只在这件事的副本里修改。' }
-        return live.auto && answer === undefined ? 'allow' as const : answer
-      }, () => ({ deny: '无法核实写入路径，请只在这件事的副本里修改。' })).then(result => this.answerTool(live, row.request_id, result))
+      void this.copyWrite(live, row.request.input, answer).then(result => this.answerTool(live, row.request_id, result))
       return true
     }
     this.answerTool(live, row.request_id, answer)
     return true
+  }
+
+  private copyWrite(live: Live, { tool_name: tool, tool_input: input, cwd }: any, answer?: ReturnType<typeof autoAnswer>) {
+    const path = tool === 'NotebookEdit' ? input?.notebook_path : input?.file_path
+    const original = live.original!
+    return writeTarget(cwd || live.dir, path, this.options.home).then(target => {
+      if (live.auto) {
+        const copy = live.auto.copy
+        const local = target.slice(copy.length)
+        if (!target.startsWith(copy + '/') || (answer && /^\/\.git(?:\/|$)/iu.test(local))) return { deny: '自动开工只能写副本内的文件，不能修改 .git。' }
+        if (!answer && protectedCopyPath.test(local)) return { deny: '自动开工不能修改副本各层的 .git、.claude 和 .mcp.json，沙箱外的程序会读取并执行其中的配置。' }
+      }
+      if (target === original || target.startsWith(original + '/')) return { deny: '不能写项目原文件夹，请只在这件事的副本里修改。' }
+      return live.auto && answer === undefined ? 'allow' as const : answer
+    }, () => ({ deny: '无法核实写入路径，请只在这件事的副本里修改。' }))
   }
 
   private answerTool(live: Live, id: string, answer: ReturnType<typeof autoAnswer>) {
@@ -3102,12 +3555,41 @@ export class Groups {
         if (!speeches.length) live.turn.text = live.last.split('\n')[0]!.slice(0, 120)
         for (const speech of speeches) {
           if (live.auto && speech.kind === 'note') continue
-          await this.post(key, { from: 'claude', ...speech })
-          if (!manual) live.owed = false
+          const { standards, tooLong, ...message } = speech
+          if (speech.kind !== 'status') {
+            await this.post(key, { from: 'claude', ...message })
+            if (!manual) live.owed = false
+          }
+          if (!live.auto && !live.look && (standards || speech.kind === 'plan')) await this.standards(key, standards ?? [], !!live.named, tooLong)
+        }
+      }
+    }
+    // 子助手的发言不进群，实际调用和返回仍按编号配对。途中插话不改变检查归属。
+    if (!live.auto && Array.isArray(row.message?.content) && row.message.model !== '<synthetic>') {
+      for (const block of row.message.content) {
+        if (row.type === 'assistant' && block?.type === 'tool_use' && block.name === 'Bash' && typeof block.id === 'string') {
+          const run = observedCommand(block.input?.command, block.input?.run_in_background)
+          if (!run) continue
+          const part = taskParts(await this.sorted(key)).at(-1)
+          if (!part) continue
+          const pending = live.checks ??= new Map()
+          if (pending.size >= 64) pending.delete(pending.keys().next().value!)
+          pending.set(block.id, { task: part.id, run })
+        } else if (row.type === 'user' && block?.type === 'tool_result') {
+          const start = live.checkStarts?.get(block.tool_use_id)
+          live.checkStarts?.delete(block.tool_use_id)
+          const pending = live.checks?.get(block.tool_use_id)
+          if (!pending) continue
+          live.checks!.delete(block.tool_use_id)
+          const book = await this.book(key)
+          const id = book.tasks.has(pending.task) ? pending.task :
+            taskParts(await this.sorted(key)).find(part => part.messages.some(m => m.id === pending.task))?.id
+          if (id) await observeResult(this.options, book, id, live.dir, pending.run, start, block.content, block.is_error === true)
         }
       }
     }
     if (row.type !== 'result') return
+    live.named = false
     const failed = row.is_error === true || (typeof row.subtype === 'string' && row.subtype !== 'success')
     const detail = [row.subtype, row.result, ...Array.isArray(row.errors) ? row.errors : []].join('\n')
     this.quota.result(failed ? detail : undefined)
@@ -3136,6 +3618,10 @@ export class Groups {
     live.owed = false
     delete live.turn
     this.rest(live)
+    if (!live.auto && (await this.books.get(key))?.tasks.size) {
+      this.swept = 0
+      void this.sweep().catch(() => {})
+    }
   }
 
   private rest(live: Live) {
@@ -3172,7 +3658,11 @@ export class Groups {
   }
 
   async halt(key: string): Promise<boolean> {
+    if (!projectKey(await this.index(), key)) return false
+    this.stoppedChecks.add(key)
+    const check = this.stopCheck(key, true)
     this.direct.interrupt(key)
+    await check
     const stopping = this.live.get(key)
     if (stopping) {
       stopping.halted = true
@@ -3217,6 +3707,7 @@ export class Groups {
   async shutdown() {
     if (this.closed) return
     this.closed = true
+    const checks = Promise.allSettled([...this.checks.keys()].map(key => this.stopCheck(key)))
     await this.automation.shutdown()
     for (const live of this.live.values()) live.manual?.resolve('failed')
     const at = this.now()
@@ -3225,7 +3716,7 @@ export class Groups {
     const previous = new Map<Entry, Entry['interrupted']>()
     const interrupted = new Set<Live>()
     try {
-      await Promise.race([Promise.allSettled(this.turns.values()), deadline])
+      await Promise.race([Promise.all([checks, Promise.allSettled(this.turns.values())]), deadline])
       this.expired = true
       await Promise.race([Promise.all([...this.live.values()].map(live => live.permits.cancel(undefined, true))), deadline])
       if (!this.live.size) { clearInterval(this.timer); return }

@@ -819,22 +819,24 @@ describe('chat with local fixture CLIs', () => {
     await f.behave('inherited-pipe')
     const r = await f.chat.send(f.make('claude'))
     if (!r.ok) throw Error(r.error)
-    await vi.waitFor(async () => expect(await f.records('holder')).toHaveLength(1))
+    await vi.waitFor(async () => expect(await f.records('holder')).toHaveLength(1), { timeout: 8000 })
     const [{pid,leader}] = await f.records('holder')
     try {
       const quit = vi.fn()
       expect(chatQuit(f.chat, () => true, quit)({preventDefault() {}})).toBe(false)
       await vi.waitFor(() => expect(() => process.kill(-leader,0)).toThrow(/ESRCH/))
+      // 进程组退出后就开始计时。启动假助手不占排空时间，查询会话锁也不延后截止时间。
+      const exited = performance.now()
       expect(f.chat.count).toBe(1)
       expect((await f.chat.state(f.id('claude'))).target?.reason).toBe('running')
       expect(quit).not.toHaveBeenCalled()
-      await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce(), {timeout:3500})
+      await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce(), { timeout: Math.max(1, 3500 - (performance.now() - exited)) })
       expect(f.chat.count).toBe(0)
       expect(() => process.kill(pid,0)).not.toThrow()
     } finally {
       process.kill(pid,'SIGKILL')
     }
-  }, 6000)
+  })
 
   it.each([['result-then-hang','done'],['failure-then-hang','failed']])('keeps the protocol result when %s times out', async (text,phase) => {
     const f = await fixture(800)

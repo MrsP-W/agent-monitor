@@ -1,4 +1,4 @@
-import type { GroupAttach, GroupSpeaker, RoleModel } from './dispatch.ts'
+import { isAgyReviewModel, type GroupAttach, type GroupSpeaker, type RoleId, type RoleModel } from './dispatch.ts'
 
 /** 项目成立委员会：说一个想法，三家各看一遍，合成一份立项书，批准后建成一个新的项目群。 */
 
@@ -58,14 +58,39 @@ export interface Bot {
   name: string
   duty: string
   agent: CommitteeAgent
-  /** RoleModel.id。 */
+  /** RoleModel.id。没有专用角色时留空。 */
   model: string
   /** 批准时记录的模型名称。 */
   modelName?: string
   effort: string
   /** false 是只能看，不能改文件。Claude Code 沿用使用者自己的权限设置，界面不写成硬限制。 */
   write: boolean
+  /** 只有开工后的总负责可能带：本项目这段对话的上限（contextLimits 里的一个）。没带按默认的上限。 */
+  context?: number
 }
+// 岗位和脚本角色只在这里对应。没有专用角色时，不能覆盖其他岗位。
+export function projectRole({ kind, agent }: Pick<Bot, 'kind' | 'agent'>): RoleId | undefined {
+  switch (kind) {
+    case 'lead': return 'claude-lead'
+    case 'ui': return agent === 'claude' ? 'claude-ui' : undefined
+    case 'backend': return agent === 'codex' ? 'codex-write' : agent === 'antigravity' ? 'agy-write' : undefined
+    case 'test': return agent === 'codex' ? 'codex-read' : agent === 'antigravity' ? 'agy-read' : undefined
+    case 'review': return agent === 'claude' ? undefined : 'codex-review'
+    case 'copy': return agent === 'antigravity' ? 'agy-copy' : undefined
+  }
+}
+
+export const followDefault = '跟随默认分工'
+export const invalidReview = ({ kind, agent, model }: Pick<Bot, 'kind' | 'agent' | 'model'>) =>
+  projectRole({ kind, agent }) === 'codex-review' && isAgyReviewModel(model) !== (agent === 'antigravity')
+
+/** 没有对应脚本角色时只能选助手，空编号表示沿用默认分工。 */
+export function botModels(models: CommitteeSnapshot['models'], kind: BotKind, agent: CommitteeAgent): RoleModel[] {
+  const list = models[agent]
+  if (!projectRole({ kind, agent })) return list.length ? [{ id: '', name: followDefault, efforts: [] }] : []
+  return kind === 'review' ? list.filter(m => !invalidReview({ kind, agent, model: m.id })) : list
+}
+
 export const agentNames = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
 export const effortNames = {
   default: '跟 Claude 的设置走', low: '浅', medium: '中', high: '深', xhigh: '很深', max: '极深', ultra: '最深',
@@ -73,7 +98,7 @@ export const effortNames = {
 export const accessNames = { read: '只读', write: '可修改本项目', own: '可修改本项目，其余沿用 Claude 现有权限' }
 export const botAccess = (bot: Bot) => !bot.write ? 'read' : bot.agent === 'claude' ? 'own' : 'write'
 export const modelText = (models: CommitteeSnapshot['models'], bot: Bot) =>
-  bot.modelName ?? models[bot.agent].find(model => model.id === bot.model)?.name ?? bot.model
+  !projectRole(bot) ? followDefault : bot.modelName ?? models[bot.agent].find(model => model.id === bot.model)?.name ?? bot.model
 export const costText = (n: number | string) => n ? '约 ' + n + ' 元' : '无'
 
 /** 功能开发和审查是不是同一家。 */
@@ -83,7 +108,19 @@ export function clashes(bots: readonly Bot[]) {
 }
 
 export const maxBots = 6
-export type BotChange = 'add' | 'remove' | Pick<Bot, 'agent' | 'model' | 'effort'>
+/** 项目开工后的岗位分工：岗位不增减，只换助手、模型和深度；总负责还能改本项目的上限。 */
+export type BotChoice = Pick<Bot, 'agent' | 'model' | 'effort' | 'context'>
+export type BotChange = 'add' | 'remove' | BotChoice
+/** 项目现在的岗位分工。 */
+export const projectBots = (item: Pick<CommitteeCase, 'approved' | 'proposal'>): readonly Bot[] => item.approved?.bots ?? item.proposal?.bots ?? []
+/** 这个岗位不能交给哪几家，各是什么原因：总负责固定由 Claude Code 承担（清单里只列它的模型，不在这里）；设置里关掉的不能选；项目里功能开发和审查需由不同的助手承担。 */
+export function botBlocks(bots: readonly Bot[], kind: BotKind, off: readonly CommitteeAgent[], apart: boolean): Partial<Record<CommitteeAgent, 'off' | 'review' | 'backend'>> {
+  const blocks: Partial<Record<CommitteeAgent, 'off' | 'review' | 'backend'>> = {}
+  const other = kind === 'backend' ? 'review' : kind === 'review' ? 'backend' : undefined, rival = apart && other ? bots.find(bot => bot.kind === other) : undefined
+  if (rival && other) blocks[rival.agent] = other
+  for (const agent of off) blocks[agent] = 'off'
+  return blocks
+}
 
 export interface ProposalLine { text: string; changed?: true }
 export interface Proposal {
@@ -158,6 +195,8 @@ export interface CommitteeCase {
     key?: string
     /** 现在是第几个里程碑，从 0 起。 */
     step: number
+    /** 开工后在群里改过的岗位分工；没改过时没有，按立项书的。立项书保留批准时的记录，不跟着改。 */
+    bots?: Bot[]
   }
   /** 已完成的步数和下一步中断的原因。 */
   build?: { done: number; broken?: BuildProblem }
@@ -240,14 +279,16 @@ export interface CommitteeBridge {
   setBot(id: string, kind: BotKind, change: BotChange): Promise<boolean>
   revise(id: string, text: string): Promise<boolean>
   shelve(id: string): Promise<boolean>
-  /** 这个名字的文件夹在不在。 */
-  checkName(name: string): Promise<'ok' | 'taken'>
+  /** 名称是否已占用。退回的立项可以接回自己的文件夹。 */
+  checkName(name: string, id: string): Promise<'ok' | 'taken'>
   /** 批准并开始建项目；只有这一步之后才动磁盘。 */
   approve(id: string, name: string, home: string): Promise<boolean>
   /** 从断的那一步接着建。 */
   resume(id: string): Promise<boolean>
   /** 创建中断后回到立项书，保留已经创建的内容。 */
   back(id: string): Promise<boolean>
+  /** 开工后在群里改某个岗位由谁负责、用哪个模型：只影响这个项目，从下一件活起生效。没有这项能力的后台，群里不出现「岗位分工」。 */
+  setProjectBot?(id: string, kind: BotKind, choice: BotChoice): Promise<boolean>
 }
 
 export const maxName = 20

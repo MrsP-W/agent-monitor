@@ -54,6 +54,7 @@ import { projectPath } from './monitor/project-usage.ts'
 import { AwaySummary } from './AwaySummary.tsx'
 import { ProjectUsagePage } from './ProjectUsagePage.tsx'
 import { DispatchPage } from './DispatchPage.tsx'
+import { DefaultRoles } from './DispatchRoles.tsx'
 import { chatSessions, MAX_SHOWN, mergedOutput, streamRowId, sessionIssues, nativePoints, nextChatExpiry, RECENT_CHAT_MS, recentOutput, recentSessions, sessionRequests, shownSessions, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
 import { whenText } from './monitor/auto-view.ts'
 import {
@@ -1744,9 +1745,22 @@ function MonitorBoard({
   const [harnessError, setHarnessError] = useState(false)
   const away = useAwayPeriod()
   const openFile = (path: string) => { onOpenFile(path); onIoPage('output') }
+  // 默认分工是设置里的一页：离开设置就收起，回到设置时键盘的位置放回入口上。
+  const [defaultRoles, setDefaultRoles] = useState(false)
+  useEffect(() => { if (page !== 'settings') setDefaultRoles(false) }, [page])
+  const leftRoles = useRef(false)
+  useEffect(() => {
+    if (defaultRoles || !leftRoles.current) return
+    leftRoles.current = false
+    document.querySelector<HTMLElement>('[data-default-roles]')?.focus({ preventScroll: true })
+  }, [defaultRoles])
+  const canDefaultRoles = dispatch?.initial.roles === true
+  if (page === 'settings' && defaultRoles && dispatch && canDefaultRoles) {
+    return <DefaultRoles bridge={dispatch.bridge} t={t} onBack={() => { leftRoles.current = true; setDefaultRoles(false) }} />
+  }
   if (page === 'settings') {
     return <MonitorSettings t={t} preferences={preferences} sessions={allSessions} health={health}
-      widgetUpdatedAt={widgetUpdatedAt} now={now} autoloopConfigured={!!autoloop}>
+      widgetUpdatedAt={widgetUpdatedAt} now={now} autoloopConfigured={!!autoloop} onDefaultRoles={canDefaultRoles ? () => setDefaultRoles(true) : undefined}>
       {renderModelSettings ? renderModelSettings() : openHarness && <div className={css.harnessSettings}>
         <h3>{t('monitor.harnessModels')}</h3><p className={css.settingsNote}>{t('monitor.harnessHelp')}</p>
         <button type="button" className={css.settingsButton} onClick={() => { void openHarness().then(ok => setHarnessError(!ok), () => setHarnessError(true)) }}>{t('monitor.harnessOpen')}</button>

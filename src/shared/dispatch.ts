@@ -1,3 +1,4 @@
+import type { Acceptance } from './acceptance.ts'
 import type { ChangesSnapshot, ChangeText, CommitResult, MergeResult } from './changes.ts'
 import type { CommitteeBridge } from './committee.ts'
 import type { PreviewBridge } from './preview.ts'
@@ -164,6 +165,8 @@ export interface GroupMessage {
   permit?: GroupPermit
   /** 只有 status 有：这条 ask 的询问已经失效（Claude 停了、撤回了），没有执行，不用再答。 */
   expired?: string
+  /** 只有 status 有：这是哪件事（GroupTask.id）的标准变动或核对结果，点了打开任务卡。 */
+  accept?: string
 }
 export interface GroupPermit {
   /** 工具名，例如 Bash、Write。 */
@@ -290,6 +293,8 @@ export interface GroupInfo {
   look?: true
 }
 export interface GroupsSnapshot {
+  /** 还有未在调度里显示的旧群。 */
+  hidden?: true
   at: number
   groups: GroupInfo[]
   /** 刚点了这个群的系统通知，页面切过去；at 变了才算新的一次。 */
@@ -329,6 +334,8 @@ export interface GroupTask {
   lastAt: number
   /** 还没统计出来时为空。 */
   tokens?: GroupTokens
+  /** 做到什么算完；没列过标准的事没有，界面和原来一样。 */
+  acceptance?: Acceptance
 }
 export interface GroupChat {
   key: string
@@ -340,7 +347,7 @@ export interface GroupChat {
   claude?: { text: string; startedAt: number; lastAt: number }
   /** 还没开过口、读不到用量时为空。 */
   context?: GroupContext
-  /** 最近 20 件事，新的在前，第一件是现在这件；从没说过事的群是空的。 */
+  /** 主群最近 20 件事，副本带齐所有事供合回核对。新的在前，第一件是现在这件；从没说过事的群是空的。 */
   tasks: GroupTask[]
   /** 这个群今天花了多少，含群外派到这个项目的活；还没统计出来时为空。 */
   today?: GroupTokens
@@ -559,6 +566,8 @@ export interface RolesSnapshot {
 export interface DispatchBridge {
   /** 「看效果」；后台还没有这项能力时不带，入口不出现。 */
   previews?: PreviewBridge
+  /** 总指挥对一条已核对的标准下结论：met 是亲眼看过、做到了，unmet 是还不对。task 是 GroupTask.id，criterion 是 Criterion.id。后台还没有这项能力时不带，两个按钮不出现。 */
+  judge?(key: string, task: string, criterion: string, verdict: 'met' | 'unmet'): Promise<boolean>
   /** 没装派活脚本或关掉了 Claude Code 时为 null，这一页不出现。 */
   groups(): Promise<GroupsSnapshot | null>
   /** 跨项目总看板；和 groups 一样，没装派活脚本或关掉 Claude Code 时为 null。 */
@@ -593,8 +602,6 @@ export interface DispatchBridge {
   halt(key: string): Promise<boolean>
   /** 把群里 Claude Code 的对话压缩成摘要接着用，做完才返回。 */
   compact(key: string): Promise<GroupCompact>
-  /** 打开系统的选文件夹窗口，把选中的文件夹加成一个群，返回群的 key；取消时为 null。 */
-  addFolder(): Promise<string | null>
   /** 每个角色用哪个模型。派活脚本还不会读分工配置时为 null，入口不出现。 */
   roles(): Promise<RolesSnapshot | null>
   /** 改一个角色；不带 choice 是恢复默认，上限也一起恢复；choice 不带 context 时上限不动。下一件派出去的活就按新的来。没存上时为 null。 */

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { clashes, committeeAgents as agents, maxBots, nameProblem, steadyDays, type Bot, type BotKind, type CommitteeAgent, type CommitteeQuestion, type Proposal } from '../shared/committee.ts'
+import { botModels, projectRole, clashes, committeeAgents as agents, maxBots, nameProblem, steadyDays, type Bot, type BotKind, type CommitteeAgent, type CommitteeQuestion, type Proposal } from '../shared/committee.ts'
 import type { RoleId, RolesSnapshot } from '../shared/dispatch.ts'
 import { roleDefaults } from './roles.ts'
 
@@ -79,9 +79,9 @@ export type Reports = Partial<Record<CommitteeAgent, ReturnType<typeof assessmen
 function defaultBot(kind: BotKind, settings: RolesSnapshot, avoid?: CommitteeAgent): Bot {
   const [first, name, duty] = templates[kind], write = kind !== 'review' && kind !== 'copy'
   const order: RoleId[] = kind === 'lead' ? [first] : [first, ...write ? ['codex-write', 'agy-write', 'claude-ui'] as const : ['agy-read', 'codex-read', 'claude-lead'] as const]
-  const rows = order.map(id => settings.roles.find(row => row.id === id)!), usable = rows.filter(row => settings.models[row.agent].length > 0)
+  const rows = order.map(id => settings.roles.find(row => row.id === id)!), usable = rows.filter(row => botModels(settings.models, kind, row.agent).length > 0)
   const setting = usable.find(row => row.agent !== avoid) ?? usable[0] ?? rows[0]!
-  const { agent } = setting, models = settings.models[agent]
+  const { agent } = setting, models = botModels(settings.models, kind, agent)
   const chosen = setting.missing ? roleDefaults[setting.id] : setting
   const known = models.find(item => item.id === chosen.model) ?? models[0]
   const effort = known ? known.efforts.includes(chosen.effort) ? chosen.effort : known.efforts[0] ?? '' : chosen.effort
@@ -94,13 +94,14 @@ function staff(value: unknown, settings: RolesSnapshot) {
     const row = object(item, '岗位'), kind = row.kind as BotKind
     check(typeof kind === 'string' && Object.hasOwn(templates, kind) && !assigned.has(kind), '岗位无效或重复')
     assigned.add(kind)
-    const agent = agentOf(row.agent), model = line(row.model, 'model', 80)
+    const agent = agentOf(row.agent)
+    const model = projectRole({ kind, agent }) ? line(row.model, 'model', 80) : ''
     check(typeof row.effort === 'string' && row.effort.length <= 16, 'effort 无效')
     const result = { ...defaultBot(kind, settings), name: line(row.name, '岗位名称', 24), duty: line(row.duty, '职责') }
-    const known = settings.models[agent].find(m => m.id === model)
+    const known = botModels(settings.models, kind, agent).find(m => m.id === model)
     if (!known || (kind === 'lead' && agent !== 'claude')) return result
     const effort = known.efforts.includes(row.effort) ? row.effort : known.efforts[0] ?? ''
-    return { ...result, agent, model, effort }
+    return { ...result, agent, model: known.id, effort }
   })
   check(assigned.has('lead'), '必须有总负责 lead')
   const review = bots.find(bot => bot.kind === 'review')
@@ -132,8 +133,8 @@ export function changeBot({ bots, spares }: Proposal, kind: unknown, change: unk
   }
   if (!record(change) || Object.keys(change).length !== 3) return false
   const agent = agents.find(a => a === change.agent)
-  if (!agent || (bot.kind === 'lead' && agent !== 'claude') || !validText(change.model, 80)) return false
-  const model = settings.models[agent].find(m => m.id === change.model)
+  if (!agent || (bot.kind === 'lead' && agent !== 'claude') || (change.model !== '' && !validText(change.model, 80))) return false
+  const model = botModels(settings.models, bot.kind, agent).find(m => m.id === change.model)
   const effort = change.effort
   if (!model || typeof effort !== 'string' || effort.length > 16 ||
     (model.efforts.length ? !model.efforts.includes(effort) : effort !== '')) return false

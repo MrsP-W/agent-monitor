@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
-import { botAccess, buildSteps, modelText, canGoWithout, clashes, maxBots, maxName, milestoneDate, nameProblem, schedule, type Bot, type BotChange, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type Proposal } from '../../shared/committee.ts'
-import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type GroupFile } from '../../shared/dispatch.ts'
+import { botModels, invalidReview, projectRole, botAccess, botBlocks, projectBots, buildSteps, modelText, canGoWithout, clashes, maxBots, maxName, milestoneDate, nameProblem, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type Proposal } from '../../shared/committee.ts'
+import { contextLimits, defaultContextLimit, maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type GroupFile } from '../../shared/dispatch.ts'
 import { IconCheckOutlineMedium, IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconMicrophoneOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import { Ava, Tag } from './DispatchParts.tsx'
-import { effortText } from './DispatchRoles.tsx'
-import { agentKeys, clockText, dayText, dispatchAgents, firstSentence, keepEffort } from './monitor/dispatch-view.ts'
+import { effortText, ROLE_SAVED_MS } from './DispatchRoles.tsx'
+import { agentKeys, clockText, countText, dayText, dispatchAgents, firstSentence, keepEffort } from './monitor/dispatch-view.ts'
 import css from './DispatchPage.module.css'
 import own from './DispatchCommittee.module.css'
 
@@ -161,7 +161,7 @@ export function CommitteeProposal({ item, models, t, now, onBack }: { item: Comm
 }
 
 /** 群头下面那一条：第几步、哪天给他看，展开是每一步和谁在干。 */
-export function CommitteeStrip({ item, models, t, onOpen }: { item: CommitteeCase; models: CommitteeSnapshot['models']; t: WorkbenchText; onOpen: () => void }) {
+export function CommitteeStrip({ item, models, t, onOpen, onRoles }: { item: CommitteeCase; models: CommitteeSnapshot['models']; t: WorkbenchText; onOpen: () => void; /** 打开本项目的岗位分工；后台没有这项能力时不给。 */ onRoles?: (() => void) | undefined }) {
   const [shown, setShown] = useState(false), list = useId(), toggle = useRef<HTMLButtonElement>(null)
   useEffect(() => { if (memory.arriving) { memory.arriving = false; if (document.activeElement === null || document.activeElement === document.body) toggle.current?.focus({ preventScroll: true }) } }, [])
   const proposal = item.proposal, approved = item.approved
@@ -174,12 +174,13 @@ export function CommitteeStrip({ item, models, t, onOpen }: { item: CommitteeCas
       <button ref={toggle} type="button" aria-expanded={shown} aria-controls={list} onClick={() => setShown(!shown)}><IconChevronRightOutlineMedium size={10} />
         <span className={css.oTitle}>{t('dispatch.committee.strip', { n: approved.step + 1, total: proposal.milestones.length, title: step.title })}</span>
         <span className={own.stripDate}>{t('dispatch.committee.strip.next', { date: dateOf(step) })}</span></button>
+      {onRoles && <button type="button" className={css.btn} data-quiet="" data-roles="" onClick={onRoles}>{t('dispatch.committee.bots')}</button>}
       <button type="button" className={css.btn} data-quiet="" onClick={onOpen}>{t('dispatch.committee.strip.open')}</button>
     </div>
     {shown && <div id={list} className={own.stripBody}>
       <ol>{proposal.milestones.map((milestone, index) => <li key={milestone.id} data-state={index < approved.step ? 'done' : index === approved.step ? 'doing' : 'todo'}>
         <Mark state={index < approved.step ? 'done' : index === approved.step ? 'doing' : 'todo'} /><span>{milestone.title}</span><time>{dateOf(milestone)}</time></li>)}</ol>
-      <ul>{proposal.bots.map(bot => <li key={bot.kind} data-agent={bot.agent}><Ava who={bot.agent} small t={t} /><b>{bot.name}</b><span>{modelText(models, bot)}</span></li>)}</ul>
+      <ul>{projectBots(item).map(bot => <li key={bot.kind} data-agent={bot.agent}><Ava who={bot.agent} small t={t} /><b>{bot.name}</b><span>{modelText(models, bot)}</span></li>)}</ul>
     </div>}
   </section>
 }
@@ -388,7 +389,7 @@ function DropBar({ t, onDrop }: { t: WorkbenchText; onDrop: () => void }) {
   </div>
 }
 
-type ChangeBot = (kind: BotKind, change: BotChange) => Promise<boolean>
+export type ChangeBot = (kind: BotKind, change: BotChange) => Promise<boolean>
 /** 立项书：先是结论和四个数，再是要他定的，细节往下排。 */
 function ProposalView({ item, proposal, models, off = [], t, now, readOnly, onPick, onBot, foot }: {
   item: CommitteeCase; proposal: Proposal; models: CommitteeSnapshot['models']; /** 设置里关掉的助手。 */ off?: readonly CommitteeAgent[]; t: WorkbenchText; now: number
@@ -461,7 +462,7 @@ function ProposalView({ item, proposal, models, off = [], t, now, readOnly, onPi
         <h3>{t('dispatch.committee.risks')}<span>{proposal.risks.length}</span></h3>
         <dl className={own.risks}>{proposal.risks.map(risk => <div key={risk.text}><dt>{risk.text}</dt><dd>{risk.plan}</dd></div>)}</dl>
       </section>
-      <Bots key={proposal.version} proposal={proposal} models={models} off={off} t={t} readOnly={readOnly === true} locked={item.revising === true} onBot={onBot} />
+      <Bots key={proposal.version} proposal={proposal} models={models} off={off} t={t} past={item.approved?.bots !== undefined} readOnly={readOnly === true} locked={item.revising === true} onBot={onBot} />
       <section className={own.opinions} data-open={opinions ? '' : undefined}>
         <button type="button" aria-expanded={opinions} aria-controls={opinionsId} onClick={() => setOpinions(!opinions)}><IconChevronRightOutlineMedium size={10} />{t(proposal.absent.length > 0 ? 'dispatch.committee.opinionsTwo' : 'dispatch.committee.opinions')}</button>
         {opinions && <ul id={opinionsId}>{proposal.opinions.map(opinion => <li key={opinion.agent} data-agent={opinion.agent}><Ava who={opinion.agent} small t={t} /><div><b>{t(agentKeys[opinion.agent])}</b><p>{opinion.text}</p></div></li>)}</ul>}
@@ -471,45 +472,83 @@ function ProposalView({ item, proposal, models, off = [], t, now, readOnly, onPi
   </>
 }
 
-/** 岗位：换模型和深度、加、去掉。总负责只能换 Claude 的型号。 */
-function Bots({ proposal, models, off, t, readOnly, locked, onBot }: { proposal: Proposal; models: CommitteeSnapshot['models']; off: readonly CommitteeAgent[]; t: WorkbenchText; readOnly: boolean; /** 正在改立项书，先不让动。 */ locked: boolean; onBot: ChangeBot | undefined }) {
+/** 岗位分工：每个岗位负责什么、由哪家助手、用哪个模型；可以换模型和深度，立项书里还能加、去掉。总负责只能换 Claude 的型号。立项书和开工后的项目共用。 */
+export function Bots({ proposal, models, off, t, readOnly, locked, fixed = false, past = false, onBot }: { proposal: Pick<Proposal, 'bots' | 'spares' | 'version'>; models: CommitteeSnapshot['models']; off: readonly CommitteeAgent[]; t: WorkbenchText; readOnly: boolean; /** 正在改立项书，先不让动。 */ locked: boolean
+  /** 项目已经开工：岗位不增减，标题由外面写；功能开发和审查不能选成同一家；总负责多一个本项目的上限；存没存上写在刚改的那一行。 */ fixed?: boolean
+  /** 开工后在群里改过分工：立项书里这一段是批准时的记录，标题写明。 */ past?: boolean; onBot: ChangeBot | undefined }) {
   // 存好再取回来要几秒，这期间先按他刚选的显示；接着换深度也要用新选的模型。
-  const [picked, setPicked] = useState<Partial<Record<BotKind, Pick<Bot, 'agent' | 'model' | 'effort'>>>>({})
+  const [picked, setPicked] = useState<Partial<Record<BotKind, BotChoice>>>({})
   const drop = (gone: (kind: BotKind) => boolean) => setPicked(now => Object.fromEntries(Object.entries(now).filter(([kind]) => !gone(kind as BotKind))))
-  useEffect(() => drop(kind => { const saved = proposal.bots.find(bot => bot.kind === kind), want = picked[kind]; return !saved || !want || saved.model === want.model && saved.effort === want.effort }), [proposal])
-  const bots = proposal.bots.map(bot => ({ ...bot, ...picked[bot.kind] })), { spares } = proposal, clash = clashes(bots), noteId = useId(), list = useRef<HTMLElement>(null)
-  const change = ({ kind, agent, model, effort }: Bot, next: Partial<Bot>) => {
+  useEffect(() => drop(kind => { const saved = proposal.bots.find(bot => bot.kind === kind), want = picked[kind]; return !saved || !want || saved.agent === want.agent && saved.model === want.model && saved.effort === want.effort && (want.context === undefined || saved.context === want.context) }), [proposal])
+  /** 开工后的项目：刚改的那一行存上了没有。「已保存」过一会儿收起，没存上的一直留到下次改。 */
+  const [note, setNote] = useState<{ kind: BotKind; ok: boolean }>()
+  useEffect(() => {
+    if (!note?.ok) return
+    const timer = setTimeout(() => setNote(undefined), ROLE_SAVED_MS)
+    return () => clearTimeout(timer)
+  }, [note])
+  const bots = proposal.bots.map(bot => {
+    const choice = picked[bot.kind]
+    if (!choice) return bot
+    const { modelName, ...rest } = bot
+    return { ...rest, ...choice }
+  })
+  const { spares } = proposal, clash = clashes(bots), noteId = useId(), list = useRef<HTMLElement>(null)
+  const change = ({ kind, agent, model, effort }: Bot, next: Partial<BotChoice>) => {
     const want = { agent, model, effort, ...next }
     setPicked(now => ({ ...now, [kind]: want }))
-    void onBot?.(kind, want).then(ok => { if (!ok) drop(name => name === kind) })
+    if (fixed) setNote(undefined)
+    void onBot?.(kind, want).then(ok => { if (!ok) drop(name => name === kind); if (fixed) setNote({ kind, ok }) })
   }
-  const pickModel = (bot: Bot, id: string) => {
-    const agent = dispatchAgents.find(name => models[name].some(model => model.id === id))
-    if (agent) change(bot, { agent, model: id, effort: keepEffort(models[agent].find(model => model.id === id)!.efforts, bot.effort) })
+  const valueOf = (agent: CommitteeAgent, id: string) => id || 'default:' + agent
+  const pickModel = (bot: Bot, value: string) => {
+    for (const agent of dispatchAgents) {
+      const model = botModels(models, bot.kind, agent).find(m => valueOf(agent, m.id) === value)
+      if (model) return change(bot, { agent, model: model.id, effort: keepEffort(model.efforts, projectRole(bot) ? bot.effort : '') })
+    }
   }
   const remove = (bot: Bot) => { void onBot?.(bot.kind, 'remove'); list.current?.querySelector<HTMLElement>('h3')?.focus({ preventScroll: true }) }
+  /** 「Codex · GPT Astra · 思考 深」：哪家助手、哪个模型、想多深，用字写全。 */
+  const who = (bot: Bot) => `${t(agentKeys[bot.agent])} · ${modelText(models, bot)}${projectRole(bot) && bot.effort ? ` · ${t('dispatch.roleEffortShort')} ${effortText(bot.effort, t)}` : ''}`
   return <section ref={list} className={css.bSec}>
-    <h3 tabIndex={-1}>{t('dispatch.committee.bots')}<span>{bots.length}</span></h3>
-    <ul className={own.bots}>{bots.map(bot => {
-      const known = models[bot.agent].find(model => model.id === bot.model), gone = off.includes(bot.agent), bad = gone || clash && (bot.kind === 'backend' || bot.kind === 'review')
-      const access = `dispatch.committee.bots.${botAccess(bot)}` as const
+    {!fixed && <h3 tabIndex={-1}>{t(past ? 'dispatch.committee.bots.past' : 'dispatch.committee.bots')}<span>{bots.length}</span></h3>}
+    <ul className={own.bots} data-fixed={fixed ? '' : undefined}>{bots.map(bot => {
+      const blocks = botBlocks(bots, bot.kind, off, fixed), pool = bot.kind === 'lead' ? ['claude'] as const : dispatchAgents
+      const id = projectRole(bot) ? bot.model : '', value = valueOf(bot.agent, id)
+      const known = botModels(models, bot.kind, bot.agent).find(model => model.id === id)
+      const gone = off.includes(bot.agent), bad = gone || invalidReview(bot) || clash && (bot.kind === 'backend' || bot.kind === 'review')
+      /** 现在这家关掉了，别家也一家都选不了：不叫人换模型，叫人先去设置里打开。 */
+      const stuck = pool.every(agent => blocks[agent] !== undefined || botModels(models, bot.kind, agent).length === 0)
+      const goneText = bot.kind === 'lead' ? t('dispatch.committee.bots.gone.lead') : stuck ? t(fixed ? 'dispatch.projectRoles.gone.none' : 'dispatch.committee.bots.gone.none')
+        : t(fixed ? 'dispatch.projectRoles.gone' : 'dispatch.committee.bots.gone', { agent: t(agentKeys[bot.agent]) })
+      const access = botAccess(bot), limit = fixed && bot.kind === 'lead' ? bot.context ?? defaultContextLimit : undefined
+      // 现有的上限不在可选的几档里也照样显示在框里。
+      const limits = limit === undefined || (contextLimits as readonly number[]).includes(limit) ? contextLimits : [limit, ...contextLimits]
       return <li key={bot.kind} data-bot={bot.kind} data-agent={bot.agent}>
         <Ava who={bot.agent} small t={t} />
-        <div><h4>{bot.name}<span>{t(access)}</span></h4><p>{bot.duty}</p></div>
-        {readOnly ? <p className={own.fixed}>{t(agentKeys[bot.agent])} · {modelText(models, bot)}{bot.effort && ` · ${t('dispatch.roleEffortShort')} ${effortText(bot.effort, t)}`}</p> : <div className={own.botPick}>
-          <select className={css.pick} disabled={locked} value={bot.model} aria-label={t('dispatch.roleModelLabel', { role: bot.name })} aria-invalid={bad || undefined} aria-describedby={gone ? `${noteId}-${bot.kind}` : bad ? noteId : undefined} onChange={event => pickModel(bot, event.target.value)}>
-            {!known && <option value={bot.model} disabled>{modelText(models, bot)}</option>}
-            {(bot.kind === 'lead' ? ['claude'] as const : dispatchAgents).map(agent => <optgroup key={agent} label={t(agentKeys[agent])}>{models[agent].map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</optgroup>)}
+        <div><h4>{bot.name}{!(fixed && access === 'own') && <span>{t(`dispatch.committee.bots.${access}`)}</span>}
+          {fixed && <span role="status">{note?.kind === bot.kind && note.ok && <Tag s="done">{t('dispatch.roleSaved')}</Tag>}</span>}</h4>
+          {fixed && <p className={own.who} data-who="">{who(bot)}</p>}<p>{bot.duty}</p></div>
+        {readOnly ? <p className={own.fixed}>{who(bot)}</p> : <div className={own.botPick}>
+          <select className={css.pick} disabled={locked} value={value} aria-label={t('dispatch.roleModelLabel', { role: bot.name })} aria-invalid={bad || undefined} aria-describedby={gone ? `${noteId}-${bot.kind}` : bad ? noteId : undefined} onChange={event => pickModel(bot, event.target.value)}>
+            {!known && <option value={value} disabled>{invalidReview(bot) ? t('dispatch.committee.needReviewModel') : modelText(models, bot)}</option>}
+            {pool.map(agent => { const why = blocks[agent]
+              return <optgroup key={agent} disabled={why !== undefined} label={why ? t(`dispatch.committee.bots.blocked.${why}`, { agent: t(agentKeys[agent]) }) : t(agentKeys[agent])}>{botModels(models, bot.kind, agent).map(model => <option key={model.id} value={valueOf(agent, model.id)}>{model.name}</option>)}</optgroup> })}
           </select>
           {known && known.efforts.length > 0 && <label className={css.pick}><span aria-hidden="true">{t('dispatch.roleEffortShort')}</span>
             <select disabled={locked} value={bot.effort} aria-label={t('dispatch.roleEffortLabel', { role: bot.name })} onChange={event => change(bot, { effort: event.target.value })}>{known.efforts.map(id => <option key={id} value={id}>{effortText(id, t)}</option>)}</select></label>}
-          {bot.kind !== 'lead' && <button type="button" className={css.x} disabled={locked} aria-label={t('dispatch.committee.bots.remove', { name: bot.name })} title={t('dispatch.committee.bots.remove', { name: bot.name })} onClick={() => remove(bot)}><IconCloseOutlineMedium size={12} /></button>}
+          {limit !== undefined && <label className={css.pick} data-slot="context"><span aria-hidden="true">{t('dispatch.roleContextShort')}</span>
+            <select disabled={locked} value={limit} aria-label={t('dispatch.roleContextLabel', { role: bot.name })} aria-describedby={`${noteId}-limit`} onChange={event => change(bot, { context: Number(event.target.value) })}>
+              {limits.map(value => <option key={value} value={value}>{value > 0 ? countText(value) : t('dispatch.roleContext.none')}</option>)}</select></label>}
+          {bot.kind !== 'lead' && !fixed && <button type="button" className={css.x} disabled={locked} aria-label={t('dispatch.committee.bots.remove', { name: bot.name })} title={t('dispatch.committee.bots.remove', { name: bot.name })} onClick={() => remove(bot)}><IconCloseOutlineMedium size={12} /></button>}
         </div>}
-        {gone && !readOnly && <p id={`${noteId}-${bot.kind}`} className={own.alert} role="alert">{t('dispatch.committee.bots.gone', { agent: t(agentKeys[bot.agent]) })}</p>}
+        {limit !== undefined && <p id={`${noteId}-limit`} className={own.limit}>{t('dispatch.projectRoles.limit')}</p>}
+        {note?.kind === bot.kind && !note.ok && <p className={own.alert} role="alert">{t('dispatch.projectRoles.failed', { role: bot.name })}</p>}
+        {gone && !readOnly && <p id={`${noteId}-${bot.kind}`} className={own.alert} role="alert">{goneText}</p>}
         {clash && bot.kind === 'review' && <p id={noteId} className={own.alert} role="alert">{t('dispatch.committee.bots.clash')}</p>}
       </li>
     })}</ul>
-    {!readOnly && (bots.length >= maxBots ? <p className={own.dim}>{t('dispatch.committee.bots.full', { n: maxBots })}</p>
+    {!readOnly && !fixed && (bots.length >= maxBots ? <p className={own.dim}>{t('dispatch.committee.bots.full', { n: maxBots })}</p>
       : spares.length > 0 && <div className={own.spares} role="group" aria-label={t('dispatch.committee.bots.add')}><span className={own.dim}>{t('dispatch.committee.bots.add')}</span>
         {spares.map(bot => <button type="button" key={bot.kind} className={css.btn} data-quiet="" disabled={locked} title={bot.duty} onClick={() => void onBot?.(bot.kind, 'add')}><IconPlusOutlineMedium size={12} />{bot.name}</button>)}</div>)}
   </section>
@@ -521,7 +560,7 @@ function Actions({ item, proposal, off, t, onProblem, onApprove, onRevise, onShe
 }) {
   const [editing, setEditing] = useState(false), [text, setText] = useState(''), whyId = useId(), entry = useRef<HTMLButtonElement>(null)
   const left = proposal.disputes.filter(dispute => item.picks[dispute.id] === undefined).length
-  const why = left > 0 ? t('dispatch.committee.needPick', { n: left }) : proposal.bots.some(bot => off.includes(bot.agent)) ? t('dispatch.committee.needAgent') : clashes(proposal.bots) ? t('dispatch.committee.needSwap') : undefined
+  const why = left > 0 ? t('dispatch.committee.needPick', { n: left }) : proposal.bots.some(bot => off.includes(bot.agent)) ? t('dispatch.committee.needAgent') : clashes(proposal.bots) ? t('dispatch.committee.needSwap') : proposal.bots.some(invalidReview) ? t('dispatch.committee.needReviewModel') : undefined
   const close = useReturn(entry, () => setEditing(false))
   if (item.revising) return <div className={own.foot}><p className={own.dim} role="status">{t('dispatch.committee.revising')}</p></div>
   if (editing) return <form className={own.foot} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); close() } }}
@@ -547,16 +586,16 @@ function Confirm({ item, proposal, home, bridge, t, onBack, onApprove }: { item:
   useEffect(() => {
     if (problem) return
     let live = true
-    void bridge.checkName(name).then(result => { if (live) setTaken(result === 'taken' ? name : undefined) }, () => {})
+    void bridge.checkName(name, item.id).then(result => { if (live) setTaken(result === 'taken' ? name : undefined) }, () => {})
     return () => { live = false }
-  }, [bridge, home, name, problem])
+  }, [bridge, home, item.id, name, problem])
   const note = problem ? t(`dispatch.committee.name.${problem}`, { n: maxName }) : taken === name ? t('dispatch.committee.name.taken', { name }) : undefined
   const approve = async () => {
     if (note !== undefined) { input.current?.focus(); return }
     if (sending) return
     setSending(true)
     // 点的那一下再查一次，免得刚好有人建了同名的。
-    if (await bridge.checkName(name).catch(() => 'ok' as const) === 'taken') { setTaken(name); input.current?.focus() }
+    if (await bridge.checkName(name, item.id).catch(() => 'ok' as const) === 'taken') { setTaken(name); input.current?.focus() }
     else await onApprove(name)
     setSending(false)
   }

@@ -50,7 +50,7 @@ function bridge(more: { chat?: Partial<GroupChat>; groups?: GroupInfo[] } = {}) 
     attach: vi.fn<DispatchBridge['attach']>(async () => 'failed'), preview: vi.fn<DispatchBridge['preview']>(async () => null), openResult: vi.fn<DispatchBridge['openResult']>(async () => true),
     openFile: vi.fn<DispatchBridge['openFile']>(async () => true), discard: vi.fn<DispatchBridge['discard']>(async () => true), listen: vi.fn<DispatchBridge['listen']>(async () => 'failed'),
     stopListening: vi.fn<DispatchBridge['stopListening']>(async () => 'failed'), onHearing: vi.fn<DispatchBridge['onHearing']>(() => () => {}), halt: vi.fn<DispatchBridge['halt']>(async () => true),
-    compact: vi.fn<DispatchBridge['compact']>(async () => 'ok'), addFolder: vi.fn<DispatchBridge['addFolder']>(async () => null), roles: vi.fn<DispatchBridge['roles']>(async () => null), setRole: vi.fn<DispatchBridge['setRole']>(async () => null),
+    compact: vi.fn<DispatchBridge['compact']>(async () => 'ok'), roles: vi.fn<DispatchBridge['roles']>(async () => null), setRole: vi.fn<DispatchBridge['setRole']>(async () => null),
     detail: vi.fn<DispatchBridge['detail']>(async () => null), stop: vi.fn<DispatchBridge['stop']>(async () => 'stopped'),
     changes: vi.fn<DispatchBridge['changes']>(async () => api.snap),
     changeText: vi.fn<DispatchBridge['changeText']>(async (_key, place, path, commit) => { const id = fileKey(place, path, commit); return api.texts.has(id) ? api.texts.get(id)! : { hunks: [[added(1, `// ${path}`)]] } }),
@@ -934,6 +934,39 @@ const mergeButton = () => within(card()).getByRole('button', { name: /^(合回�
 const mergeSay = () => within(card()).getByRole('textbox', { name: t('dispatch.thing.merge.label') }) as HTMLTextAreaElement
 const outcome = () => card().querySelector('[data-s]:is([role=alert], [role=status])')
 const mergePaths = () => within(within(card()).getByRole('list', { name: t('dispatch.thing.merge.paths') })).getAllByRole('listitem').map(item => item.textContent)
+
+it('副本只有旧事待核对，回去看直接打开旧事', async () => {
+  const api = thingBridge()
+  const chat = api.chats.get('网店#1')!
+  chat.tasks.push({ ...chat.tasks[0]!, id: '之前的事', startedAt: now - 80 * min, goal: '之前的目标', acceptance: {
+    doer: [], items: [{ id: '待查', state: 'open', text: '仍待核对的旧标准' }],
+  } })
+  await openThing(api)
+  fireEvent.click(within(card()).getByRole('button', { name: t('dispatch.accept.merge.open') }))
+  await settle()
+  expect(screen.getByText('仍待核对的旧标准')).toBeTruthy()
+})
+
+it('合回前列齐副本里所有事未通过和待核对的标准，不串到主群，也不阻拦合回', async () => {
+  const api = thingBridge()
+  for (const [key, chat] of api.chats) chat.tasks[0]!.acceptance = {
+    items: [{ id: '一', state: 'unsure', text: key + '的标准', why: '还没有证据。' }], doer: ['claude'],
+  }
+  const chat = api.chats.get('网店#1')!
+  chat.tasks.push({ ...chat.tasks[0]!, id: '旧事', acceptance: { doer: [], items: [
+    { id: '旧一', state: 'unmet', text: '旧事没做到', why: '金额有误', proof: [{ by: 'me', kind: 'seen', at: now, text: '不对' }] },
+    { id: '旧二', state: 'open', text: '旧事尚待核对' },
+    { id: '旧三', state: 'unsure', text: '旧事缺依据', why: '没有依据' },
+  ] } })
+  await openThing(api)
+  for (const text of ['旧事没做到', '旧事缺依据', '旧事尚待核对']) expect(card().textContent).toContain(text)
+  expect(card().textContent).toContain('网店#1的标准')
+  expect(card().textContent).not.toContain('网店的标准')
+  expect(mergeButton().disabled).toBe(false)
+  fireEvent.click(mergeButton())
+  await settle()
+  expect(api.mergeThing).toHaveBeenCalledOnce()
+})
 
 it('一件事的「看改动」：一张清单是它和项目相比的全部改动，不勾选不提交，换成写一句说明再「合回项目」；意见发回这件事', async () => {
   const api = thingBridge()

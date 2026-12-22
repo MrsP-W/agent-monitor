@@ -1,8 +1,10 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { maxChangeLines, maxCommitText, type ChangeCommit, type ChangeFile, type ChangeLine, type ChangePlace, type ChangesSnapshot, type ChangeText, type CommitResult, type MergeResult } from '../../shared/changes.ts'
+import { currentTask } from '../../shared/group-tasks.ts'
 import { maxGroupText, type DispatchBridge, type GroupChat, type GroupInfo, type GroupThing } from '../../shared/dispatch.ts'
 import { languageForPath, useCodeHighlighter, type HighlightSpan } from '../primitives/code-highlighting.ts'
 import { IconBranchOutlineMedium, IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconFolderCloseMedium, IconRefreshOutlineMedium } from '../primitives/icons/index.tsx'
+import { AcceptanceMerge } from './DispatchAcceptance.tsx'
 import { useForeground } from './foreground.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import { conflictText, defaultSay, groupHeld, MERGE_PATHS, mergeRefusedText, saidGoal, fileKey, lineKey, notedPaths, noteFileKey, notesText, notesTooLong, ownWords, pickedByDefault, pickedPaths, placeTitle, refusedText, sameLine, settleFiles, settleNotes, splitPath, type AsideSay, type ChangeNote } from './monitor/changes-view.ts'
@@ -164,12 +166,14 @@ export interface DispatchChangesProps {
   thing?: GroupThing | undefined
   /** 合回成了。 */
   onMerged?: (() => void) | undefined
+  /** 回群里展开任务卡，看验收标准逐条的结果。 */
+  onAcceptance?: ((id: string) => void) | undefined
   /** 去这件事所在的群的「看改动」。 */
   onParent?: (() => void) | undefined
 }
 
 /** 看改动：这个项目改了哪些文件、每个文件具体哪几行；在某一行上写意见发回群里改，满意了直接提交。另开的事看的是它和项目相比的全部改动，满意了合回项目。 */
-export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, thing, onMerged, onParent, previewUnsent = () => 0 }: DispatchChangesProps) {
+export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, thing, onMerged, onParent, onAcceptance, previewUnsent = () => 0 }: DispatchChangesProps) {
   const key = group.key
   const kept = keptOf(key)
   const [, redraw] = useReducer((count: number) => count + 1, 0)
@@ -444,6 +448,16 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
   const unshown = previewUnsent()
   /** 群里有事等他定，这时发会被当成对那道题的回答：先不发。 */
   const held = groupHeld(group, chat)
+  /** 合回带走整个副本的改动，提交只看主群当前这件。 */
+  const current = currentTask(chat, key)
+  const tasks = thing && chat?.key === key ? chat.tasks : current ? [current] : []
+  const items = tasks.flatMap(row => row.acceptance?.items ?? [])
+  const target = tasks.find(row => row.acceptance?.items.some(item => item.state !== 'met')) ?? current
+  const pending = items.filter(item => item.state === 'open' || item.state === 'checking')
+  const accept = target && items.length > 0 && onAcceptance && <AcceptanceMerge acceptance={{ items, doer: [] }}
+    t={(label, args) => label === 'dispatch.accept.sum.pending' && thing
+      ? t('dispatch.accept.merge.pending', { n: pending.length, items: pending.map(item => '「' + item.text + '」').join('、') })
+      : t(label, args)} onOpen={() => onAcceptance(target.id)} />
 
   return <section className={`${page.chat} ${css.changes}`} aria-label={t('dispatch.changes')}>
     <header className={page.cHead}>
@@ -462,7 +476,7 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
             const result = outcome && !mine && <Result outcome={outcome} fixing={kept.fixing === place.id} fixError={kept.fixError?.place === place.id ? kept.fixError.text : undefined} t={t} onFix={() => void fix(place.id)} />
             if (thing) return <Place key={place.id} place={place} thing={thing.title} picks={undefined} noted={noted} opened={kept.opened} current={picked?.place === place.id ? picked : undefined} counts={noteCounts} now={now} t={t}
               onPick={pick} onCheck={check} onToggle={toggleCommit} onCheckAll={() => {}}>
-              {(place.files.length > 0 || kept.merge) && <MergeBox bare={place.files.length === 0} say={sayOf(place)} working={working} syncing={syncing(place)} merging={kept.merging} notes={kept.notes.length > 0 || unsaved.length > 0 ? 'here' : unshown > 0 ? 'preview' : undefined} t={t}
+              {(place.files.length > 0 || kept.merge) && <MergeBox bare={place.files.length === 0} say={sayOf(place)} working={working} syncing={syncing(place)} merging={kept.merging} accept={accept} notes={kept.notes.length > 0 || unsaved.length > 0 ? 'here' : unshown > 0 ? 'preview' : undefined} t={t}
                 onSay={value => update(state => { state.says = new Map(state.says).set(place.id, value) })} onMerge={() => void merge(place)}>
                 {kept.merge && !kept.merging && (kept.merge.stamp === undefined || kept.merge.stamp === place.stamp || kept.merge.result.state === 'ok') && <MergeOutcome outcome={kept.merge.result} held={working || syncing(place) || !sayOf(place).trim() || kept.notes.length > 0 || unsaved.length > 0 || unshown > 0} fixing={kept.fixing === place.id} fixError={kept.fixError?.place === place.id ? kept.fixError.text : undefined} t={t}
                   onFix={() => void mergeFix(place.id)} onSecrets={() => void merge(place, true)} onParent={onParent} />}
@@ -471,7 +485,7 @@ export function DispatchChanges({ group, chat, bridge, t, now, onSend, onBack, t
             return <Place key={place.id} place={place} picks={kept.picks.get(place.id)} noted={noted} opened={kept.opened} current={picked?.place === place.id ? picked : undefined} counts={noteCounts} now={now} t={t}
               onPick={pick} onCheck={check} onToggle={toggleCommit}
               onCheckAll={on => update(state => { state.picks = new Map(state.picks).set(place.id, new Map(place.files.map(file => [file.path, on ? pickedByDefault(file, noted.has(file.path)) || state.picks.get(place.id)?.get(file.path) === true : false]))) })}>
-              {place.files.length > 0 ? <CommitBox place={place} count={pickedPaths(place, kept.picks.get(place.id), noted).length} say={sayOf(place)} working={working} syncing={syncing(place)} committing={kept.committing} t={t}
+              {place.files.length > 0 ? <CommitBox place={place} count={pickedPaths(place, kept.picks.get(place.id), noted).length} say={sayOf(place)} working={working} syncing={syncing(place)} committing={kept.committing} accept={accept} t={t}
                 onSay={value => update(state => { state.says = new Map(state.says).set(place.id, value) })} onCommit={() => void commit(place)}>{result}</CommitBox>
                 // 全部提交完，提交框跟着没了，结果还要看得见。
                 : result && <div className={css.commit} data-bare="">{result}</div>}
@@ -612,7 +626,9 @@ function Commit({ place, commit, shown, current, counts, now, t, onPick, onCheck
 }
 
 /** 提交框：一句说明和「提交」。点了直接提交，不再确认。 */
-function CommitBox({ place, count, say, working, syncing, committing, t, children, onSay, onCommit }: {
+function CommitBox({ place, count, say, working, syncing, committing, accept, t, children, onSay, onCommit }: {
+  /** 验收标准还差几条的那一行。 */
+  accept?: ReactNode
   place: ChangePlace; count: number; say: string; working: boolean
   /** 清单或正在看的文件还没读到最新的。 */
   syncing: boolean
@@ -629,6 +645,7 @@ function CommitBox({ place, count, say, working, syncing, committing, t, childre
     <textarea rows={2} maxLength={maxCommitText} aria-label={t('dispatch.changes.commit.label')} placeholder={t('dispatch.changes.commit.placeholder')} value={say} disabled={mine} onChange={event => onSay(event.target.value)} />
     <div className={css.cRow}>
       <button type="button" className={page.btn} data-solid="" disabled={committing !== undefined || reason !== undefined} aria-describedby={why} onClick={onCommit}>{mine ? t('dispatch.changes.commit.going') : t('dispatch.changes.commit.go', { n: count })}</button>
+      {accept}
       <span id={why} className={css.cWhy} data-s={working || syncing ? 'wait' : undefined}>{reason ?? t('dispatch.changes.commit.local')}</span>
     </div>
     {children}
@@ -636,7 +653,9 @@ function CommitBox({ place, count, say, working, syncing, committing, t, childre
 }
 
 /** 合回框：一句说明（默认是事名）和「合回项目」。点了才合，不再确认；合回后这件事就收尾。 */
-function MergeBox({ bare, say, working, syncing, merging, notes, t, children, onSay, onMerge }: {
+function MergeBox({ bare, say, working, syncing, merging, notes, accept, t, children, onSay, onMerge }: {
+  /** 验收标准还差几条的那一行。 */
+  accept?: ReactNode
   /** 清单已经空了，只剩上一次的结果要看。 */
   bare: boolean; say: string; working: boolean; syncing: boolean; merging: boolean
   /** 这件事还有没发的意见，或写了一半的意见：here 是写在这一页的，preview 是写在「看效果」里的。 */
@@ -652,6 +671,7 @@ function MergeBox({ bare, say, working, syncing, merging, notes, t, children, on
     <textarea rows={2} maxLength={maxCommitText} aria-label={t('dispatch.thing.merge.label')} placeholder={t('dispatch.thing.merge.placeholder')} value={say} disabled={merging} onChange={event => onSay(event.target.value)} />
     <div className={css.cRow}>
       <button type="button" className={page.btn} data-solid="" disabled={merging || reason !== undefined} aria-describedby={why} onClick={onMerge}>{t(merging ? 'dispatch.thing.merge.going' : 'dispatch.thing.merge.go')}</button>
+      {accept}
       <span id={why} className={css.cWhy} data-s={working || syncing || notes ? 'wait' : undefined}>{reason ?? t('dispatch.thing.merge.local')}</span>
     </div>
     {children}

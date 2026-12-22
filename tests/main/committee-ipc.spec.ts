@@ -27,7 +27,11 @@ it('委员会复用调度请求，推送可取消订阅，脚本不可用时拒�
     expect(await bridge.drop('../')).toBe(false)
     expect(await bridge.setBot('../', 'test', 'add')).toBe(false)
     expect(host.invoke).toHaveBeenCalledWith('monitor:dispatch', 'committee-set-bot', '../', 'test', 'add')
-    expect(await bridge.checkName('../')).toBe('taken')
+    const choice = { agent: 'claude' as const, model: 'opus', effort: 'default' }
+    expect(await bridge.setProjectBot!('../', 'lead', choice)).toBe(false)
+    expect(host.invoke).toHaveBeenCalledWith('monitor:dispatch', 'committee-set-project-bot', '../', 'lead', choice)
+    expect(await bridge.checkName('../', '编号')).toBe('taken')
+    expect(host.invoke).toHaveBeenCalledWith('monitor:dispatch', 'committee-check-name', '../', '编号')
     expect(await bridge.approve('无效', '测试', home)).toBe(false)
     expect(host.invoke).toHaveBeenCalledWith('monitor:dispatch', 'committee-approve', '无效', '测试', home)
     expect(await bridge.resume('无效')).toBe(false)

@@ -62,8 +62,11 @@ export function trimRecord(r) {
   if (type === 'custom-title') return { ...base, customTitle: r.customTitle };
   if (type === 'attachment') {
     const a = r.attachment;
-    if (!a || a.type !== 'queued_command' || typeof a.prompt !== 'string') return null;
-    return { ...base, timestamp: a.timestamp || r.timestamp, prompt: a.prompt, origin: a.origin || null };
+    if (!a || a.type !== 'queued_command') return null;
+    // 途中插的话有两种记法：一段文字，或一组内容块。
+    const prompt = Array.isArray(a.prompt) ? a.prompt.filter(b => b?.type === 'text' && b.text).map(b => b.text).join('\n') : a.prompt;
+    if (typeof prompt !== 'string' || !prompt) return null;
+    return { ...base, timestamp: a.timestamp || r.timestamp, prompt, origin: a.origin || null };
   }
   if (type === 'system') {
     if (r.subtype === 'compact_boundary') {

@@ -5,7 +5,7 @@
   ],
   "committeeActions": [
     "committee-read", "committee-attach", "committee-discard", "committee-begin", "committee-meet", "committee-settle",
-    "committee-carry-on", "committee-drop", "committee-pick", "committee-set-bot", "committee-revise", "committee-shelve",
+    "committee-carry-on", "committee-drop", "committee-pick", "committee-set-bot", "committee-set-project-bot", "committee-revise", "committee-shelve",
     "committee-check-name", "committee-approve", "committee-resume"
   ],
   "events": ["autoloop-changed", "autoloop-focus", "changed", "chat-changed", "committee-changed", "focus", "foreground", "fullscreen", "hearing", "visible"]

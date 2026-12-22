@@ -71,6 +71,8 @@ const recovery = (agent: Worker, quotas: AgentQuota[]) => {
 }
 
 interface Host {
+  rolesFile(key: string): Promise<string>
+  writing(key: string, agent: Worker, message: string, words?: string): Promise<void>
   save(): Promise<void>
   status(key: string, text: string): Promise<void>
   claudeDirs(): string[]
@@ -111,19 +113,19 @@ export class DirectDispatch {
     for (const [job, { child }] of this.children) if (job.root === root && child.exitCode === null && !child.signalCode) return names[job.agent]
   }
 
-  async dispatch(key: string, group: DirectGroup, work: Assignment, targets: Worker[], quotas: AgentQuota[], generation: number) {
+  async dispatch(key: string, group: DirectGroup, work: Assignment, targets: Worker[], quotas: AgentQuota[], generation: number, named: string) {
     let writer: Worker | undefined
     for (const target of targets) {
       if (writer) {
         await this.host.status(key, `这次没派给 ${names[target]}，请等 ${names[writer]} 改完这个项目再派。`)
         continue
       }
-      const agent = await this.send(key, group, work, target, quotas, generation)
+      const agent = await this.send(key, group, work, target, quotas, generation, false, named)
       if (agent && !work.look) writer = agent
     }
   }
 
-  private async send(key: string, group: DirectGroup, work: Assignment, requested: Worker, quotas: AgentQuota[], generation: number, resume = false) {
+  private async send(key: string, group: DirectGroup, work: Assignment, requested: Worker, quotas: AgentQuota[], generation: number, resume = false, named?: string) {
     const status = (text: string) => this.host.status(key, text)
     const other = requested === 'codex' ? 'antigravity' : 'codex'
     const out = (agent: Worker) => quotas.some(q => q.agent === agent && q.state === 'out')
@@ -146,7 +148,10 @@ export class DirectDispatch {
     try {
       const cli = this.options.cli
       await cli.refreshShellEnvironment()
+      const rolesFile = await this.host.rolesFile(key)
       const env = cli.environment(agent === 'codex' ? 'codex' : 'agy', await cli.root('codex'))
+      if (generation !== this.generation(key) || !this.host.active()) return
+      if (!work.look) await this.host.writing(key, agent, work.message, named)
       if (generation !== this.generation(key) || !this.host.active()) return
       const session = group.session!
       const task = resume ? work.task.replace('\n', '\n前一家做到一半停了，已有的改动留着，接着做。\n') : work.task
@@ -156,7 +161,7 @@ export class DirectDispatch {
       const at = this.host.now()
       try {
         child = spawn(join(this.options.home, 'bin', script), args, { cwd: group.dir, detached: true, stdio: 'ignore',
-          env: { ...env, CLAUDE_CODE_SESSION_ID: session } })
+          env: { ...env, AGENT_ROLES_FILE: rolesFile, CLAUDE_CODE_SESSION_ID: session } })
         await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
       } catch { return status('没能启动 ' + names[agent] + '，这次没有派出去。') }
       child.unref()

@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { chmod, link, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { accessNames, agentNames, botAccess, costText, effortNames, milestoneDate, schedule, type Bot, type BuildProblem, type BuildStep, type CommitteeCase, type Proposal } from '../shared/committee.ts'
+import { projectRole, followDefault, accessNames, agentNames, botAccess, costText, effortNames, milestoneDate, schedule, type Bot, type BuildProblem, type BuildStep, type CommitteeCase, type Proposal } from '../shared/committee.ts'
 import { commands, environment, GitError, hasIdentity } from './changes.ts'
 import type { Groups } from './groups.ts'
 
-export type ProjectGroups = Pick<Groups, 'registered' | 'registerProject' | 'say'>
+export type ProjectGroups = Pick<Groups, 'registered' | 'registerProject' | 'returnProject' | 'say' | 'updateRoles'>
 
 export class BuildError extends Error {
   constructor(readonly problem: BuildProblem, message: string) { super(message) }
@@ -24,8 +24,20 @@ ${bullets(p.milestones[0]!.pass)}
 做完后请逐条说明结果和依据，没有依据的请如实写明“没法核对”。`
 }
 
-function duties(p: Proposal) {
+export function projectModels(bots: readonly Bot[]) {
+  // 界面交给了另外两家时，不再叫 Claude 开子 Agent 做。
+  const pick = (kind: Bot['kind']) => { const bot = bots.find(b => b.kind === kind); return bot && (projectRole(bot) ? { model: bot.model, effort: bot.effort } : { model: 'default', effort: 'default' }) }
+  const lead = pick('lead'), ui = pick('ui')
+  return { ...(lead && { lead }), ...(ui && { ui }) }
+}
+
+export function charter(p: Proposal) {
+  return `本项目以「产品说明.md」为依据。\n岗位分工\n${duties(p)}\n本期不做\n${bullets(p.skip)}`
+}
+
+export function duties(p: Proposal) {
   return bullets(p.bots.map(bot => {
+    if (!projectRole(bot)) return `${bot.name}（${agentNames[bot.agent]}，${followDefault}，${accessNames[botAccess(bot)]}）：${bot.duty}`
     const model = bot.modelName && bot.modelName !== bot.model ? `${bot.modelName}（${bot.model}）` : bot.model
     const effort = bot.effort && `，思考强度 ${effortNames[bot.effort as keyof typeof effortNames] ?? bot.effort}`
     return `${bot.name}（${agentNames[bot.agent]}，模型 ${model}${effort}，${accessNames[botAccess(bot)]}）：${bot.duty}`
@@ -107,20 +119,36 @@ async function folder(dir: string, id: string, create: boolean, recover: boolean
   await writeFile(marker, id, { flag: file ? 'r+' : 'wx' })
 }
 
+export async function ownsFolder(dir: string, id: string) {
+  try { await folder(dir, id, false, false); return true } catch { return false }
+}
+
 async function projectGit(home: string, dir: string, signal?: AbortSignal) {
   return commands(dir, { ...await environment(home), GIT_CEILING_DIRECTORIES: dirname(dir) }, signal)
 }
+
+const rulesCommit = '记录批准的项目范围和实施计划'
 
 async function rules(home: string, approval: Approval, p: Proposal, picks: CommitteeCase['picks'], signal?: AbortSignal) {
   const dir = approval.dir, git = await projectGit(home, dir, signal)
   const files = {
     '.gitignore': ignore,
-    'AGENTS.md': `开工前先读「产品说明.md」，目标、阶段、岗位分工和验收标准以它为准。\n\n# 本期不做\n\n${bullets(p.skip)}\n\n# 须单独征得用户同意\n\n花钱、创建密钥、对外发送消息、变更权限、正式发布前，须逐项询问用户并取得明确同意。\n`,
+    'AGENTS.md': `开工前先读「产品说明.md」，目标、阶段和验收标准以它为准。岗位分工以项目群里最新的安排为准。\n\n# 本期不做\n\n${bullets(p.skip)}\n\n# 须单独征得用户同意\n\n花钱、创建密钥、对外发送消息、变更权限、正式发布前，须逐项询问用户并取得明确同意。\n`,
     'CLAUDE.md': '@AGENTS.md\n',
     '产品说明.md': product(p, picks, approval),
   }
-  const paths = []
-  for (const [name, content] of Object.entries(files)) if (await createFile(join(dir, name), content)) paths.push(name)
+  const paths: string[] = [], renewed = new Set<string>()
+  for (const [name, content] of Object.entries(files)) {
+    const path = join(dir, name)
+    if (await createFile(path, content)) paths.push(name)
+    // 退回后改过立项书再批准，上次提交的那份要换成新的。用户改过的，不论提交没有，都保留。
+    else if ((await info(path))?.isFile() && await git(['ls-files', '--', name]) && !await git(['status', '--porcelain', '--', name]) &&
+      (await git(['log', '-1', '--format=%s', '--', name])).trim() === rulesCommit) {
+      await writeFileAtomic(path, content, { mode: 0o644 })
+      paths.push(name)
+      renewed.add(name)
+    }
+  }
   if (!paths.length) return
   const dot = join(dir, '.git'), index = join(dot, 'monitor-' + randomUUID())
   try {
@@ -134,10 +162,10 @@ async function rules(home: string, approval: Approval, p: Proposal, picks: Commi
     const changed = await git(['diff', '--cached', '--name-only', '--', ...paths], { index })
     if (changed) {
       if (!await hasIdentity(git)) throw new BuildError('identity', '请先设置本机 Git 提交身份')
-      await git(['commit', '-m', '记录批准的项目范围和实施计划'], { index })
+      await git(['commit', '-m', rulesCommit], { index })
     }
     // 新仓库通常还没有主暂存区。已有暂存区只补本次提交里它还没有的文件，用户自己暂存的内容、其他文件和遗留的锁都不动。
-    const main = join(dot, 'index'), fresh = paths.filter(path => !staged.has(path))
+    const main = join(dot, 'index'), fresh = paths.filter(path => !staged.has(path) || renewed.has(path))
     if (!await info(main)) await link(index, main)
     else if (fresh.length && !await info(main + '.lock')) await git(['reset', '-q', 'HEAD', '--', ...fresh])
   } finally {
@@ -223,12 +251,7 @@ export async function buildStep(step: BuildStep, home: string, groups: ProjectGr
     case 'rules': await rules(home, approval, p, item.picks, signal); break
     case 'list': await projectList(approval, p.goal); break
     case 'group': {
-      // 界面交给了另外两家时，不再叫 Claude 开子 Agent 做。
-      const pick = (kind: Bot['kind']) => { const bot = p.bots.find(b => b.kind === kind); return bot && (bot.agent === 'claude' ? { model: bot.model, effort: bot.effort } : { model: 'default', effort: 'default' }) }
-      const lead = pick('lead'), ui = pick('ui')
-      approval.key = await groups.registerProject(dir, item.id,
-        `本项目以「产品说明.md」为依据。\n岗位分工\n${duties(p)}\n本期不做\n${bullets(p.skip)}`,
-        { ...(lead && { lead }), ...(ui && { ui }) })
+      approval.key = await groups.registerProject(dir, item.id, charter(p), projectModels(p.bots))
       break
     }
     case 'first': {

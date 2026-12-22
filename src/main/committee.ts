@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { access, constants, copyFile, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { buildProblems, buildSteps, canGoWithout, clashes, committeeAgents as agents, modelText, nameProblem, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
-import { maxGroupFiles, maxGroupText, type RolesSnapshot } from '../shared/dispatch.ts'
+import { invalidReview, projectRole, buildProblems, buildSteps, canGoWithout, clashes, projectBots, agentNames, effortNames, type Bot, committeeAgents as agents, modelText, nameProblem, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
+import { contextLimits, defaultContextLimit, maxGroupFiles, maxGroupText, type RolesSnapshot } from '../shared/dispatch.ts'
 import { uuid } from './chat-cli.ts'
-import { BuildError, buildStep, type ProjectGroups } from './committee-build.ts'
+import { BuildError, buildStep, ownsFolder, type ProjectGroups } from './committee-build.ts'
 import { DraftFiles, privateFile } from './committee-files.ts'
 import { assessment, changeBot, proposal, questions, record, stageCriteria, validText, type Reports } from './committee-proposal.ts'
 import { carbon, evaluate, Exhausted, MeetingProcess, prepare, sources, synthesis } from './committee-run.ts'
@@ -22,6 +22,8 @@ interface Options extends Pick<GroupsOptions, 'home' | 'store' | 'cli' | 'disabl
 }
 
 interface Saved extends Omit<CommitteeCase, 'merger'> {
+  /** 从登记项目群或下达任务退回时，允许同一立项接着使用原目录。 */
+  returnedDir?: string
   replies: Record<string, string>
   files: string[]
   reports: Reports
@@ -35,7 +37,7 @@ interface Saved extends Omit<CommitteeCase, 'merger'> {
 
 const merger = (item: Saved) => item.substitute ? 'codex' : 'claude'
 function visible(saved: Saved): CommitteeCase {
-  const { replies, files, reports, substitute, revision, lastAttempt, trusted, ...item } = saved
+  const { returnedDir, replies, files, reports, substitute, revision, lastAttempt, trusted, ...item } = saved
   return structuredClone({ ...item, merger: merger(saved) })
 }
 
@@ -138,7 +140,7 @@ export class Committee {
   /** 群登记后即可查询。阶段从零开始，返回副本以免调用方改动已批准的内容。 */
   forGroup(key: string) {
     for (const { approved, proposal } of this.items.values()) {
-      if (approved?.key === key && proposal) return { proposal: structuredClone(proposal), step: approved.step }
+      if (approved?.key === key && proposal) return { proposal: structuredClone({ ...proposal, bots: approved.bots ?? proposal.bots }), step: approved.step, ...(approved.bots && { changed: true }) }
     }
     return undefined
   }
@@ -199,10 +201,17 @@ export class Committee {
     return { home, folders }
   }
 
-  async checkName(name: unknown) {
+  async checkName(name: unknown, id: unknown) {
     if (typeof name !== 'string' || name.length > 40 || nameProblem(name)) return 'taken'
     await this.initialize()
-    return await this.taken(await this.location(), name) ? 'taken' : 'ok'
+    const location = await this.location()
+    const item = uuid(id) && this.items.get(id)
+    if (item && await this.rejoining(item, join(location.home, name))) return 'ok'
+    return await this.taken(location, name) ? 'taken' : 'ok'
+  }
+
+  private rejoining(item: Saved, dir: string) {
+    return item.returnedDir === dir && ownsFolder(dir, item.id)
   }
 
   private async taken({ home, folders }: { home: string; folders: string[] }, name: string) {
@@ -472,6 +481,33 @@ export class Committee {
     })
   }
 
+  setProjectBot(id: unknown, kind: unknown, choice: unknown) {
+    return this.serial(async () => {
+      const current = uuid(id) && this.items.get(id)
+      if (!current || current.stage !== 'started' || !current.approved?.key || !current.proposal || !record(choice)) return false
+      const { context, ...change } = choice
+      if ('context' in choice && (kind !== 'lead' || !contextLimits.some(limit => limit === context))) return false
+      const item = structuredClone(current), bots = structuredClone([...projectBots(current)])
+      const bot = bots.find(b => b.kind === kind), settings = await this.settings()
+      if (!bot || !settings || this.off('claude')) return false
+      const describe = (b: Bot) => [agentNames[b.agent], modelText(settings.models, b), projectRole(b) && effortNames[b.effort as keyof typeof effortNames],
+        b.kind === 'lead' && ((b.context ?? defaultContextLimit) ? (b.context ?? defaultContextLimit) / 10000 + '万' : '不限')].filter(Boolean).join(' · ')
+      const before = describe(bot)
+      if (!changeBot({ ...current.proposal, bots }, kind, change, settings) || clashes(bots)) return false
+      if (typeof context === 'number') bot.context = context
+      const previous = projectBots(current).find(b => b.kind === kind)!
+      if (previous.agent === bot.agent && previous.model === bot.model && previous.effort === bot.effort && previous.context === bot.context) return true
+      delete bot.modelName
+      bot.modelName = modelText(settings.models, bot)
+      item.approved!.bots = bots
+      // 项目、脚本副本和群消息全写入以后才发布，不重复发送开工通知。
+      await this.options.groups.updateRoles(current.approved.key, bots, `${bot.name}由 ${before} 改成了 ${describe(bot)}。`,
+        () => this.save(item), () => this.save(current), () => this.items.set(item.id, item))
+      this.options.changed()
+      return true
+    }, false)
+  }
+
   revise(id: unknown, text: unknown) {
     return this.change(id, item => {
       if (!editable(item) || !validText(text, 500)) return false
@@ -486,20 +522,22 @@ export class Committee {
   approve(id: unknown, name: unknown, shownHome: unknown) {
     return this.change(id, async item => {
       const p = item.proposal
-      if (!editable(item) || !p || clashes(p.bots) || typeof name !== 'string' || name.length > 40 || nameProblem(name) ||
+      if (!editable(item) || !p || clashes(p.bots) || p.bots.some(invalidReview) || typeof name !== 'string' || name.length > 40 || nameProblem(name) ||
         p.disputes.some(d => !d.options.some(o => o.id === item.picks[d.id])) || !await this.supported()) return false
       const location = await this.location(), { home } = location
       if (home !== shownHome) {
         this.options.changed()
         return false
       }
-      if (await this.taken(location, name)) return false
+      const dir = join(home, name), rejoining = await this.rejoining(item, dir)
+      if (!rejoining && await this.taken(location, name)) return false
       const settings = this.seen?.[0] ?? await this.options.roles.read()
       // 前面几步要等，等的时候也可能刚关掉一家。
       if (!settings || p.bots.some(bot => this.off(bot.agent))) return false
       for (const bot of p.bots) bot.modelName = modelText(settings.models, bot)
-      item.approved = { at: this.now(), name, dir: join(home, name), step: 0 }
-      item.build = { done: 0 }
+      delete item.returnedDir
+      item.approved = { at: this.now(), name, dir, step: 0 }
+      item.build = { done: rejoining ? buildSteps.indexOf('rules') : 0 }
       item.stage = 'building'
       return true
     })
@@ -514,8 +552,13 @@ export class Committee {
   }
 
   back(id: unknown) {
-    return this.change(id, item => {
+    return this.change(id, async item => {
       if (item.stage !== 'building' || !item.build?.broken) return false
+      // 登记可能已写入，随后保存创建进度才失败。
+      if (item.build.done >= buildSteps.indexOf('group')) {
+        item.returnedDir = item.approved!.dir
+        await this.options.groups.returnProject(item.returnedDir)
+      }
       delete item.approved
       delete item.build
       for (const bot of item.proposal!.bots) delete bot.modelName

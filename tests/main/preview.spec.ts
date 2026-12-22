@@ -202,7 +202,7 @@ it('真实打包的预加载桥拒绝所有来自子框架的预览调用，不�
   await writeFile(join(dir, 'index.html'), '')
   await writeFile(join(copy, 'main.py'), '')
   await writeFile(join(home, 'groups/groups.json'), JSON.stringify({
-    group: { dir, added: '项目' },
+    group: { dir, models: {}, added: '项目' },
     thing: { dir: copy, thing: { parent: 'group', copy, title: '副本', state: 'open', openedAt: 1 } },
     closed: { dir: copy, thing: { parent: 'group', copy, title: '副本', state: 'merged', openedAt: 1 } },
   }))

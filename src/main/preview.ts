@@ -137,7 +137,11 @@ export class Previews implements PreviewBridge {
       this.jobs.delete(key)
       this.changed(key)
     })
-    return !!await detected && !job.controller.signal.aborted
+    if (!await detected) {
+      await job.done
+      return false
+    }
+    return !job.controller.signal.aborted
   }
 
   async stop(key: string) {

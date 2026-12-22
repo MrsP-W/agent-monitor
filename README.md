@@ -16,6 +16,8 @@ The interface is currently available in Simplified Chinese only.
 - Optional notification when a task finishes, and optional launch at login straight to the menu bar. Both are off by default.
 - When you come back after a while, lists the sessions that started waiting for you, failed or finished while you were away. Click one to open it.
 - "项目用量" (Usage by project) shows today's and the last 7 days' token usage by project and session.
+- Dispatch (调度) shows projects approved by the Project Committee (项目成立委员会) and tasks opened from them. Older projects stay in Claude. Their files and chats are preserved, and scheduled work stays on hold.
+- Change assignments in a project's 岗位分工 panel. The next job uses the new models. For work you assign directly in Claude, use 默认分工 under Settings (设置).
 - Quick replies: on a question at the end of a Codex or Claude Code reply, clicking "继续" (Continue) or an option sends it immediately. This uses that assistant's quota and lets it edit files in the project.
 - Optional "帮我解读" (Explain): when you click it, asks OpenAI to explain a pending question or recent activity. Off by default.
 
@@ -49,6 +51,7 @@ Session logs are read on your Mac and are not uploaded by Agent Monitor.
 - Starting an extra task in a project group creates a copy of the project under `~/.agent-monitor/copies/`. It is deleted once you merge the task back or discard it.
 - Scheduled tasks do not exist until you add one. A scheduled check runs inside the project copy with no network access and cannot write outside it. A scheduled task only changes its copy: it never merges back or publishes on its own, and it stops and waits whenever it needs your approval.
 - Files and images you attach in a project group are copied into Agent Monitor's settings folder and kept there. Images are sent to Claude Code with your message; other files are passed as local paths.
+- To check a project group’s acceptance criteria, Agent Monitor shares the criteria and relevant changes with another assistant that did not make the changes. Disabled assistants receive none of this material.
 - Ideas and attachments you submit to the project committee are given to Claude Code, Codex, and Antigravity for separate assessments. A copy is kept in Agent Monitor's settings folder and deleted if you cancel the proposal. Approved proposal records are retained indefinitely.
 - Preview runs a project only after you click to start it, using the project's own start command, just as if you ran it in Terminal. The project's pages may make their own network requests. Screenshots attached to your comments are stored with the group's other attachments.
 - Agent Monitor checks Antigravity quotas with `agy`, runs assistant commands to check sign-in and session status, and may restart CodexBar when quota data is stale. These tools may make their own network requests. Quick replies run through Codex or Claude Code. If you configure agent-autoloop, it is polled on your Mac only.

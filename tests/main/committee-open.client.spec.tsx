@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { DispatchCommittee, openCase } from '../../src/renderer/workbench/DispatchCommittee.tsx'
+import { Bots, DispatchCommittee, openCase } from '../../src/renderer/workbench/DispatchCommittee.tsx'
 import { DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 import { charterPrefix, buildProblems, type CommitteeBridge, type CommitteeCase } from '../../src/shared/committee.ts'
-import type { DispatchBridge } from '../../src/shared/dispatch.ts'
+import { contextLimits, type DispatchBridge } from '../../src/shared/dispatch.ts'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
 
@@ -25,16 +25,25 @@ it('从调度打开立项书，确认名称后即使只收到完成快照也会�
     },
   }
   let changed: () => void
+  const checkName = vi.fn(async () => 'ok')
   const approve = vi.fn(async () => {
     item = { ...item, stage: 'started', build: { done: 5 }, approved: { name, at, dir, key, step: 0 } }
     changed()
     return true
   })
+  const setProjectBot = vi.fn<NonNullable<CommitteeBridge['setProjectBot']>>(async (_id, _kind, choice) => {
+    item = { ...item, approved: { ...item.approved!, bots: [{ ...item.proposal!.bots[0]!, ...choice }] } }
+    changed()
+    return true
+  })
   const bridge = {
     committee: {
+      setProjectBot,
       onChange(listener: () => void) { changed = listener; return () => {} },
-      read: async () => ({ home, cases: [item], members: [], models: { claude: [], codex: [], antigravity: [] } }),
-      checkName: async () => 'ok', approve,
+      read: async () => ({ home, cases: [item], members: [], models: {
+        claude: ['opus', 'fable'].map(id => ({ id, name: id, efforts: ['default', 'low', 'medium', 'high', 'xhigh', 'max'] })), codex: [], antigravity: [],
+      } }),
+      checkName, approve,
     },
     groups: async () => ({ at, groups: item.approved ? [{ key, name, dir, busy: false, waiting: false }] : [] }),
     board: async () => ({ at, items: [] }), roles: async () => null, rules: async () => [],
@@ -53,12 +62,26 @@ it('从调度打开立项书，确认名称后即使只收到完成快照也会�
   expect(screen.getByText(dir)).toBeTruthy()
   fireEvent.click(screen.getByText('批准并开工'))
   expect(await screen.findByText('第 1 阶段，共 2 阶段：查看样稿')).toBeTruthy()
+  expect(checkName).toHaveBeenLastCalledWith(name, '立项')
   expect(approve).toHaveBeenCalledWith('立项', name, home)
   expect(bridge.chat).toHaveBeenCalledWith(key)
   const charter = (await screen.findByText('已写入岗位分工和本期不做的事项')).closest('details')!
   expect(charter.open).toBe(false)
   expect(charter.textContent).toContain('岗位分工\n- 总负责')
+  fireEvent.click(screen.getByRole('button', { name: '岗位分工' }))
+  const limits = screen.getByLabelText('总负责的上下文上限') as HTMLSelectElement
+  expect([...limits.options].map(option => Number(option.value))).toEqual([...contextLimits])
+  expect(limits.value).toBe('150000')
+  const efforts = screen.getByLabelText(t('dispatch.roleEffortLabel', { role: '总负责' })) as HTMLSelectElement
+  expect([...efforts.options].map(option => option.textContent)).toEqual(['跟 Claude 的设置走', '浅', '中', '深', '很深', '极深'])
+  fireEvent.change(screen.getByLabelText('总负责用的模型'), { target: { value: 'fable' } })
+  fireEvent.change(limits, { target: { value: '200000' } })
+  expect(setProjectBot).toHaveBeenLastCalledWith(item.id, 'lead', { agent: 'claude', model: 'fable', effort: 'default', context: 200000 })
+  expect(await screen.findByText(t('dispatch.roleSaved'))).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '回到群聊' }))
   fireEvent.click(screen.getByText('查看立项书'))
+  expect(screen.getByText('批准时的岗位分工')).toBeTruthy()
+  expect(screen.getByText(/Claude Code · opus/u)).toBeTruthy()
   expect(screen.queryByText('批准并开工')).toBeNull()
   expect(screen.getByText('能找到资料')).toBeTruthy()
   expect(criteria()).toEqual(item.proposal!.milestones.map(stage => stage.pass))
@@ -80,7 +103,7 @@ it.each(buildProblems)('创建中断时在步骤提示下说明原因和处理�
   expect(alert.children[1]!.textContent).toContain({
     identity: '提交姓名和邮箱', occupied: '同名文件夹', quit: '应用已退出', claude: 'Claude Code', other: '错误记录',
   }[broken])
-  expect(alert.textContent).toContain('已创建的文件和项目群会保留')
+  expect(alert.textContent).toContain('已创建的文件和聊天记录会保留')
   fireEvent.click(screen.getByRole('button', { name: broken === 'quit' ? '返回立项书' : '继续创建' }))
   if (broken === 'quit') {
     expect(back).toHaveBeenCalledWith(id)
@@ -165,4 +188,36 @@ it('岗位用的助手关掉后，写明是哪一家，点批准带到那个岗�
   fireEvent.click(screen.getByText('批准并开工'))
   expect(document.activeElement).toBe(select)
   expect(screen.queryByLabelText('项目名称')).toBeNull()
+})
+
+it.each([false, true])('立项和项目选单仅审查岗过滤不支持的 Antigravity 模型（开工 %s）', fixed => {
+  const model = (id: string) => ({ id, name: id, efforts: ['high'] })
+  const models = { claude: [], codex: [], antigravity: ['other', 'gemini-ok', 'claude-ok'].map(model) }
+  const bots = (['review', 'test'] as const).map(kind => ({ kind, agent: 'antigravity' as const, name: kind, model: 'gemini-ok', effort: 'high', duty: '核对', write: false }))
+  render(<Bots proposal={{ bots, version: 1, spares: [] }} models={models} off={[]} t={t} readOnly={false} locked={false} fixed={fixed} onBot={vi.fn()} />)
+  const options = (role: string) => [...screen.getByLabelText<HTMLSelectElement>(t('dispatch.roleModelLabel', { role })).options].map(o => o.value)
+  expect(options('review')).toEqual(['gemini-ok', 'claude-ok'])
+  expect(options('test')).toEqual(['other', 'gemini-ok', 'claude-ok'])
+})
+
+it.each([false, true])('没有专用角色的组合只选助手，旧型号和强度不显示，换回后可选模型（开工 %s）', async fixed => {
+  const model = (id: string) => ({ id, name: id, efforts: ['high'] })
+  const models = { claude: [model('opus')], codex: [model('alpha')], antigravity: [model('gemini-ok')] }
+  const bots = ([['ui', 'codex'], ['copy', 'codex'], ['review', 'claude'], ['backend', 'claude'], ['test', 'claude']] as const)
+    .map(([kind, agent]) => ({ kind, agent, name: kind, model: models[agent][0]!.id, modelName: '历史型号', effort: 'high', duty: '核对', write: false }))
+  const change = vi.fn(async () => true)
+  const { container } = render(<Bots proposal={{ bots, version: 1, spares: [] }} models={models} off={[]} t={t} readOnly={false} locked={false} fixed={fixed} onBot={change} />)
+  const select = (role: string) => screen.getByLabelText<HTMLSelectElement>(t('dispatch.roleModelLabel', { role }))
+  for (const bot of bots) {
+    expect(select(bot.kind).selectedOptions[0]!.textContent).toBe('跟随默认分工')
+    expect(screen.queryByLabelText(t('dispatch.roleEffortLabel', { role: bot.name }))).toBeNull()
+  }
+  expect(container.textContent).not.toContain('历史型号')
+  const ui = select('ui')
+  expect([...ui.options].filter(o => o.textContent === '跟随默认分工')).toHaveLength(2)
+  fireEvent.change(ui, { target: { value: ui.options[ui.options.length - 1]!.value } })
+  await waitFor(() => expect(change).toHaveBeenCalledWith('ui', { agent: 'antigravity', model: '', effort: '' }))
+  fireEvent.change(ui, { target: { value: 'opus' } })
+  await waitFor(() => expect(screen.getByLabelText(t('dispatch.roleEffortLabel', { role: 'ui' }))).toBeTruthy())
+  expect(container.textContent).not.toContain('历史型号')
 })

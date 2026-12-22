@@ -147,7 +147,6 @@ export interface DispatchOptions {
   now?: () => number
   inspectProcesses?: (pids: readonly number[]) => Promise<ReadonlyMap<number, DispatchProcessInfo>>
   kill?: (pid: number, signal: NodeJS.Signals) => void
-  pickFolder?: () => Promise<string | null>
   stopTimeoutMs?: number
   stopPollMs?: number
   sleep?: (ms: number) => Promise<void>
@@ -233,6 +232,11 @@ export interface EffectExcludedWindow {
   startedAt: number
   endedAt?: number
   logs: EffectLog[]
+}
+
+interface OutcomeScope {
+  signature: string
+  includes(run: Pick<DispatchRun, 'session' | 'dir'>): Promise<boolean>
 }
 
 export interface EffectRunsData {
@@ -521,6 +525,11 @@ function isReadonlySegment(segment: string): boolean {
   return false
 }
 
+/** 采信执行结果时必须是检查本身，不能只是参数里提到了检查命令。 */
+export function checkHead(command: string) {
+  return /^(?:(?:pnpm|npm|yarn|bun) (?:exec |run )?(?:test|vitest|jest|pytest|type-?check|lint|check|tsc|build)|(?:npx )?(?:vitest|pytest|jest|eslint|tsc|vue-tsc)|node --test|(?:cargo|go) test|check\.sh|typecheck|lint)(?=[: ]|$)/u.exec(command)?.[0]
+}
+
 export function classifyCommand(command: string): 'test' | 'read' | 'command' {
   const trimmed = cleanLine(command)
   if (!trimmed) return 'command'
@@ -733,7 +742,7 @@ function isInsideRoot(target: string, root: string): boolean {
   return target === root || target.startsWith(root.endsWith(sep) ? root : root + sep)
 }
 
-export async function readDispatchTail(runDir: string, name: 'stderr.log' | 'events.jsonl'): Promise<FileCache<string> | undefined> {
+export async function readDispatchTail(runDir: string, name: 'stderr.log' | 'events.jsonl' | 'gate.log'): Promise<FileCache<string> | undefined> {
   const filePath = join(runDir, name)
   let handle
   try {
@@ -784,12 +793,46 @@ function compareRunDirOldest(a: RunDirEntry, b: RunDirEntry): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
+/** 安全异步读取受限大小的普通文件（拒绝符号链接，按 UTF-8 安全截断）。 */
+export async function readSafeFile(filePath: string, rootDir: string, maxBytes: number): Promise<{ text: string; ino: bigint; size: number; mtimeMs: number } | null> {
+  let handle
+  try {
+    const info = await lstat(filePath)
+    if (info.isSymbolicLink() || !info.isFile()) return null
+    const real = await realpath(filePath)
+    if (!isInsideRoot(real, rootDir)) return null
+    handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW)
+    const fInfo = await handle.stat({ bigint: true })
+    if (!fInfo.isFile()) return null
+    const totalSize = Number(fInfo.size)
+    const toRead = Math.min(totalSize, maxBytes)
+    const buf = Buffer.allocUnsafe(toRead)
+    let offset = 0
+    while (offset < toRead) {
+      const { bytesRead } = await handle.read(buf, offset, toRead - offset, offset)
+      if (!bytesRead) break
+      offset += bytesRead
+    }
+    const validLen = totalSize > maxBytes ? completeUtf8Length(buf.subarray(0, offset)) : offset
+    return {
+      text: buf.toString('utf8', 0, validLen),
+      ino: fInfo.ino,
+      size: totalSize,
+      mtimeMs: Number(fInfo.mtimeNs) / 1e6,
+    }
+  } catch {
+    return null
+  } finally {
+    await handle?.close()
+  }
+}
+
+export const checkSession = 'acceptance:'
 export class Dispatch {
   private readonly home: string
   private readonly now: () => number
   private readonly inspectProcesses: (pids: readonly number[]) => Promise<ReadonlyMap<number, DispatchProcessInfo>>
   private readonly killProcess: (pid: number, signal: NodeJS.Signals) => void
-  private readonly pickFolderDialog: () => Promise<string | null>
   private readonly stopTimeoutMs: number
   private readonly stopPollMs: number
   private readonly sleep: (ms: number) => Promise<void>
@@ -819,7 +862,6 @@ export class Dispatch {
     this.now = options.now ?? (() => Date.now())
     this.inspectProcesses = options.inspectProcesses ?? defaultInspectProcesses
     this.killProcess = options.kill ?? ((pid, signal) => { process.kill(pid, signal) })
-    this.pickFolderDialog = options.pickFolder ?? (async () => null)
     this.stopTimeoutMs = options.stopTimeoutMs ?? 12_000
     this.stopPollMs = options.stopPollMs ?? 500
     this.sleep = options.sleep ?? (ms => delay(ms))
@@ -870,40 +912,6 @@ export class Dispatch {
     }
   }
 
-  /** 安全异步读取受限大小的普通文件（拒绝符号链接，按 UTF-8 安全截断）。 */
-  private async readSafeFile(filePath: string, rootDir: string, maxBytes: number): Promise<{ text: string; ino: bigint; size: number; mtimeMs: number } | null> {
-    let handle
-    try {
-      const info = await lstat(filePath)
-      if (info.isSymbolicLink() || !info.isFile()) return null
-      const real = await realpath(filePath)
-      if (!isInsideRoot(real, rootDir)) return null
-      handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW)
-      const fInfo = await handle.stat({ bigint: true })
-      if (!fInfo.isFile()) return null
-      const totalSize = Number(fInfo.size)
-      const toRead = Math.min(totalSize, maxBytes)
-      const buf = Buffer.allocUnsafe(toRead)
-      let offset = 0
-      while (offset < toRead) {
-        const { bytesRead } = await handle.read(buf, offset, toRead - offset, offset)
-        if (!bytesRead) break
-        offset += bytesRead
-      }
-      const validLen = totalSize > maxBytes ? completeUtf8Length(buf.subarray(0, offset)) : offset
-      return {
-        text: buf.toString('utf8', 0, validLen),
-        ino: fInfo.ino,
-        size: totalSize,
-        mtimeMs: Number(fInfo.mtimeNs) / 1e6,
-      }
-    } catch {
-      return null
-    } finally {
-      await handle?.close()
-    }
-  }
-
   private async readCached<T>(
     cache: Map<string, FileCache<T>>,
     filePath: string,
@@ -924,7 +932,7 @@ export class Dispatch {
       cache.delete(filePath)
       return null
     }
-    const read = await this.readSafeFile(filePath, rootDir, maxBytes)
+    const read = await readSafeFile(filePath, rootDir, maxBytes)
     if (!read) {
       cache.delete(filePath)
       return null
@@ -993,7 +1001,7 @@ export class Dispatch {
       this.outcomeCache.delete(filePath)
       return null
     }
-    const read = await this.readSafeFile(filePath, runDir, OUTCOME_MAX_BYTES)
+    const read = await readSafeFile(filePath, runDir, OUTCOME_MAX_BYTES)
     if (!read || read.size > OUTCOME_MAX_BYTES) {
       this.outcomeCache.delete(filePath)
       return null
@@ -1040,7 +1048,7 @@ export class Dispatch {
       this.effectEventIdCache.delete(cacheKey)
       return null
     }
-    const read = await this.readSafeFile(eventsPath, allowedDir, SMALL_FILE_BYTES)
+    const read = await readSafeFile(eventsPath, allowedDir, SMALL_FILE_BYTES)
     if (!read) {
       this.effectEventIdCache.delete(cacheKey)
       return null
@@ -1237,7 +1245,7 @@ export class Dispatch {
     const names = script.startsWith('agy-ask-') ? ['answer.md', 'report.md'] : ['report.md']
     for (const name of names) {
       const filePath = join(runDir, name)
-      const read = await this.readSafeFile(filePath, runDir, maxBytes)
+      const read = await readSafeFile(filePath, runDir, maxBytes)
       if (read !== null) return read.text
     }
     return ''
@@ -1375,7 +1383,7 @@ export class Dispatch {
       if (cached && cached.ino === info.ino && (cached.createdAt !== null || (cached.size === size && cached.mtimeMs === mtimeMs))) {
         return cached
       }
-      const read = await this.readSafeFile(transcriptPath, brainReal, SMALL_FILE_BYTES)
+      const read = await readSafeFile(transcriptPath, brainReal, SMALL_FILE_BYTES)
       if (!read) return null
       let createdAt: number | null = null
       let content = ''
@@ -1470,7 +1478,7 @@ export class Dispatch {
 
   /** 派活脚本每 5 秒记一次「时间 进度文件大小」，据此知道每一行是什么时候写的。 */
   private async readClock(runDir: string): Promise<{ at: number; size: number }[]> {
-    const read = await this.readSafeFile(join(runDir, 'clock'), runDir, SMALL_FILE_BYTES)
+    const read = await readSafeFile(join(runDir, 'clock'), runDir, SMALL_FILE_BYTES)
     return (read?.text ?? '').split('\n').flatMap(line => {
       const match = /^(\d{1,12}) (\d{1,15})$/u.exec(line)
       return match ? [{ at: Number(match[1]) * 1000, size: Number(match[2]) }] : []
@@ -1516,7 +1524,7 @@ export class Dispatch {
     if (!root) return []
     const logs = await mapLimited(ids, IO_CONCURRENCY, async (id): Promise<GroupLog | undefined> => {
       const run = await this.resolveRunDir(root, id)
-      if (!run || run.script.startsWith('agy-ask-') || scriptDisabled(run.script, this.disabled())) return
+      if (!run || scriptDisabled(run.script, this.disabled())) return
       const meta = await this.readDispatch(run.dir, run.script)
       if (!meta) return
       const agent = agentFor(meta.script, meta.model)
@@ -1524,7 +1532,7 @@ export class Dispatch {
       const exit = await this.readExit(run.dir)
       let path = join(run.dir, 'events.jsonl')
       if (agent === 'codex') {
-        const head = await this.readSafeFile(path, run.dir, 4096)
+        const head = await readSafeFile(path, run.dir, 4096)
         if (!head) return
         let thread: string | undefined
         for (const line of head.text.split('\n')) {
@@ -1537,9 +1545,17 @@ export class Dispatch {
         if (!log || await realpath(log.path).catch(() => null) !== log.path) return
         path = log.path
       }
+      if (run.script.startsWith('agy-ask-')) {
+        if (!meta.session.startsWith(checkSession)) return
+        const body = extractTaskBody(meta.script, await this.readTaskText(run.dir, meta.script, SMALL_FILE_BYTES))
+        const log = this.matchAgyAskTranscript(id, meta.startedAt, body, await this.loadBrainCandidates([{ id, meta }]))
+        if (!log) return
+        path = log.path
+      }
       const info = await lstat(path, { bigint: true }).catch(() => null)
       if (!info?.isFile()) return
       return { agent, path, dev: String(info.dev), ino: String(info.ino), session: meta.session,
+        ...(meta.session.startsWith(checkSession) && { checkRun: id }),
         startedAt: meta.startedAt, ...(exit && { endedAt: exit.endedAt }) }
     })
     return logs.filter(log => log !== undefined)
@@ -1807,7 +1823,7 @@ export class Dispatch {
   ): Promise<{ id: string; runDir: string; meta: ParsedDispatch; exit: ParsedExit | null } | null> {
     if (!await this.verifyRunDir(runsReal, entry.runDir)) return null
     const meta = await this.readDispatch(entry.runDir, entry.script)
-    if (!meta || this.disabled().includes(agentFor(meta.script, meta.model)) || (filterMeta && !filterMeta(meta))) return null
+    if (!meta || meta.session.startsWith(checkSession) || this.disabled().includes(agentFor(meta.script, meta.model)) || (filterMeta && !filterMeta(meta))) return null
     const exit = await this.readExit(entry.runDir)
     return { id: entry.id, runDir: entry.runDir, meta, exit }
   }
@@ -1932,7 +1948,7 @@ export class Dispatch {
   }
 
   /** 检查单个写代码派活目录是否有有效 outcome.json（排除临时目录、只读派活、软链与正在跑的活）。 */
-  private async inspectOutcomeEntry(runsReal: string, entry: RunDirEntry, now: number): Promise<number | null> {
+  private async inspectOutcomeEntry(runsReal: string, entry: RunDirEntry, now: number, scope?: OutcomeScope): Promise<number | null> {
     if (!await this.verifyRunDir(runsReal, entry.runDir)) return null
     const outcome = await this.readOutcome(entry.runDir)
     if (!outcome) {
@@ -1964,18 +1980,22 @@ export class Dispatch {
       const procMap = await this.inspectProcesses([meta.pid])
       if (this.isProcessAliveForRun(procMap.get(meta.pid), meta)) return null
     }
+    if (scope && !await scope.includes(meta)) {
+      this.markCheckedNoOutcome(scope.signature + entry.id)
+      return null
+    }
     return meta.startedAt
   }
 
   /** 按记录目录名从旧到新找历史上第一条有效 outcome.json 的派活时间，遵守并发与目录数上限。 */
-  private async findEarliestOutcome(runsReal: string, dirs: readonly RunDirEntry[], now: number): Promise<number | null> {
+  private async findEarliestOutcome(runsReal: string, dirs: readonly RunDirEntry[], now: number, scope?: OutcomeScope): Promise<number | null> {
     const pending = dirs
-      .filter(entry => !this.checkedNoOutcomeDirs.has(entry.id))
+      .filter(entry => !this.checkedNoOutcomeDirs.has(entry.id) && !(scope && this.checkedNoOutcomeDirs.has(scope.signature + entry.id)))
       .sort(compareRunDirOldest)
       .slice(0, this.effectScanLimit)
     for (let i = 0; i < pending.length; i += IO_CONCURRENCY) {
       const batch = pending.slice(i, i + IO_CONCURRENCY)
-      const results = await Promise.all(batch.map(entry => this.inspectOutcomeEntry(runsReal, entry, now)))
+      const results = await Promise.all(batch.map(entry => this.inspectOutcomeEntry(runsReal, entry, now, scope)))
       for (const startedAt of results) {
         if (startedAt !== null) return startedAt
       }
@@ -1984,7 +2004,7 @@ export class Dispatch {
   }
 
   /** 按时间范围扫描写代码派活（codex-worker 写模式、agy-worker）与审查记录（codex-review 退出码 0/2/3），排除临时目录，并追齐选中会话更早的派活。 */
-  async effectRuns(since: number, now = this.now()): Promise<EffectRunsData | null> {
+  async effectRuns(since: number, now = this.now(), scope?: OutcomeScope): Promise<EffectRunsData | null> {
     const runsReal = await this.resolvedRunsRoot()
     if (!runsReal) return null
     const oldestDay = dayStamp(new Date(since - DAY_MS))
@@ -1996,7 +2016,7 @@ export class Dispatch {
     const allWriteDirs: RunDirEntry[] = []
     const disabled = this.disabled()
     const activeWriteScripts = WRITE_EFFECT_SCRIPTS.filter(script => !disabled.includes(agentFor(script)))
-    const outcomeCacheKey = activeWriteScripts.join(',')
+    const outcomeCacheKey = activeWriteScripts.join(',') + (scope?.signature ?? '')
     const needOutcomeSince = activeWriteScripts.length > 0 && !this.earliestOutcomeCache.has(outcomeCacheKey)
     for (const script of EFFECT_SCRIPTS) {
       if (scriptDisabled(script, disabled)) continue
@@ -2200,7 +2220,7 @@ export class Dispatch {
       if (cached !== undefined) {
         outcomeSince = cached
       } else {
-        const found = await this.findEarliestOutcome(runsReal, allWriteDirs, now)
+        const found = await this.findEarliestOutcome(runsReal, allWriteDirs, now, scope)
         if (found !== null) {
           this.earliestOutcomeCache.set(outcomeCacheKey, found)
           outcomeSince = found
@@ -2250,7 +2270,7 @@ export class Dispatch {
     const resolved = await this.resolveRunDir(runsReal, id)
     if (!resolved || scriptDisabled(resolved.script, this.disabled())) return null
     const meta = await this.readDispatch(resolved.dir, resolved.script)
-    if (!meta || this.disabled().includes(agentFor(meta.script, meta.model))) return null
+    if (!meta || meta.session.startsWith(checkSession) || this.disabled().includes(agentFor(meta.script, meta.model))) return null
     const exit = await this.readExit(resolved.dir)
     const processMap = exit
       ? new Map<number, DispatchProcessInfo>()
@@ -2296,18 +2316,6 @@ export class Dispatch {
       const remaining = deadline - this.now()
       if (remaining <= 0) return 'failed'
       await this.sleep(Math.min(this.stopPollMs, remaining))
-    }
-  }
-
-  async pickFolder(): Promise<string | null> {
-    try {
-      const selected = await this.pickFolderDialog()
-      if (typeof selected !== 'string' || !selected || selected.includes('\0') || !isAbsolute(selected)) return null
-      const canonical = await realpath(selected)
-      if (!(await stat(canonical)).isDirectory()) return null
-      return canonical
-    } catch {
-      return null
     }
   }
 }
