@@ -23,6 +23,29 @@ export interface LogUsageRequest {
 export type GroupLog = Pick<UsageLog, 'path' | 'dev' | 'ino'> & (
   { agent: 'claude' } | { agent: 'codex' | 'antigravity'; session: string; startedAt: number; endedAt?: number }
 )
+/** 成效统计用的一份派活日志（Codex 为 rollout，Antigravity 为 events.jsonl）。 */
+export interface EffectLog {
+  agent: 'codex' | 'antigravity'
+  /** 这份日志对应的会话编号（Codex thread_id / Antigravity conversation_id），用于跨文件去重。 */
+  session?: string
+  path: string
+  dev: string
+  ino: string
+}
+/** 成效统计按单次派活起止时间截取的一份日志；job 为空时是只读续接或临时目录等排除时段，只挡住不计入任何活。 */
+export interface EffectLogWindow extends EffectLog {
+  job?: string
+  startedAt: number
+  endedAt?: number
+}
+export interface EffectUsageRequest {
+  logs: EffectLogWindow[]
+}
+export interface EffectUsageResult {
+  totals: Record<string, number>
+  /** 必要日志读不到或触到读取上限的活编号。 */
+  incomplete: string[]
+}
 export interface GroupUsageRequest {
   key: string
   now: number
@@ -59,7 +82,14 @@ interface FileState {
 const CHUNK = 8 * 1024 * 1024
 /** 单行超过这个长度就跳过，不让一条超大的工具输出占住内存。 */
 const MAX_LINE = 64 * 1024 * 1024
+/** 成效统计读单份日志的大小上限，超过即标记不完整、不计入用量。 */
+const MAX_EFFECT_FILE_BYTES = 256 * 1024 * 1024
 const EDGE = 256
+
+interface ReadLimits {
+  maxLine?: number
+  maxFileBytes?: number
+}
 const object = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 
@@ -125,9 +155,12 @@ export function startOfDay(now: number, daysAgo = 0) {
 }
 
 function ingest(state: FileState, agent: GroupLog['agent'], line: Buffer) {
-  // 只解析带用量的行，外加找到工作目录之前的行。正文不解析也不留存。
+  // 只解析带用量的行，外加找到工作目录或会话编号之前的行。正文不解析也不留存。
   const relevant = line.includes(agent === 'codex' ? '"token_count"' : '"usage"')
-  if (!relevant && (state.cwd || !line.includes('"cwd"'))) return
+  const needMeta = (!state.cwd && line.includes('"cwd"'))
+    || (!state.session && ((agent === 'codex' && line.includes('"session_meta"'))
+      || (agent === 'antigravity' && line.includes('"conversation_id"'))))
+  if (!relevant && !needMeta) return
   let row
   try { row = object(JSON.parse(line.toString())) } catch { return }
   if (!row) return
@@ -136,7 +169,12 @@ function ingest(state: FileState, agent: GroupLog['agent'], line: Buffer) {
     const cwd = agent === 'claude' ? row.cwd : row.type === 'session_meta' || row.type === 'turn_context' ? payload?.cwd : undefined
     if (typeof cwd === 'string' && cwd.startsWith('/')) state.cwd = cwd
   }
-  if (agent === 'codex' && !state.session && row.type === 'session_meta' && typeof payload?.id === 'string') state.session = payload.id
+  if (agent === 'codex' && !state.session && row.type === 'session_meta' && typeof payload?.id === 'string') {
+    state.session = payload.id.toLowerCase()
+  }
+  if (agent === 'antigravity' && !state.session && typeof row.conversation_id === 'string' && row.conversation_id) {
+    state.session = row.conversation_id.toLowerCase()
+  }
   if (!relevant) return
   const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : typeof row.timestamp === 'number' ? row.timestamp : NaN
   if (agent === 'antigravity') {
@@ -181,12 +219,16 @@ function ingest(state: FileState, agent: GroupLog['agent'], line: Buffer) {
 }
 
 /** 读完关闭 fd。 */
-function read(fd: number, log: UsageLog | GroupLog, previous: FileState | undefined): FileState {
+function read(fd: number, log: UsageLog | GroupLog | EffectLog, previous: FileState | undefined, limits?: ReadLimits): FileState {
   try {
     const info = fs.fstatSync(fd, { bigint: true })
     if (!info.isFile() || String(info.dev) !== log.dev || String(info.ino) !== log.ino) throw new Error('日志已被替换')
     const file = `${log.dev}:${log.ino}`
     const size = Number(info.size)
+    const maxLine = limits?.maxLine ?? MAX_LINE
+    if (limits?.maxFileBytes !== undefined && size > limits.maxFileBytes) {
+      return { file, size, mtime: info.mtimeNs, offset: 0, edge: Buffer.alloc(0), cwd: '', session: '', entries: new Map(), incomplete: true }
+    }
     let state: FileState = { file, size, mtime: info.mtimeNs, offset: 0, edge: Buffer.alloc(0), cwd: '', session: '', entries: new Map(), incomplete: false }
     // 大小没变却改过，是原地改写，从头读。
     if (previous?.file === file && size >= previous.offset && (size !== previous.size || info.mtimeNs === previous.mtime)) {
@@ -206,7 +248,7 @@ function read(fd: number, log: UsageLog | GroupLog, previous: FileState | undefi
       for (let end = block.indexOf(10); end >= 0 && end < bytes; end = block.indexOf(10, start)) {
         const part = block.subarray(start, end)
         const length = pendingBytes + part.length
-        if (length <= MAX_LINE) ingest(state, log.agent, pending.length ? Buffer.concat([...pending, part]) : part)
+        if (length <= maxLine) ingest(state, log.agent, pending.length ? Buffer.concat([...pending, part]) : part)
         else state.incomplete = true
         state.offset += length + 1
         state.edge = Buffer.from(block.subarray(Math.max(0, end + 1 - EDGE), end + 1))
@@ -215,11 +257,14 @@ function read(fd: number, log: UsageLog | GroupLog, previous: FileState | undefi
       }
       const rest = block.subarray(start, bytes)
       pendingBytes += rest.length
-      if (pendingBytes <= MAX_LINE) pending.push(rest)
-      else pending = []
+      if (pendingBytes <= maxLine) pending.push(rest)
+      else {
+        pending = []
+        state.incomplete = true
+      }
     }
     // 最后一行可以没有换行。写完整了就算进来，半行留到下次。
-    const tail = pendingBytes <= MAX_LINE ? Buffer.concat(pending) : undefined
+    const tail = pendingBytes <= maxLine ? Buffer.concat(pending) : undefined
     if (tail?.at(-1) === 125) {
       try { JSON.parse(tail.toString()) } catch { return state }
       ingest(state, log.agent, tail)
@@ -230,6 +275,13 @@ function read(fd: number, log: UsageLog | GroupLog, previous: FileState | undefi
   } finally {
     fs.closeSync(fd)
   }
+}
+
+/** 群统计和成效统计共用：按派活起止时间截取日志条目。脚本只记到秒，交界的一秒只归后派的活。 */
+function runOfEntry<T extends { startedAt: number; endedAt?: number }>(runs: readonly T[], at: number): T | undefined {
+  const run = Number.isFinite(at) ? partOf(runs, at) : runs[0]
+  if (!run || (run.endedAt !== undefined && Number.isFinite(at) && at >= run.endedAt + 1000)) return undefined
+  return run
 }
 
 const ARCHIVE = 'archived_sessions'
@@ -368,13 +420,128 @@ export class GroupLogUsage {
       if (!state) continue
       for (const run of runs) sourceOf(path + ':' + run.startedAt)
       for (const entry of state.entries.values()) {
-        const run = Number.isFinite(entry.at) ? partOf(runs, entry.at) : runs[0]
-        if (!run || (run.endedAt !== undefined && entry.at >= run.endedAt + 1000)) continue
+        const run = runOfEntry(runs, entry.at)
+        if (!run) continue
         // Antigravity 的步骤没有时间时，按这件活派出的本地日期入账。
         const at = Number.isFinite(entry.at) ? entry.at : run.startedAt
         add(sourceOf(path + ':' + run.startedAt), run.agent, { at, tokens: entry.tokens }, sessions.includes(run.session) ? run.startedAt : undefined)
       }
     }
     return result
+  }
+}
+
+/** 成效统计复用与群用量相同的时间截取与增量解析，跨文件去重同会话重复步骤，并对缺日志或触限的活标不完整。 */
+export class EffectLogUsage {
+  private readonly states = new Map<string, FileState>()
+  private readonly limits: ReadLimits
+
+  constructor(limits: ReadLimits = {}) {
+    this.limits = {
+      maxLine: limits.maxLine ?? MAX_LINE,
+      maxFileBytes: limits.maxFileBytes ?? MAX_EFFECT_FILE_BYTES,
+    }
+  }
+
+  read({ logs }: EffectUsageRequest): EffectUsageResult {
+    const groups = new Map<string, {
+      agent: EffectLog['agent']
+      path: string
+      dev: string
+      ino: string
+      windows: EffectLogWindow[]
+    }>()
+    for (const log of logs) {
+      const fileKey = `${log.dev}:${log.ino}`
+      let group = groups.get(fileKey)
+      if (!group) {
+        group = { agent: log.agent, path: log.path, dev: log.dev, ino: log.ino, windows: [] }
+        groups.set(fileKey, group)
+      }
+      if (!group.windows.some(other =>
+        other.job === log.job
+        && other.agent === log.agent
+        && other.startedAt === log.startedAt
+        && other.endedAt === log.endedAt
+        && other.session === log.session
+      )) {
+        group.windows.push(log)
+      }
+    }
+
+    const ordered = [...groups.values()]
+    for (const group of ordered) {
+      group.windows.sort((a, b) => a.startedAt - b.startedAt || (a.job ?? '').localeCompare(b.job ?? ''))
+    }
+    ordered.sort((a, b) => a.windows[0]!.startedAt - b.windows[0]!.startedAt || a.path.localeCompare(b.path))
+
+    const incomplete = new Set<string>()
+    const markIncomplete = (windows: readonly EffectLogWindow[]) => {
+      for (const win of windows) {
+        if (win.job !== undefined) incomplete.add(win.job)
+      }
+    }
+
+    const deduped = new Map<string, { job: string | undefined; startedAt: number; tokens: number }>()
+    const directTotals = new Map<string, number>()
+
+    for (const group of ordered) {
+      let state: FileState
+      try {
+        const fd = fs.openSync(group.path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
+        state = read(fd, group, this.states.get(group.path), this.limits)
+      } catch {
+        this.states.delete(group.path)
+        markIncomplete(group.windows)
+        continue
+      }
+      if (state.incomplete) {
+        this.states.delete(group.path)
+        markIncomplete(group.windows)
+        continue
+      }
+      this.states.set(group.path, state)
+      while (this.states.size > 1024) {
+        const oldest = this.states.keys().next().value
+        if (oldest === undefined) break
+        this.states.delete(oldest)
+      }
+
+      for (const [entryId, entry] of state.entries) {
+        if (!entry.tokens) continue
+        const win = runOfEntry(group.windows, entry.at)
+        if (!win) continue
+        const session = state.session || win.session || ''
+        const canDedup = Boolean(session) && (group.agent === 'codex' || entryId.startsWith('step:'))
+        if (canDedup) {
+          const key = `${group.agent}:${session}:${entryId}`
+          const prior = deduped.get(key)
+          if (!prior) {
+            deduped.set(key, { job: win.job, startedAt: win.startedAt, tokens: entry.tokens })
+          } else {
+            const tokens = Math.max(prior.tokens, entry.tokens)
+            if (win.startedAt < prior.startedAt) {
+              deduped.set(key, { job: win.job, startedAt: win.startedAt, tokens })
+            } else {
+              prior.tokens = tokens
+            }
+          }
+        } else if (win.job !== undefined) {
+          directTotals.set(win.job, (directTotals.get(win.job) ?? 0) + entry.tokens)
+        }
+      }
+    }
+
+    for (const item of deduped.values()) {
+      if (item.job !== undefined && !incomplete.has(item.job)) {
+        directTotals.set(item.job, (directTotals.get(item.job) ?? 0) + item.tokens)
+      }
+    }
+
+    const totals: Record<string, number> = {}
+    for (const [job, sum] of directTotals) {
+      if (!incomplete.has(job) && sum > 0) totals[job] = sum
+    }
+    return { totals, incomplete: [...incomplete] }
   }
 }

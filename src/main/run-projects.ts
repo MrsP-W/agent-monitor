@@ -51,7 +51,7 @@ export class RunProjects {
     return root
   }
 
-  async assign(groups: readonly ProjectGroup[], runs: readonly DispatchRun[]) {
+  async assign<T extends Pick<DispatchRun, 'session' | 'dir'>>(groups: readonly ProjectGroup[], runs: readonly T[]) {
     const sessions = new Map<string, string>()
     const roots = new Map<string, string | null>(), extra = new Map<string, string | null>()
     for (const group of groups) {
@@ -100,7 +100,7 @@ export class RunProjects {
       return primary ? roots.get(primary) : undefined
     }
     const byDir = new Map<string, string | null | undefined>()
-    const result = new Map<string, DispatchRun[]>()
+    const result = new Map<string, T[]>()
     for (const run of runs) {
       let key = sessions.get(run.session)
       if (!key && isAbsolute(run.dir)) {

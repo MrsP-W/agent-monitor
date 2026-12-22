@@ -4,6 +4,7 @@ import { IconAlarmClockOutlineMedium, IconChevronLeftOutlineMedium, IconChevronR
 import { useForeground } from './foreground.ts'
 import { DispatchAuto, resetAutoMemory } from './DispatchAuto.tsx'
 import { DispatchChanges, pendingNotes, resetChangesMemory } from './DispatchChanges.tsx'
+import { EffectView } from './DispatchEffect.tsx'
 import { BoardViews, boardPanel, DayRecapView, DecisionsView, daysMemory, resetDaysMemory, type DaysTarget } from './DispatchDays.tsx'
 import { Ava, DISPATCH_REFRESH_MS, Markdown, Results, Tag, usePolled } from './DispatchParts.tsx'
 import { DispatchRoles } from './DispatchRoles.tsx'
@@ -57,7 +58,7 @@ function permitEnds(messages: readonly GroupMessage[]): ReadonlyMap<string, Perm
   return ends
 }
 
-/** 换页再回来还停在原处（是不是正在写「另开一件事」的第一句、哪些群正在开、刚合回或不要了还没在清单里读回来的事；「全部项目」停在哪个视图、小结的日子和决定记录的搜索词记在 DispatchDays 的 daysMemory）：选中的群（没有就是「全部项目」）、是不是开着分工页或看改动、点开的活、每个群没发出去的草稿和附件、在页面里切过的「只看不改」还是「动手做」、哪些群正在压缩和刚压缩的结果、每个群的任务卡是展开还是收起、每个群关掉了哪些顶部提示、上次看到的聊天、总看板和分工、哪些角色还在存。 */
+/** 换页再回来还停在原处（是不是正在写「另开一件事」的第一句、哪些群正在开、刚合回或不要了还没在清单里读回来的事；「全部项目」停在哪个视图、小结的日子、决定记录的搜索词和成效的天数记在 DispatchDays 的 daysMemory）：选中的群（没有就是「全部项目」）、是不是开着分工页或看改动、点开的活、每个群没发出去的草稿和附件、在页面里切过的「只看不改」还是「动手做」、哪些群正在压缩和刚压缩的结果、每个群的任务卡是展开还是收起、每个群关掉了哪些顶部提示、上次看到的聊天、总看板和分工、哪些角色还在存。 */
 const memory: { key?: string | undefined; composing?: string | undefined; opening: ReadonlySet<string>; ended: ReadonlyMap<string, 'merged' | 'dropped'>; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles' | 'changes' | 'auto'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; looks: ReadonlyMap<string, boolean>; compacting: ReadonlySet<string>; compacted: ReadonlyMap<string, Compacted>; cards: Map<string, CardChoice>; closed: Map<string, Closed>; chats: Map<string, GroupChat>; board?: BoardSnapshot | null | undefined; roles?: RolesSnapshot | null | undefined; savingRoles: ReadonlySet<RoleId> } = { opening: new Set(), ended: new Map(), savingRoles: new Set(), view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), looks: new Map(), compacting: new Set(), compacted: new Map(), cards: new Map(), closed: new Map(), chats: new Map() }
 /** 取到的缩略图，换页、重画都不再取。 */
 const thumbs = new Map<string, Promise<string | null>>()
@@ -521,7 +522,7 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
     // 再点一次同一件就收起。
     setOpened(now => now?.id === next.id ? undefined : next)
   }, [])
-  /** 总看板、每日小结、决定记录上点一条：派活看细节，群消息切到那个群并滚到那条。 */
+  /** 总看板、每日小结、决定记录、成效上点一条：派活看细节，群消息切到那个群并滚到那条。 */
   const openItem = (item: DaysTarget, event: { currentTarget: HTMLElement }) => {
     if (item.source.type === 'run') { open({ id: item.source.id, agent: item.from, title: item.text }, event); return }
     const to = targetKey(item)
@@ -657,7 +658,8 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
           onOpenSession={onOpenSession} onBack={() => setView('list')} mode={mode} onMode={setMode}>
           {mode === 'days' ? <DayRecapView bridge={bridge} t={t} now={now} natives={natives} answered={answeredAsks} hasGroup={hasGroup} groupName={project => groups.find(group => group.key === project)?.name} titleOf={titleOf ?? (session => session.title)}
             openId={opened?.id} onOpen={openItem} onOpenSession={onOpenSession} onOpenResult={openResult} />
-            : mode === 'decisions' ? <DecisionsView bridge={bridge} t={t} now={now} hasGroup={hasGroup} onOpen={openItem} /> : null}</Board>
+            : mode === 'decisions' ? <DecisionsView bridge={bridge} t={t} now={now} hasGroup={hasGroup} onOpen={openItem} />
+            : mode === 'effect' ? <EffectView bridge={bridge} t={t} openId={opened?.id} onOpen={openItem} /> : null}</Board>
         : <div className={css.chat} data-blank="" />}
     </div>
     {opened && <Drawer key={opened.id} ref_={drawer} opened={opened} live={chat?.runs.find(run => run.id === opened.id) ?? chat?.outside?.find(run => run.id === opened.id)} bridge={bridge} t={t} now={now} confirm={confirm} stopping={stopping}
@@ -703,7 +705,7 @@ function BoardRowButton({ sections, loading, current, t, onClick }: { sections: 
   </button>
 }
 
-/** 总看板：标题栏切三个视图。「现在」是四段，空的不显示，等你拍板的直接给选项，其余点一下去看细节或那条群消息；每日小结和决定记录在 DispatchDays。 */
+/** 总看板：标题栏切四个视图。「现在」是四段，空的不显示，等你拍板的直接给选项，其余点一下去看细节或那条群消息；每日小结和决定记录在 DispatchDays，成效在 DispatchEffect。 */
 function Board({ sections, loading, noGroups, addButton, groupName, titleOf, now, t, openId, answering, onAnswer, onOpenItem, onOpenSession, onBack, mode, onMode, children }: {
   sections: readonly BoardSection[]; loading: boolean; noGroups: boolean; addButton: ReactNode
   groupName: (project: string) => string | undefined; titleOf: (session: MonitorSession) => string

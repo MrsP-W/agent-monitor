@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type UIEvent } from 'react'
-import type { BoardItem, DayRecap, Decision, DecisionsSnapshot, DispatchBridge, GroupSpeaker, RecapDone, RecapTodo, ThingRef } from '../../shared/dispatch.ts'
+import type { BoardItem, DayRecap, Decision, DecisionsSnapshot, DispatchBridge, EffectDays, EffectSnapshot, GroupSpeaker, RecapDone, RecapTodo, ThingRef } from '../../shared/dispatch.ts'
 import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconSearchOutlineMedium } from '../primitives/icons/index.tsx'
 import { Ava, DISPATCH_REFRESH_MS, Markdown, Results, Tag, usePolled } from './DispatchParts.tsx'
 import { useForeground } from './foreground.ts'
@@ -9,7 +9,7 @@ import { agentKeys, askKey, clockText, firstSentence, projectLabel, targetKey, t
 import type { MonitorSession } from './monitor/model.ts'
 import css from './DispatchPage.module.css'
 
-/** 「全部项目」看板的另外两个视图：每日小结和决定记录。 */
+/** 「全部项目」看板的每日小结和决定记录两个视图，加上四个视图共用的标签页和记忆；成效在 DispatchEffect。 */
 
 /** 决定记录多久取一次：比看板慢，切到这个视图时另取一次新的。 */
 export const DECISIONS_REFRESH_MS = 30_000
@@ -26,18 +26,19 @@ export type DaysTarget = Pick<BoardItem, 'project' | 'source'> & { thing?: Thing
 
 /**
  * 换页再回来还停在原处：看板停在哪个视图、小结看的是哪天（没有就是今天）、看过的每一天的小结（今天记在 today 下）、
- * 决定记录的搜索词和筛的项目、上次读到的决定记录。
+ * 决定记录的搜索词和筛的项目、上次读到的决定记录、
+ * 成效看的天数和两种天数各自上次读到的。
  */
-export const daysMemory: { mode: BoardMode; day?: string | undefined; recaps: Map<string, DayRecap>; /** 每次取小结记一号，各天只留最后问的那次。 */ turn: number; kept: Map<string, number>; query: string; project?: string | undefined; decisions?: DecisionsSnapshot | null | undefined } = { mode: 'now', recaps: new Map(), turn: 0, kept: new Map(), query: '' }
+export const daysMemory: { mode: BoardMode; day?: string | undefined; recaps: Map<string, DayRecap>; /** 每次取小结记一号，各天只留最后问的那次。 */ turn: number; kept: Map<string, number>; query: string; project?: string | undefined; decisions?: DecisionsSnapshot | null | undefined; effectDays: EffectDays; effects: Map<EffectDays, { turn: number; snapshot: EffectSnapshot }> } = { mode: 'now', recaps: new Map(), turn: 0, kept: new Map(), query: '', effectDays: 7, effects: new Map() }
 /** 测试之间清掉记住的看法。 */
-export function resetDaysMemory() { daysMemory.mode = 'now'; daysMemory.day = undefined; daysMemory.recaps = new Map(); daysMemory.kept = new Map(); daysMemory.query = ''; daysMemory.project = undefined; daysMemory.decisions = undefined }
+export function resetDaysMemory() { daysMemory.mode = 'now'; daysMemory.day = undefined; daysMemory.recaps = new Map(); daysMemory.kept = new Map(); daysMemory.query = ''; daysMemory.project = undefined; daysMemory.decisions = undefined; daysMemory.effectDays = 7; daysMemory.effects = new Map() }
 
 /** 标签页和它下面那块内容互相指着用的 id。 */
 const tabId = (mode: BoardMode) => `dispatch-board-tab-${mode}`
 export const BOARD_PANEL = 'dispatch-board-panel'
 export const boardPanel = (mode: BoardMode) => ({ id: BOARD_PANEL, role: 'tabpanel', 'aria-labelledby': tabId(mode) }) as const
 
-/** 看板标题栏的三个视图。用键盘时左右键换，Home、End 到两头。 */
+/** 看板标题栏的四个视图。用键盘时左右键换，Home、End 到两头。 */
 export function BoardViews({ mode, t, onMode }: { mode: BoardMode; t: WorkbenchText; onMode: (mode: BoardMode) => void }) {
   const keydown = (event: KeyboardEvent<HTMLDivElement>) => {
     const at = boardModes.indexOf(mode), last = boardModes.length - 1
@@ -99,10 +100,11 @@ export function DayRecapView({ bridge, t, now, natives, answered, hasGroup, grou
   }, [bridge, want, key, foreground, again])
 
   const current = daysMemory.recaps.get(key)
-  /** 最近一次显示出来的那天，新的没到时先留着。 */
+  /** 最近一次显示出来的那天，新的没到时先留着；失败后清掉，重试时不冒出另一天的内容。 */
   const last = useRef<{ key: string; recap: DayRecap }>()
-  if (current) last.current = { key, recap: current }
   const state = current ? 'ok' : status?.key === key ? status.state : 'loading'
+  if (current) last.current = { key, recap: current }
+  else if (state === 'failed') last.current = undefined
   const shown = current ? { key, recap: current } : state === 'loading' ? last.current : undefined
   const stale = shown !== undefined && shown.key !== key
   const recap = shown?.recap, today = shown?.key === TODAY

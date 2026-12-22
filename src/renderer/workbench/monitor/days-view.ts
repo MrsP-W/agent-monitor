@@ -1,12 +1,12 @@
-import type { Decision, RecapDone, RecapTodo } from '../../../shared/dispatch.ts'
+import type { Decision, EffectDays, EffectPassCount, EffectResult, EffectSnapshot, RecapDone, RecapTodo } from '../../../shared/dispatch.ts'
 import { clockText, type DispatchText, type NativeAsk } from './dispatch-view.ts'
 
-/** 「全部项目」看板的每日小结和决定记录：把接口给的数据整理成页面要画的样子。这里不碰界面，也不取数。 */
+/** 「全部项目」看板的每日小结、决定记录和成效：把接口给的数据整理成页面要画的样子。这里不碰界面，也不取数。 */
 
 type Text = DispatchText
 
-/** 看板的三个视图：现在（原来的看板）、每日小结、决定记录。 */
-export const boardModes = ['now', 'days', 'decisions'] as const
+/** 看板的四个视图：现在（原来的看板）、每日小结、决定记录、成效。 */
+export const boardModes = ['now', 'days', 'decisions', 'effect'] as const
 export type BoardMode = typeof boardModes[number]
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -97,3 +97,26 @@ export function decisionDays(items: readonly Decision[]): DecisionDay[] {
 }
 /** 问题超过三行或字数多就先收起。 */
 export const longQuestion = (text: string) => text.trim().split(/\r?\n/u).length > 3 || Array.from(text).length > 120
+
+/** 成效能看的两种天数，和并排对照的两家。 */
+export const effectDays = [7, 30] as const satisfies readonly EffectDays[]
+export const effectAgents = ['codex', 'antigravity'] as const
+/** 件数太少时百分比会误导，不到这么多就只写件数。 */
+const PERCENT_MIN = 5
+/** 一次通过的百分比；件数太少时为空。没有全过不写成 100%，有过的不写成 0%。 */
+export function passPercent({ passed, total }: EffectPassCount): number | undefined {
+  if (total < PERCENT_MIN) return undefined
+  if (passed <= 0 || passed >= total) return passed <= 0 ? 0 : 100
+  return Math.min(99, Math.max(1, Math.round(passed / total * 100)))
+}
+/** 这段时间一件活、一次审查都没有。 */
+export const effectEmpty = ({ agents, reviews, top }: EffectSnapshot) => effectAgents.every(agent => agents[agent].jobs === 0) && reviews.total === 0 && top.length === 0
+/** 一次通过从哪天开始记：没有记录写从下一件活开始记，否则写那天（不是今年带年份）。 */
+export function sinceDay({ at, outcomeSince }: Pick<EffectSnapshot, 'at' | 'outcomeSince'>, t: Text): string {
+  if (outcomeSince === null) return t('dispatch.effect.sinceNext')
+  const date = new Date(outcomeSince)
+  const text = t(date.getFullYear() === new Date(at).getFullYear() ? 'dispatch.days.date' : 'dispatch.days.dateYear', { y: date.getFullYear(), m: date.getMonth() + 1, d: date.getDate() })
+  return t('dispatch.effect.since', { date: text })
+}
+/** 最后结果的状态牌用哪种样式：要改的醒目，没跑完的描边，其余平常。 */
+export const effectTag = { passed: 'done', done: 'done', returned: 'done', unreviewed: 'done', no_card: 'done', blocked: 'failed', out_of_scope: 'failed', check_failed: 'failed', not_run: 'stopped', error: 'stopped', unfinished: 'stopped' } as const satisfies Record<EffectResult, string>

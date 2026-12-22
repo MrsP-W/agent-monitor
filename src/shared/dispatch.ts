@@ -452,6 +452,78 @@ export interface DayRecap {
   /** 按 ask、blocked、idle、running，再按时间倒序。 */
   todo: RecapTodo[]
 }
+/** 派活把关脚本写进 outcome.json 的结果取值。 */
+export const outcomeResults = [
+  'passed',
+  'blocked',
+  'unreviewed',
+  'out_of_scope',
+  'check_failed',
+  'not_run',
+  'error',
+  'no_card',
+] as const
+export type OutcomeResult = typeof outcomeResults[number]
+/** 成效里每件活的最后结果：有 outcome.json 时用其中的 result（no_card 且退出码非 0 改记 unfinished）；没有时按退出码分做完（0）、交回没过检查（3）和没做完（其余非 0）。 */
+export type EffectResult = OutcomeResult | 'done' | 'returned' | 'unfinished'
+export type EffectDays = 7 | 30
+/** 成效统计里的一件写代码活（同一助手同一会话编号的续接合成一件）。 */
+export interface EffectJob {
+  /** 最后一次派活的编号，可用于查看详情。 */
+  id: string
+  title: string
+  /** 归属的项目 key（同总看板）；未归到群时为「dir:<目录>」或空串。 */
+  project: string
+  projectName: string
+  agent: 'codex' | 'antigravity'
+  model: string
+  /** 最后一次派出时间（毫秒）。 */
+  at: number
+  /** 各次派活用时之和（毫秒）；缺少结束时间时为空。 */
+  durationMs?: number
+  /** 各次派活总用量（token，与「项目用量」口径一致）；读不到时为空。 */
+  tokens?: number
+  /** 返工次数 = 各次 retries 之和 + 续接次数。 */
+  rework: number
+  result: EffectResult
+}
+/** 一次通过计数（原始数，不在主进程算百分比）。 */
+export interface EffectPassCount {
+  passed: number
+  total: number
+}
+/** 单家助手的成效汇总。 */
+export interface EffectAgentSummary {
+  /** 写代码总件数（不含正在跑的）。 */
+  jobs: number
+  /** 没做完的件数。 */
+  unfinished: number
+  /** 返工过（rework > 0）的件数。 */
+  reworked: number
+  /** 每件用量的中位数；没有任何可读用量时为空。 */
+  medianTokens?: number
+  /** 每件用时的中位数（毫秒）；没有任何可读用时时为空。 */
+  medianDurationMs?: number
+  /** 验收一次通过：只算第一次派活有 outcome.json 且 result 为 passed/blocked/unreviewed/check_failed/out_of_scope 的；retries 为 0 且 passed/blocked/unreviewed 算通过。 */
+  checkFirstPass: EffectPassCount
+  /** 审查一次通过：只算第一次派活 result 为 passed 或 blocked 的。 */
+  reviewFirstPass: EffectPassCount
+}
+/** 代码审查汇总（codex-review，退出码 0/2/3）。 */
+export interface EffectReviewSummary {
+  total: number
+  blocked: number
+}
+export interface EffectSnapshot {
+  days: EffectDays
+  at: number
+  /** 历史上最早一条有效 outcome.json 的派活时间（毫秒），与所选 7 天或 30 天无关，没有为 null。 */
+  outcomeSince: number | null
+  agents: Record<'codex' | 'antigravity', EffectAgentSummary>
+  reviews: EffectReviewSummary
+  /** 用量最多的 8 件活（按用量降序）。 */
+  top: EffectJob[]
+}
 /** ok 已经送到；folder-missing 群的文件夹不在了；full 这个群同时在干的已经有 maxThings 件；closed 这件事已经合回或不要了；其余是 Claude Code 用不了的原因。 */
 export type GroupSay = 'ok' | 'not-installed' | 'signed-out' | 'folder-missing' | 'full' | 'closed' | 'failed'
 
@@ -488,6 +560,8 @@ export interface DispatchBridge {
   decisions(): Promise<DecisionsSnapshot | null>
   /** 某一天的小结，day 不带就是今天。null 的情况和 board 一样，日子写得不对也是 null。 */
   recap(day?: string): Promise<DayRecap | null>
+  /** 近 7 天或近 30 天各家写代码和审查的结果与用量。没装派活脚本、关掉 Claude Code 或天数不对时为 null。 */
+  effect(days: EffectDays): Promise<EffectSnapshot | null>
   /** upto 是某条消息的 id：那条再早也带上，从那条起的消息都有；找不到就当没带。 */
   chat(key: string, upto?: string): Promise<GroupChat | null>
   /** 点拍板选项时带上那条 ask 的 id。files 是 attach 拿到的附件 id；带附件时 text 可以是空串。look 是「只看不改」，带 ask 时不看它，照问那一题时的来（lookOf）。 */

@@ -93,6 +93,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       board: () => ipcRenderer.invoke(dispatch, 'board'),
       decisions: () => ipcRenderer.invoke(dispatch, 'decisions'),
       recap: day => day === undefined ? ipcRenderer.invoke(dispatch, 'recap') : ipcRenderer.invoke(dispatch, 'recap', day),
+      effect: days => ipcRenderer.invoke(dispatch, 'effect', days),
       chat: (key, upto) => upto === undefined ? ipcRenderer.invoke(dispatch, 'chat', key) : ipcRenderer.invoke(dispatch, 'chat', key, upto),
       say: (key, text, ask, files, look) => ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look),
       async attach(key, file) {

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { GroupLogUsage, LogUsage, originOf, readCopyOrigins, type UsageLog } from '../../src/main/log-usage.ts'
+import { EffectLogUsage, GroupLogUsage, LogUsage, originOf, readCopyOrigins, type EffectLogWindow, type UsageLog } from '../../src/main/log-usage.ts'
 import { GenerationMonitor } from '../../src/main/generation-monitor.ts'
 import { pinCodexHomeAsync, type CodexHomeGrant } from '../../src/main/codex-home-grant.ts'
 import { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
@@ -252,4 +252,139 @@ it('群用量统计里重复传入同一份派活日志只算一遍', async () =
   })
   expect(usage.today).toEqual({ antigravity: 45 })
   expect(usage.tasks.get('p-1')).toEqual({ antigravity: 45 })
+})
+
+it('成效用量按派活起止时间截取增量，排除派活前与只读或临时目录挡板时段', async () => {
+  const dir = await home()
+  const rollout = join(dir, 'rollout-t1.jsonl')
+  const t0 = now - 60_000
+  // 派活前累计 100；活 1 (t0..t0+10s) 增量 40 + 交界 500ms 内增量 10；只读续接挡板 (t0+15s..t0+25s) 增量 500；挡板后越界增量 200；续接活 1 (t0+30s..t0+40s) 增量 25。
+  await writeFile(rollout,
+    row({ type: 'session_meta', payload: { id: 't1', cwd: '/work/demo' } })
+    + codex(t0 - 5_000, 100, 100)
+    + codex(t0 + 2_000, 140, 40)
+    + codex(t0 + 10_500, 150, 10)
+    + codex(t0 + 12_000, 180, 30)
+    + codex(t0 + 20_000, 680, 500)
+    + codex(t0 + 27_000, 880, 200)
+    + codex(t0 + 35_000, 905, 25))
+  const info = await stat(rollout, { bigint: true })
+  const base = { agent: 'codex' as const, session: 't1', path: rollout, dev: String(info.dev), ino: String(info.ino) }
+  const usage = new EffectLogUsage()
+  const res = usage.read({
+    logs: [
+      { ...base, job: 'job-1', startedAt: t0, endedAt: t0 + 10_000 },
+      { ...base, startedAt: t0 + 15_000, endedAt: t0 + 25_000 },
+      { ...base, job: 'job-1', startedAt: t0 + 30_000, endedAt: t0 + 40_000 },
+    ],
+  })
+  expect(res).toEqual({ totals: { 'job-1': 75 }, incomplete: [] })
+
+  // 即使前段有效派活缺少 endedAt，紧随其后的挡板窗口也会截断，不把只读时段算进有效活。
+  const truncated = usage.read({
+    logs: [
+      { ...base, job: 'job-1', startedAt: t0 },
+      { ...base, startedAt: t0 + 15_000, endedAt: t0 + 25_000 },
+    ],
+  })
+  // t0+2s(40) + t0+10.5s(10) + t0+12s(30) = 80；t0+20s(500) 被挡板吞掉；t0+27s 和 t0+35s 都在挡板 endedAt+1s 之后不归任何窗口。
+  expect(truncated).toEqual({ totals: { 'job-1': 80 }, incomplete: [] })
+})
+
+it('成效用量跨多份日志对同会话重复步骤去重，打回换会话时一份日志只归一件活', async () => {
+  const dir = await home()
+  const agyTry = join(dir, 'agy-try1.jsonl')
+  const agyRoot = join(dir, 'agy-root.jsonl')
+  const agyOther = join(dir, 'agy-other-session.jsonl')
+  const t0 = now - 60_000
+  // 同会话 s1 的 step_id=1 出现在 try-1 和 root 两份日志里，应只算一次并取较大值 50；step_id=2 正常累加 70 -> 合计 120。
+  await writeFile(agyTry,
+    row({ conversation_id: 's1', timestamp: at(t0 + 1_000), step_update: { step_id: 1, usage: { input_tokens: 40, cache_read_tokens: 0, output_tokens: 0 } } }))
+  await writeFile(agyRoot,
+    row({ conversation_id: 's1', timestamp: at(t0 + 1_000), step_update: { step_id: 1, usage: { input_tokens: 50, cache_read_tokens: 0, output_tokens: 0 } } })
+    + row({ conversation_id: 's1', timestamp: at(t0 + 3_000), step_update: { step_id: 2, usage: { input_tokens: 60, cache_read_tokens: 5, output_tokens: 5 } } }))
+  // 打回换了新会话 s2，step_id=1 与 s1 不是同一会话，不应被误去重。
+  await writeFile(agyOther,
+    row({ conversation_id: 's2', timestamp: at(t0 + 5_000), step_update: { step_id: 1, usage: { input_tokens: 30, cache_read_tokens: 0, output_tokens: 0 } } }))
+
+  // Codex 打回换会话：活 1 用 t1 (t0..t0+10s)，活 2 打回前 try-1 用 t1、主日志换 t2 (t0+20s..t0+30s)，同一 rollout-t1 不双计。
+  const rolloutT1 = join(dir, 'rollout-t1.jsonl')
+  const rolloutT2 = join(dir, 'rollout-t2.jsonl')
+  await writeFile(rolloutT1,
+    row({ type: 'session_meta', payload: { id: 't1', cwd: '/work/demo' } })
+    + codex(t0 + 2_000, 100, 100)
+    + codex(t0 + 22_000, 160, 60))
+  await writeFile(rolloutT2,
+    row({ type: 'session_meta', payload: { id: 't2', cwd: '/work/demo' } })
+    + codex(t0 + 26_000, 200, 200))
+
+  const win = async (agent: EffectLogWindow['agent'], session: string, path: string, job: string, startedAt: number, endedAt: number): Promise<EffectLogWindow> => {
+    const info = await stat(path, { bigint: true })
+    return { agent, session, path, dev: String(info.dev), ino: String(info.ino), job, startedAt, endedAt }
+  }
+  const res = new EffectLogUsage().read({
+    logs: [
+      await win('antigravity', 's1', agyTry, 'agy-job', t0, t0 + 10_000),
+      await win('antigravity', 's1', agyRoot, 'agy-job', t0, t0 + 10_000),
+      await win('antigravity', 's2', agyOther, 'agy-job', t0, t0 + 10_000),
+      await win('codex', 't1', rolloutT1, 'codex-1', t0, t0 + 10_000),
+      await win('codex', 't1', rolloutT1, 'codex-2', t0 + 20_000, t0 + 30_000),
+      await win('codex', 't2', rolloutT2, 'codex-2', t0 + 20_000, t0 + 30_000),
+    ],
+  })
+  expect(res).toEqual({
+    totals: { 'agy-job': 150, 'codex-1': 100, 'codex-2': 260 },
+    incomplete: [],
+  })
+
+  // 无时间戳的 Antigravity 日志被两件活同时引用时，每条步骤只归最早一件活，不双计。
+  const noTs = join(dir, 'agy-no-ts.jsonl')
+  await writeFile(noTs, row({ conversation_id: 's3', step_update: { step_id: 1, usage: { input_tokens: 90 } } }))
+  const noTsInfo = await stat(noTs, { bigint: true })
+  const shared = new EffectLogUsage().read({
+    logs: [
+      { agent: 'antigravity', session: 's3', path: noTs, dev: String(noTsInfo.dev), ino: String(noTsInfo.ino), job: 'a', startedAt: t0, endedAt: t0 + 10_000 },
+      { agent: 'antigravity', session: 's3', path: noTs, dev: String(noTsInfo.dev), ino: String(noTsInfo.ino), job: 'b', startedAt: t0 + 20_000, endedAt: t0 + 30_000 },
+    ],
+  })
+  expect(shared).toEqual({ totals: { a: 90 }, incomplete: [] })
+})
+
+it('成效用量在日志缺失、软链、单行超限或整文件超限时标不完整且不给部分用量', async () => {
+  const dir = await home()
+  const t0 = now - 60_000
+  const good = join(dir, 'good.jsonl')
+  const bigLine = join(dir, 'big-line.jsonl')
+  const bigTail = join(dir, 'big-tail.jsonl')
+  const bigFile = join(dir, 'big-file.jsonl')
+  const realTarget = join(dir, 'real-target.jsonl')
+  const sym = join(dir, 'sym.jsonl')
+  await writeFile(good, row({ conversation_id: 'ok', timestamp: at(t0 + 1_000), step_update: { step_id: 1, usage: { input_tokens: 50 } } }))
+  await writeFile(bigLine, '{"pad":"' + 'x'.repeat(300) + '"}\n' + row({ conversation_id: 'l', timestamp: at(t0 + 1_000), step_update: { step_id: 1, usage: { input_tokens: 50 } } }))
+  await writeFile(bigTail, '{"pad":"' + 'y'.repeat(300) + '"}')
+  await writeFile(bigFile, row({ conversation_id: 'f', timestamp: at(t0 + 1_000), step_update: { step_id: 1, usage: { input_tokens: 50 } } }) + ' '.repeat(1200))
+  await writeFile(realTarget, row({ conversation_id: 'sym', timestamp: at(t0 + 1_000), step_update: { step_id: 1, usage: { input_tokens: 50 } } }))
+  await symlink(realTarget, sym)
+
+  const make = async (path: string, job?: string): Promise<EffectLogWindow> => {
+    const info = await stat(path, { bigint: true })
+    return { agent: 'antigravity', path, dev: String(info.dev), ino: String(info.ino), ...(job && { job }), startedAt: t0, endedAt: t0 + 10_000 }
+  }
+  const usage = new EffectLogUsage({ maxLine: 200, maxFileBytes: 1000 })
+  const res = usage.read({
+    logs: [
+      await make(good, 'ok-job'),
+      // 同一件活有一份可读日志和一份缺失日志：整件活必须标不完整且不给部分用量。
+      await make(good, 'missing-job'),
+      { agent: 'antigravity', path: join(dir, 'gone.jsonl'), dev: '1', ino: '2', job: 'missing-job', startedAt: t0, endedAt: t0 + 10_000 },
+      await make(bigLine, 'line-limit-job'),
+      await make(bigTail, 'tail-limit-job'),
+      await make(bigFile, 'file-limit-job'),
+      await make(sym, 'sym-job'),
+      // 仅挡板窗口引用的缺失日志不污染其他有效活。
+      { agent: 'antigravity', path: join(dir, 'gone-excluded.jsonl'), dev: '1', ino: '3', startedAt: t0, endedAt: t0 + 10_000 },
+    ],
+  })
+  expect(res.totals).toEqual({ 'ok-job': 50 })
+  expect(res.incomplete.sort()).toEqual(['file-limit-job', 'line-limit-job', 'missing-job', 'sym-job', 'tail-limit-job'])
 })
