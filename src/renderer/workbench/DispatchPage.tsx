@@ -304,7 +304,15 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   const setProjectBot = committee?.setProjectBot
   const showProjectRoles = panel === 'projectRoles' && council != null && founding !== undefined && setProjectBot !== undefined
   /** 换了右边这一屏、刚才点的按钮没了：等新的一屏画出来，把键盘的位置放到指定的地方。 */
-  const land = useCallback((selector: string) => { requestAnimationFrame(() => requestAnimationFrame(() => page.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true }))) }, [])
+  /** 换了面板后焦点落在哪。画面更新、子部件自己的事都做完再移，只移这一次。 */
+  const landing = useRef<string | undefined>(undefined)
+  const land = useCallback((selector: string) => { landing.current = selector }, [])
+  useEffect(() => {
+    const selector = landing.current
+    if (!selector) return
+    landing.current = undefined
+    page.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
+  })
   /** 从岗位分工回到群聊（按钮或 Esc）：键盘的位置回到「岗位分工」按钮上。 */
   const leaveProjectRoles = useCallback(() => { setPanel('chat'); land('[data-roles]') }, [land])
   /** 项目建好了：等群出现在清单里就切过去。 */
@@ -1004,10 +1012,19 @@ function Chat({ info, chat, pending, draft, files, error, look, onLook, openId, 
   const cardAlarm = task && (task.state === 'waiting' || task.state === 'blocked') ? task.state : undefined
   const known = useMemo(() => new Set(messages.map(message => message.id)), [messages])
   /** 放进输入框：原来写了字就接在后面另起一行；焦点交给输入框，光标在最后。 */
+  const quoted = useRef(false)
   const quote = (text: string) => {
     onDraft(draft.trim() ? `${draft.replace(/\s+$/u, '')}\n${text}` : text)
-    requestAnimationFrame(() => { const box = input.current; if (!box) return; box.focus({ preventScroll: true }); box.setSelectionRange(box.value.length, box.value.length); box.scrollTop = box.scrollHeight })
+    quoted.current = true
   }
+  useEffect(() => {
+    const box = input.current
+    if (!quoted.current || !box) return
+    quoted.current = false
+    box.focus({ preventScroll: true })
+    box.setSelectionRange(box.value.length, box.value.length)
+    box.scrollTop = box.scrollHeight
+  }, [draft])
   const plans = useMemo(() => new Map(taskParts(messages).map(part =>
     [part.id, part.messages.findLast(message => message.kind === 'plan')?.id])), [messages])
   const accept = new Map<string, { acceptance: Acceptance; editable: boolean; open: () => void }>()

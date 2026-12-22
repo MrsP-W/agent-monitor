@@ -1748,9 +1748,15 @@ function MonitorBoard({
   // 默认分工是设置里的一页：离开设置就收起，回到设置时键盘的位置放回入口上。
   const [defaultRoles, setDefaultRoles] = useState(false)
   useEffect(() => { if (page !== 'settings') setDefaultRoles(false) }, [page])
+  const leftRoles = useRef(false)
+  useEffect(() => {
+    if (defaultRoles || !leftRoles.current) return
+    leftRoles.current = false
+    document.querySelector<HTMLElement>('[data-default-roles]')?.focus({ preventScroll: true })
+  }, [defaultRoles])
   const canDefaultRoles = dispatch?.initial.roles === true
   if (page === 'settings' && defaultRoles && dispatch && canDefaultRoles) {
-    return <DefaultRoles bridge={dispatch.bridge} t={t} onBack={() => { setDefaultRoles(false); requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-default-roles]')?.focus({ preventScroll: true })) }} />
+    return <DefaultRoles bridge={dispatch.bridge} t={t} onBack={() => { leftRoles.current = true; setDefaultRoles(false) }} />
   }
   if (page === 'settings') {
     return <MonitorSettings t={t} preferences={preferences} sessions={allSessions} health={health}

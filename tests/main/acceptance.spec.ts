@@ -404,7 +404,8 @@ it('敏感文件、片段和检查输出都不用，不存、不显示、不交�
   expect(at.book.view('a')!.items[0]?.state).toBe('unsure')
 })
 
-it('副本重跑只清理检查自己的产物，不覆盖原有文件、不反复重新核对', async () => {
+// 整份复制用的是 macOS 的写时复制参数，监控台也只在 Mac 上跑。
+it.runIf(process.platform === 'darwin')('副本重跑只清理检查自己的产物，不覆盖原有文件、不反复重新核对', async () => {
   const at = await project()
   await gateRecord(at, '旧的检查')
   at.task.gate = { id: at.task.write!.id, stamp: '旧的内容' }
@@ -489,7 +490,8 @@ it('新的一件收尾后补核对中断的上一件；旧事能按当前内容�
   expect(ask).toHaveBeenCalledTimes(2)
 })
 
-it('重跑时原副本也有新文件，保留并在群里说明，不拿过期的结果去问助手', async () => {
+// 整份复制用的是 macOS 的写时复制参数，监控台也只在 Mac 上跑。
+it.runIf(process.platform === 'darwin')('重跑时原副本也有新文件，保留并在群里说明，不拿过期的结果去问助手', async () => {
   const at = await project()
   await gateRecord(at, '旧检查')
   at.task.gate = { id: at.task.write!.id, stamp: '旧内容' }
@@ -926,6 +928,13 @@ it('没有执行测试的各家汇总不能证明通过，确有用例执行或�
   for (const output of ['# tests 3\n# pass 2\n# skipped 1', 'Tests  2 passed | 1 skipped (3)',
     'test result: ok. 2 passed; 0 failed;\ntest result: ok. 0 passed; 0 failed;', '正常结束', '耗时 0.2 秒',
     '?   example/demo   [no test files]\nok  example/other  0.012s']) expect(outcome('npm test', output), output).toBe(true)
+})
+
+it('只列出或只显示配置、没有真跑的写法不算通过', () => {
+  for (const command of ['pytest --collect-only', 'pytest --co -q', 'tsc --showConfig', 'tsc --listFilesOnly', 'jest --listTests',
+    'go test -list .', 'cargo test --no-run', 'tsc --build --clean', 'npm test --dry-run']) {
+    expect(outcome(command), command).toBeUndefined()
+  }
 })
 
 it('版本、帮助、可跳过和跨目录参数不留证据，详细模式和筛选参数分开处理', () => {

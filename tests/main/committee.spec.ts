@@ -1155,7 +1155,7 @@ it('首项任务失败退回后保留登记和消息，只有原立项可同名�
   expect((await groups.chat(key))!.messages.filter(m => m.kind === 'note')).toEqual(messages)
 })
 
-it.each([false, true])('退回后改了立项书再用原名批准，产品说明和立项通知换成新的，用户改过的文件保留 %s', async edited => {
+it.each(['', '没提交', '已提交'])('退回后改了立项书再用原名批准，产品说明和立项通知换成新的，用户改过的文件保留 %s', async edited => {
   const { c, id, name, dir, git, groups, broken, wait, key, dispute } = await building()
   vi.spyOn(groups, 'say').mockResolvedValueOnce('failed')
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
@@ -1166,6 +1166,7 @@ it.each([false, true])('退回后改了立项书再用原名批准，产品说�
   expect(await c.pick(id, dispute.id, dispute.options[0]!.id)).toBe(true)
   expect(await c.setBot(id, 'review', 'remove')).toBe(true)
   if (edited) await writeFile(file, '我自己写的')
+  if (edited === '已提交') git('-c', 'user.name=我', '-c', 'user.email=me@example.com', 'commit', '-qam', '改产品说明')
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
   await wait(id, 'started')
   const after = await readFile(file, 'utf8')
@@ -1175,7 +1176,7 @@ it.each([false, true])('退回后改了立项书再用原名批准，产品说�
     expect(after).not.toContain('## 分歧选择\n\n以下为负责人批准的选择。与上文不一致时，以这里为准。\n\n- 如何保存 — 在线')
     expect(after).toContain('岗位分工（2 个岗位）')
   }
-  expect(git('status', '--porcelain')).toBe(edited ? 'M "' + git('ls-files', '--', '产品说明.md').replaceAll('"', '') + '"' : '')
+  expect(git('status', '--porcelain')).toBe(edited === '没提交' ? 'M "' + git('ls-files', '--', '产品说明.md').replaceAll('"', '') + '"' : '')
   Reflect.get(groups, 'options').forGroup = (k: string) => c.forGroup(k)
   expect((await groups.chat(key))!.messages.filter(m => m.kind === 'note').map(m => m.text)).toEqual([expect.not.stringContaining('审查')])
 })

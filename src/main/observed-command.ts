@@ -59,7 +59,8 @@ function commandParts(input: string) {
   return { parts, masked }
 }
 
-const excluded = /^(?:--(?:version|help|if-present|passWithNoTests|prefix|root|cwd|dir|manifest-path)(?:=|$)|-h$|-C)/u
+/** 换了目录、允许没有测试，或只列出、只显示配置而不真跑的写法。 */
+const excluded = /^(?:--(?:version|help|list|listTests|list-tests|listFiles|listFilesOnly|showConfig|collect-only|collectonly|co|no-run|dry-run|init|clean|if-present|passWithNoTests|prefix|root|cwd|dir|manifest-path)(?:=|$)|-list(?:=|$)|-h$|-C)/u
 const filter = /^(?:--(?:grep|project|filter|testNamePattern|testPathPatterns?|test-name-pattern|test-path-pattern|runTestsByPath|selectProjects|package|match|include|exclude|shard|workspace|scope|changed|related|only|test|lib|bin|doc|exact|ignore|deselect|last-failed|lf)(?:=|$)|-(?:t|k|m|p|w|f|g|run|skip|only))/u
 
 function scopeOf(head: string): Scope {

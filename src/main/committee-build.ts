@@ -127,6 +127,8 @@ async function projectGit(home: string, dir: string, signal?: AbortSignal) {
   return commands(dir, { ...await environment(home), GIT_CEILING_DIRECTORIES: dirname(dir) }, signal)
 }
 
+const rulesCommit = '记录批准的项目范围和实施计划'
+
 async function rules(home: string, approval: Approval, p: Proposal, picks: CommitteeCase['picks'], signal?: AbortSignal) {
   const dir = approval.dir, git = await projectGit(home, dir, signal)
   const files = {
@@ -139,8 +141,9 @@ async function rules(home: string, approval: Approval, p: Proposal, picks: Commi
   for (const [name, content] of Object.entries(files)) {
     const path = join(dir, name)
     if (await createFile(path, content)) paths.push(name)
-    // 退回后改过立项书再批准，上次提交的那份要换成新的。用户改过的仍保留。
-    else if ((await info(path))?.isFile() && await git(['ls-files', '--', name]) && !await git(['status', '--porcelain', '--', name])) {
+    // 退回后改过立项书再批准，上次提交的那份要换成新的。用户改过的，不论提交没有，都保留。
+    else if ((await info(path))?.isFile() && await git(['ls-files', '--', name]) && !await git(['status', '--porcelain', '--', name]) &&
+      (await git(['log', '-1', '--format=%s', '--', name])).trim() === rulesCommit) {
       await writeFileAtomic(path, content, { mode: 0o644 })
       paths.push(name)
       renewed.add(name)
@@ -159,7 +162,7 @@ async function rules(home: string, approval: Approval, p: Proposal, picks: Commi
     const changed = await git(['diff', '--cached', '--name-only', '--', ...paths], { index })
     if (changed) {
       if (!await hasIdentity(git)) throw new BuildError('identity', '请先设置本机 Git 提交身份')
-      await git(['commit', '-m', '记录批准的项目范围和实施计划'], { index })
+      await git(['commit', '-m', rulesCommit], { index })
     }
     // 新仓库通常还没有主暂存区。已有暂存区只补本次提交里它还没有的文件，用户自己暂存的内容、其他文件和遗留的锁都不动。
     const main = join(dot, 'index'), fresh = paths.filter(path => !staged.has(path) || renewed.has(path))
