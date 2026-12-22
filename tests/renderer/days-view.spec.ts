@@ -67,10 +67,9 @@ it('成效：不到 5 件不给百分比，没全过不写成 100%，有过的�
   expect([[0, 0], [4, 4], [6, 8], [0, 5], [5, 5], [299, 300], [1, 300]].map(([passed, total]) => passPercent({ passed: passed!, total: total! }))).toEqual([undefined, undefined, 75, 0, 100, 99, 1])
 })
 
-it('成效：一次通过从哪天开始记；这段时间第一天就有的不说明', () => {
-  const since = (date: Date | null, days: 7 | 30) => sinceDay({ at: now, days, outcomeSince: date && date.getTime() })
-  expect(since(null, 7)).toBeNull()
-  expect(since(new Date(2026, 11, 14, 23), 7)).toBeUndefined()
-  expect(since(new Date(2026, 11, 15), 7)).toEqual({ m: 12, d: 15 })
-  expect(since(new Date(2026, 11, 14), 30)).toEqual({ m: 12, d: 14 })
+it('成效：一次通过从哪天开始记；没有记录写从下一件活开始记，同年不带年份、跨年带年份', () => {
+  const since = (date: Date | null) => sinceDay({ at: now, outcomeSince: date && date.getTime() }, t)
+  expect(since(null)).toBe('一次通过从下一件活开始记。')
+  expect(since(new Date(2026, 11, 14, 23))).toBe('一次通过从12月14日开始记。')
+  expect(since(new Date(2025, 11, 31, 9))).toBe('一次通过从2025年12月31日开始记。')
 })

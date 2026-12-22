@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import type { DispatchBridge, EffectAgentSummary, EffectDays, EffectJob, EffectPassCount, EffectSnapshot } from '../../shared/dispatch.ts'
 import { boardPanel, daysMemory, type DaysTarget } from './DispatchDays.tsx'
 import { Ava, Tag } from './DispatchParts.tsx'
@@ -14,7 +14,7 @@ import css from './DispatchPage.module.css'
 export const EFFECT_REFRESH_MS = 30_000
 
 /** 近 7 天｜近 30 天：两段连在一起，选中的一段涂实，方向键换。 */
-function DaysSwitch({ days, t, onDays }: { days: EffectDays; t: WorkbenchText; onDays: (days: EffectDays) => void }) {
+function DaysSwitch({ days, t, onDays, selected }: { days: EffectDays; t: WorkbenchText; onDays: (days: EffectDays) => void; selected?: RefObject<HTMLButtonElement> }) {
   const keydown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
     event.preventDefault()
@@ -23,10 +23,10 @@ function DaysSwitch({ days, t, onDays }: { days: EffectDays; t: WorkbenchText; o
     event.currentTarget.querySelector<HTMLElement>(`[data-days="${next}"]`)?.focus({ preventScroll: true })
   }
   return <div className={css.look} role="radiogroup" aria-label={t('dispatch.effect.period')} onKeyDown={keydown}>{effectDays.map(n =>
-    <button type="button" key={n} role="radio" aria-checked={days === n} tabIndex={days === n ? 0 : -1} data-days={n} onClick={() => onDays(n)}>{t('dispatch.effect.days', { n })}</button>)}</div>
+    <button ref={days === n ? selected : null} type="button" key={n} role="radio" aria-checked={days === n} tabIndex={days === n ? 0 : -1} data-days={n} onClick={() => onDays(n)}>{t('dispatch.effect.days', { n })}</button>)}</div>
 }
 
-/** 切天数时新的没到先留着旧内容（淡一点）；晚回来的旧结果只记到它自己那个天数下，不换掉正在看的。 */
+/** 切天数时没读到的显示加载中，读过的立刻显示；晚回来的旧结果只记到它自己那个天数下，不换掉正在看的。 */
 export function EffectView({ bridge, t, openId, onOpen }: {
   bridge: DispatchBridge; t: WorkbenchText; openId: string | undefined
   onOpen: (target: DaysTarget, event: { currentTarget: HTMLElement }) => void
@@ -34,6 +34,7 @@ export function EffectView({ bridge, t, openId, onOpen }: {
   const [days, setDays] = useState(daysMemory.effectDays)
   const [status, setStatus] = useState<{ days: EffectDays; failed: boolean; turn: number }>()
   const [again, setAgain] = useState(0)
+  const selectedDay = useRef<HTMLButtonElement>(null)
   const foreground = useForeground()
   useEffect(() => {
     if (!foreground) return
@@ -53,21 +54,17 @@ export function EffectView({ bridge, t, openId, onOpen }: {
   }, [bridge, days, foreground, again])
 
   const current = daysMemory.effects.get(days)?.snapshot
-  /** 最近一次显示出来的，新的没到时先留着。 */
-  const last = useRef<EffectSnapshot>()
-  if (current) last.current = current
   const failed = !current && status?.days === days && status.failed
-  const shown = current ?? (failed ? undefined : last.current)
   const loading = !current && !failed
   const pick = (next: EffectDays) => { daysMemory.effectDays = next; setDays(next) }
 
   return <div className={css.dPanel} {...boardPanel('effect')}>
-    <div className={css.dBar}><DaysSwitch days={days} t={t} onDays={pick} />
+    <div className={css.dBar}><DaysSwitch days={days} t={t} onDays={pick} selected={selectedDay} />
       <span className={css.hidden} role="status">{loading ? t('dispatch.board.loading') : ''}</span></div>
-    <div className={css.board} aria-busy={(loading && shown !== undefined) || undefined}>
-      {shown === undefined ? <div className={css.hint}>{failed ? <><p>{t('dispatch.effect.failed')}</p><div><button type="button" className={css.btn} onClick={() => { setStatus(undefined); setAgain(n => n + 1) }}>{t('dispatch.days.retry')}</button></div></> : <p>{t('dispatch.board.loading')}</p>}</div>
-        : effectEmpty(shown) ? <div className={css.hint}><p>{t('dispatch.effect.empty', { n: shown.days })}</p></div>
-        : <EffectBody snapshot={shown} t={t} openId={openId} onOpen={onOpen} />}
+    <div className={css.board}>
+      {current === undefined ? <div className={css.hint}>{failed ? <><p>{t('dispatch.effect.failed')}</p><div><button type="button" className={css.btn} onClick={() => { setStatus(undefined); setAgain(n => n + 1); selectedDay.current?.focus({ preventScroll: true }) }}>{t('dispatch.days.retry')}</button></div></> : <p>{t('dispatch.board.loading')}</p>}</div>
+        : effectEmpty(current) ? <div className={css.hint}><p>{t('dispatch.effect.empty', { n: current.days })}</p></div>
+        : <EffectBody snapshot={current} t={t} openId={openId} onOpen={onOpen} />}
     </div>
   </div>
 }
@@ -90,7 +87,6 @@ function EffectBody({ snapshot, t, openId, onOpen }: { snapshot: EffectSnapshot;
     { key: 'tokens', cell: agent => agent.medianTokens === undefined ? none : tokensText(agent.medianTokens) },
     { key: 'time', cell: agent => agent.medianDurationMs === undefined ? none : spanText(agent.medianDurationMs, t) },
   ]
-  const since = sinceDay(snapshot)
   const most = Math.max(1, ...top.map(job => job.tokens ?? 0))
   const row = (job: EffectJob) => {
     const title = job.title || t('dispatch.effect.untitled')
@@ -113,7 +109,7 @@ function EffectBody({ snapshot, t, openId, onOpen }: { snapshot: EffectSnapshot;
         <thead><tr><td />{effectAgents.map(agent => <th key={agent} scope="col" data-agent={agent}><span><Ava who={agent} small t={t} />{t(agentKeys[agent])}</span></th>)}</tr></thead>
         <tbody>{rows.map(item => <tr key={item.key}><th scope="row">{t(`dispatch.effect.row.${item.key}`)}</th>{effectAgents.map(agent => <td key={agent}>{item.cell(agents[agent])}</td>)}</tr>)}</tbody>
       </table>
-      {since !== undefined && <p className={css.eNote}>{since === null ? t('dispatch.effect.sinceNext') : t('dispatch.effect.since', { date: t('dispatch.days.date', since) })}</p>}
+      <p className={css.eNote}>{sinceDay(snapshot, t)}</p>
     </section>
     <section className={css.bSec} data-kind="effect" aria-label={t('dispatch.effect.reviews')}>
       <h3>{t('dispatch.effect.reviews')}</h3>

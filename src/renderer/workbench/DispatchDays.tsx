@@ -100,10 +100,11 @@ export function DayRecapView({ bridge, t, now, natives, answered, hasGroup, grou
   }, [bridge, want, key, foreground, again])
 
   const current = daysMemory.recaps.get(key)
-  /** 最近一次显示出来的那天，新的没到时先留着。 */
+  /** 最近一次显示出来的那天，新的没到时先留着；失败后清掉，重试时不冒出另一天的内容。 */
   const last = useRef<{ key: string; recap: DayRecap }>()
-  if (current) last.current = { key, recap: current }
   const state = current ? 'ok' : status?.key === key ? status.state : 'loading'
+  if (current) last.current = { key, recap: current }
+  else if (state === 'failed') last.current = undefined
   const shown = current ? { key, recap: current } : state === 'loading' ? last.current : undefined
   const stale = shown !== undefined && shown.key !== key
   const recap = shown?.recap, today = shown?.key === TODAY

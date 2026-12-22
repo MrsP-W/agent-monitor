@@ -111,15 +111,12 @@ export function passPercent({ passed, total }: EffectPassCount): number | undefi
 }
 /** 这段时间一件活、一次审查都没有。 */
 export const effectEmpty = ({ agents, reviews, top }: EffectSnapshot) => effectAgents.every(agent => agents[agent].jobs === 0) && reviews.total === 0 && top.length === 0
-/** 一次通过从哪天开始记：null 是还没开始记；从这段时间的第一天就有记录时为空，不用说明。 */
-export function sinceDay({ at, days, outcomeSince }: Pick<EffectSnapshot, 'at' | 'days' | 'outcomeSince'>): { m: number; d: number } | null | undefined {
-  if (outcomeSince === null) return null
-  const first = new Date(at)
-  first.setHours(0, 0, 0, 0)
-  first.setDate(first.getDate() - days + 2)
-  if (outcomeSince < first.getTime()) return undefined
+/** 一次通过从哪天开始记：没有记录写从下一件活开始记，否则写那天（不是今年带年份）。 */
+export function sinceDay({ at, outcomeSince }: Pick<EffectSnapshot, 'at' | 'outcomeSince'>, t: Text): string {
+  if (outcomeSince === null) return t('dispatch.effect.sinceNext')
   const date = new Date(outcomeSince)
-  return { m: date.getMonth() + 1, d: date.getDate() }
+  const text = t(date.getFullYear() === new Date(at).getFullYear() ? 'dispatch.days.date' : 'dispatch.days.dateYear', { y: date.getFullYear(), m: date.getMonth() + 1, d: date.getDate() })
+  return t('dispatch.effect.since', { date: text })
 }
 /** 最后结果的状态牌用哪种样式：要改的醒目，没跑完的描边，其余平常。 */
 export const effectTag = { passed: 'done', done: 'done', unreviewed: 'done', no_card: 'done', blocked: 'failed', out_of_scope: 'failed', check_failed: 'failed', not_run: 'stopped', error: 'stopped', unfinished: 'stopped' } as const satisfies Record<EffectResult, string>

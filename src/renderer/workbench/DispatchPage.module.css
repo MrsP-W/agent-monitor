@@ -385,7 +385,7 @@
 .eTable .eNone { color: var(--s-dim); font-weight: 400; }
 .eNote { padding: 8px 6px 0; color: var(--s-dim); font-size: 12.5px; line-height: 18px; }
 .eSay { padding: 8px 6px 0; font-size: 13.5px; line-height: 21px; }
-.eUse { display: grid; grid-template-columns: minmax(0, 1fr) 76px 72px; align-items: center; gap: 10px; margin-top: 2px; font: 12px/18px var(--mono); }
+.eUse { display: grid; grid-template-columns: minmax(0, 1fr) minmax(76px, max-content) minmax(72px, max-content); align-items: center; gap: 10px; margin-top: 2px; font: 12px/18px var(--mono); }
 .eUse > i { height: 8px; background: color-mix(in srgb, var(--s-ink) 8%, transparent); }
 .eUse > i > i { display: block; min-width: 2px; height: 100%; background: var(--c); }
 .eUse > b { font-weight: 600; text-align: end; white-space: nowrap; }
@@ -539,6 +539,7 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
 .look { display: inline-flex; flex: none; height: 30px; border: 1px solid var(--s-rule); }
 .dispatch .look button { padding: 0 9px; border: 0; background: transparent; color: var(--s-dim); font: 12px/18px var(--mono); white-space: nowrap; }
 .dispatch .look button[aria-checked='true'] { background: var(--s-ink); color: var(--s-bg); font-weight: 600; }
+.dispatch .look button:focus-visible { outline-offset: -2px; }
 .look:has([aria-checked='true'][data-look='true']) { border-color: var(--s-ink); }
 :global([data-dsh-workbench][data-theme='night']) .dispatch .look { border-color: color-mix(in srgb, var(--s-ink) 55%, transparent); }
 :global([data-dsh-workbench][data-theme='night']) .dispatch .look button:not([aria-checked='true']) { color: var(--s-ink); }
@@ -649,7 +650,7 @@ select.pick[data-readonly], .pick[data-readonly] > select { background-image: no
 }
 @media (hover: hover) {
   .dispatch .group:not([aria-current]):hover, .dispatch .old > button:hover, .dispatch .oHead > button:first-child:hover, .dispatch :is(.tGoal, .tOld:not(:disabled), button.pHead):hover, .dispatch .oRun:not([aria-pressed='true']):hover, .dispatch .bMain:not(:disabled, [aria-pressed='true']):hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
-  .dispatch .views button:not([aria-selected='true']):hover, .dispatch .dStep:not([aria-disabled='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); color: var(--s-ink); }
+  .dispatch .views button:not([aria-selected='true']):hover, .dispatch .look button:not([aria-checked='true']):hover, .dispatch .dStep:not([aria-disabled='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); color: var(--s-ink); }
   .dispatch :is(.gHead, .ctx) .btn:not([aria-pressed='true'], [aria-disabled='true']):hover, .dispatch .cHead > .btn:is([data-changes], [data-card], [data-thing]):not([aria-pressed='true']):hover, .dispatch button.thing:not([aria-current]):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .dispatch .rival p button:hover { text-decoration-thickness: 2px; }
   .dispatch .more:hover { color: var(--s-ink); text-decoration: underline; text-underline-offset: 3px; }
