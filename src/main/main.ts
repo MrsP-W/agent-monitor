@@ -100,6 +100,7 @@ const notices = new Set<Notification>()
 const groups = new Groups({
   store: join(app.getPath('userData'), 'groups'), home: homedir(), dispatch, projects: new ClaudeProjects(homedir()), cli: chatCli, disabled: () => settings.disabled, roles: () => roles.claude(), configurable: () => roles.supported(),
   usage: request => usage.group(request),
+  effectUsage: request => usage.effect(request),
   quotas: async () => agentQuotas(await usage.read(undefined, false), Date.now()),
   previewImage: filePath => renderPreviewImage(nativeImage, filePath),
   openExternal: target => shell.openExternal(target),
@@ -141,6 +142,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   if (!allowed(event)) return refused
   if (args.length === 1) return action === 'groups' ? groups.groups() : action === 'board' ? groups.board() : action === 'decisions' ? groups.decisions() : action === 'recap' ? groups.recap() : action === 'add-folder' ? groups.addFolder() : action === 'roles' ? roles.read() : refused
   if (action === 'set-role') return args.length === 5 ? roles.set(id, text, ask, args[4]) : refused
+  if (action === 'effect') return args.length === 2 && (id === 7 || id === 30) ? groups.effect(id) : refused
   if (typeof id !== 'string') return refused
   if (action === 'rules') return args.length === 2 ? groups.rules(id) : null
   if (action === 'save-rule') return !quitting && (args.length === 3 || args.length === 4) && validDraft(text) && (ask === undefined || typeof ask === 'string') ? groups.saveRule(id, text, ask) : null

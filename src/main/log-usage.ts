@@ -23,6 +23,16 @@ export interface LogUsageRequest {
 export type GroupLog = Pick<UsageLog, 'path' | 'dev' | 'ino'> & (
   { agent: 'claude' } | { agent: 'codex' | 'antigravity'; session: string; startedAt: number; endedAt?: number }
 )
+/** 成效统计用的一份派活日志（Codex 为 rollout，Antigravity 为 events.jsonl）。 */
+export interface EffectLog {
+  agent: 'codex' | 'antigravity'
+  path: string
+  dev: string
+  ino: string
+}
+export interface EffectUsageRequest {
+  logs: EffectLog[]
+}
 export interface GroupUsageRequest {
   key: string
   now: number
@@ -181,7 +191,7 @@ function ingest(state: FileState, agent: GroupLog['agent'], line: Buffer) {
 }
 
 /** 读完关闭 fd。 */
-function read(fd: number, log: UsageLog | GroupLog, previous: FileState | undefined): FileState {
+function read(fd: number, log: UsageLog | GroupLog | EffectLog, previous: FileState | undefined): FileState {
   try {
     const info = fs.fstatSync(fd, { bigint: true })
     if (!info.isFile() || String(info.dev) !== log.dev || String(info.ino) !== log.ino) throw new Error('日志已被替换')
@@ -376,5 +386,39 @@ export class GroupLogUsage {
       }
     }
     return result
+  }
+}
+
+/** 成效统计按文件身份（dev:ino）合计每份日志的全部用量，复用与项目用量相同的解析与增量读取。 */
+export class EffectLogUsage {
+  private readonly states = new Map<string, FileState>()
+
+  read({ logs }: EffectUsageRequest): { totals: Record<string, number> } {
+    const totals: Record<string, number> = {}
+    const seen = new Set<string>()
+    for (const log of logs) {
+      const fileKey = `${log.dev}:${log.ino}`
+      if (seen.has(fileKey)) continue
+      seen.add(fileKey)
+      let state: FileState
+      try {
+        const fd = fs.openSync(log.path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
+        state = read(fd, log, this.states.get(log.path))
+      } catch {
+        this.states.delete(log.path)
+        continue
+      }
+      this.states.set(log.path, state)
+      while (this.states.size > 1024) {
+        const oldest = this.states.keys().next().value
+        if (oldest === undefined) break
+        this.states.delete(oldest)
+      }
+      if (!state.entries.size) continue
+      let sum = 0
+      for (const entry of state.entries.values()) sum += entry.tokens
+      if (sum > 0) totals[fileKey] = sum
+    }
+    return { totals }
   }
 }

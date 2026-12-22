@@ -3447,3 +3447,412 @@ it('跨过零点才算完的，不把昨天的用量当成今天的提醒', asyn
   await family.settle()
   expect(family.notify).not.toHaveBeenCalled()
 })
+
+/** 写一条模拟派活目录（供成效端到端测试复用）。 */
+async function writeEffectRun(
+  home: string,
+  script: 'codex-worker' | 'agy-worker' | 'codex-review' | 'agy-ask-plan',
+  name: string,
+  meta: { startedAt: number; pid: number; dir: string; model?: string; session?: string; parent?: string },
+  files: Record<string, string>,
+) {
+  const runDir = join(home, 'agent-tools', 'runs', script, name)
+  await mkdir(runDir, { recursive: true })
+  await writeFile(join(runDir, 'dispatch.json'), JSON.stringify({
+    script,
+    pid: meta.pid,
+    startedAt: meta.startedAt,
+    session: meta.session ?? '',
+    dir: meta.dir,
+    model: meta.model ?? 'demo-model',
+    parent: meta.parent ?? '',
+  }))
+  for (const [rel, content] of Object.entries(files)) {
+    const target = join(runDir, rel)
+    await mkdir(join(target, '..'), { recursive: true })
+    await writeFile(target, content)
+  }
+  return runDir
+}
+
+/** 构造一条 Codex rollout token_count 事件。 */
+function codexRolloutLine(at: number, totalTokens: number) {
+  return JSON.stringify({
+    timestamp: new Date(at).toISOString(),
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: {
+        total_token_usage: { total_tokens: totalTokens, input_tokens: totalTokens, cached_input_tokens: 0, output_tokens: 0 },
+      },
+    },
+  }) + '\n'
+}
+
+/** 构造一条 Antigravity events.jsonl step_update 用量事件。 */
+function agyUsageLine(conversationId: string, at: number, input: number, cache = 0, output = 0) {
+  return JSON.stringify({
+    conversation_id: conversationId,
+    timestamp: new Date(at).toISOString(),
+    step_update: {
+      usage: { input_tokens: input, cache_read_tokens: cache, output_tokens: output },
+    },
+  }) + '\n'
+}
+
+it('effect 端到端汇总续接、返工、旧记录、一次通过分母、中位数、审查与项目归属', async () => {
+  const at = await setup()
+  await mkdir(join(at.home, 'bin'), { recursive: true })
+  await writeFile(join(at.home, 'bin', 'codex-worker'), '#!/bin/sh\n')
+  const outsideRepo = '/work/outside-repo'
+  const copyDir = join(at.home, '.agent-monitor', 'copies', '1', 'shop')
+  await mkdir(copyDir, { recursive: true })
+  await mkdir(at.store, { recursive: true })
+  await writeFile(join(at.store, 'groups.json'), JSON.stringify({
+    'cg-1': { dir: at.dir, session: 'sess-main' },
+    'thing:1': { dir: copyDir, session: 'sess-thing', thing: { parent: 'cg-1', title: '补导出', state: 'open', openedAt: 1, copy: copyDir, branch: 't/1', base: 'a' } },
+  }))
+
+  const now = new Date(2026, 4, 15, 18, 0, 0).getTime()
+  const sec = (day: number, hour: number, minute = 0) => Math.floor(new Date(2026, 4, day, hour, minute, 0).getTime() / 1000)
+  const rolloutDir = join(at.home, 'agent-tools', 'codex-home', 'sessions', '2026', '05', '15')
+  await mkdir(rolloutDir, { recursive: true })
+
+  // Codex 件 1：同一 thread 续接两次 + try-1 共享同一 rollout（只算一次 10_000），第一次 check_failed(retries=1)，续接 passed(retries=2) -> rework = 1 + 2 + 1 = 4。
+  const t1 = '11111111-1111-4111-8111-111111111111'
+  await writeFile(join(rolloutDir, `rollout-2026-05-15T10-00-00-${t1}.jsonl`), codexRolloutLine(sec(15, 10, 5) * 1000, 10_000))
+  await writeEffectRun(at.home, 'codex-worker', '20260515-100000-101', {
+    startedAt: sec(15, 10, 0), pid: 101, dir: copyDir, model: 'model-a', session: 'sess-thing',
+  }, {
+    'task.md': '修复导出格式',
+    'exit': `1 ${sec(15, 10, 5)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'check_failed', retries: 1 }),
+    'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: t1 }) + '\n',
+    'try-1/events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: t1 }) + '\n',
+  })
+  await writeEffectRun(at.home, 'codex-worker', '20260515-101000-102', {
+    startedAt: sec(15, 10, 10), pid: 102, dir: copyDir, model: 'model-b', session: 'sess-thing',
+  }, {
+    'task.md': '续接修复导出格式',
+    'exit': `0 ${sec(15, 10, 14)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 2 }),
+    'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: t1 }) + '\n',
+  })
+
+  // Codex 件 2：单次 passed，retries=0，用量 30_000，归到群外目录。
+  const t2 = '22222222-2222-4222-8222-222222222222'
+  await writeFile(join(rolloutDir, `rollout-2026-05-15T11-00-00-${t2}.jsonl`), codexRolloutLine(sec(15, 11, 2) * 1000, 30_000))
+  await writeEffectRun(at.home, 'codex-worker', '20260515-110000-103', {
+    startedAt: sec(15, 11, 0), pid: 103, dir: outsideRepo, model: 'model-b',
+  }, {
+    'task.md': '补接口校验',
+    'exit': `0 ${sec(15, 11, 2)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
+    'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: t2 }) + '\n',
+  })
+
+  // Codex 件 3：单次 blocked，retries=0，读不到 rollout（用量不算进中位数也不当 0）。
+  const t3 = '33333333-3333-4333-8333-333333333333'
+  await writeEffectRun(at.home, 'codex-worker', '20260515-120000-104', {
+    startedAt: sec(15, 12, 0), pid: 104, dir: at.dir, model: 'model-b',
+  }, {
+    'task.md': '改权限逻辑',
+    'exit': `0 ${sec(15, 12, 6)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'blocked', retries: 0 }),
+    'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: t3 }) + '\n',
+  })
+
+  // Codex 件 4 & 件 5：都取不到会话编号 -> 单独算两件；件 4 旧记录无 outcome(exit 0 -> done)，件 5 坏 outcome(exit 1 -> unfinished)。
+  await writeEffectRun(at.home, 'codex-worker', '20260515-130000-105', {
+    startedAt: sec(15, 13, 0), pid: 105, dir: at.dir, model: 'model-old',
+  }, {
+    'task.md': '旧记录成功',
+    'exit': `0 ${sec(15, 13, 3)}`,
+    'gate.json': JSON.stringify({ result: 'passed' }),
+  })
+  await writeEffectRun(at.home, 'codex-worker', '20260515-131000-106', {
+    startedAt: sec(15, 13, 10), pid: 106, dir: at.dir, model: 'model-old',
+  }, {
+    'task.md': '坏 outcome 失败',
+    'exit': `1 ${sec(15, 13, 11)}`,
+    'outcome.json': '{not-json',
+  })
+
+  // Codex 件 6：not_run（不进验收一次通过分母，算没做完）。
+  await writeEffectRun(at.home, 'codex-worker', '20260515-132000-107', {
+    startedAt: sec(15, 13, 20), pid: 107, dir: at.dir, model: 'model-b',
+  }, {
+    'task.md': '模型中断',
+    'exit': `124 ${sec(15, 13, 21)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'not_run', retries: 0 }),
+  })
+
+  // Codex 续接正在跑：第一段结束、第二段还在跑 -> 整件活不算进成效。
+  const liveThread = '44444444-4444-4444-8444-444444444444'
+  const liveStarted = sec(15, 17, 50)
+  await writeEffectRun(at.home, 'codex-worker', '20260515-174000-108', {
+    startedAt: sec(15, 17, 40), pid: 108, dir: at.dir,
+  }, {
+    'task.md': '正在续接的活',
+    'exit': `1 ${sec(15, 17, 45)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'check_failed', retries: 0 }),
+    'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: liveThread }) + '\n',
+  })
+  await writeEffectRun(at.home, 'codex-worker', '20260515-175000-109', {
+    startedAt: liveStarted, pid: 109, dir: at.dir,
+  }, {
+    'task.md': '正在续接的活',
+    'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: liveThread }) + '\n',
+  })
+
+  // 临时目录的活：全部排除。
+  await writeEffectRun(at.home, 'codex-worker', '20260515-140000-110', {
+    startedAt: sec(15, 14, 0), pid: 110, dir: '/tmp/scratch-job',
+  }, {
+    'task.md': '临时目录不算',
+    'exit': `0 ${sec(15, 14, 2)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
+  })
+
+  // Antigravity 件 1：try-1 + try-2 + 根 events.jsonl 累加用量 (1000 + 2000 + 3000 = 6000)，unreviewed(retries=0) 进验收一次通过分子但不进审查一次通过分母。
+  const agy1 = 'aaaaaaaa-1111-4111-8111-111111111111'
+  await writeEffectRun(at.home, 'agy-worker', '20260515-150000-201', {
+    startedAt: sec(15, 15, 0), pid: 201, dir: at.dir, model: 'agy-m1',
+  }, {
+    'task.md': '实现筛选器',
+    'exit': `0 ${sec(15, 15, 5)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'unreviewed', retries: 0 }),
+    'try-1/events.jsonl': agyUsageLine(agy1, sec(15, 15, 1) * 1000, 1000),
+    'try-2/events.jsonl': agyUsageLine(agy1, sec(15, 15, 2) * 1000, 1500, 500),
+    'events.jsonl': agyUsageLine(agy1, sec(15, 15, 4) * 1000, 2000, 500, 500),
+  })
+
+  // Antigravity 件 2：passed 但 retries=1（验收一次通过进分母但不进分子，审查一次通过进分母和分子），用量 2000。
+  const agy2 = 'bbbbbbbb-2222-4222-8222-222222222222'
+  await writeEffectRun(at.home, 'agy-worker', '20260515-160000-202', {
+    startedAt: sec(15, 16, 0), pid: 202, dir: at.dir, model: 'agy-m1',
+  }, {
+    'task.md': '补分页逻辑',
+    'exit': `0 ${sec(15, 16, 3)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 1 }),
+    'events.jsonl': agyUsageLine(agy2, sec(15, 16, 2) * 1000, 2000),
+  })
+
+  // Antigravity 件 3：no_card 且退出码 0（不进验收/审查一次通过分母，退出码 0 不算没做完），用量 10_000。
+  const agy3 = 'cccccccc-3333-4333-8333-333333333333'
+  await writeEffectRun(at.home, 'agy-worker', '20260515-163000-203', {
+    startedAt: sec(15, 16, 30), pid: 203, dir: at.dir, model: 'agy-m1',
+  }, {
+    'task.md': '无卡运行',
+    'exit': `0 ${sec(15, 16, 31)}`,
+    'outcome.json': JSON.stringify({ version: 1, result: 'no_card', retries: 0 }),
+    'events.jsonl': agyUsageLine(agy3, sec(15, 16, 30) * 1000, 10_000),
+  })
+
+  // agy-ask 不计入。
+  await writeEffectRun(at.home, 'agy-ask-plan', '20260515-164000-204', {
+    startedAt: sec(15, 16, 40), pid: 204, dir: at.dir,
+  }, {
+    'prompt.md': '只问不写',
+    'exit': `0 ${sec(15, 16, 41)}`,
+  })
+
+  // 审查记录：0 通过，2 和 3 挡上线，1 不计，临时目录不计。
+  await writeEffectRun(at.home, 'codex-review', '20260515-170000-301', { startedAt: sec(15, 17, 0), pid: 301, dir: at.dir }, { 'exit': `0 ${sec(15, 17, 1)}` })
+  await writeEffectRun(at.home, 'codex-review', '20260515-170100-302', { startedAt: sec(15, 17, 1), pid: 302, dir: at.dir }, { 'exit': `2 ${sec(15, 17, 2)}` })
+  await writeEffectRun(at.home, 'codex-review', '20260515-170200-303', { startedAt: sec(15, 17, 2), pid: 303, dir: at.dir }, { 'exit': `3 ${sec(15, 17, 3)}` })
+  await writeEffectRun(at.home, 'codex-review', '20260515-170300-304', { startedAt: sec(15, 17, 3), pid: 304, dir: at.dir }, { 'exit': `1 ${sec(15, 17, 4)}` })
+  await writeEffectRun(at.home, 'codex-review', '20260515-170400-305', { startedAt: sec(15, 17, 4), pid: 305, dir: '/private/tmp/x' }, { 'exit': `2 ${sec(15, 17, 5)}` })
+
+  const dispatch = new Dispatch({
+    home: at.home,
+    now: () => now,
+    inspectProcesses: async pids => {
+      const map = new Map<number, { startedAt: number; command: string }>()
+      if (pids.includes(109)) map.set(109, { startedAt: liveStarted * 1000, command: `/bin/bash ${join(at.home, 'bin', 'codex-worker')}` })
+      return map
+    },
+  })
+  const reader = new MonitorUsageReader(new URL('../../src/main/monitor-usage-worker.ts', import.meta.url), at.home)
+  cleanups.push(() => reader.close())
+  const groups = at.open(() => now, dispatch, 2000, 60, reader)
+
+  const snap = (await groups.effect(7))!
+  expect(snap.days).toBe(7)
+  expect(snap.at).toBe(now)
+  expect(snap.outcomeSince).toBe(sec(15, 10, 0) * 1000)
+  expect(snap.reviews).toEqual({ total: 3, blocked: 2 })
+
+  // Codex 共 6 件（续接合为 1 件、2 件无会话编号各自独立、排除正在跑和临时目录）。
+  expect(snap.agents.codex).toEqual({
+    jobs: 6,
+    unfinished: 2, // 坏 outcome(exit 1) + not_run
+    reworked: 1, // 只有件 1 返工过（rework=4）
+    // 只有件 1(10_000) 和件 2(30_000) 有用量，读不到用量的不算进中位数 -> (10_000 + 30_000) / 2 = 20_000。
+    medianTokens: 20_000,
+    // 6 件时长分别为 9m(件 1 = 5m+4m), 2m, 6m, 3m, 1m, 1m -> 排序 [1,1,2,3,6,9] -> 中位数 (2+3)/2 = 2.5m = 150_000ms。
+    medianDurationMs: 150_000,
+    // 验收一次通过：件 1(check_failed)、件 2(passed,0)、件 3(blocked,0) 进分母(3)；件 2、件 3 过(2)。旧记录/坏文件/not_run 不进分母。
+    checkFirstPass: { passed: 2, total: 3 },
+    // 审查一次通过：件 2(passed)、件 3(blocked) 进分母(2)；件 2 过(1)。件 1 第一次是 check_failed 不进分母。
+    reviewFirstPass: { passed: 1, total: 2 },
+  })
+
+  // Antigravity 共 3 件。
+  expect(snap.agents.antigravity).toEqual({
+    jobs: 3,
+    unfinished: 0,
+    reworked: 1, // 件 2 retries=1
+    // 3 件用量 [2000, 6000, 10_000] -> 奇数中位数 6000。
+    medianTokens: 6_000,
+    // 3 件时长 [1m, 3m, 5m] -> 中位数 3m = 180_000ms。
+    medianDurationMs: 180_000,
+    // 验收一次通过：件 1(unreviewed,0) 过、件 2(passed,1) 不过、件 3(no_card) 不进分母。
+    checkFirstPass: { passed: 1, total: 2 },
+    // 审查一次通过：只有件 2(passed) 进分母（unreviewed/no_card 不进）。
+    reviewFirstPass: { passed: 1, total: 1 },
+  })
+
+  const byId = new Map(snap.jobs.map(job => [job.id, job]))
+  // 续接件：归到父群 cg-1，id 取最后一次，标题取第一次，模型取最后一次，总用时相加，返工=1+2+1=4，结果取最后一次。
+  expect(byId.get('codex-worker/20260515-101000-102')).toEqual({
+    id: 'codex-worker/20260515-101000-102',
+    title: '修复导出格式',
+    project: 'cg-1',
+    projectName: '网店',
+    agent: 'codex',
+    model: 'model-b',
+    at: sec(15, 10, 10) * 1000,
+    durationMs: 9 * 60_000,
+    tokens: 10_000,
+    rework: 4,
+    result: 'passed',
+  })
+  // 群外目录兜底 project = dir:<dir>。
+  expect(byId.get('codex-worker/20260515-110000-103')).toMatchObject({
+    project: 'dir:' + outsideRepo,
+    projectName: 'outside-repo',
+    tokens: 30_000,
+  })
+  // 无用量时不带 tokens 字段，不填 0。
+  expect('tokens' in byId.get('codex-worker/20260515-120000-104')!).toBe(false)
+  // 旧记录无 outcome.json 时按退出码只分 done / unfinished。
+  expect(byId.get('codex-worker/20260515-130000-105')!.result).toBe('done')
+  expect(byId.get('codex-worker/20260515-131000-106')!.result).toBe('unfinished')
+  // Antigravity try-1 + try-2 + 根 events.jsonl 合计 6000。
+  expect(byId.get('agy-worker/20260515-150000-201')!.tokens).toBe(6_000)
+  // 最费的活按用量降序排列。
+  expect(snap.top.map(job => [job.id, job.tokens])).toEqual([
+    ['codex-worker/20260515-110000-103', 30_000],
+    ['agy-worker/20260515-163000-203', 10_000],
+    ['codex-worker/20260515-101000-102', 10_000],
+    ['agy-worker/20260515-150000-201', 6_000],
+    ['agy-worker/20260515-160000-202', 2_000],
+  ])
+})
+
+it('effect 校验 7 天/30 天边界、top 8 截断、30 秒缓存、空 outcomeSince 与降级 null', async () => {
+  const at = await setup()
+  await mkdir(join(at.home, 'bin'), { recursive: true })
+  await writeFile(join(at.home, 'bin', 'codex-worker'), '#!/bin/sh\n')
+
+  // 基准时间：2026-05-30 12:00:00。
+  // 7 天自然日边界：2026-05-24 00:00:00；30 天自然日边界：2026-05-01 00:00:00。
+  let now = new Date(2026, 4, 30, 12, 0, 0).getTime()
+  const sec = (year: number, month: number, day: number, hour: number, minute: number, second = 0) =>
+    Math.floor(new Date(year, month - 1, day, hour, minute, second).getTime() / 1000)
+
+  // 恰好在 7 天边界上（2026-05-24 00:00:00）：7 天与 30 天都要算。
+  await writeEffectRun(at.home, 'agy-worker', '20260524-000000-401', {
+    startedAt: sec(2026, 5, 24, 0, 0, 0), pid: 401, dir: at.dir,
+  }, {
+    'task.md': '七天边界内',
+    'exit': `0 ${sec(2026, 5, 24, 0, 1, 0)}`,
+    'events.jsonl': agyUsageLine('10000001-0000-4000-8000-000000000001', sec(2026, 5, 24, 0, 0, 30) * 1000, 9000),
+  })
+  // 比 7 天边界早 1 秒（2026-05-23 23:59:59）：7 天不算，30 天要算。
+  await writeEffectRun(at.home, 'agy-worker', '20260523-235959-402', {
+    startedAt: sec(2026, 5, 23, 23, 59, 59), pid: 402, dir: at.dir,
+  }, {
+    'task.md': '七天边界外',
+    'exit': `0 ${sec(2026, 5, 24, 0, 0, 30)}`,
+    'events.jsonl': agyUsageLine('10000002-0000-4000-8000-000000000002', sec(2026, 5, 24, 0, 0, 10) * 1000, 8000),
+  })
+  // 恰好在 30 天边界上（2026-05-01 00:00:00）：30 天要算。
+  await writeEffectRun(at.home, 'agy-worker', '20260501-000000-403', {
+    startedAt: sec(2026, 5, 1, 0, 0, 0), pid: 403, dir: at.dir,
+  }, {
+    'task.md': '三十天边界内',
+    'exit': `0 ${sec(2026, 5, 1, 0, 1, 0)}`,
+    'events.jsonl': agyUsageLine('10000003-0000-4000-8000-000000000003', sec(2026, 5, 1, 0, 0, 30) * 1000, 7000),
+  })
+  // 比 30 天边界早 1 秒（2026-04-30 23:59:59）：30 天也不算。
+  await writeEffectRun(at.home, 'agy-worker', '20260430-235959-404', {
+    startedAt: sec(2026, 4, 30, 23, 59, 59), pid: 404, dir: at.dir,
+  }, {
+    'task.md': '三十天边界外',
+    'exit': `0 ${sec(2026, 5, 1, 0, 0, 30)}`,
+    'events.jsonl': agyUsageLine('10000004-0000-4000-8000-000000000004', sec(2026, 5, 1, 0, 0, 10) * 1000, 50_000),
+  })
+
+  // 再放 9 件落在 7 天内的活，验证 top 最多 8 件且按用量降序。
+  for (let i = 1; i <= 9; i++) {
+    const pid = 500 + i
+    await writeEffectRun(at.home, 'agy-worker', `20260529-100${i}00-${pid}`, {
+      startedAt: sec(2026, 5, 29, 10, i, 0), pid, dir: at.dir,
+    }, {
+      'task.md': `任务${i}`,
+      'exit': `0 ${sec(2026, 5, 29, 10, i, 30)}`,
+      'events.jsonl': agyUsageLine(`2000000${i}-0000-4000-8000-00000000000${i}`, sec(2026, 5, 29, 10, i, 10) * 1000, i * 1000),
+    })
+  }
+
+  const dispatch = new Dispatch({ home: at.home, now: () => now, inspectProcesses: async () => new Map() })
+  const effectRunsSpy = vi.spyOn(dispatch, 'effectRuns')
+  const reader = new MonitorUsageReader(new URL('../../src/main/monitor-usage-worker.ts', import.meta.url), at.home)
+  cleanups.push(() => reader.close())
+  const groups = at.open(() => now, dispatch, 2000, 60, reader)
+
+  // 天数不对返回 null。
+  expect(await groups.effect(14 as 7)).toBeNull()
+  expect(effectRunsSpy).not.toHaveBeenCalled()
+
+  // 7 天窗口：共 10 件（1 件边界内 + 9 件），无 outcome.json 故 outcomeSince 为 null，codex 无数据中位数省略。
+  const snap7 = (await groups.effect(7))!
+  expect(snap7.jobs).toHaveLength(10)
+  expect(snap7.outcomeSince).toBeNull()
+  expect(snap7.agents.codex.medianTokens).toBeUndefined()
+  expect(snap7.agents.codex.medianDurationMs).toBeUndefined()
+  expect(snap7.top).toHaveLength(8)
+  expect(snap7.top.map(job => job.tokens)).toEqual([9000, 9000, 8000, 7000, 6000, 5000, 4000, 3000])
+  expect(effectRunsSpy).toHaveBeenCalledTimes(1)
+
+  // 30 秒内重复取 7 天命中缓存，不重扫；取 30 天独立计算。
+  now += 29_000
+  expect(await groups.effect(7)).toBe(snap7)
+  expect(effectRunsSpy).toHaveBeenCalledTimes(1)
+
+  const snap30 = (await groups.effect(30))!
+  expect(snap30.jobs).toHaveLength(12)
+  expect(snap30.jobs.some(job => job.id === 'agy-worker/20260523-235959-402')).toBe(true)
+  expect(snap30.jobs.some(job => job.id === 'agy-worker/20260501-000000-403')).toBe(true)
+  expect(snap30.jobs.some(job => job.id === 'agy-worker/20260430-235959-404')).toBe(false)
+  expect(effectRunsSpy).toHaveBeenCalledTimes(2)
+
+  // 超过 30 秒缓存失效，重新扫描。
+  now += 2_000
+  await groups.effect(7)
+  expect(effectRunsSpy).toHaveBeenCalledTimes(3)
+
+  // 关掉 Claude Code 返回 null。
+  at.disabled.push('claude')
+  expect(await groups.effect(7)).toBeNull()
+  at.disabled.length = 0
+
+  // 没装派活脚本返回 null。
+  const emptyHome = await realpath(await mkdtemp(join(tmpdir(), 'groups-no-dispatch-')))
+  cleanups.push(() => rm(emptyHome, { recursive: true, force: true }))
+  const noDispatch = new Dispatch({ home: emptyHome, now: () => now, inspectProcesses: async () => new Map() })
+  const groupsWithoutScript = at.open(() => now, noDispatch)
+  expect(await groupsWithoutScript.effect(7)).toBeNull()
+})

@@ -33,6 +33,7 @@ function bridge(groups: GroupInfo[] = [group('网店'), group('知识库')], cha
     decisions: vi.fn<DispatchBridge['decisions']>(async () => ({ at: Date.now(), items: [...api.decisionItems] })),
     rules: vi.fn<DispatchBridge['rules']>(async () => []),
     recap: vi.fn<DispatchBridge['recap']>(async wanted => api.days.get(wanted ?? '2026-12-20') ?? null),
+    effect: vi.fn<DispatchBridge['effect']>(async () => null),
     chat: vi.fn<DispatchBridge['chat']>(async (key): Promise<GroupChat | null> => ({ key, messages: [...chats[key] ?? []], runs: [], outside: [], tasks: [] })),
     say: vi.fn<DispatchBridge['say']>(async () => 'ok'),
     attach: vi.fn<DispatchBridge['attach']>(async () => 'failed'),

@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parentPort } from 'node:worker_threads'
 import type { LocalUsage } from './ipc.ts'
-import { GroupLogUsage, type GroupUsageRequest, LogUsage, originOf, startOfDay, type LogUsageRequest } from './log-usage.ts'
+import { EffectLogUsage, type EffectUsageRequest, GroupLogUsage, type GroupUsageRequest, LogUsage, originOf, startOfDay, type LogUsageRequest } from './log-usage.ts'
 import type { SessionUsage } from '../shared/project-usage.ts'
 
 type Item = { tokens: number; at: number; ids: string[] }
@@ -331,11 +331,16 @@ function scan(home: string, now: number, weekOnly = false): LocalUsage {
 
 const logUsage = new LogUsage()
 const groupUsage = new GroupLogUsage()
+const effectUsage = new EffectLogUsage()
 
-parentPort!.on('message', async ({ home, now, logs, antigravity, group }: { group?: GroupUsageRequest; home: string; now: number; logs?: LogUsageRequest; antigravity?: boolean }) => {
+parentPort!.on('message', async ({ home, now, logs, antigravity, group, effect }: { group?: GroupUsageRequest; effect?: EffectUsageRequest; home: string; now: number; logs?: LogUsageRequest; antigravity?: boolean }) => {
   try {
     if (group) {
       parentPort!.postMessage(groupUsage.read(group))
+      return
+    }
+    if (effect) {
+      parentPort!.postMessage(effectUsage.read(effect))
       return
     }
     if (!logs) {

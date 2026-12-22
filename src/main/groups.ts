@@ -3,14 +3,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { appendFile, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { types } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
 import { Automations, runCheck, type AutoJob } from './automations.ts'
-import { maxFixes, type AutoDraft, type AutoResult, askOutcomes, type AgentQuota, type DayRecap, type Decision, type DecisionsSnapshot, dayTokenLine, taskTokenLine, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, maxThings, lookAt, lookOf, openAsks, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot, type GroupThing, type OpenThing, type RecapDone, type RecapTodo, type ThingRef } from '../shared/dispatch.ts'
+import { maxFixes, type AutoDraft, type AutoResult, askOutcomes, type AgentQuota, type DayRecap, type Decision, type DecisionsSnapshot, dayTokenLine, taskTokenLine, type EffectAgentSummary, type EffectDays, type EffectJob, type EffectResult, type EffectReviewSummary, type EffectSnapshot, type GroupTokens, maxGroupFileBytes, maxGroupFiles, maxGroupText, maxThings, lookAt, lookOf, openAsks, type OutcomeResult, type BoardItem, type BoardSnapshot, type DispatchRun, type GroupAttach, type GroupChat, type GroupCompact, type GroupContext, type GroupFile, type GroupInfo, type GroupMessage, type GroupResult, type GroupSay, type GroupsSnapshot, type GroupThing, type OpenThing, type RecapDone, type RecapTodo, type ThingRef } from '../shared/dispatch.ts'
 import { groupTasks, partOf, sameText, taskClosed, taskParts } from '../shared/group-tasks.ts'
 import { dayKeyOf } from './monitor-usage.ts'
-import { readCopyOrigins, type CopyOrigin, type GroupLog, type GroupUsage, type GroupUsageRequest, type UsageSource } from './log-usage.ts'
+import { readCopyOrigins, startOfDay, type CopyOrigin, type EffectLog, type EffectUsageRequest, type GroupLog, type GroupUsage, type GroupUsageRequest, type UsageSource } from './log-usage.ts'
 import { handoff } from './handoff.ts'
 import { autoAnswer, lookAnswer, lookProfile, lookShell, protectedCopyPath } from './look-only.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
@@ -20,7 +20,7 @@ import { expiredPermit, Permits } from './permit.ts'
 import { failure, GroupQuota, quotaPrefix, warnings } from './group-quota.ts'
 import { answeredAsk, assignment, DirectDispatch, mentions, reportRule, type DirectJob } from './direct-dispatch.ts'
 import { stopGroup } from './chat.ts'
-import { parseDay, SNAPSHOT_STEPS, type Dispatch } from './dispatch.ts'
+import { parseDay, SNAPSHOT_STEPS, type Dispatch, type EffectWriteRun } from './dispatch.ts'
 import { changeText, commitChanges, hasRepository, readChanges, type Project } from './changes.ts'
 import type { ChangesSnapshot, ChangeText, CommitResult, MergeResult } from '../shared/changes.ts'
 import { checkCopy, copyChanges, copyText, createCopy, mergeCopy, planCopy, removeCopy, wasMerged } from './things.ts'
@@ -32,6 +32,10 @@ const IDLE_MS = 20_000
 export const CLOSED_CONTEXT_LINE = 80_000
 export const OPEN_CONTEXT_LINE = 120_000
 const USAGE_MS = 30_000
+const EFFECT_CACHE_MS = 30_000
+const EFFECT_TOP_LIMIT = 8
+const CHECK_FIRST_PASS_DENOM = new Set<OutcomeResult>(['passed', 'blocked', 'unreviewed', 'check_failed', 'out_of_scope'])
+const CHECK_FIRST_PASS_PASS = new Set<OutcomeResult>(['passed', 'blocked', 'unreviewed'])
 const SWEEP_MS = 3_000
 const KEEP = 400
 /** 点了通知后这么久内都告诉页面；左栏每 15 秒才来取一次，要比它长。 */
@@ -661,13 +665,28 @@ async function writeTarget(dir: string, path: string, home: string) {
   return current
 }
 
+function median(values: readonly number[]): number | undefined {
+  if (!values.length) return undefined
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  if (sorted.length % 2 === 1) return sorted[mid]!
+  return Math.round((sorted[mid - 1]! + sorted[mid]!) / 2)
+}
+
+function isEffectUnfinished(result: EffectResult, lastExitCode: number | undefined): boolean {
+  if (result === 'unfinished' || result === 'not_run' || result === 'check_failed' || result === 'out_of_scope') return true
+  if (result === 'error' || result === 'no_card') return lastExitCode !== 0
+  return false
+}
+
 export interface GroupsOptions {
   /** 群聊记录放哪里。 */
   store: string
   copiesRoot?: string
   home: string
-  dispatch: Pick<Dispatch, 'available' | 'state' | 'runsOn' | 'days' | 'detail' | 'stop' | 'pickFolder'> & Partial<Pick<Dispatch, 'usageLogs'>>
+  dispatch: Pick<Dispatch, 'available' | 'state' | 'runsOn' | 'days' | 'detail' | 'stop' | 'pickFolder'> & Partial<Pick<Dispatch, 'usageLogs' | 'effectRuns'>>
   usage?: (request: GroupUsageRequest) => Promise<GroupUsage | undefined>
+  effectUsage?: (request: EffectUsageRequest) => Promise<Record<string, number> | undefined>
   /** 三家现在的额度；读数在别处缓存着，随时可以问。 */
   quotas?: () => Promise<AgentQuota[]>
   projects: Pick<ClaudeProjects, 'read'>
@@ -710,6 +729,9 @@ export class Groups {
   private readonly conclusions = new Map<string, Promise<string>>()
   /** 已经过去且没有在跑任务的日子，缓存那天的派活记录，翻页时不重复扫盘。 */
   private readonly dayRuns = new Map<string, DispatchRun[]>()
+  /** 同一时间范围 30 秒内重复取成效时直接返回缓存，跨自然日失效。 */
+  private readonly effectCache = new Map<string, { at: number; day: string; value: EffectSnapshot }>()
+  private readonly effectPending = new Map<string, Promise<EffectSnapshot | null>>()
   private readonly totals = new Map<string, { at: number; pending: boolean; value?: GroupUsage }>()
   private readonly dayChecking = new Map<string, Promise<unknown>>()
   private readonly activeDay = new Map<string, string>()
@@ -1934,6 +1956,234 @@ export class Groups {
       ...(newer && { newer }),
       done,
       todo,
+    }
+  }
+
+  /** 最近 7 天或 30 天的成效统计（写代码活与审查记录）；没装派活脚本、关掉 Claude Code 或天数不对返回 null。 */
+  async effect(days: EffectDays): Promise<EffectSnapshot | null> {
+    if (days !== 7 && days !== 30) return null
+    if (this.closed || this.options.disabled().includes('claude') || !await this.options.dispatch.available()) return null
+    if (!this.options.dispatch.effectRuns) return null
+
+    const now = this.now()
+    const day = dayKeyOf(new Date(now))
+    const disabledKey = [...this.options.disabled()].sort().join(',')
+    const cacheKey = `${days}\0${disabledKey}`
+    const cached = this.effectCache.get(cacheKey)
+    if (cached && cached.day === day && now >= cached.at && now - cached.at < EFFECT_CACHE_MS) {
+      return cached.value
+    }
+
+    const pendingKey = `${cacheKey}\0${day}`
+    const inflight = this.effectPending.get(pendingKey)
+    if (inflight) return inflight
+
+    const task = this.computeEffect(days, now).then(value => {
+      if (value && !this.closed) this.effectCache.set(cacheKey, { at: now, day, value })
+      return value
+    }).finally(() => {
+      this.effectPending.delete(pendingKey)
+    })
+    this.effectPending.set(pendingKey, task)
+    return task
+  }
+
+  private async computeEffect(days: EffectDays, now: number): Promise<EffectSnapshot | null> {
+    if (!this.options.dispatch.effectRuns) return null
+    const since = startOfDay(now, days - 1)
+    const [groups, data] = await Promise.all([
+      this.list(),
+      this.options.dispatch.effectRuns(since, now),
+    ])
+    if (!data) return null
+
+    const grouped = new Map<string, EffectWriteRun[]>()
+    for (const run of data.writes) {
+      const groupKey = run.thread ? `${run.agent}:${run.thread}` : `run:${run.id}`
+      const list = grouped.get(groupKey)
+      if (list) list.push(run)
+      else grouped.set(groupKey, [run])
+    }
+
+    const chains: EffectWriteRun[][] = []
+    for (const runs of grouped.values()) {
+      runs.sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))
+      if (runs.some(run => run.running)) continue
+      const last = runs[runs.length - 1]!
+      if (last.startedAt < since || last.startedAt > now) continue
+      chains.push(runs)
+    }
+
+    const includedRuns = chains.flat()
+    const byGroup = await this.projects.assign(groups, includedRuns)
+    const runOwner = new Map<string, { project: string; projectName: string }>()
+    for (const group of groups) {
+      const owner = itemOwner(group.key, group.name, group.thing)
+      for (const run of byGroup.get(group.key) ?? []) {
+        runOwner.set(run.id, { project: owner.project, projectName: owner.projectName })
+      }
+    }
+
+    const allLogs = new Map<string, EffectLog>()
+    const chainLogKeys: string[][] = []
+    for (const runs of chains) {
+      const keys = new Set<string>()
+      for (const run of runs) {
+        for (const log of run.logs) {
+          const key = `${log.dev}:${log.ino}`
+          keys.add(key)
+          if (!allLogs.has(key)) allLogs.set(key, log)
+        }
+      }
+      chainLogKeys.push([...keys])
+    }
+
+    const totals = allLogs.size && this.options.effectUsage
+      ? (await this.options.effectUsage({ logs: [...allLogs.values()] }).catch(() => undefined)) ?? {}
+      : {}
+
+    let outcomeSince: number | null = null
+    const jobs: EffectJob[] = []
+    const buckets: Record<'codex' | 'antigravity', {
+      jobs: number
+      unfinished: number
+      reworked: number
+      tokens: number[]
+      durations: number[]
+      checkFirstPass: { passed: number; total: number }
+      reviewFirstPass: { passed: number; total: number }
+    }> = {
+      codex: {
+        jobs: 0,
+        unfinished: 0,
+        reworked: 0,
+        tokens: [],
+        durations: [],
+        checkFirstPass: { passed: 0, total: 0 },
+        reviewFirstPass: { passed: 0, total: 0 },
+      },
+      antigravity: {
+        jobs: 0,
+        unfinished: 0,
+        reworked: 0,
+        tokens: [],
+        durations: [],
+        checkFirstPass: { passed: 0, total: 0 },
+        reviewFirstPass: { passed: 0, total: 0 },
+      },
+    }
+
+    for (let i = 0; i < chains.length; i++) {
+      const runs = chains[i]!
+      const first = runs[0]!
+      const last = runs[runs.length - 1]!
+      for (const run of runs) {
+        if (run.outcome) {
+          outcomeSince = outcomeSince === null ? run.startedAt : Math.min(outcomeSince, run.startedAt)
+        }
+      }
+
+      const assigned = runs.map(run => runOwner.get(run.id)).find(Boolean)
+      const fallbackDir = runs.find(run => run.dir)?.dir ?? ''
+      const resolvedDir = fallbackDir ? resolve(fallbackDir) : ''
+      const project = assigned ? assigned.project : (resolvedDir ? `dir:${resolvedDir}` : '')
+      const projectName = assigned ? assigned.projectName : (resolvedDir ? (basename(resolvedDir) || resolvedDir) : '')
+
+      const title = runs.find(run => run.title)?.title ?? ''
+      let model = ''
+      for (let j = runs.length - 1; j >= 0; j--) {
+        if (runs[j]!.model) { model = runs[j]!.model; break }
+      }
+      const durationMs = runs.every(run => run.endedAt !== undefined)
+        ? runs.reduce((sum, run) => sum + Math.max(0, run.endedAt! - run.startedAt), 0)
+        : undefined
+
+      let tokenSum = 0
+      let hasTokens = false
+      for (const key of chainLogKeys[i]!) {
+        const value = totals[key]
+        if (typeof value === 'number' && value > 0) {
+          tokenSum += value
+          hasTokens = true
+        }
+      }
+      const tokens = hasTokens ? tokenSum : undefined
+      const rework = runs.reduce((sum, run) => sum + (run.outcome?.retries ?? 0), 0) + (runs.length - 1)
+      const result: EffectResult = last.outcome
+        ? last.outcome.result
+        : (last.exitCode === 0 ? 'done' : 'unfinished')
+
+      const job: EffectJob = {
+        id: last.id,
+        title,
+        project,
+        projectName,
+        agent: first.agent,
+        model,
+        at: last.startedAt,
+        ...(durationMs !== undefined && { durationMs }),
+        ...(tokens !== undefined && { tokens }),
+        rework,
+        result,
+      }
+      jobs.push(job)
+
+      const bucket = buckets[first.agent]
+      bucket.jobs += 1
+      if (isEffectUnfinished(result, last.exitCode)) bucket.unfinished += 1
+      if (rework > 0) bucket.reworked += 1
+      if (tokens !== undefined) bucket.tokens.push(tokens)
+      if (durationMs !== undefined) bucket.durations.push(durationMs)
+
+      if (first.outcome && CHECK_FIRST_PASS_DENOM.has(first.outcome.result)) {
+        bucket.checkFirstPass.total += 1
+        if (first.outcome.retries === 0 && CHECK_FIRST_PASS_PASS.has(first.outcome.result)) {
+          bucket.checkFirstPass.passed += 1
+        }
+      }
+      if (first.outcome && (first.outcome.result === 'passed' || first.outcome.result === 'blocked')) {
+        bucket.reviewFirstPass.total += 1
+        if (first.outcome.result === 'passed') bucket.reviewFirstPass.passed += 1
+      }
+    }
+
+    jobs.sort((a, b) => b.at - a.at || b.id.localeCompare(a.id))
+    const top = jobs
+      .filter(job => job.tokens !== undefined && job.tokens > 0)
+      .sort((a, b) => b.tokens! - a.tokens! || b.at - a.at || b.id.localeCompare(a.id))
+      .slice(0, EFFECT_TOP_LIMIT)
+
+    const toSummary = (agent: 'codex' | 'antigravity'): EffectAgentSummary => {
+      const bucket = buckets[agent]
+      const medianTokens = median(bucket.tokens)
+      const medianDurationMs = median(bucket.durations)
+      return {
+        jobs: bucket.jobs,
+        unfinished: bucket.unfinished,
+        reworked: bucket.reworked,
+        ...(medianTokens !== undefined && { medianTokens }),
+        ...(medianDurationMs !== undefined && { medianDurationMs }),
+        checkFirstPass: bucket.checkFirstPass,
+        reviewFirstPass: bucket.reviewFirstPass,
+      }
+    }
+
+    const reviews: EffectReviewSummary = {
+      total: data.reviews.length,
+      blocked: data.reviews.filter(review => review.exitCode === 2 || review.exitCode === 3).length,
+    }
+
+    return {
+      days,
+      at: now,
+      outcomeSince,
+      agents: {
+        codex: toSummary('codex'),
+        antigravity: toSummary('antigravity'),
+      },
+      reviews,
+      top,
+      jobs,
     }
   }
 

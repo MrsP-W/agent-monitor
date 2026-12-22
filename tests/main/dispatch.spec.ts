@@ -865,6 +865,9 @@ describe('Dispatch 派活记录与原生步骤', () => {
       expect((await bridge.recap())!).toMatchObject({ done: [], todo: [] })
       expect((await bridge.recap('2020-01-01'))!).toMatchObject({ day: '2020-01-01', done: [], todo: [] })
       expect(await bridge.recap('2026-02-30')).toBeNull()
+      expect((await bridge.effect(7))!).toMatchObject({ days: 7, outcomeSince: null, reviews: { total: 0, blocked: 0 }, top: [], jobs: [] })
+      expect((await bridge.effect(30))!).toMatchObject({ days: 30, outcomeSince: null, reviews: { total: 0, blocked: 0 }, top: [], jobs: [] })
+      expect(await bridge.effect(14 as 7)).toBeNull()
       expect(await bridge.chat('dir:/没有的')).toBeNull()
       expect(await bridge.say('dir:/没有的', '你好')).toBe('failed')
 
@@ -888,13 +891,14 @@ describe('Dispatch 派活记录与原生步骤', () => {
 
       const handler = host.handlers.get('monitor:dispatch')!
       const forged = { ...host.event, sender: {} }
-      for (const [args, refused] of [[['groups'], null], [['board'], null], [['decisions'], null], [['recap'], null], [['recap', '2026-04-10'], null],
+      for (const [args, refused] of [[['groups'], null], [['board'], null], [['decisions'], null], [['recap'], null], [['recap', '2026-04-10'], null], [['effect', 7], null], [['effect', 30], null],
         [['chat', key], null], [['chat', key, 'msg-1'], null], [['say', key, '你好'], 'failed'], [['halt', key], false], [['add-folder'], null],
         [['attach', key, { path: localImg }], 'failed'], [['preview', fromDisk.id], null], [['open-file', fromDisk.id], false], [['open-result', key, '消息', 0], false],
         [['detail', 'codex-worker/20251009-000001-1'], null], [['stop', 'codex-worker/20251009-000001-1'], 'failed']] as const) expect(await handler(forged, ...args)).toBe(refused)
       for (const [args, refused] of [
         [['bad-action'], null], [['detail', 42], null], [['stop', 42], 'failed'],
         [['decisions', 'extra'], null], [['recap', 42], null], [['recap', '2026-04-10', 'extra'], null],
+        [['effect'], null], [['effect', 14], null], [['effect', '7'], null], [['effect', 7, 'extra'], null],
         [['say', key], 'failed'], [['say', key, 42], 'failed'], [['say', key, 'hi', undefined, 'not-array'], 'failed'], [['say', key, 'hi', undefined, [42]], 'failed'],
         [['attach', key], 'failed'], [['attach', key, { path: 'relative.png' }], 'failed'], [['attach', key, { path: picked }], 'failed'],
         [['attach', key, { name: 'a.png', bytes: [1, 2, 3] }], 'failed'], [['attach', key, { path: localImg }, 'extra'], 'failed'],
@@ -1020,5 +1024,226 @@ describe('Dispatch 派活记录与原生步骤', () => {
     disabled.push('codex')
     expect(await dispatch.days()).toEqual(['2026-04-10'])
     expect((await dispatch.runsOn('2026-04-10'))!.map(r => r.id)).toEqual(['agy-ask-plan/20260410-120000-104'])
+  })
+
+  it('effectRuns 解析 outcome.json、拦截坏文件和软链、排除临时目录与非写代码记录，并收集 try-N 日志', async () => {
+    const home = await makeTempHome()
+    const sec = (year: number, month: number, day: number, hour: number, minute: number) =>
+      Math.floor(new Date(year, month - 1, day, hour, minute, 0).getTime() / 1000)
+    const now = new Date(2026, 4, 10, 18, 0, 0).getTime()
+    const since = new Date(2026, 4, 4, 0, 0, 0).getTime()
+
+    const codexThread = '11111111-2222-4333-8444-555555555555'
+    const rolloutDir = join(home, 'agent-tools', 'codex-home', 'sessions', '2026', '05', '10')
+    await mkdir(rolloutDir, { recursive: true })
+    const rolloutPath = join(rolloutDir, `rollout-2026-05-10T10-00-00-${codexThread}.jsonl`)
+    await writeFile(rolloutPath, '{"type":"event_msg","payload":{"type":"token_count"}}\n')
+
+    // 1. 合法 codex-worker 写代码 + try-1 共享同一 rollout + 有效 outcome.json。
+    const codexRun = await createRun(home, 'codex-worker', '20260510-100000-201', {
+      startedAt: sec(2026, 5, 10, 10, 0),
+      pid: 201,
+      dir: '/work/demo-app',
+    }, {
+      'task.md': '补导出接口',
+      'exit': `0 ${sec(2026, 5, 10, 10, 8)}`,
+      'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 1 }),
+      'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: codexThread }) + '\n',
+    })
+    await mkdir(join(codexRun, 'try-1'), { recursive: true })
+    await writeFile(join(codexRun, 'try-1', 'events.jsonl'), JSON.stringify({ type: 'thread.started', thread_id: codexThread }) + '\n')
+    // 软链 try-2 必须忽略。
+    const outsideTry = join(home, 'outside-try')
+    await mkdir(outsideTry, { recursive: true })
+    await writeFile(join(outsideTry, 'events.jsonl'), JSON.stringify({ type: 'thread.started', thread_id: '99999999-2222-4333-8444-555555555555' }) + '\n')
+    await symlink(outsideTry, join(codexRun, 'try-2'))
+
+    // 2. agy-worker + try-1/try-2 + 损坏 outcome.json + 旧 gate.json（绝不能从 gate.json 推结果）。
+    const agyThread = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+    const agyRun = await createRun(home, 'agy-worker', '20260510-110000-202', {
+      startedAt: sec(2026, 5, 10, 11, 0),
+      pid: 202,
+      dir: '/work/demo-app',
+    }, {
+      'task.md': '补筛选逻辑',
+      'exit': `0 ${sec(2026, 5, 10, 11, 6)}`,
+      'outcome.json': '{broken json',
+      'gate.json': JSON.stringify({ passed: true, result: 'passed' }),
+      'events.jsonl': JSON.stringify({ conversation_id: agyThread, step_update: { usage: { input_tokens: 100 } } }) + '\n',
+    })
+    await mkdir(join(agyRun, 'try-1'), { recursive: true })
+    await writeFile(join(agyRun, 'try-1', 'events.jsonl'), JSON.stringify({ conversation_id: agyThread, step_update: { usage: { input_tokens: 50 } } }) + '\n')
+    await mkdir(join(agyRun, 'try-2'), { recursive: true })
+    await writeFile(join(agyRun, 'try-2', 'events.jsonl'), JSON.stringify({ conversation_id: agyThread, step_update: { usage: { input_tokens: 60 } } }) + '\n')
+
+    // 3. 各种非法 outcome.json（错版本、未知 result、负 retries、超大文件、软链）都当没有。
+    await createRun(home, 'codex-worker', '20260510-120000-203', { startedAt: sec(2026, 5, 10, 12, 0), pid: 203 }, {
+      'task.md': '错版本',
+      'exit': `0 ${sec(2026, 5, 10, 12, 2)}`,
+      'outcome.json': JSON.stringify({ version: 2, result: 'passed', retries: 0 }),
+    })
+    await createRun(home, 'codex-worker', '20260510-120100-204', { startedAt: sec(2026, 5, 10, 12, 1), pid: 204 }, {
+      'task.md': '未知结果',
+      'exit': `0 ${sec(2026, 5, 10, 12, 2)}`,
+      'outcome.json': JSON.stringify({ version: 1, result: 'mystery', retries: 0 }),
+    })
+    await createRun(home, 'codex-worker', '20260510-120200-205', { startedAt: sec(2026, 5, 10, 12, 2), pid: 205 }, {
+      'task.md': '负数重试',
+      'exit': `1 ${sec(2026, 5, 10, 12, 3)}`,
+      'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: -1 }),
+    })
+    await createRun(home, 'codex-worker', '20260510-120300-206', { startedAt: sec(2026, 5, 10, 12, 3), pid: 206 }, {
+      'task.md': '超大 outcome',
+      'exit': `0 ${sec(2026, 5, 10, 12, 4)}`,
+      'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0, pad: 'x'.repeat(5000) }),
+    })
+    const outsideOutcome = join(home, 'outside-outcome.json')
+    await writeFile(outsideOutcome, JSON.stringify({ version: 1, result: 'passed', retries: 0 }))
+    const symOutcomeRun = await createRun(home, 'codex-worker', '20260510-120400-207', { startedAt: sec(2026, 5, 10, 12, 4), pid: 207 }, {
+      'task.md': '软链 outcome',
+      'exit': `0 ${sec(2026, 5, 10, 12, 5)}`,
+    })
+    await symlink(outsideOutcome, join(symOutcomeRun, 'outcome.json'))
+
+    // 4. 临时目录（/tmp 和 /private/tmp 下）的写代码和审查记录一律排除。
+    await createRun(home, 'codex-worker', '20260510-121000-208', { startedAt: sec(2026, 5, 10, 12, 10), pid: 208, dir: '/tmp/scratch' }, {
+      'task.md': '临时目录写活',
+      'exit': `0 ${sec(2026, 5, 10, 12, 11)}`,
+    })
+    await createRun(home, 'agy-worker', '20260510-121100-209', { startedAt: sec(2026, 5, 10, 12, 11), pid: 209, dir: '/private/tmp/exp' }, {
+      'task.md': 'private tmp 写活',
+      'exit': `0 ${sec(2026, 5, 10, 12, 12)}`,
+    })
+    await createRun(home, 'codex-review', '20260510-121200-210', { startedAt: sec(2026, 5, 10, 12, 12), pid: 210, dir: '/tmp' }, {
+      'exit': `2 ${sec(2026, 5, 10, 12, 13)}`,
+    })
+
+    // 5. 只读模式 codex-worker、agy-ask-*、codex-browser 不计入。
+    await createRun(home, 'codex-worker', '20260510-122000-211', { startedAt: sec(2026, 5, 10, 12, 20), pid: 211 }, {
+      'task.md': '【只读任务】不要修改任何文件。\n\n排查原因',
+      'exit': `0 ${sec(2026, 5, 10, 12, 21)}`,
+    })
+    await createRun(home, 'agy-ask-plan', '20260510-122100-212', { startedAt: sec(2026, 5, 10, 12, 21), pid: 212 }, {
+      'prompt.md': '方案咨询',
+      'exit': `0 ${sec(2026, 5, 10, 12, 22)}`,
+    })
+    await createRun(home, 'codex-browser', '20260510-122200-213', { startedAt: sec(2026, 5, 10, 12, 22), pid: 213 }, {
+      'task.md': '浏览器检查',
+      'exit': `0 ${sec(2026, 5, 10, 12, 23)}`,
+    })
+
+    // 6. codex-review：退出码 0/2/3 保留，退出码 1 和正在跑的不算；即使带 parent 指向 codexRun 也不隐藏 codexRun。
+    await createRun(home, 'codex-review', '20260510-123000-214', {
+      startedAt: sec(2026, 5, 10, 12, 30),
+      pid: 214,
+      parent: codexRun,
+    }, { 'exit': `0 ${sec(2026, 5, 10, 12, 31)}` })
+    await createRun(home, 'codex-review', '20260510-123100-215', { startedAt: sec(2026, 5, 10, 12, 31), pid: 215 }, {
+      'exit': `2 ${sec(2026, 5, 10, 12, 32)}`,
+    })
+    await createRun(home, 'codex-review', '20260510-123200-216', { startedAt: sec(2026, 5, 10, 12, 32), pid: 216 }, {
+      'exit': `3 ${sec(2026, 5, 10, 12, 33)}`,
+    })
+    await createRun(home, 'codex-review', '20260510-123300-217', { startedAt: sec(2026, 5, 10, 12, 33), pid: 217 }, {
+      'exit': `1 ${sec(2026, 5, 10, 12, 34)}`,
+    })
+    await createRun(home, 'codex-review', '20260510-123400-218', { startedAt: sec(2026, 5, 10, 12, 34), pid: 218 }, {})
+
+    // 7. 正在跑的写代码活标记 running: true。
+    const liveStarted = sec(2026, 5, 10, 17, 50)
+    await createRun(home, 'codex-worker', '20260510-175000-219', { startedAt: liveStarted, pid: 219 }, {
+      'task.md': '还在跑的活',
+    })
+
+    const dispatch = new Dispatch({
+      home,
+      now: () => now,
+      inspectProcesses: async pids => {
+        const map = new Map<number, DispatchProcessInfo>()
+        if (pids.includes(219)) map.set(219, { startedAt: liveStarted * 1000, command: `/bin/bash ${join(home, 'bin', 'codex-worker')}` })
+        return map
+      },
+    })
+
+    const data = (await dispatch.effectRuns(since, now))!
+    const writesById = new Map(data.writes.map(item => [item.id, item]))
+    expect([...writesById.keys()].sort()).toEqual([
+      'agy-worker/20260510-110000-202',
+      'codex-worker/20260510-100000-201',
+      'codex-worker/20260510-120000-203',
+      'codex-worker/20260510-120100-204',
+      'codex-worker/20260510-120200-205',
+      'codex-worker/20260510-120300-206',
+      'codex-worker/20260510-120400-207',
+      'codex-worker/20260510-175000-219',
+    ])
+
+    const codexItem = writesById.get('codex-worker/20260510-100000-201')!
+    expect(codexItem.outcome).toEqual({ result: 'passed', retries: 1 })
+    expect(codexItem.thread).toBe(codexThread)
+    // 根 events.jsonl 和 try-1 共享同一 rollout，只留一份日志；软链 try-2 被忽略。
+    expect(codexItem.logs).toHaveLength(1)
+    expect(codexItem.logs[0]!.path).toBe(await realpath(rolloutPath))
+
+    const agyItem = writesById.get('agy-worker/20260510-110000-202')!
+    expect(agyItem.outcome).toBeUndefined()
+    expect(agyItem.thread).toBe(agyThread)
+    // 收集 try-1、try-2 和根 events.jsonl 共 3 份日志。
+    expect(agyItem.logs).toHaveLength(3)
+
+    for (const badId of [
+      'codex-worker/20260510-120000-203',
+      'codex-worker/20260510-120100-204',
+      'codex-worker/20260510-120200-205',
+      'codex-worker/20260510-120300-206',
+      'codex-worker/20260510-120400-207',
+    ]) {
+      expect(writesById.get(badId)!.outcome).toBeUndefined()
+    }
+    expect(writesById.get('codex-worker/20260510-175000-219')!.running).toBe(true)
+
+    expect(data.reviews.map(r => [r.id, r.exitCode]).sort()).toEqual([
+      ['codex-review/20260510-123000-214', 0],
+      ['codex-review/20260510-123100-215', 2],
+      ['codex-review/20260510-123200-216', 3],
+    ])
+
+    // 没装派活脚本时返回 null。
+    const emptyHome = await makeTempHome(false)
+    const missing = new Dispatch({ home: emptyHome, now: () => now, inspectProcesses: async () => new Map() })
+    expect(await missing.effectRuns(since, now)).toBeNull()
+  })
+
+  it('主进程 IPC 接线支持 effect(7/30) 并拒绝非法参数与伪造来源', async () => {
+    const home = await makeTempHome()
+    const host = await standaloneFixture(home)
+    try {
+      const bridge = host.bridge.dispatch!
+      expect((await bridge.effect(7))!).toMatchObject({
+        days: 7,
+        outcomeSince: null,
+        reviews: { total: 0, blocked: 0 },
+        top: [],
+        jobs: [],
+      })
+      expect((await bridge.effect(30))!).toMatchObject({
+        days: 30,
+        outcomeSince: null,
+        reviews: { total: 0, blocked: 0 },
+        top: [],
+        jobs: [],
+      })
+      expect(await bridge.effect(14 as 7)).toBeNull()
+
+      const handler = host.handlers.get('monitor:dispatch')!
+      const forged = { ...host.event, sender: {} }
+      expect(await handler(forged, 'effect', 7)).toBeNull()
+      expect(await handler(forged, 'effect', 30)).toBeNull()
+      for (const args of [['effect'], ['effect', 14], ['effect', '7'], ['effect', 7, 'extra']] as const) {
+        expect(await handler(host.event, ...args)).toBeNull()
+      }
+    } finally {
+      host.dispose()
+    }
   })
 })

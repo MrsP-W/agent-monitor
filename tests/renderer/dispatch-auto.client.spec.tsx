@@ -29,6 +29,7 @@ function bridge(groups: GroupInfo[] = [group('网店'), group('知识库')], rul
     board: vi.fn<DispatchBridge['board']>(async () => ({ at: Date.now(), items: [] })),
     decisions: vi.fn<DispatchBridge['decisions']>(async () => ({ at: Date.now(), items: [] })),
     recap: vi.fn<DispatchBridge['recap']>(async () => null),
+    effect: vi.fn<DispatchBridge['effect']>(async () => null),
     chat: vi.fn<DispatchBridge['chat']>(async (key): Promise<GroupChat> => ({ key, messages: [], runs: [], outside: [], tasks: [] })),
     say: vi.fn<DispatchBridge['say']>(async () => 'ok'), roles: vi.fn<DispatchBridge['roles']>(async () => null), onHearing: vi.fn<DispatchBridge['onHearing']>(() => () => {}),
     changes: vi.fn<DispatchBridge['changes']>(async () => null),

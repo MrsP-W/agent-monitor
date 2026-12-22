@@ -2,19 +2,21 @@ import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { completeUtf8Length } from '../shared/log-slice.ts'
 import {
+  outcomeResults,
   type DispatchDetail,
   type DispatchReason,
   type DispatchRun,
   type DispatchSnapshot,
   type DispatchStep,
   type DispatchStop,
+  type OutcomeResult,
 } from '../shared/dispatch.ts'
-import type { GroupLog } from './log-usage.ts'
+import type { EffectLog, GroupLog } from './log-usage.ts'
 import { uuid } from './chat-cli.ts'
 import { accountError } from './chat-output.ts'
 import { dayKeyOf } from './monitor-usage.ts'
@@ -35,6 +37,11 @@ const KNOWN_SCRIPTS = [
 type ScriptName = (typeof KNOWN_SCRIPTS)[number]
 
 const SCRIPT_SET = new Set<string>(KNOWN_SCRIPTS)
+const EFFECT_SCRIPTS = ['codex-worker', 'agy-worker', 'codex-review'] as const
+const OUTCOME_RESULT_SET = new Set<string>(outcomeResults)
+const TRY_DIR_PATTERN = /^try-[1-9]\d*$/u
+const MAX_TRY_DIRS = 50
+const OUTCOME_MAX_BYTES = 4096
 const RUN_DIR_PATTERN = /^\d{8}-\d{6}-\d+$/u
 const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_RUNS = 200
@@ -180,6 +187,50 @@ export function parseDay(day: string): ParsedDay | null {
     stamp: dayStamp(startDate),
     prevStamp: dayStamp(prevDate),
   }
+}
+
+export interface ParsedOutcome {
+  result: OutcomeResult
+  retries: number
+}
+
+export interface EffectWriteRun {
+  id: string
+  agent: 'codex' | 'antigravity'
+  model: string
+  title: string
+  dir: string
+  session: string
+  thread: string
+  startedAt: number
+  endedAt?: number
+  exitCode?: number
+  running: boolean
+  outcome?: ParsedOutcome
+  logs: EffectLog[]
+}
+
+export interface EffectReviewRun {
+  id: string
+  dir: string
+  session: string
+  startedAt: number
+  exitCode: 0 | 2 | 3
+}
+
+export interface EffectRunsData {
+  writes: EffectWriteRun[]
+  reviews: EffectReviewRun[]
+}
+
+/** 临时目录（/tmp、/private/tmp 下）不计入成效。 */
+export function isTempDir(dir: string): boolean {
+  if (!dir || !isAbsolute(dir)) return false
+  const normalized = resolve(dir)
+  return normalized === '/tmp'
+    || normalized.startsWith('/tmp/')
+    || normalized === '/private/tmp'
+    || normalized.startsWith('/private/tmp/')
 }
 
 interface ParsedDispatch {
@@ -676,6 +727,7 @@ export class Dispatch {
 
   private readonly dispatchCache = new Map<string, FileCache<ParsedDispatch | null>>()
   private readonly exitCache = new Map<string, FileCache<ParsedExit | null>>()
+  private readonly outcomeCache = new Map<string, FileCache<ParsedOutcome | null>>()
   private readonly textCache = new Map<string, FileCache<string>>()
   private readonly stderrTailCache = new Map<string, FileCache<string>>()
   private readonly eventIdCache = new Map<string, FileCache<string | null>>()
@@ -843,6 +895,137 @@ export class Dispatch {
       if (!Number.isSafeInteger(code) || !Number.isFinite(sec) || sec <= 0) return null
       return { code, endedAt: Math.floor(sec * 1000) }
     })
+  }
+
+  /** 安全读取 outcome.json（拒绝符号链接、限制大小、严格校验 version=1 与字段；不读 gate.json）。 */
+  private async readOutcome(runDir: string): Promise<ParsedOutcome | null> {
+    const filePath = join(runDir, 'outcome.json')
+    try {
+      const info = await lstat(filePath, { bigint: true })
+      if (info.isSymbolicLink() || !info.isFile() || Number(info.size) > OUTCOME_MAX_BYTES) {
+        this.outcomeCache.delete(filePath)
+        return null
+      }
+      const size = Number(info.size)
+      const mtimeMs = Number(info.mtimeNs) / 1e6
+      const cached = this.outcomeCache.get(filePath)
+      if (cached && cached.ino === info.ino && cached.size === size && cached.mtimeMs === mtimeMs) {
+        return cached.value
+      }
+    } catch {
+      this.outcomeCache.delete(filePath)
+      return null
+    }
+    const read = await this.readSafeFile(filePath, runDir, OUTCOME_MAX_BYTES)
+    if (!read || read.size > OUTCOME_MAX_BYTES) {
+      this.outcomeCache.delete(filePath)
+      return null
+    }
+    let parsed: ParsedOutcome | null = null
+    try {
+      const row = asObject(JSON.parse(read.text))
+      if (
+        row
+        && row.version === 1
+        && typeof row.result === 'string'
+        && OUTCOME_RESULT_SET.has(row.result)
+        && typeof row.retries === 'number'
+        && Number.isSafeInteger(row.retries)
+        && row.retries >= 0
+      ) {
+        parsed = { result: row.result as OutcomeResult, retries: row.retries }
+      }
+    } catch { /* 坏文件当没有 */ }
+    this.outcomeCache.set(filePath, { ino: read.ino, size: read.size, mtimeMs: read.mtimeMs, limit: OUTCOME_MAX_BYTES, value: parsed })
+    evictOld(this.outcomeCache)
+    return parsed
+  }
+
+  private async readEventSessionId(eventsPath: string, allowedDir: string, agent: 'codex' | 'antigravity'): Promise<string | null> {
+    const read = await this.readSafeFile(eventsPath, allowedDir, SMALL_FILE_BYTES)
+    if (!read) return null
+    for (const line of read.text.split('\n')) {
+      if (!line.trim()) continue
+      let row: Record<string, unknown> | undefined
+      try { row = asObject(JSON.parse(line)) } catch { continue }
+      if (!row) continue
+      if (agent === 'codex') {
+        if (row.type === 'thread.started' && uuid(row.thread_id)) return row.thread_id.toLowerCase()
+      } else if (uuid(row.conversation_id)) {
+        return row.conversation_id.toLowerCase()
+      }
+    }
+    return null
+  }
+
+  /** 收集本次派活根目录和 try-1/、try-2/… 子目录中的会话编号与用量日志文件，拒绝符号链接并按文件身份去重。 */
+  private async collectEffectLogs(
+    runDir: string,
+    agent: 'codex' | 'antigravity',
+    endedAt: number | undefined,
+    needLogs: boolean,
+  ): Promise<{ thread: string; logs: EffectLog[] }> {
+    const entries = await readdir(runDir).catch(() => [])
+    const tryNames = entries
+      .filter(name => TRY_DIR_PATTERN.test(name))
+      .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)))
+      .slice(0, MAX_TRY_DIRS)
+
+    const sources: { dir: string; path: string; isRoot: boolean }[] = []
+    for (const name of tryNames) {
+      const tryDir = join(runDir, name)
+      const dirInfo = await lstat(tryDir).catch(() => null)
+      if (!dirInfo || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) continue
+      const realDir = await realpath(tryDir).catch(() => null)
+      if (!realDir || realDir !== tryDir || !isInsideRoot(realDir, runDir)) continue
+      sources.push({ dir: realDir, path: join(realDir, 'events.jsonl'), isRoot: false })
+    }
+    sources.push({ dir: runDir, path: join(runDir, 'events.jsonl'), isRoot: true })
+
+    let rootThread = ''
+    let fallbackThread = ''
+    const threads = new Set<string>()
+    const logs: EffectLog[] = []
+    const seenFiles = new Set<string>()
+
+    for (const source of sources) {
+      const info = await lstat(source.path, { bigint: true }).catch(() => null)
+      if (!info || info.isSymbolicLink() || !info.isFile()) continue
+      const real = await realpath(source.path).catch(() => null)
+      if (!real || real !== source.path || !isInsideRoot(real, source.dir)) continue
+
+      const thread = await this.readEventSessionId(real, source.dir, agent)
+      if (thread) {
+        threads.add(thread)
+        if (source.isRoot) rootThread = thread
+        else fallbackThread = thread
+      }
+      if (needLogs && agent === 'antigravity') {
+        const key = `${info.dev}:${info.ino}`
+        if (!seenFiles.has(key)) {
+          seenFiles.add(key)
+          logs.push({ agent: 'antigravity', path: real, dev: String(info.dev), ino: String(info.ino) })
+        }
+      }
+    }
+
+    if (needLogs && agent === 'codex') {
+      for (const thread of threads) {
+        const log = await this.rollout(thread, endedAt)
+        if (!log) continue
+        const info = await lstat(log.path, { bigint: true }).catch(() => null)
+        if (!info || info.isSymbolicLink() || !info.isFile()) continue
+        const real = await realpath(log.path).catch(() => null)
+        if (!real || real !== log.path) continue
+        const key = `${info.dev}:${info.ino}`
+        if (!seenFiles.has(key)) {
+          seenFiles.add(key)
+          logs.push({ agent: 'codex', path: real, dev: String(info.dev), ino: String(info.ino) })
+        }
+      }
+    }
+
+    return { thread: rootThread || fallbackThread, logs }
   }
 
   private async readTaskText(runDir: string, script: ScriptName, maxBytes: number): Promise<string> {
@@ -1433,10 +1616,14 @@ export class Dispatch {
     return Boolean(real && real === runDir && isInsideRoot(real, runsReal))
   }
 
-  private async scanRunDirs(runsReal: string, accept: (name: string) => boolean): Promise<RunDirEntry[]> {
+  private async scanRunDirs(
+    runsReal: string,
+    accept: (name: string) => boolean,
+    scripts: readonly ScriptName[] = KNOWN_SCRIPTS,
+  ): Promise<RunDirEntry[]> {
     const dirs: RunDirEntry[] = []
     const disabled = this.disabled()
-    for (const script of KNOWN_SCRIPTS) {
+    for (const script of scripts) {
       if (disabled.includes(agentFor(script))) continue
       const scriptDir = join(runsReal, script)
       const sInfo = await lstat(scriptDir).catch(() => null)
@@ -1558,6 +1745,83 @@ export class Dispatch {
 
     const { runs } = await this.buildRuns(runsReal, visible, processMap)
     return runs
+  }
+
+  /** 按时间范围扫描写代码派活（codex-worker 写模式、agy-worker）与审查记录（codex-review 退出码 0/2/3），排除临时目录。 */
+  async effectRuns(since: number, now = this.now()): Promise<EffectRunsData | null> {
+    const runsReal = await this.resolvedRunsRoot()
+    if (!runsReal) return null
+    // 多往前留一天用于覆盖跨边界续接和时区差异，合并后由调用方按窗口精确过滤。
+    const oldestDay = dayStamp(new Date(since - DAY_MS))
+    const newestDay = dayStamp(new Date(now + DAY_MS))
+    const dirs = await this.scanRunDirs(runsReal, name => {
+      const prefix = name.slice(0, 8)
+      return prefix >= oldestDay && prefix <= newestDay
+    }, EFFECT_SCRIPTS)
+
+    const scanned = await mapLimited(dirs, IO_CONCURRENCY, async entry => {
+      const base = await this.readCandidate(runsReal, entry, meta => meta.startedAt <= now && !isTempDir(meta.dir))
+      if (!base) return null
+      if (base.meta.script === 'codex-review') {
+        if (!base.exit || base.meta.startedAt < since) return null
+        if (base.exit.code !== 0 && base.exit.code !== 2 && base.exit.code !== 3) return null
+      }
+      return base
+    })
+
+    const candidates = scanned.filter((item): item is NonNullable<typeof item> => item !== null)
+    const activePids = candidates.filter(c => !c.exit).map(c => c.meta.pid)
+    const processMap = activePids.length ? await this.inspectProcesses(activePids) : new Map<number, DispatchProcessInfo>()
+
+    const reviews: EffectReviewRun[] = []
+    const writeCandidates: typeof candidates = []
+    for (const item of candidates) {
+      if (item.meta.script === 'codex-review') {
+        const code = item.exit?.code
+        if (code === 0 || code === 2 || code === 3) {
+          reviews.push({
+            id: item.id,
+            dir: item.meta.dir,
+            session: item.meta.session,
+            startedAt: item.meta.startedAt,
+            exitCode: code,
+          })
+        }
+      } else {
+        writeCandidates.push(item)
+      }
+    }
+
+    const writeRows = await mapLimited(writeCandidates, IO_CONCURRENCY, async (item): Promise<EffectWriteRun | null> => {
+      const taskRaw = await this.readTaskText(item.runDir, item.meta.script, SMALL_FILE_BYTES)
+      if (roleFor(item.meta.script, taskRaw) !== 'write') return null
+      const running = !item.exit && this.isProcessAliveForRun(processMap.get(item.meta.pid), item.meta)
+      const agent = agentFor(item.meta.script)
+      const beforeWindow = item.meta.startedAt < since
+      const { thread, logs } = await this.collectEffectLogs(item.runDir, agent, item.exit?.endedAt, !running)
+      // 窗口之前且无会话编号的记录不可能与窗口内续接合并，直接跳过。
+      if (beforeWindow && !thread) return null
+      const outcome = running ? null : await this.readOutcome(item.runDir)
+      return {
+        id: item.id,
+        agent,
+        model: item.meta.model,
+        title: extractTitle(item.meta.script, item.meta.dir, taskRaw),
+        dir: item.meta.dir,
+        session: item.meta.session,
+        thread,
+        startedAt: item.meta.startedAt,
+        ...(item.exit && { endedAt: item.exit.endedAt, exitCode: item.exit.code }),
+        running,
+        ...(outcome && { outcome }),
+        logs,
+      }
+    })
+
+    return {
+      writes: writeRows.filter((item): item is EffectWriteRun => item !== null),
+      reviews,
+    }
   }
 
   /** 按派活目录名列出有合法记录的日期（YYYY-MM-DD，升序）。 */

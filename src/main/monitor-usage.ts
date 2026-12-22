@@ -4,7 +4,7 @@ import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import type { AgyUsageReader } from './agy-usage.ts'
 import { readApiCredits } from './api-credits.ts'
-import type { GroupUsage, GroupUsageRequest, LogUsageRequest } from './log-usage.ts'
+import type { EffectUsageRequest, GroupUsage, GroupUsageRequest, LogUsageRequest } from './log-usage.ts'
 import type { ProjectUsage, SessionUsage } from '../shared/project-usage.ts'
 import type { LocalDailyUsage, LocalQuota, LocalUsage, LocalUsageSnapshot } from './ipc.ts'
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
@@ -285,6 +285,11 @@ export class MonitorUsageReader {
   async group(group: GroupUsageRequest) {
     const result = await this.request<GroupUsage>('logs', { group }, 120_000)
     return result?.tasks instanceof Map ? result : undefined
+  }
+
+  async effect(effect: EffectUsageRequest) {
+    const result = await this.request<{ totals?: Record<string, number> }>('logs', { effect }, 120_000)
+    return result?.totals && typeof result.totals === 'object' ? result.totals : undefined
   }
 
   /** 后台仍刷新额度，本地用量沿用上次扫描结果。 */
