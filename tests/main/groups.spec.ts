@@ -340,7 +340,7 @@ it('旧任务已经报过中断，重启不把它当作在跑，也不再通知�
   at.runs.push(lost)
   await groups.chat('cg-1')
   now += 2000
-  expect((await at.said(groups)).at(-1)![1]).toBe('failed')
+  await until(async () => expect((await at.said(groups)).at(-1)![1]).toBe('failed'))
   await groups.shutdown()
   const again = at.open(() => now)
   await again.resume()
@@ -438,6 +438,9 @@ it('重启后分清还在跑和关着时交回的活，等原来的活结束只�
   const prompt = (await at.texts())[1]!
   expect(prompt).toContain('监控台刚重启，你上一轮被打断了')
   expect(prompt).toContain('还在跑的活：Codex「改查询」')
+  await until(async () => expect((await again.chat('cg-1'))!.claude).toBeUndefined())
+  // 在等 Codex 交回，不算 Claude 自己也在做。
+  expect((await again.board())!.items.filter(item => item.kind === 'running').map(item => item.from)).toEqual(['codex'])
   expect(prompt).toContain('重启期间已结束的活：Antigravity「检查页面」做完了，报告：给总指挥：改快了一半。')
   expect(prompt).toContain('请接着做完原来的事，不要重复派已经在跑的活')
   expect(prompt).not.toMatch(/细节|旧任务|别群的活/u)
@@ -856,6 +859,69 @@ it('刚说完就退出、Claude 还在检查登录时，这句话照样送到并
   const again = at.open()
   expect((await at.said(again)).some(([from, , text]) => from === 'me' && text === '一直干')).toBe(true)
 }, 15_000)
+
+it('过了退出等待期限登录检查才通过，不再启动 Claude', async () => {
+  const at = await setup(), groups = at.open(Date.now, undefined, 50)
+  const ready = await at.available(), gate = Promise.withResolvers<typeof ready>()
+  at.available.mockReturnValueOnce(gate.promise)
+  const saying = groups.say('cg-1', '一直干')
+  await until(() => expect(at.available).toHaveBeenCalledTimes(2))
+  await groups.shutdown()
+  gate.resolve(ready)
+  expect(await saying).toBe('failed')
+  await expect(at.calls()).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await at.entry()).not.toHaveProperty('session')
+})
+
+it('只说了句话、后台任务还在运行时算正在做，群卡片、总看板、一天小结和进度答复一致', async () => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', '制作样稿')
+  await until(async () => {
+    const chat = (await groups.chat('cg-1'))!
+    expect(chat.messages.at(-1)?.text).toBe('样稿正在制作')
+    expect(chat.claude).toBeUndefined()
+  })
+  expect((await groups.chat('cg-1'))!.tasks[0]?.state).toBe('running')
+  expect((await groups.board())!.items.map(item => item.kind)).toEqual(['running'])
+  expect((await groups.recap())!.todo).toMatchObject([{ kind: 'running' }])
+  await groups.say('cg-1', '进度如何')
+  expect((await groups.chat('cg-1'))!.messages.at(-1)?.text).toContain('还在做')
+})
+
+it('已经总结过，后台还留着网页服务时仍算做完，四处一致', async () => {
+  const at = await setup(), groups = at.open()
+  await groups.say('cg-1', '汇总样稿')
+  await until(async () => {
+    const chat = (await groups.chat('cg-1'))!
+    expect(chat.messages.at(-1)?.kind).toBe('summary')
+    expect(chat.claude).toBeUndefined()
+  })
+  expect(groups.count).toBe(1)
+  expect((await groups.chat('cg-1'))!.tasks[0]?.state).toBe('done')
+  expect((await groups.board())!.items.map(item => item.kind)).toEqual(['done'])
+  expect((await groups.recap())!.todo).toEqual([])
+  await groups.say('cg-1', '进度如何')
+  expect((await groups.chat('cg-1'))!.messages.at(-1)?.text).toContain('已经做完了')
+})
+
+it('退出时没送到、留着补发的首项任务，重开后真补发出去才算下达，只发一次', async () => {
+  const at = await setup(), id = '12345678-0000-4000-8000-000000000002', text = '先做样稿'
+  const groups = at.open()
+  await groups.say('cg-1', '先看看')
+  await until(() => expect(groups.count).toBe(0))
+  await groups.shutdown()
+  const file = join(at.store, 'groups.json'), index = JSON.parse(await readFile(file, 'utf8'))
+  index['cg-1'].interrupted = { at: Date.now(), runs: [], look: false, delivery: { offset: 0, inputs: [{ message: { id, at: Date.now(), from: 'me', kind: 'say', text }, words: text }] } }
+  await writeFile(file, JSON.stringify(index))
+  const next = at.open(), ready = await at.available()
+  at.available.mockResolvedValue({ ...ready, state: { ...ready.state, available: false } } as never)
+  expect(await next.say('cg-1', text, undefined, [], false, '', id)).not.toBe('ok')
+  at.available.mockResolvedValue(ready)
+  expect(await next.say('cg-1', text, undefined, [], false, '', id)).toBe('ok')
+  expect(await next.say('cg-1', text, undefined, [], false, '', id)).toBe('ok')
+  await until(async () => expect((await at.texts()).filter(row => row.includes(text))).toHaveLength(1))
+  expect((await next.chat('cg-1'))!.messages.filter(m => m.id === id)).toHaveLength(1)
+})
 
 it('点了通知后，左栏隔 15 秒来取也还带着要切到的群，过一阵就不再带', async () => {
   const at = await setup()
@@ -4167,4 +4233,56 @@ it('effect 旧记录退出码 3 记为 returned 且不算没做完，143/124/1 �
   expect(resultByTitle.get('无卡退出码 0')).toBe('no_card')
   expect(resultByTitle.get('无卡退出码 1')).toBe('unfinished')
   expect(resultByTitle.get('无卡退出码 3')).toBe('unfinished')
+})
+
+it('立项的项目用批准时的模型，改分工页不影响它；上下文上限和别的群仍照分工页', async () => {
+  const at = await setup(), groups = at.open(), id = '12345678-0000-4000-8000-000000000002'
+  const other = join(at.home, '资料册')
+  await mkdir(other)
+  // 左栏里已经有这个文件夹的群，这里还没有登记过。
+  at.source.push({ key: 'dir:' + other, name: '资料册', chats: [{ dir: other, hidden: false }] })
+  const key = await groups.registerProject(other, id, '岗位分工', { lead: { model: 'opus', effort: 'high' } })
+  chosen.lead = { ...follow, model: 'sonnet', effort: 'low', context: 200000 }
+  for (const group of [key, 'cg-1']) {
+    expect(await groups.say(group, '问我')).toBe('ok')
+    await until(() => expect(groups.count).toBe(0))
+  }
+  // 空闲时再说一句，不会因为和分工页不同而重开。
+  expect(await groups.say(key, '问我')).toBe('ok')
+  await until(() => expect(groups.count).toBe(0))
+  const calls = await at.calls()
+  expect(calls.map(call => call.args.join(' ').match(/--model (\S+) --effort (\S+)/u)?.slice(1))).toEqual([['opus', 'high'], ['sonnet', 'low']])
+  expect(calls.map(call => call.limit)).toEqual(['200000', '200000'])
+})
+
+it('立项要求在后续新对话中保留，首项任务可从会话回执或群记录识别', async () => {
+  const at = await setup([]), groups = at.open()
+  const id = '12345678-0000-4000-8000-000000000001', note = '依据产品说明.md，' + '岗位分工'.repeat(800) + '本期不做推送'
+  const key = await groups.registerProject(at.dir, id, note, {})
+  expect((await groups.decisions())!.items).toEqual([])
+  await groups.shutdown()
+  const file = join(at.store, createHash('sha256').update(key).digest('hex').slice(0, 24) + '.jsonl')
+  const extra = Array.from({ length: 13 }, (_, i) => JSON.stringify({ id: String(i), kind: 'note', from: 'claude', text: '要求' + i, at: Date.now() + i }))
+  await appendFile(file, extra.join('\n') + '\n')
+  const next = at.open(), text = '先制作样稿'
+  expect(await next.registerProject(at.dir, id, note, {})).toBe(key)
+  expect(await next.registered(at.dir)).toBe(true)
+  expect(await next.registered(at.dir + '别处')).toBe(false)
+  expect(await next.say(key, text, undefined, [], false, '', id)).toBe('ok')
+  await until(async () => expect(await at.texts()).toHaveLength(1))
+  expect((await at.texts())[0]!.split(note)).toHaveLength(2)
+  await until(() => expect(next.count).toBe(0))
+  await next.shutdown()
+  // 模拟已写入助手会话、尚未追加到群记录时退出。
+  const rows = (await readFile(file, 'utf8')).trim().split('\n').filter(line => JSON.parse(line).id !== id)
+  await writeFile(file, rows.join('\n') + '\n')
+  for (let i = 0; i < 2; i++) {
+    const restarted = at.open()
+    expect(await restarted.say(key, text, undefined, [], false, '', id)).toBe('ok')
+    const messages = (await restarted.chat(key))!.messages
+    expect(messages.filter(m => m.id === id)).toHaveLength(1)
+    expect(messages.filter(m => m.text === note)).toHaveLength(1)
+    await restarted.shutdown()
+  }
+  expect(await at.texts()).toHaveLength(1)
 })

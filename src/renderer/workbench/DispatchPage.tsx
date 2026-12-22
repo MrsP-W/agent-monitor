@@ -4,6 +4,8 @@ import { IconAlarmClockOutlineMedium, IconChevronLeftOutlineMedium, IconChevronR
 import { useForeground } from './foreground.ts'
 import { DispatchAuto, resetAutoMemory } from './DispatchAuto.tsx'
 import { DispatchChanges, pendingNotes, resetChangesMemory, unsentChanges } from './DispatchChanges.tsx'
+import { charterPrefix, committeeFocus } from '../../shared/committee.ts'
+import { CommitteeProposal, CommitteeRow, CommitteeStrip, DispatchCommittee, openCase, resetCommitteeMemory, useCommittee } from './DispatchCommittee.tsx'
 import { EffectView } from './DispatchEffect.tsx'
 import { BoardViews, boardPanel, DayRecapView, DecisionsView, daysMemory, resetDaysMemory, type DaysTarget } from './DispatchDays.tsx'
 import { Ava, DISPATCH_REFRESH_MS, Markdown, Results, Tag, usePolled } from './DispatchParts.tsx'
@@ -61,7 +63,7 @@ function permitEnds(messages: readonly GroupMessage[]): ReadonlyMap<string, Perm
 }
 
 /** 换页再回来还停在原处（是不是正在写「另开一件事」的第一句、哪些群正在开、刚合回或不要了还没在清单里读回来的事；「全部项目」停在哪个视图、小结的日子、决定记录的搜索词和成效的天数记在 DispatchDays 的 daysMemory）：选中的群（没有就是「全部项目」）、是不是开着分工页或看改动、点开的活、每个群没发出去的草稿和附件、在页面里切过的「只看不改」还是「动手做」、哪些群正在压缩和刚压缩的结果、每个群的任务卡是展开还是收起、每个群关掉了哪些顶部提示、上次看到的聊天、总看板和分工、哪些角色还在存。 */
-const memory: { key?: string | undefined; composing?: string | undefined; opening: ReadonlySet<string>; ended: ReadonlyMap<string, 'merged' | 'dropped'>; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles' | 'changes' | 'preview' | 'auto'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; looks: ReadonlyMap<string, boolean>; compacting: ReadonlySet<string>; compacted: ReadonlyMap<string, Compacted>; cards: Map<string, CardChoice>; closed: Map<string, Closed>; chats: Map<string, GroupChat>; board?: BoardSnapshot | null | undefined; roles?: RolesSnapshot | null | undefined; savingRoles: ReadonlySet<RoleId> } = { opening: new Set(), ended: new Map(), savingRoles: new Set(), view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), looks: new Map(), compacting: new Set(), compacted: new Map(), cards: new Map(), closed: new Map(), chats: new Map() }
+const memory: { key?: string | undefined; composing?: string | undefined; opening: ReadonlySet<string>; ended: ReadonlyMap<string, 'merged' | 'dropped'>; focused?: number | undefined; view: 'list' | 'chat'; panel: 'chat' | 'roles' | 'changes' | 'preview' | 'auto' | 'committee' | 'proposal'; opened?: Opened | undefined; drafts: ReadonlyMap<string, string>; speaking: ReadonlySet<string>; files: ReadonlyMap<string, readonly Attached[]>; looks: ReadonlyMap<string, boolean>; compacting: ReadonlySet<string>; compacted: ReadonlyMap<string, Compacted>; cards: Map<string, CardChoice>; closed: Map<string, Closed>; chats: Map<string, GroupChat>; board?: BoardSnapshot | null | undefined; roles?: RolesSnapshot | null | undefined; savingRoles: ReadonlySet<RoleId> } = { opening: new Set(), ended: new Map(), savingRoles: new Set(), view: 'chat', panel: 'chat', drafts: new Map(), speaking: new Set(), files: new Map(), looks: new Map(), compacting: new Set(), compacted: new Map(), cards: new Map(), closed: new Map(), chats: new Map() }
 /** 取到的缩略图，换页、重画都不再取。 */
 const thumbs = new Map<string, Promise<string | null>>()
 /** 缩略图最多记这么多张，多了先丢最久没看的。 */
@@ -70,7 +72,7 @@ const THUMB_LIMIT = 200
 const watchers = new Set<() => void>()
 const changed = () => { for (const sync of watchers) sync() }
 /** 测试之间清掉记住的看法。 */
-export function resetDispatchMemory() { memory.key = undefined; memory.composing = undefined; memory.opening = new Set(); memory.ended = new Map(); memory.focused = undefined; memory.view = 'chat'; memory.panel = 'chat'; resetAutoMemory(); memory.roles = undefined; memory.savingRoles = new Set(); roleQueue = undefined; memory.opened = undefined; memory.drafts = new Map(); memory.speaking = new Set(); memory.files = new Map(); memory.looks = new Map(); memory.compacting = new Set(); memory.compacted = new Map(); memory.cards = new Map(); memory.closed = new Map(); memory.chats = new Map(); memory.board = undefined; thumbs.clear(); resetChangesMemory(); resetPreviewMemory(); resetDaysMemory() }
+export function resetDispatchMemory() { memory.key = undefined; memory.composing = undefined; memory.opening = new Set(); memory.ended = new Map(); memory.focused = undefined; memory.view = 'chat'; memory.panel = 'chat'; resetAutoMemory(); memory.roles = undefined; memory.savingRoles = new Set(); roleQueue = undefined; memory.opened = undefined; memory.drafts = new Map(); memory.speaking = new Set(); memory.files = new Map(); memory.looks = new Map(); memory.compacting = new Set(); memory.compacted = new Map(); memory.cards = new Map(); memory.closed = new Map(); memory.chats = new Map(); memory.board = undefined; thumbs.clear(); resetChangesMemory(); resetPreviewMemory(); resetDaysMemory(); resetCommitteeMemory() }
 let serial = 0
 /** 保存分工排着队来，换页也不断。 */
 let roleQueue: Promise<RolesSnapshot | null> | undefined
@@ -225,10 +227,13 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   /** 「全部项目」停在哪个视图：换群、换页回来都还是它。 */
   const [mode, setModeNow] = useState(daysMemory.mode)
   const setMode = useCallback((next: BoardMode) => { daysMemory.mode = next; setModeNow(next) }, [])
+  /** 从通知进委员会时换一个，让那一页按要看的立项重新打开。 */
+  const [visit, setVisit] = useState(0)
   useEffect(() => {
     const target = wanted.current
-    // 点了系统通知进来的，切到发通知的那个群。
-    if (focus && focus.at !== memory.focused && groups.some(group => group.key === focus.key)) { memory.focused = focus.at; choose(focus.key) }
+    // 点了委员会的通知，打开那一次立项；点了群的通知，切到发通知的那个群。
+    if (focus && focus.at !== memory.focused && focus.key.startsWith(committeeFocus)) { memory.focused = focus.at; openCase(focus.key.slice(committeeFocus.length)); choose(undefined); setVisit(focus.at); setPanel('committee') }
+    else if (focus && focus.at !== memory.focused && groups.some(group => group.key === focus.key)) { memory.focused = focus.at; choose(focus.key) }
     else if (target !== undefined && wantedFrom.current !== undefined && composingNow.current !== wantedFrom.current) {
       // 另开的事建好了，但清单回来前他已经去看别的了：不拉回来，第一句也不再留在写它的那一页。
       wanted.current = undefined; wantedFrom.current = undefined
@@ -336,6 +341,13 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
   const showPreview = panel === 'preview' && !showRoles && canPreview && !fresher
   /** 自动开工占着聊天的位置：只有群有，另开的事没有。 */
   const showAuto = panel === 'auto' && !showRoles && info !== undefined && !info.thing && !fresher
+  /** 项目成立委员会：后台带了才有入口；「看立项书」只在它建的群里有。 */
+  const committee = bridge.committee, council = useCommittee(committee)
+  const showCommittee = panel === 'committee' && !showRoles && committee !== undefined && council !== null
+  const founding = info && !info.thing ? council?.cases.find(item => item.approved?.key === info.key && item.proposal) : undefined
+  const showProposal = panel === 'proposal' && !showRoles && council != null && founding !== undefined
+  /** 项目建好了：等群出现在清单里就切过去。 */
+  const openBuilt = useCallback((built: string) => { wanted.current = built; wantedFrom.current = undefined; refreshGroups() }, [refreshGroups])
   // 群聊开着时跟着群清单的节奏读它的自动开工规则：有需要他看、还没看过的结果，入口上带提醒圆点。
   const autoKey = info && !info.thing && !fresher && !showAuto && !showRoles && panel === 'chat' ? info.key : undefined
   const readAuto = useMemo(() => autoKey === undefined ? undefined : () => bridge.rules(autoKey), [bridge, autoKey])
@@ -550,13 +562,13 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
       else if (dropAsk) setDropAsk(false)
       else if (confirm) setConfirm(false)
       else if (opened) closeDrawer()
-      else if (showRoles || showChanges || showPreview || showAuto) setPanel('chat')
+      else if (showRoles || showChanges || showPreview || showAuto || showProposal) setPanel('chat')
       else return
       event.preventDefault()
     }
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
-  }, [haltAsk, dropAsk, confirm, opened, closeDrawer, showRoles, showChanges, showPreview, showAuto])
+  }, [haltAsk, dropAsk, confirm, opened, closeDrawer, showRoles, showChanges, showPreview, showAuto, showProposal])
 
   const stop = async () => {
     if (!opened || stopping) return
@@ -642,11 +654,14 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
       <nav className={css.groups} aria-label={t('dispatch.groups')}>
         <div className={css.gHead}><h2>{t('dispatch.groups')}</h2><span>
           {hasRoles && <button type="button" className={css.btn} aria-pressed={showRoles} onClick={toggleRoles}>{t('dispatch.roles')}</button>}{addButton}</span></div>
-        <ul><li><BoardRowButton sections={sections} loading={board === undefined} current={all && !showRoles} t={t} onClick={() => choose(undefined)} /></li>
-          {family.roots.map(group => <li key={group.key}><GroupRow group={group} asks={asks.get(group.key) ?? 0} current={group.key === (root?.key ?? key) && !showRoles} now={now} t={t} onClick={() => choose(group.key)} /></li>)}</ul>
+        <ul><li><BoardRowButton sections={sections} loading={board === undefined} current={all && !showRoles && !showCommittee} t={t} onClick={() => choose(undefined)} /></li>
+          {committee && council !== null && <li data-committee=""><CommitteeRow snapshot={council} current={showCommittee} t={t} onClick={() => { quiet(); setPanel('committee'); setView('chat') }} /></li>}
+          {family.roots.map(group => <li key={group.key}><GroupRow group={group} asks={asks.get(group.key) ?? 0} current={group.key === (root?.key ?? key) && !showRoles && !showCommittee} now={now} t={t} onClick={() => choose(group.key)} /></li>)}</ul>
       </nav>
       {pageWidth > 0 && <PaneSplit pane="groups" axis="x" label={t('resize.groups')} fit={fit} style={{ left: GROUPS_INSET + fit.value }} onResize={resize} onReset={() => resize(undefined)} />}
       {showRoles ? <DispatchRoles snapshot={roles} saving={savingRoles} t={t} onSave={saveRole} onBack={leaveRoles} />
+        : showCommittee ? <DispatchCommittee key={visit} bridge={committee} voice={bridge} snapshot={council ?? undefined} t={t} now={now} hasGroup={hasGroup} onBack={() => setView('list')} onOpenGroup={openBuilt} />
+        : showProposal ? <CommitteeProposal key={founding.id} item={founding} models={council.models} t={t} now={now} onBack={() => setPanel('chat')} />
         : info && showChanges ? <DispatchChanges key={info.key} group={info} chat={chat} bridge={bridge} t={t} now={now} onSend={(text, named) => send(info.key, text, false, undefined, { files: [], named })} onBack={() => setPanel('chat')}
           previewUnsent={() => previewUnsent(info.key)} thing={info.thing} onMerged={() => merged(info.key, info.thing?.title ?? '')} onParent={() => { if (info.thing) { choose(info.thing.parent); setPanel('changes') } }} />
         : info && root && bridge.previews && showPreview ? <DispatchPreview key={info.key} group={info} places={[root, ...live.filter(item => item.thing?.state === 'open')]} chat={chat} previews={bridge.previews} bridge={bridge} t={t} now={now}
@@ -667,7 +682,8 @@ export function DispatchPage({ bridge, initial, t, sessions, titleOf, onOpenSess
         : info ? <Chat key={info.key} info={info} chat={chat} pending={pending.filter(item => item.key === info.key)} draft={drafts.get(info.key) ?? ''} files={attached.get(info.key) ?? []} error={sayError?.key === info.key ? sayError.text : undefined}
         openId={opened?.id} haltAsk={haltAsk} halting={halting} now={now} t={t} bridge={bridge}
         rivals={sessions ? rivalSessions(sessions, info.thing ? info : { dir: info.dir, sessions: [...info.sessions ?? [], ...live.flatMap(item => item.sessions ?? [])] }, now) : NONE} titleOf={titleOf ?? (session => session.title)} onOpenSession={onOpenSession}
-        bar={root && (live.length > 0 || shut.length > 0) ? <ThingsBar root={root} live={live} closed={shut} current={info.key} now={now} t={t} onPick={choose} onDropAsk={info.thing && thingLive(info.thing) ? () => { quiet(); setDropAsk(true) } : undefined} /> : undefined}
+        bar={<>{council && founding && <CommitteeStrip item={founding} models={council.models} t={t} onOpen={() => { quiet(); setPanel('proposal') }} />}
+          {root && (live.length > 0 || shut.length > 0) && <ThingsBar root={root} live={live} closed={shut} current={info.key} now={now} t={t} onPick={choose} onDropAsk={info.thing && thingLive(info.thing) ? () => { quiet(); setDropAsk(true) } : undefined} />}</>}
         sayTo={info.thing ? t('dispatch.thing.sayTo', { title: info.thing.title }) : live.length > 0 ? t('dispatch.thing.sayToMain') : undefined}
         onNewThing={root ? () => { quiet(); setComposing(root.key) } : undefined} onMain={info.thing ? () => choose(info.thing!.parent) : undefined}
         dropAsk={dropAsk} dropping={dropping} onDropAsk={setDropAsk} onDrop={() => void drop()}
@@ -1335,6 +1351,8 @@ function Message({ message, asking, ended, marked, latest, parts }: { message: G
   useLayoutEffect(() => bubble.current ? markMentions(bubble.current, t) : undefined, [message.text, t])
   const anchor = { 'data-msg': message.id, 'data-reveal': marked ? '' : undefined, tabIndex: -1 }
   // 记下的长期要求：居中的一行小字，不算谁说的话。
+  if (message.kind === 'note' && message.id.startsWith(charterPrefix)) return <details className={css.charter} {...anchor}>
+    <summary><IconChevronRightOutlineMedium size={10} />{t('dispatch.committee.charter')}</summary><p>{message.text}</p></details>
   if (message.kind === 'note') return <p className={css.note} {...anchor} role="note">{t('dispatch.note', { text: message.text })}</p>
   if (who === 'me') return <article className={css.msg} {...anchor} data-mine="" data-agent="me" data-wait={message.id.startsWith('pending:') ? '' : undefined}>
     <Ava who="me" t={t} /><div className={css.mBody}><p className={css.mWho}><span className={css.hidden}>{t('dispatch.me')}</span>{message.look && !message.query && <Tag s="look">{t('dispatch.look.on')}</Tag>}{time}</p><div ref={bubble} className={css.bubble}>

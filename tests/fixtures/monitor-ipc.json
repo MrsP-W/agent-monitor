@@ -3,5 +3,10 @@
     "attention", "autoloop", "autoloop-answer", "chat-send", "chat-state", "dispatch", "explain", "explain-key", "files", "installations",
     "listen", "model-key", "model-read", "model-save", "open-external", "open-session", "processes", "read", "settings", "usage", "usage-alerts"
   ],
-  "events": ["autoloop-changed", "autoloop-focus", "changed", "chat-changed", "focus", "foreground", "fullscreen", "hearing", "visible"]
+  "committeeActions": [
+    "committee-read", "committee-attach", "committee-discard", "committee-begin", "committee-meet", "committee-settle",
+    "committee-carry-on", "committee-drop", "committee-pick", "committee-set-bot", "committee-revise", "committee-shelve",
+    "committee-check-name", "committee-approve", "committee-resume"
+  ],
+  "events": ["autoloop-changed", "autoloop-focus", "changed", "chat-changed", "committee-changed", "focus", "foreground", "fullscreen", "hearing", "visible"]
 }

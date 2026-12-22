@@ -123,10 +123,13 @@ def check(bundle):
     inventory = json.loads((source / 'tests/fixtures/monitor-ipc.json').read_text())
     channels = set(inventory['requests'])
     events = set(inventory['events'])
-    require((len(channels), len(events)) == (21, 9), 'IPC 清单应包含 21 个请求和 9 个推送')
+    require((len(channels), len(events)) == (21, 10), 'IPC 清单应包含 21 个请求和 10 个推送')
     check_model_schemas(app / 'model-schemas.json')
     require((app / 'model-resolver.cjs').is_file(), '缺少离线模型解析器')
     preload = (app / 'preload.cjs').read_text()
+    for code in [main, preload]:
+        actions = set(re.findall(r"""["'](committee-[a-z-]+)["']""", code))
+        require(actions == set(inventory['committeeActions']), '委员会调度动作与清单不符，请同步主进程和预加载脚本')
     preview = json.loads((source / 'scripts/preview-ipc.json').read_text())
     require(preview['request'] in channels and preview['event'] in events, '清单缺少看效果通道')
     for action in preview['actions']:

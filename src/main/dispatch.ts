@@ -733,6 +733,41 @@ function isInsideRoot(target: string, root: string): boolean {
   return target === root || target.startsWith(root.endsWith(sep) ? root : root + sep)
 }
 
+export async function readDispatchTail(runDir: string, name: 'stderr.log' | 'events.jsonl'): Promise<FileCache<string> | undefined> {
+  const filePath = join(runDir, name)
+  let handle
+  try {
+    const info = await lstat(filePath)
+    if (info.isSymbolicLink() || !info.isFile()) return
+    const real = await realpath(filePath)
+    if (!isInsideRoot(real, runDir)) return
+    handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW)
+    const fInfo = await handle.stat({ bigint: true })
+    if (!fInfo.isFile()) return
+    const totalSize = Number(fInfo.size)
+    const toRead = Math.min(totalSize, STDERR_TAIL_BYTES)
+    const start = totalSize - toRead
+    const buf = Buffer.allocUnsafe(toRead)
+    let offset = 0
+    while (offset < toRead) {
+      const { bytesRead } = await handle.read(buf, offset, toRead - offset, start + offset)
+      if (!bytesRead) break
+      offset += bytesRead
+    }
+    // 从中间截尾时跳过开头残缺的 UTF-8 延续字节，避免出现替换字符。
+    let lead = 0
+    if (start > 0) {
+      while (lead < offset && (buf[lead]! & 0xc0) === 0x80) lead++
+    }
+    const text = buf.toString('utf8', lead, offset)
+    return { ino: fInfo.ino, size: totalSize, mtimeMs: Number(fInfo.mtimeNs) / 1e6, limit: STDERR_TAIL_BYTES, value: text }
+  } catch {
+    return
+  } finally {
+    await handle?.close()
+  }
+}
+
 function evictOld<K, V>(map: Map<K, V>, max = MAX_CACHE_ENTRIES): void {
   while (map.size > max) {
     const first = map.keys().next().value
@@ -1225,46 +1260,14 @@ export class Dispatch {
       return ''
     }
 
-    let handle
-    try {
-      const info = await lstat(filePath)
-      if (info.isSymbolicLink() || !info.isFile()) return ''
-      const real = await realpath(filePath)
-      if (!isInsideRoot(real, runDir)) return ''
-      handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW)
-      const fInfo = await handle.stat({ bigint: true })
-      if (!fInfo.isFile()) return ''
-      const totalSize = Number(fInfo.size)
-      const toRead = Math.min(totalSize, STDERR_TAIL_BYTES)
-      const start = totalSize - toRead
-      const buf = Buffer.allocUnsafe(toRead)
-      let offset = 0
-      while (offset < toRead) {
-        const { bytesRead } = await handle.read(buf, offset, toRead - offset, start + offset)
-        if (!bytesRead) break
-        offset += bytesRead
-      }
-      // 从中间截尾时跳过开头残缺的 UTF-8 延续字节，避免出现替换字符。
-      let lead = 0
-      if (start > 0) {
-        while (lead < offset && (buf[lead]! & 0xc0) === 0x80) lead++
-      }
-      const text = buf.toString('utf8', lead, offset)
-      this.stderrTailCache.set(filePath, {
-        ino: fInfo.ino,
-        size: totalSize,
-        mtimeMs: Number(fInfo.mtimeNs) / 1e6,
-        limit: STDERR_TAIL_BYTES,
-        value: text,
-      })
-      evictOld(this.stderrTailCache)
-      return text
-    } catch {
+    const tail = await readDispatchTail(runDir, 'stderr.log')
+    if (!tail) {
       this.stderrTailCache.delete(filePath)
       return ''
-    } finally {
-      await handle?.close()
     }
+    this.stderrTailCache.set(filePath, tail)
+    evictOld(this.stderrTailCache)
+    return tail.value
   }
 
   private async readThreadId(runDir: string): Promise<string | null> {

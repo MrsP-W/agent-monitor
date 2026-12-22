@@ -29,10 +29,11 @@ export async function environment(home: string) {
 /** slow：要成批写文件的操作。半路掐断会留下只更新了一半的文件夹，多等一会儿。 */
 type Git = (args: string[], options?: { input?: string; index?: string; limit?: number; slow?: boolean }) => Promise<string>
 
-export function commands(dir: string, env: NodeJS.ProcessEnv): Git {
+export function commands(dir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Git {
   // 项目检查脚本也会调用 Git，不能让它们把通配符当成文件名。
   const literal = { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', GIT_NO_LAZY_FETCH: '1' }
   return (args, { input, index, limit = 16 * MAX_TEXT, slow = false } = {}) => new Promise((resolve, reject) => {
+    signal?.throwIfAborted()
     const committing = args[0] === 'commit', base = committing ? env : literal
     // 使用者若让 Git 省掉空白行前的空格，逐行解析会少算行号，读取时统一关掉。
     const child = spawn('git', committing ? args : ['-c', 'core.fsmonitor=false', '-c', 'diff.suppressBlankEmpty=false', ...args], {
@@ -46,7 +47,9 @@ export function commands(dir: string, env: NodeJS.ProcessEnv): Git {
       stopped = reason
       try { process.kill(-child.pid, 'SIGKILL') } catch {}
     }
-    const timer = setTimeout(() => stop('timeout'), committing || slow ? 5 * 60_000 : 10_000)
+    const abort = () => stop('timeout')
+    signal?.addEventListener('abort', abort, { once: true })
+    const timer = setTimeout(abort, committing || slow ? 5 * 60_000 : 10_000)
     const collect = (chunks: Buffer[]) => (data: Buffer) => {
       bytes += data.length
       if (bytes > limit) stop('overflow')
@@ -58,6 +61,7 @@ export function commands(dir: string, env: NodeJS.ProcessEnv): Git {
     child.stdin.end(input)
     child.on('error', reject)
     child.on('close', code => {
+      signal?.removeEventListener('abort', abort)
       clearTimeout(timer)
       if (stopped || code !== 0) reject(new GitError(code, Buffer.concat(errors).toString().trim(), stopped, Buffer.concat(output).toString()))
       else resolve(Buffer.concat(output).toString())

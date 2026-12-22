@@ -16,7 +16,7 @@ type ModelGroup = { label: string; models: readonly RoleModel[] }
 const roleGroup = (id: RoleId): Agent => id.startsWith('agy') ? 'antigravity' : id.startsWith('codex') ? 'codex' : 'claude'
 const effortKeys = { default: 'dispatch.roleEffort.default', low: 'dispatch.roleEffort.low', medium: 'dispatch.roleEffort.medium', high: 'dispatch.roleEffort.high', xhigh: 'dispatch.roleEffort.xhigh', max: 'dispatch.roleEffort.max', ultra: 'dispatch.roleEffort.ultra' } as const
 /** 不认识的强度照原样写。 */
-const effortText = (id: string, t: WorkbenchText) => id in effortKeys ? t(effortKeys[id as keyof typeof effortKeys]) : id || '—'
+export const effortText = (id: string, t: WorkbenchText) => id in effortKeys ? t(effortKeys[id as keyof typeof effortKeys]) : id || '—'
 /** 清单里没有的模型（选不到了，或清单没读到）也要写得出名字。 */
 const looseName = (id: string, t: WorkbenchText) => id === 'default' ? t('dispatch.roleEffort.default') : modelName(id) || id
 
