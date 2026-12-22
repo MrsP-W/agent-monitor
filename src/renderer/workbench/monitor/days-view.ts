@@ -119,4 +119,4 @@ export function sinceDay({ at, outcomeSince }: Pick<EffectSnapshot, 'at' | 'outc
   return t('dispatch.effect.since', { date: text })
 }
 /** 最后结果的状态牌用哪种样式：要改的醒目，没跑完的描边，其余平常。 */
-export const effectTag = { passed: 'done', done: 'done', unreviewed: 'done', no_card: 'done', blocked: 'failed', out_of_scope: 'failed', check_failed: 'failed', not_run: 'stopped', error: 'stopped', unfinished: 'stopped' } as const satisfies Record<EffectResult, string>
+export const effectTag = { passed: 'done', done: 'done', returned: 'done', unreviewed: 'done', no_card: 'done', blocked: 'failed', out_of_scope: 'failed', check_failed: 'failed', not_run: 'stopped', error: 'stopped', unfinished: 'stopped' } as const satisfies Record<EffectResult, string>

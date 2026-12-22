@@ -464,8 +464,8 @@ export const outcomeResults = [
   'no_card',
 ] as const
 export type OutcomeResult = typeof outcomeResults[number]
-/** 成效里每件活的最后结果：有 outcome.json 时用其中的 result；没有时按退出码只分做完和没做完。 */
-export type EffectResult = OutcomeResult | 'done' | 'unfinished'
+/** 成效里每件活的最后结果：有 outcome.json 时用其中的 result（no_card 且退出码非 0 改记 unfinished）；没有时按退出码分做完（0）、交回没过检查（3）和没做完（其余非 0）。 */
+export type EffectResult = OutcomeResult | 'done' | 'returned' | 'unfinished'
 export type EffectDays = 7 | 30
 /** 成效统计里的一件写代码活（同一助手同一会话编号的续接合成一件）。 */
 export interface EffectJob {

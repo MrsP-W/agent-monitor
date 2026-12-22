@@ -559,6 +559,7 @@ export const zh = {
   'dispatch.effect.result.error': '检查时出错',
   'dispatch.effect.result.no_card': '没设验收',
   'dispatch.effect.result.done': '做完了',
+  'dispatch.effect.result.returned': '交回了，没过检查',
   'dispatch.effect.result.unfinished': '没做完',
   'dispatch.reveal.missing': '群里找不到这条消息了',
   'dispatch.groupAsks': '{n} 个问题等你拍板',

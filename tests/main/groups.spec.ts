@@ -3763,6 +3763,8 @@ it('effect 端到端汇总续接、返工、旧记录、一次通过分母、中
     projectName: 'outside-repo',
     tokens: 30_000,
   })
+  expect(topById.get('agy-worker/20260515-163000-203')?.result).toBe('no_card')
+  expect(topById.get('agy-worker/20260515-163500-205')?.result).toBe('unfinished')
   // 缺失 rollout 的件 3 不得进入 top。
   expect(topById.has('codex-worker/20260515-120000-104')).toBe(false)
   expect(snap.top.map(job => [job.id, job.tokens])).toEqual([
@@ -4082,4 +4084,77 @@ it('effect 的 outcomeSince 包含 30 天窗口外更早的有效记录，跳过
   const snap30 = (await groups.effect(30))!
   expect(snap7.outcomeSince).toBe(earliestAt)
   expect(snap30.outcomeSince).toBe(earliestAt)
+})
+
+it('effect 旧记录退出码 3 记为 returned 且不算没做完，143/124/1 仍为 unfinished；no_card 非 0 退出改记 unfinished', async () => {
+  const shopDir = '/work/shop'
+  const at = await setup([{ key: 'cg-1', name: '网店', chats: [{ dir: shopDir, hidden: false }] }])
+  await mkdir(join(at.home, 'bin'), { recursive: true })
+  await writeFile(join(at.home, 'bin', 'codex-worker'), '#!/bin/sh\n')
+
+  const now = new Date(2026, 4, 20, 18, 0, 0).getTime()
+  const sec = (hour: number, minute: number) => Math.floor(new Date(2026, 4, 20, hour, minute, 0).getTime() / 1000)
+  const rolloutDir = join(at.home, 'agent-tools', 'codex-home', 'sessions', '2026', '05', '20')
+  await mkdir(rolloutDir, { recursive: true })
+
+  // Codex 旧记录（无 outcome.json）：退出码 0 -> done，3 -> returned（不算没做完），143/124/1 -> unfinished（算没做完）。
+  const legacyCodes = [
+    { code: 0, pid: 801, min: 10, tokens: 5000, thread: '80000001-0000-4000-8000-000000000001' },
+    { code: 3, pid: 802, min: 15, tokens: 4000, thread: '80000002-0000-4000-8000-000000000002' },
+    { code: 143, pid: 803, min: 20, tokens: 3000, thread: '80000003-0000-4000-8000-000000000003' },
+    { code: 124, pid: 804, min: 25, tokens: 2000, thread: '80000004-0000-4000-8000-000000000004' },
+    { code: 1, pid: 805, min: 30, tokens: 1000, thread: '80000005-0000-4000-8000-000000000005' },
+  ] as const
+  for (const item of legacyCodes) {
+    await writeFile(
+      join(rolloutDir, `rollout-2026-05-20T10-${String(item.min).padStart(2, '0')}-00-${item.thread}.jsonl`),
+      JSON.stringify({ type: 'session_meta', payload: { id: item.thread, cwd: shopDir } }) + '\n'
+      + codexRolloutLine(sec(10, item.min + 1) * 1000, item.tokens),
+    )
+    await writeEffectRun(at.home, 'codex-worker', `20260520-10${String(item.min).padStart(2, '0')}00-${item.pid}`, {
+      startedAt: sec(10, item.min), pid: item.pid, dir: shopDir, model: 'model-old',
+    }, {
+      'task.md': `旧活退出码 ${item.code}`,
+      'exit': `${item.code} ${sec(10, item.min + 2)}`,
+      'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id: item.thread }) + '\n',
+    })
+  }
+
+  // Antigravity 有 outcome.json 为 no_card：退出码 0 保留 no_card（不算没做完），非 0（1/3）改记 unfinished（算没做完）。
+  const noCardCases = [
+    { code: 0, pid: 811, min: 40, tokens: 9000, thread: '90000001-0000-4000-8000-000000000001' },
+    { code: 1, pid: 812, min: 45, tokens: 8000, thread: '90000002-0000-4000-8000-000000000002' },
+    { code: 3, pid: 813, min: 50, tokens: 7000, thread: '90000003-0000-4000-8000-000000000003' },
+  ] as const
+  for (const item of noCardCases) {
+    await writeEffectRun(at.home, 'agy-worker', `20260520-10${String(item.min).padStart(2, '0')}00-${item.pid}`, {
+      startedAt: sec(10, item.min), pid: item.pid, dir: shopDir, model: 'agy-m1',
+    }, {
+      'task.md': `无卡退出码 ${item.code}`,
+      'exit': `${item.code} ${sec(10, item.min + 2)}`,
+      'outcome.json': JSON.stringify({ version: 1, result: 'no_card', retries: 0 }),
+      'events.jsonl': agyUsageLine(item.thread, sec(10, item.min + 1) * 1000, item.tokens, 0, 0, 1),
+    })
+  }
+
+  const dispatch = new Dispatch({ home: at.home, now: () => now, inspectProcesses: async () => new Map() })
+  const reader = new MonitorUsageReader(new URL('../../src/main/monitor-usage-worker.ts', import.meta.url), at.home)
+  cleanups.push(() => reader.close())
+  const groups = at.open(() => now, dispatch, 2000, 60, reader)
+
+  const snap = (await groups.effect(7))!
+  expect(snap.agents.codex.jobs).toBe(5)
+  expect(snap.agents.codex.unfinished).toBe(3) // 143、124、1 算没做完；0 和 3 不算
+  expect(snap.agents.antigravity.jobs).toBe(3)
+  expect(snap.agents.antigravity.unfinished).toBe(2) // no_card 且退出码非 0（1、3）算没做完；0 不算
+
+  const resultByTitle = new Map(snap.top.map(job => [job.title, job.result]))
+  expect(resultByTitle.get('旧活退出码 0')).toBe('done')
+  expect(resultByTitle.get('旧活退出码 3')).toBe('returned')
+  expect(resultByTitle.get('旧活退出码 143')).toBe('unfinished')
+  expect(resultByTitle.get('旧活退出码 124')).toBe('unfinished')
+  expect(resultByTitle.get('旧活退出码 1')).toBe('unfinished')
+  expect(resultByTitle.get('无卡退出码 0')).toBe('no_card')
+  expect(resultByTitle.get('无卡退出码 1')).toBe('unfinished')
+  expect(resultByTitle.get('无卡退出码 3')).toBe('unfinished')
 })

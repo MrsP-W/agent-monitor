@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { Decision, RecapDone, RecapTodo } from '../../src/shared/dispatch.ts'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { dayKey, dayStart, dayTitle, decisionDays, decisionMatches, decisionProjects, doneGroups, filterDecisions, longQuestion, passPercent, searchWords, sinceDay, todoGroups, whenText } from '../../src/renderer/workbench/monitor/days-view.ts'
+import { dayKey, dayStart, dayTitle, decisionDays, decisionMatches, decisionProjects, doneGroups, effectTag, filterDecisions, longQuestion, passPercent, searchWords, sinceDay, todoGroups, whenText } from '../../src/renderer/workbench/monitor/days-view.ts'
 import type { DispatchText, NativeAsk } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
 import type { MonitorSession } from '../../src/renderer/workbench/monitor/model.ts'
 
@@ -72,4 +72,6 @@ it('成效：一次通过从哪天开始记；没有记录写从下一件活开�
   expect(since(null)).toBe('一次通过从下一件活开始记。')
   expect(since(new Date(2026, 11, 14, 23))).toBe('一次通过从12月14日开始记。')
   expect(since(new Date(2025, 11, 31, 9))).toBe('一次通过从2025年12月31日开始记。')
+  expect(effectTag.returned).toBe('done')
+  expect(effectTag.unfinished).toBe('stopped')
 })

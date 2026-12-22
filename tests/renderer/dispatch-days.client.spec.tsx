@@ -662,12 +662,13 @@ it('成效切天数：没读到的显示加载中不留旧天数内容，读过�
 
 it('成效里点一件活打开它的细节，再点一次收起；每种最后结果都有中文说法，没归到项目、没有标题的也写明', async () => {
   const api = bridge()
-  const says: Record<EffectResult, string> = { passed: '审查通过', blocked: '审查有问题要改', unreviewed: '做完了，还没审', out_of_scope: '改到了范围外', check_failed: '验收没过', not_run: '没跑完', error: '检查时出错', no_card: '没设验收', done: '做完了', unfinished: '没做完' }
+  const says: Record<EffectResult, string> = { passed: '审查通过', blocked: '审查有问题要改', unreviewed: '做完了，还没审', out_of_scope: '改到了范围外', check_failed: '验收没过', not_run: '没跑完', error: '检查时出错', no_card: '没设验收', done: '做完了', returned: '交回了，没过检查', unfinished: '没做完' }
   api.effect.mockResolvedValue(effect(7, { top: Object.keys(says).map((result, index) => job(result, index ? `活 ${result}` : '', 2_000_000, { result: result as EffectResult, ...(!index && { project: '', projectName: '' }) })) }))
   await open(api)
   await show('成效')
   const rows = regionTexts('最费的活')
   Object.values(says).forEach((say, index) => expect(rows[index]).toContain(`Codex${say}${index ? '活' : '没有标题的活'}`))
+  expect(within(screen.getByRole('region', { name: '最费的活' })).getByText('交回了，没过检查').getAttribute('data-s')).toBe('done')
   expect(rows[0]).toContain('CX其他')
   const button = screen.getByRole('button', { name: '看这件活的细节：活 blocked' })
   fireEvent.click(button)

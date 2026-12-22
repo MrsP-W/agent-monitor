@@ -673,10 +673,8 @@ function median(values: readonly number[]): number | undefined {
   return (sorted[mid - 1]! + sorted[mid]!) / 2
 }
 
-function isEffectUnfinished(result: EffectResult, lastExitCode: number | undefined): boolean {
-  if (result === 'unfinished' || result === 'not_run' || result === 'check_failed' || result === 'out_of_scope' || result === 'error') return true
-  if (result === 'no_card') return lastExitCode !== 0
-  return false
+function isEffectUnfinished(result: EffectResult): boolean {
+  return result === 'unfinished' || result === 'not_run' || result === 'check_failed' || result === 'out_of_scope' || result === 'error'
 }
 
 export interface GroupsOptions {
@@ -2123,8 +2121,8 @@ export class Groups {
       const tokens = typeof rawTokens === 'number' && rawTokens > 0 ? rawTokens : undefined
       const rework = runs.reduce((sum, run) => sum + (run.outcome?.retries ?? 0), 0) + (runs.length - 1)
       const result: EffectResult = last.outcome
-        ? last.outcome.result
-        : (last.exitCode === 0 ? 'done' : 'unfinished')
+        ? (last.outcome.result === 'no_card' && last.exitCode !== 0 ? 'unfinished' : last.outcome.result)
+        : (last.exitCode === 0 ? 'done' : last.exitCode === 3 ? 'returned' : 'unfinished')
 
       if (tokens !== undefined) {
         ranked.push({
@@ -2144,7 +2142,7 @@ export class Groups {
 
       const bucket = buckets[first.agent]
       bucket.jobs += 1
-      if (isEffectUnfinished(result, last.exitCode)) bucket.unfinished += 1
+      if (isEffectUnfinished(result)) bucket.unfinished += 1
       if (rework > 0) bucket.reworked += 1
       if (tokens !== undefined) bucket.tokens.push(tokens)
       if (durationMs !== undefined) bucket.durations.push(durationMs)
