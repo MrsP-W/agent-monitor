@@ -373,10 +373,11 @@ it('正在干活时补一句、点选项，立刻都停下：不再另开一个 
     await until(async () => expect(await at.texts()).toHaveLength(1))
     if (ask) await until(async () => expect((await at.said(groups)).at(-1)![1]).toBe('ask'))
     const id = ask ? (await groups.chat('cg-1'))!.messages.at(-1)!.id : undefined
-    const gate = Promise.withResolvers<[]>(), before = at.quotas.mock.calls.length
-    at.quotas.mockReturnValueOnce(gate.promise)
+    // 额度最多等 0.1 秒，一去读就停，不隔一会儿才看。
+    const gate = Promise.withResolvers<[]>(), asked = Promise.withResolvers<void>()
+    at.quotas.mockImplementationOnce(() => { asked.resolve(); return gate.promise })
     const saying = groups.say('cg-1', ask ? '甲' : '一直干', id)
-    await until(() => expect(at.quotas.mock.calls.length).toBeGreaterThan(before))
+    await asked.promise
     expect(await groups.halt('cg-1')).toBe(true)
     gate.resolve([])
     expect(await saying).toBe('failed')

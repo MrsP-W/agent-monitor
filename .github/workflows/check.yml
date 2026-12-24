@@ -70,14 +70,15 @@ jobs:
     needs: linux
     if: needs.linux.outputs.code == 'true'
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - run: corepack enable && pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm exec vitest run --maxWorkers=3 $(grep -l darwin tests/main/*.spec.ts)
+      # 这台机器核少，上线的几条单条就要二十几秒，每条的时限放到 90 秒；本机仍是 30 秒。
+      - run: pnpm exec vitest run --maxWorkers=3 --testTimeout=90000 --hookTimeout=90000 $(grep -l darwin tests/main/*.spec.ts)
       # 这条在 Linux 上也跑，认的是本机磁盘的编号，在 macOS 上再核一遍。
       - run: pnpm exec vitest run tests/main/monitor-tray.spec.ts -t "窗口创建后只补写核验通过的授权"
 

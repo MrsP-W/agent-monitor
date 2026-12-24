@@ -288,7 +288,8 @@ it('另用一个只拿来上线的分支，远端平时的分支不许强制推�
 
 /** 步骤写在 node 里，照文字看不出换了分支。 */
 const hidden = { release: 'node 推.mjs', files: { '推.mjs': node(...over) } }
-const idle = () => vi.waitFor(async () => { const { now } = await at.view(at.releases); expect(now).not.toHaveProperty('doing'); expect(now).not.toHaveProperty('alive') }, { timeout: 20_000 })
+/** 再核对问完了、结果还没存上时已经没有东西可停，所以「正在核对」也要等它过去。 */
+const idle = () => vi.waitFor(async () => { const { now } = await at.view(at.releases); expect(now).not.toHaveProperty('doing'); expect(now).not.toHaveProperty('alive'); expect(now!.state).not.toBe('verifying') }, { timeout: 20_000 })
 const again = async () => { expect(await at.releases.look(KEY, (await at.view()).now!.id)).toEqual({ state: 'ok' }); await idle(); return (await at.view()).now }
 
 it('没退成的写明是哪条分支，记成不清楚；核实步骤说对也不改口，他看过说是才算', async () => {

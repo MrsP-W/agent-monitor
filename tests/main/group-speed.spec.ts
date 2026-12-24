@@ -89,14 +89,14 @@ it('没点名的话不等额度：先开 Claude，用五分钟内的上一份；
 })
 
 it('等额度时快要歇够时间的 Claude 不会被关掉，话照常送到同一个进程', async () => {
-  const at = await setup(), groups = at.open(Date.now, undefined, undefined, 300)
+  const at = await setup(), groups = at.open(Date.now, undefined, undefined, 1500)
   const stuck = Promise.withResolvers<AgentQuota[]>()
   await groups.say('cg-1', '第一句')
   await until(async () => expect((await at.said(groups)).at(-1)![2]).toBe('答：第一句'))
   Reflect.get(groups, 'quota')['last'] = undefined
   at.quotas.mockReturnValue(stuck.promise)
   const saying = groups.say('cg-1', '第二句')
-  await sleep(600)
+  await sleep(2000)
   stuck.resolve([])
   expect(await saying).toBe('ok')
   expect(await at.calls()).toHaveLength(1)
