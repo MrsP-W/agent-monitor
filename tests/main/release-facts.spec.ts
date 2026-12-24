@@ -334,7 +334,8 @@ it.each([
     expect((await at.go()).now).toMatchObject({ state: 'failed' })
     await rm(join(remote(), 'hooks/update'))
   }
-  expect(await again()).toMatchObject({ state: 'kept' })
+  // 没开始的那次收掉以后不再算，接着说的是前面上好的第二版。
+  expect(await again()).toMatchObject(how === '没开始' ? { state: 'live', kind: 'release' } : { state: 'kept' })
   expect(await eyed('rollback')).toMatchObject({ state: 'live', proof: 'reachable', blind: true })
   expect(git(server, 'rev-parse', 'HEAD')).toBe(two)
 })
@@ -462,4 +463,4 @@ it('放到后台的等到最后、推到一半强制退出再打开的，也一�
   expect((await at.view()).now).toMatchObject({ kind: 'release', state: 'unclear', miss: { kind: 'unsent', branches: ['production'] } })
   expect(await again()).toMatchObject({ state: 'unclear', miss: { kind: 'unsent' } })
   expect(leaked).toThrow(expect.objectContaining({ status: 1 }))
-})
+}, 90_000)

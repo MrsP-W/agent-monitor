@@ -134,7 +134,8 @@ it.each(['claude', 'codex', 'antigravity'] as const)('%s 前文太长、要分�
   const results = range(40).map(n => bulky(product, n, 170_000))
   const reader = follow(stored(product, [head, ask('早先的问'), reply('早先的答'), ...results.slice(0, 30), ask('帮我整理报表'), reply('先看一遍再动手'), ...results.slice(30)].join('')))
   const seen: string[][] = []
-  for (let n = 0; n < 20; n++) {
+  // 每轮最多读四分之一秒，电脑忙时轮数会多，看到三回为止。
+  for (let n = 0; n < 200 && seen.length < 3; n++) {
     const words = spoken((await reader.tick()).messages)
     if (words.length) seen.push(words)
   }

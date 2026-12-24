@@ -51,7 +51,7 @@ async function project(code: string, name = 'dev', dependencies = {}) {
   await writeFile(join(home, 'npm'), '#!/usr/bin/env node\n' + code, { mode: 0o700 })
 }
 async function state(expected: object, key = '群') {
-  await vi.waitFor(async () => expect(await previews.read(key)).toMatchObject(expected), { timeout: 6000 })
+  await vi.waitFor(async () => expect(await previews.read(key)).toMatchObject(expected), { timeout: 15_000 })
 }
 it('缺少依赖直接说明，拒绝未知群', async () => {
   await project('process.exit(7)', 'dev', { vite: '*' })

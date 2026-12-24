@@ -59,6 +59,7 @@ it('AGENTS.md 里教的「项目命令.json」写法，监控台自己读得懂�
   expect(Object.keys(read.commands)).toEqual(['version', ...commandKinds, 'risks', 'carry', 'tell'])
   expect(Object.keys(read.commands.risks!)).toEqual([...riskKinds])
   expect(rules).toContain('上线和退回由用户在监控台里点，不要自己执行')
+  expect(rules).toContain('连着问好几遍，每一遍都要能单独跑通')
 })
 
 it.each(['空目录', '空仓库', '空标记'])('补写归属标记后可以继续，重新初始化有 HEAD 但缺少对象目录的仓库（%s）', async mode => {

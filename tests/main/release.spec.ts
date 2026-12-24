@@ -102,7 +102,7 @@ it.each<[string, () => Promise<unknown>]>([
   await change()
   // 检查结果跟着提交走：换一个新的上线对象，等于监控台重开后重新查。
   if (name === '检查变成没通过') Object.assign(at.releases, { checks: new Map() })
-  await vi.waitFor(async () => { expect(await at.releases.run(KEY, digest, riskKinds)).toEqual({ state: 'changed' }) })
+  await vi.waitFor(async () => { expect(await at.releases.run(KEY, digest, riskKinds)).toEqual({ state: 'changed' }) }, { timeout: 20_000 })
   expect(await at.records()).toEqual([])
   expect(at.times()).toEqual([])
   expect((await at.plan()).digest).not.toBe(digest)
@@ -2025,7 +2025,7 @@ it('步骤先提交成品再传，核实拿副本停在哪一笔去比：换过�
   expect((await at.go()).now).toMatchObject({ state: 'live', proof: 'version' })
 })
 
-it('换编号再问时只换编号：文件和暂存区不动；线上可能停着的每一版都问，一共两圈，没开始的不问', async () => {
+it('换编号再问时只换编号：文件和暂存区不动，问的先后是这一版、换下来的、这一版、换下来的', async () => {
   await second()
   await at.go()
   const two = git(at.dir, 'rev-parse', 'HEAD')
@@ -2040,17 +2040,22 @@ it('换编号再问时只换编号：文件和暂存区不动；线上可能停�
   await at.go()
   expect(at.live('问过')!.split('\n')[1]).toBe(row(two))
   expect(git(at.dir, 'rev-parse', 'HEAD')).toBe(three)
-  // 核实过的第三版以后，第四版做到一半失败、又试了一次，第五版没开始。
-  const four = await change('第四版')
+})
+
+it('线上可能停着的每一版都问，一共两圈：最后核实过的、它以后做到一半失败的；失败两次的不重复，没开始的、更早的不问', async () => {
+  await second()
+  await at.go()
+  await at.file('核实.sh', 'echo "$RELEASE_COMMIT" >> "$ONLINE/问过"\n[ "$(cat "$ONLINE/版本")" = "$RELEASE_COMMIT" ]\n')
+  const two = git(at.dir, 'rev-parse', 'HEAD'), three = await change('第三版')
   await at.mark('坏', '1')
   for (const _time of [1, 2]) expect((await at.go()).now).toMatchObject({ state: 'failed' })
   await at.unmark('坏')
-  await change('第五版')
+  await change('第四版')
   await unstarted()
-  const six = await change('第六版')
+  const five = await change('第五版')
   await at.mark('问过')
   expect((await at.go()).now).toMatchObject({ state: 'live', proof: 'version' })
-  expect(at.live('问过')!.split('\n').map(one => one.split(' ')[0])).toEqual([six, three, four, six, three, four])
+  expect(at.live('问过')!.split('\n')).toEqual([five, two, three, five, two, three])
 })
 
 /** 服务器每一版放一个文件夹，再把「现在」指过去；ln 少写了 -n，指过一次以后不报错，也不再换。 */

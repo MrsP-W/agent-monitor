@@ -51,7 +51,7 @@ export interface ReleaseHost {
   split: Split
   /** 这个群的上线情况变了，请界面重新取。 */
   changed(key: string): void
-  /** 只有测试才改：换编号再问时，比它刚才用掉的时间多等多久。 */
+  /** 只有测试才改：换编号再问时，比第一遍用掉的时间多等多久。 */
   spareMs?: number
 }
 

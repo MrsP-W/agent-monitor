@@ -251,7 +251,7 @@ it('群规矩：阶段标准另外核对，正式上线也要先问，写上线�
   expect(rules).toContain('立项书的阶段标准由监控台另外核对，不重复写；这件事另有要求的照常列。')
   expect(rules).not.toContain('立项书的阶段标准已列好')
   expect(rules).toMatch(/删数据、停服、花钱、对外发消息、改产品方向、新建或轮换密钥、修改权限、正式上线，这几类事动手前必须先发【等你拍板】/u)
-  for (const words of ['上线 git push origin 分支名，退回 git push --force origin 分支名', '不写项目文件夹的完整位置，写成 ~/…、$HOME/… 也不行', '第一次上线前就把退回写好', '不用 git pull', '不用 --mirror 和 --prune', '环境变量 RELEASE_COMMIT']) expect(rules).toContain(words)
+  for (const words of ['上线 git push origin 分支名，退回 git push --force origin 分支名', '不写项目文件夹的完整位置，写成 ~/…、$HOME/… 也不行', '第一次上线前就把退回写好', '不用 git pull', '不用 --mirror 和 --prune', '环境变量 RELEASE_COMMIT', '连着问好几遍，每一遍都要能单独跑通']) expect(rules).toContain(words)
 })
 
 function watched(groups: Groups) {
