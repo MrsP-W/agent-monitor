@@ -12,6 +12,7 @@ import { Committee } from '../../src/main/committee.ts'
 import { roleDefaults } from '../../src/main/roles.ts'
 import { maxGroupFileBytes, maxGroupText, type AgentQuota, type RolesSnapshot } from '../../src/shared/dispatch.ts'
 import { canGoWithout, nameProblem, schedule, type CommitteeCase, type Proposal } from '../../src/shared/committee.ts'
+import { humanText } from '../../src/renderer/workbench/monitor/fold.ts'
 
 const bot = (kind: string, agent = 'codex', model = 'alpha') => ({ kind, agent, model, name: kind, effort: 'high', duty: '核对结果' })
 const step = { title: '查看样稿', see: '展示页面', pass: ['首页显示 3 条示例资料。', '搜索“Codex”时只显示匹配的资料。'], tasks: 5, wait: 0 }
@@ -1255,7 +1256,10 @@ it('分工随对话登记，重开不重复，再改才通知，新对话和副�
     expect(await g.say(key, text)).toBe('ok')
     await until(async () => expect((await host.texts()).at(-1)).toContain(text))
     await until(() => expect(g.count).toBe(0))
-    return (await host.texts()).at(-1)!
+    const sent = (await host.texts()).at(-1)!
+    // 不管前面加了什么，总览里只显示他说的这句。
+    expect(humanText(sent, 'claude')).toBe(text)
+    return sent
   }
   expect(await change('fable')).toBe(true)
   expect(await send(groups, '第二轮')).toContain('岗位分工已更新')
@@ -1278,6 +1282,7 @@ it('分工随对话登记，重开不重复，再改才通知，新对话和副�
   const copy = (await host.texts()).at(-1)!
   expect(copy).toContain('模型 opus')
   expect(copy).not.toContain('岗位分工已更新')
+  expect(humanText(copy, 'claude')).toBe('单独做')
 })
 
 it('首项任务失败退回后保留登记和消息，只有原立项可同名接回一个项目', async () => {

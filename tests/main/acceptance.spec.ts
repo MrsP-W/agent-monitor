@@ -13,6 +13,7 @@ import { parseSpeech, type GroupsOptions } from '../../src/main/groups.ts'
 import { GroupLogUsage } from '../../src/main/log-usage.ts'
 import { taskParts } from '../../src/shared/group-tasks.ts'
 import { setup, until } from './groups-fixture.ts'
+import { humanText } from '../../src/renderer/workbench/monitor/fold.ts'
 
 const events = (...rows: unknown[]) => '事件：' + JSON.stringify(rows)
 const end = { type: 'result', subtype: 'success' }
@@ -662,6 +663,7 @@ it('接着做一件已有标准的事，把带编号的现有标准一起交给 
   const texts = await at.texts()
   expect(texts.filter(text => text.includes('1. 有金额')).map(text => /另说一件|看看|第二条不要了/u.exec(text)?.[0])).toEqual(['第二条不要了'])
   expect(texts.find(text => text.includes('第二条不要了'))).toContain('现有标准，要改要删时照抄编号和原文：\n1. 有金额\n2. 能退款\n')
+  for (const text of texts) expect(humanText(text, 'claude')).toMatch(/^事件：/u)
 })
 
 const rewriting = ['npx eslint . --fix', 'eslint --fix-type problem --fix src', 'npm run lint -- --fix', 'npm run lint:fix', 'npm run test:fix', 'yarn test:format',

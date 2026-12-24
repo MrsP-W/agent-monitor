@@ -888,10 +888,12 @@ const ToolGroup = memo(function ToolGroup({ items, t, focus, streamId, flagged, 
 }, sameToolGroup)
 
 const noteLabels = { continued: 'monitor.chatContinued', system: 'monitor.chatInjected', notification: 'monitor.chatNotification',
-  memory: 'monitor.chatMemory', receipt: 'monitor.chatReceipt', handoff: 'monitor.chatHandoff' } as const
+  memory: 'monitor.chatMemory', receipt: 'monitor.chatReceipt', handoff: 'monitor.chatHandoff', attached: 'monitor.chatAttached' } as const
+/** 监控台加在他的话前面的，收起来以后也放在前面。 */
+const isLead = (note: FoldedNote) => note.kind === 'handoff' || note.kind === 'attached'
 
-/** 交接里实际交代了几条：不算额度提醒、开头的说明和结尾的记录位置。 */
-const handoffItems = (text: string) => text.split('\n').filter(line => line.trim() && !line.startsWith('（额度：')).length - 2
+/** 交接里实际交代了几条：不算开头的说明和结尾的记录位置，也不算和它放在一起的额度提醒、立项要求。 */
+const handoffItems = (text: string) => text.slice(text.indexOf('这是同一个群'), text.lastIndexOf('\n完整群记录在 ')).split('\n').filter(line => line.trim()).length - 1
 
 /** 注入内容只占一行，点开才看原文。 */
 function InjectedNote({ note, t }: { note: FoldedNote; t: WorkbenchText }) {
@@ -945,14 +947,14 @@ const ChatMessage = memo(function ChatMessage({ message, session, rowId, waiting
       {user && text !== '' && <span className={css.chatWho}><strong>{t('monitor.chatUser')}</strong></span>}
       <time>{time}</time>
       {waiting && <b className={css.stuckFlag}>▲ 停在这里等你</b>}</header>
-    {note?.kind === 'handoff' && <InjectedNote note={note} t={t} />}
-    {note?.additional?.filter(part => part.kind === 'handoff').map((part, index) => <InjectedNote key={'h' + index} note={part} t={t} />)}
+    {note && isLead(note) && <InjectedNote note={note} t={t} />}
+    {note?.additional?.filter(isLead).map((part, index) => <InjectedNote key={'h' + index} note={part} t={t} />)}
     {text !== '' && <StreamBody text={text} t={t} human={user} limit={folded ? cut : Infinity} folded={folded} />}
     {cut !== undefined && <button type="button" className={css.stuckLink} aria-expanded={!folded} onClick={() => setExpanded(folded)}>
       {t(folded ? 'monitor.expandQuestion' : 'monitor.collapseQuestion')}
     </button>}
-    {note?.injected && note.kind !== 'handoff' && <InjectedNote note={note} t={t} />}
-    {note?.additional?.filter(part => part.kind !== 'handoff').map((part, index) => <InjectedNote key={index} note={part} t={t} />)}
+    {note?.injected && !isLead(note) && <InjectedNote note={note} t={t} />}
+    {note?.additional?.filter(part => !isLead(part)).map((part, index) => <InjectedNote key={index} note={part} t={t} />)}
   </article>
 }, (a, b) => a.message === b.message && a.session.id === b.session.id && a.session.cwd === b.session.cwd && a.session.agent === b.session.agent
   && a.rowId === b.rowId && a.t === b.t && a.waiting === b.waiting && a.focused === b.focused && a.head === b.head && a.title === b.title && a.edge === b.edge && a.live === b.live && a.isAnchor === b.isAnchor)

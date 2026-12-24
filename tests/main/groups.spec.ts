@@ -19,6 +19,7 @@ import { projectActions } from '../../src/shared/project.ts'
 import { chosen, cleanups, follow, setup, until } from './groups-fixture.ts'
 import { standaloneFixture } from './monitor-standalone-fixture.ts'
 import { goodArgs } from './project-args.ts'
+import { humanText } from '../../src/renderer/workbench/monitor/fold.ts'
 
 it('按标签拆成群消息：分工拆出谁做什么，拍板拆出选项，标签前面的话不发', () => {
   expect(parseSpeech('先看看代码。\n\n【分工】慢在哪还不清楚，先查再改。\n- Antigravity：先查慢在哪\n- **Codex**: 把慢的改掉\n- Claude Code：做界面\n')).toEqual([
@@ -3256,6 +3257,7 @@ it('额度提醒排在交接之前，退出后放进没发出去的只有他的�
   expect((await at.letters()).map(letter => letter.text)).toEqual(['接着查'])
   await again.say('cg-1', '改吧')
   await until(async () => expect((await at.texts())[1]).toMatch(/^（额度：.*）\n这是同一个群.*总指挥现在说：\n（这句选的是「动手做」：可以改了。）\n\n改吧$/su))
+  expect((await at.texts()).slice(0, 2).map(text => humanText(text, 'claude'))).toEqual(['接着查', '改吧'])
   await until(() => expect(again.count).toBe(0))
   await again.say('cg-1', events(permission('现在')))
   expect((await permits(again))[0]!.permit!.tool).toBe('Bash')
@@ -5191,6 +5193,8 @@ it('送给 Claude 的话按条件写明说给哪件事，和只看不改放在�
   expect(await groups.say('cg-1', '只查一下首页', undefined, [], true, undefined, undefined, taskA)).toBe('ok')
   await until(() => expect(groups.count).toBe(0))
   expect((await at.texts())[4]).toBe('（这句选的是「只看不改」：只查只答，什么都不改。）\n（这句接着说「修首页」这件事。）\n\n只查一下首页')
+  // 总览里只显示他说的话，不带这几句提示。
+  expect((await at.texts()).slice(2).map(text => humanText(text, 'claude').split('：')[0])).toEqual(['事件', '乙加一列', '只查一下首页'])
   // 群记录里只留原话，不加提示字。
   const meTexts = (await groups.chat('cg-1'))!.messages.filter(m => m.from === 'me').map(m => m.text)
   expect(meTexts.slice(-2)).toEqual(['乙加一列', '只查一下首页'])

@@ -118,6 +118,33 @@ async function readTranscript(product: MonitorSession['agent'], rows: object[]) 
 
 const readClaude = (rows: object[]) => readTranscript('claude', rows)
 
+const staff = '- 总负责（Claude Code，模型 fable，可修改本项目）：安排任务\n- 审查（Codex，只读）：核对成果', quota = '（额度：Codex 快到线）\n', now_ = '总指挥现在说：\n'
+const charter = `本项目以「产品说明.md」为依据。\n岗位分工\n${staff}\n本期不做\n- 不做付款\n\n`, renewed = `岗位分工已更新。以这份分工为准，替代立项时的安排：\n${staff}\n\n`
+const brief = '这是同一个群，换了一段新对话。以前同意过的事不等于这次也同意。\n现在这件事的目标：改首页\n总指挥：改首页\n完整群记录在 /群记录，只有要查细节时才读。\n\n'
+const look = '（这句选的是「只看不改」：只查只答，什么都不改。）', fresh = '（这是新的一件事，前面的事没说停就照旧。）', resumed = '（这句接着说「改首页」这件事。）', standards = '（这件事的现有标准，要改要删时照抄编号和原文：\n1. 有店名\n2. 有价目表\n）'
+it.each([
+  ['立项要求', charter + now_], ['立项要求、交接', quota + charter + brief + now_], ['分工有变', renewed], ['分工有变、交接', quota + renewed + brief + now_],
+  ['只有额度', quota], ['新的一件', fresh + '\n\n'], ['接着说、现有标准', quota + resumed + '\n' + standards + '\n\n'], ['全都有', quota + renewed + charter + brief + now_ + look + '\n' + resumed + '\n' + standards + '\n\n'],
+])('监控台加在总指挥的话前面的都收成一行，下面和标题只有他说的话：%s', async (_, lead) => {
+  const words = '首页换个颜色\n\n- 用蓝色'
+  const { session: read, messages } = await readClaude([claudeUser(lead + words)])
+  expect(read.title).toBe('首页换个颜色')
+  expect(read.prompt).toBe(words)
+  const view = mount(one([say('h', 0, messages[0]!.text, 'user')])), row = view.row('A#h')
+  const summary = within(row).getByText(lead.includes(brief) ? '监控台换了新对话，交接了 2 句' : zh['monitor.chatAttached'])
+  expect(row.querySelectorAll('summary')).toHaveLength(1)
+  expect(row.textContent).toContain('首页换个颜色')
+  for (const text of ['岗位分工', '额度', '总指挥', '（这', '有价目表']) expect(row.textContent).not.toContain(text)
+  fireEvent.click(summary)
+  expect(row.querySelector('pre')?.textContent).toBe(lead.replace(now_, '').trim())
+})
+
+it('回答拍板题的会话用那道题命名；他自己写的话像监控台的说明，也照原样显示', () => {
+  expect(humanText(brief + now_ + '你问的这一条：\n用哪种颜色？\n\n我选：蓝色', 'claude')).toBe('用哪种颜色？\n\n我选：蓝色')
+  for (const text of ['本项目以「产品说明.md」为依据。\n帮我看看写得对不对', '岗位分工\n- 我来写', '（这句话不用回）\n\n看看', '总指挥现在说这个词要不要改', fresh]) expect(splitInjected(text, 'claude')).toBeUndefined()
+  expect(splitInjected(charter + now_ + '看看', 'codex')).toBeUndefined()
+})
+
 it('提问可以引用闭合标签，粘贴内容也可以是命令标签的原文', async () => {
   const question = '解释 `</USER_REQUEST>` 的用途'
   expect(humanText(`<USER_REQUEST>\n${question}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>时间</ADDITIONAL_METADATA>`, 'antigravity')).toBe(question)

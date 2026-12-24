@@ -184,6 +184,7 @@ export const zh = {
   'monitor.chatMemory': '记忆引用',
   'monitor.chatReceipt': '定时任务回执',
   'monitor.chatHandoff': '监控台换了新对话，交接了 {count} 句',
+  'monitor.chatAttached': '监控台附上的说明',
   'monitor.chatNotification': '自动通知',
   'monitor.expandQuestion': '展开全文',
   'monitor.collapseQuestion': '收起全文',
