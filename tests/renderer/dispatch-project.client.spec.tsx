@@ -910,6 +910,34 @@ it('一打开就没读成进度：不写成停在第 1 步，说清楚怎么再�
   expect(document.querySelector('[data-project-strip]')).not.toBeNull()
 })
 
+it('一打开项目文件夹就不在：顶部写明是找不到文件夹、要做什么，不叫他换项目；接上以后自己换成进度', async () => {
+  const api = hub()
+  api.bridge = { ...api.bridge, committee: { read: async () => ({ home: '/示例', busy: false, cases: [item], waiting: [], members: [], models: { claude: [], codex: [], antigravity: [] } }), onChange: () => () => {} } } as unknown as DispatchBridge
+  api.snapshot = { limits: { used: null }, broken: [], letters: [], missed: true, away: true }
+  await open(api)
+  expect(screen.getByText(/^找不到这个项目的文件夹了，把硬盘接上，或把文件夹放回原处。.*会自己读/u)).toBeTruthy()
+  expect(screen.queryByText(zh['project.missed'])).toBeNull()
+  api.snapshot = snap()
+  await api.change()
+  expect(screen.queryByText(/找不到这个项目的文件夹/u)).toBeNull()
+  expect(document.querySelector('[data-project-strip]')).not.toBeNull()
+})
+
+it('看结果时项目文件夹不在：写明是找不到文件夹、要做什么；接上以后自己读出来；别的原因照旧', async () => {
+  let read: StageReview | 'away' | null = 'away', tell = () => {}
+  render(<StagePage root={ROOT} item={item} snapshot={snap()} bridge={fake({ review: async () => read, onChange: listener => { tell = listener; return () => {} } })} t={t} now={now} loadImage={async () => null} onBack={() => {}} onQuote={() => {}} onPassed={() => {}} />)
+  await settle()
+  expect(screen.getByText(/^找不到这个项目的文件夹了，把硬盘接上，或把文件夹放回原处。.*会自己读/u)).toBeTruthy()
+  expect(screen.queryByText(zh['project.review.gone'])).toBeNull()
+  read = null
+  act(() => tell()); await settle()
+  expect(screen.getByText(zh['project.review.gone'])).toBeTruthy()
+  read = review
+  act(() => tell()); await settle()
+  expect(screen.queryByText(/找不到这个项目的文件夹|没读出来/u)).toBeNull()
+  expect(screen.getByText('做完了')).toBeTruthy()
+})
+
 it('用量还没读完：没挡住什么就什么都不说，不写成读不到用量', async () => {
   const api = hub()
   api.snapshot = snap({ limits: { used: null, day: 2_000_000 } })

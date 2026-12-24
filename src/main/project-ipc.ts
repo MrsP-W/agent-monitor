@@ -4,7 +4,7 @@ import { record } from './committee-proposal.ts'
 import { draftId, isNotePlace, type DraftStore } from './draft-store.ts'
 import type { Limits } from './limits.ts'
 import { agreeSteps, commandKinds, commandsView, type ProjectCommands } from './project-commands.ts'
-import type { Stages } from './project-stage.ts'
+import { present, type Stages } from './project-stage.ts'
 import { groupId, type Broken, type ProjectSettings, type ProjectStore } from './project-store.ts'
 import type { RecordBackup } from './record-backup.ts'
 import type { Releases } from './release.ts'
@@ -23,7 +23,7 @@ export interface ProjectHost {
   drafts: Pick<DraftStore, 'read' | 'save' | 'clear'>
   backup: Pick<RecordBackup, 'list' | 'newest' | 'request' | 'byHand' | 'restored' | 'seenRestored' | 'elsewhere' | 'upgradeSaved'>
   /** 看得见的项目群才有。另开的事、旧群、没有的群一律不理。 */
-  project(key: string): Promise<object | undefined>
+  project(key: string): Promise<{ dir: string } | undefined>
   /** 委员会立的项目：阶段、上线、巡检只有它们有。 */
   founded(key: string): boolean
   /** 这个群的验收标准读坏了没有。 */
@@ -132,7 +132,11 @@ export class ProjectCalls {
   private readonly rows: { [M in Method]: Row<M> } = {
     read: { takes: [group], fail: null, run: key => this.snapshot(key) },
 
-    review: { takes: [group], fail: null, founded: true, run: key => this.host.stages.review(key) },
+    review: { takes: [group], fail: null, founded: true, run: key => this.host.stages.review(key).catch(async error => {
+      if (!await this.away(key)) throw error
+      this.reread(key, true)
+      return 'away' as const
+    }) },
     recheck: { takes: [group], fail: failed(), founded: true, run: key => this.host.stages.recheck(key) },
     reviewLine: { takes: [group, digest, text, oneOf('seen', 'noted')], fail: failed(), founded: true, run: (key, seen, line, took) => this.host.stages.reviewLine(key, seen, line, took) },
     pass: { takes: [group, digest], fail: failed(), founded: true, upgrades: true, run: (key, seen) => this.host.stages.pass(key, seen) },
@@ -262,6 +266,7 @@ export class ProjectCalls {
     // 别的群的草稿在那个群里说；没送到的话坏了，认不出是哪个群的，就都说。
     broken.push(...(saved?.broken ?? []).filter(({ id }) => id === draftId(`say:${key}`) || id.startsWith('drafts/sending/')))
     this.reread(key, missed)
+    const away = missed && founded && !stage && await this.away(key)
     return {
       ...(stage && { stage }),
       ...(written?.state === 'ok' && settings.state !== 'broken' && { commands: commandsView(written.commands, settings.state === 'ok' ? settings.value.commands : undefined) }),
@@ -273,8 +278,12 @@ export class ProjectCalls {
         id, key, text, ...(files?.length && { files: files.map(({ name }) => name) }), ...(task !== undefined && { task }), ...(look && { look }), ...(apart && { apart }),
         ...(named !== undefined && { named }), ...(unsure && { unsure }),
       })),
-      ...(missed && { missed: true as const }),
+      ...(missed && { missed: true as const }), ...(away && { away: true as const }),
     }
+  }
+  private async away(key: string) {
+    const project = await this.host.project(key)
+    return project !== undefined && !await present(project.dir)
   }
   /**
    * 有没读出来的，过几秒请界面重新取，不用他自己再点开。一直读不出来就越等越久，最长一分钟。

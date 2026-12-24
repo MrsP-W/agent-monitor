@@ -88,11 +88,11 @@ function quietCase(item: Case) {
 
 /**
  * 线上不跟着记录倒退：备份以后上过什么，取回来的这份里没有，所以最后一次不管当时怎样，线上现在是不是它都不清楚了。
- * proof 只留当时核实过、他看过的：往后还能退回到它。restored 由 release.ts 认，他说了线上是哪一版才去掉。
+ * proof 只留当时核实过、他看过的：往后还能退回到它；已经取回来过一次、还没说清的，上次留下的照旧。restored 由 release.ts 认，他说了线上是哪一版才去掉。
  */
 function quietReleases({ releases }: { releases: Record<string, unknown>[] }) {
   const last = releases.at(-1)!
-  if (last.state !== 'live' || last.proof === 'reachable') delete last.proof
+  if ((last.state !== 'live' && last.restored !== true) || last.proof === 'reachable') delete last.proof
   delete last.cause
   Object.assign(last, { state: 'unclear', restored: true })
 }

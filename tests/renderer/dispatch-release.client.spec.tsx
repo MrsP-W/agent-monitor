@@ -177,6 +177,46 @@ it.each(['release', 'rollback'] as const)('上线记录是单独取回来的（%
   expect(said()).not.toContain('网站')
 })
 
+it('后来才写的核实步骤他还没点过同意：不说它分不出版本，写明去哪里看、点同意；点过以后请他再核对', () => {
+  const steps = (more: object): CommandsView => ({ digest: 's', items: [{ kind: 'verify', say: '看版本', run: '看', agreed: false, ...more }] }), seen = { live: { version: now, at: now, proof: 'reachable' as const } }
+  const text = (...args: Parameters<typeof snap>) => { const { unmount } = live(snap(...args)), found = [screen.getByRole('status').textContent!, said()]; unmount(); return found as [string, string] }
+  const failed: Partial<Run> = { state: 'failed', blind: true }
+  for (const [run, more, name] of [[failed, {}, '重新看清单'], [{ ...failed, kind: 'rollback' }, { previous: now - 1 }, '退回上一版'], [{ proof: 'reachable' }, { ...seen, pending: 1 }, '看上线清单']] as [Partial<Run>, Partial<ReleaseView>, string][]) {
+    const [status, page] = text(run, { release: more, commands: steps({}) })
+    expect(status).toContain(`核实的步骤写好了，你还没看过。点「${name}」，看一眼步骤，点「可以，用这一份」，回到这里就能「再核对一次」。也可以打开网站看一眼，再告诉我是哪种。`)
+    expect(status).not.toMatch(/分不出|没有写怎么核实/u)
+    // 说的那个按钮，这一页上真的有。
+    expect(page.split(name)).toHaveLength(3)
+  }
+  expect(text(failed, { patrol: bare, commands: steps({}) })[1]).not.toMatch(/网站|线上/u)
+  // 点过头的旧步骤问过、分不出，后来又改了：说的是跑过的那份，记着分不出的也不能再核对。
+  expect(text(failed, { commands: steps({ was: '旧的' }) })[0]).toContain('核实的步骤分不出线上是哪一版')
+  const [agreed, page] = text({ proof: 'reachable' }, { release: seen, commands: steps({ agreed: true }) })
+  expect(agreed).toContain('还没核实出线上是不是这一版。点「再核对一次」，或者打开网站看一眼，再告诉我是哪种。')
+  expect(page).toMatch(/再核对一次.*再核对一次/u)
+  const using = text({ proof: 'reachable' }, { patrol: bare, release: seen, commands: steps({ agreed: true }) })[1]
+  expect(using).toContain('还没核实出现在用的是不是这一版。')
+  expect(using).not.toMatch(/网站|线上/u)
+})
+
+it('取回上线记录后没说是哪一版，再上一次又没开始：不说没有上一版可退，请他先收掉这一次', () => {
+  const release = { live: { version: now - 1, at: now, proof: 'version' as const } }
+  const { unmount } = live(snap({ state: 'failed' }, { release }))
+  expect(said()).toContain('先点「再核对一次」收掉这一次，再说线上是哪一版，定了才能退回。')
+  expect(said()).not.toContain('没有上一版可退')
+  expect(button('再核对一次')).toBeTruthy()
+  unmount()
+  const using = live(snap({ state: 'failed' }, { patrol: bare, release }))
+  expect(said()).toContain('再说现在用的是哪一版')
+  using.unmount()
+  // 真的没有上一版的照旧。
+  for (const more of [{ state: 'failed', still: true }, { state: 'failed' }] as Partial<Run>[]) {
+    const page = live(snap(more, more.still ? { release } : {}))
+    expect(said()).toContain('没有上一版可退。')
+    page.unmount()
+  }
+})
+
 it('他说过不对劲、又核对出就是这一版：两句都写', () => {
   live(snap({ state: 'failed', cause: 'bad', proof: 'version' }))
   expect(screen.getByRole('status').textContent).toMatch(/你看过了：网站打不开，或者不对劲.*核对过了，线上确实是这一版。/u)
@@ -187,6 +227,29 @@ const sheet = (kind: 'release' | 'rollback', read: ProjectBridge['plan']) => ren
 it('上线清单写明装好的依赖不在这一版里', async () => {
   sheet('release', async () => plan); await settle()
   expect(screen.getByRole('heading', { name: '这次不会带上的' }).parentElement!.textContent).toContain('装好的依赖直接用项目文件夹里现有的，不在你同意的这一版里。')
+})
+it('上线记录是取回来的、没定线上是哪一版：上线清单不说换下哪版，退回清单写明可能更旧；没填网址的不提线上', async () => {
+  const shown = async (kind: 'release' | 'rollback', more: Partial<ReleasePlan>, patrol = site) => {
+    const { unmount } = render(<ReleasePlanPage root={ROOT} kind={kind} snapshot={snap({}, { patrol })} bridge={fake({ plan: async () => ({ ...plan, kind, adrift: true, check: { state: 'passed', at: now }, ...more }) })} t={t} now={now} onBack={() => {}} onLive={() => {}} onQuote={() => {}} />)
+    await settle()
+    const text = document.querySelector(`[data-page="${kind}"]`)!.textContent!
+    unmount()
+    return text
+  }
+  const from = now - 86_400_000, swap = await shown('release', { from }), back = await shown('rollback', { from, version: from, half: true })
+  expect(swap).toMatch(/放到线上。上一次核实过的是昨天 10:10 的版本，线上是不是它不清楚。/u)
+  expect(swap).not.toContain('换下')
+  expect(back).toContain('没有做完，可能停在一半')
+  expect(back).toContain('上线记录是从备份取回来的，不清楚这次以前线上是哪一版。会回到记录里最后核实过的那一版，可能比原来的旧。')
+  // 记录里一版核实过的都没有：不能说成第一次上线。
+  const first = await shown('release', {})
+  expect(first).toContain('上线记录是从备份取回来的，线上是哪一版不清楚。')
+  expect(first).toContain('没有上一版可退。')
+  expect(first).not.toMatch(/第一次|第一版/u)
+  expect(await shown('release', { from }, bare)).toMatch(/上一次核实过的是昨天 10:10 的版本，现在用的是不是它不清楚。/u)
+  expect(await shown('release', {}, bare)).toContain('交付记录是从备份取回来的，现在用的是哪一版不清楚。')
+  expect(await shown('rollback', { from }, bare)).toContain('交付记录是从备份取回来的，不清楚这次以前用的是哪一版。')
+  for (const kind of ['release', 'rollback'] as const) for (const more of [{ from }, {}]) expect(await shown(kind, more, bare), kind).not.toMatch(/线上|上线/u)
 })
 it('不会带上的里有子模块：照后台写的列，不说成改了没提交', async () => {
   sheet('release', async () => ({ ...plan, left: { files: ['首页.html', '外观/主题（另一个仓库的内容，步骤里取了才会带上）'], things: [] } })); await settle()

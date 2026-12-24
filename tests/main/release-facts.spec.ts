@@ -308,6 +308,37 @@ it('没退成的写明是哪条分支，记成不清楚；核实步骤说对也�
   expect(seen).not.toHaveProperty('miss')
 })
 
+it.each([
+  ['在服务器上看有没有这一版', '没开始', 'git -C "$ONLINE/../服务器" merge-base --is-ancestor "$RELEASE_COMMIT" HEAD'],
+  ['在服务器上看有没有这一版', '推送失败', 'git -C "$ONLINE/../服务器" merge-base --is-ancestor "$RELEASE_COMMIT" HEAD'],
+  ['拿内容比', '没开始', '[ "$(cat "$ONLINE/../服务器/页面.txt")" = "$(git show "$RELEASE_COMMIT:页面.txt")" ]'],
+  ['拿内容比', '推送失败', '[ "$(cat "$ONLINE/../服务器/页面.txt")" = "$(git show "$RELEASE_COMMIT:页面.txt")" ]'],
+])('上过一、二两版，第三版没上去，退回到第一版时服务器说已经是最新、线上还是第二版（%s，第三版%s）：不算核实过', async (_name, how, run) => {
+  apart('main', 'main')
+  const server = join(at.base, '服务器'), push = 'git push --force origin main && git -C "$ONLINE/../服务器" pull --ff-only origin main'
+  git(at.base, 'clone', '-q', remote(), server)
+  await write({ release: push, rollback: push }, { run, say: '看服务器' })
+  const eyed = async (kind: 'release' | 'rollback' = 'release') => { const { now } = await at.go(kind); if (now!.blind) expect(await at.releases.mark(KEY, now!.id, 'live')).toEqual({ state: 'ok' }); expect((await at.view()).now).toMatchObject({ kind, state: 'live' }); return now }
+  await eyed()
+  await at.file('别的.txt', '第二版')
+  const two = at.commit('第二版')
+  await eyed()
+  await change('第三版')
+  if (how === '没开始') {
+    const { environment } = at.host
+    at.host.environment = async () => undefined
+    expect((await at.go()).now).toMatchObject({ state: 'failed', still: true })
+    at.host.environment = environment
+  } else {
+    command(join(remote(), 'hooks/update'), '#!/bin/sh\nexit 1\n')
+    expect((await at.go()).now).toMatchObject({ state: 'failed' })
+    await rm(join(remote(), 'hooks/update'))
+  }
+  expect(await again()).toMatchObject({ state: 'kept' })
+  expect(await eyed('rollback')).toMatchObject({ state: 'live', proof: 'reachable', blind: true })
+  expect(git(server, 'rev-parse', 'HEAD')).toBe(two)
+})
+
 it('没推上去的写明是哪条分支；远端不止一个时连远端的名字一起写', async () => {
   apart('dev', 'main')
   await write({ release: 'node 推.mjs', files: { '推.mjs': node('git checkout main', 'git push origin main') } })

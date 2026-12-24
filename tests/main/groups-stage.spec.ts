@@ -380,7 +380,7 @@ it('第一阶段做完自己核对一次，他点了通过，第二阶段接着�
 
 it('放项目的外接硬盘拔了再插回来：「等你看结果」只提醒一次，结论还在', async () => {
   const at = await staged(), { key } = at, { groups, stages, become } = await at.open(), none = async () => undefined
-  const calls = new ProjectCalls({ store: at.projectStore, stages, founded: () => true, changed: () => {}, project: none, mergeCheck: () => undefined,
+  const calls = new ProjectCalls({ store: at.projectStore, stages, founded: () => true, changed: () => {}, project: one => groups.project(one), mergeCheck: () => undefined,
     releases: { commands: async () => ({ state: 'missing' }), read: async () => null }, watch: { view: none }, limits: { view: async () => ({ used: 0 }) }, drafts: { read: async () => ({ drafts: [], letters: [], broken: [] }) }, backup: { restored: none },
     acceptanceBroken: async () => false, rulesBroken: async () => false, councilBroken: async () => [] } as unknown as ProjectHost)
   options(groups).snapshot = one => calls.snapshot(one)
@@ -392,7 +392,8 @@ it('放项目的外接硬盘拔了再插回来：「等你看结果」只提醒�
   await remind()
   await rename(at.dir, at.dir + '-拔掉了')
   await remind()
-  expect(await calls.snapshot(key)).toMatchObject({ missed: true })
+  expect(await calls.snapshot(key)).toMatchObject({ missed: true, away: true })
+  expect(await calls.call('project-review', [key])).toBe('away')
   await rename(at.dir + '-拔掉了', at.dir)
   await remind()
   expect(shown).toEqual(['这一阶段做完了，等你看结果'])
@@ -684,6 +685,27 @@ it('提醒从头走一遍：拍板、允许这一次、自动开工改好、副�
   expect(await fresh()).toEqual(['这一阶段做完了，等你看结果'])
 })
 
+it.each(['项目状态', '群里的记录'])('一个项目的%s没读成：别的项目处理过又冒出来的马上再弹，它自己读回来不多弹', async what => {
+  const at = await setup(), noon = new Date(2026, 11, 18, 12).getTime(), dir = join(at.home, 'other'), other = 'dir:' + dir
+  await mkdir(dir)
+  at.source.push({ key: other, name: 'other', chats: [{ dir, hidden: false }] })
+  const groups = at.open()
+  await groups.say(key, events('【等你拍板】用红色还是蓝色？\n- 红色\n- 蓝色', end))
+  await until(async () => expect((await said(groups)).at(-1)!.kind).toBe('ask'))
+  const log = logFile(at.store), kept = await readFile(log), forget = () => (Reflect.get(groups, 'messages') as Map<string, unknown>).delete(key)
+  let away = false, now = calm
+  options(groups).snapshot = async id => { if (id === other) return now; if (away && what === '项目状态') throw Error('读不出来'); return what === '项目状态' ? reviewing : calm }
+  const shown: string[] = [], reminders = new Reminders({ store: at.projectStore, now: () => noon, on: () => true, front: () => false, show: ({ key }) => { shown.push(key) } })
+  const fresh = async () => { const { rows, whole, unsure } = (await groups.waiting())!; await reminders.tick(rows, whole, unsure); return shown.splice(0) }
+  expect(await fresh()).toEqual([key])
+  away = true
+  if (what === '群里的记录') { await rm(log); await mkdir(log); forget() }
+  for (const [state, says] of [[reviewing, [other]], [calm, []], [reviewing, [other]]] as const) { now = state; expect(await fresh()).toEqual(says) }
+  away = false
+  if (what === '群里的记录') { await rm(log, { recursive: true }); await writeFile(log, kept); forget() }
+  expect(await fresh()).toEqual([])
+})
+
 it.each(['项目状态', '自动开工的记录', '群里的记录', '群的登记', '派活记录', '关掉了 Claude Code'])('提醒名单读不全时说没读全，整个读不了才是空的：%s', async what => {
   const at = await setup(), groups = at.open()
   await groups.say(key, events('【总结】好了。', end))
@@ -695,5 +717,5 @@ it.each(['项目状态', '自动开工的记录', '群里的记录', '群的登�
   if (what === '群的登记') vi.spyOn(groups as unknown as { index(): Promise<never> }, 'index').mockRejectedValue(Error('坏了'))
   if (what === '派活记录') options(groups).dispatch.available = async () => false
   if (what === '关掉了 Claude Code') at.disabled.push('claude')
-  expect(await groups.waiting()).toEqual(what === '自动开工的记录' ? { rows: [], whole: true } : ['项目状态', '群里的记录'].includes(what) ? { rows: [], whole: false } : null)
+  expect(await groups.waiting()).toEqual(what === '自动开工的记录' ? { rows: [], whole: true } : what === '项目状态' ? { rows: [], whole: false, unsure: ['head:cg-1:'] } : what === '群里的记录' ? { rows: [], whole: false, unsure: ['ask:'] } : null)
 })

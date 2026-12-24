@@ -99,14 +99,15 @@ export function ReleasePlanPage({ root, kind, snapshot, bridge, t, now, onBack, 
   return <ProjectPage name={kind} title={title} t={t} onBack={onBack} foot={foot}>
     {moved && <p ref={top} tabIndex={-1} className={css.card} role="alert">{t(`project.plan.moved.${moved}`)}</p>}
     {plan.undone !== undefined && kind === 'release' && <p className={css.card} data-tone="plain" data-undone="">{t('project.plan.undone', { time: near(stampText(plan.undone, now, t)) })}</p>}
-    <section className={css.sec}><h3>{t('project.plan.what', { go })}</h3><p>{kind === 'rollback' ? t(plan.half ? 'project.plan.backHalf' : 'project.plan.back', { version: near(version), from: near(from) }) : t(`project.plan.${plan.from === undefined ? 'first' : 'swap'}${deliver ? 'Deliver' : ''}`, { version: near(version), from: near(from), go })}</p>
+    <section className={css.sec}><h3>{t('project.plan.what', { go })}</h3><p>{kind === 'rollback' ? t(plan.half ? 'project.plan.backHalf' : 'project.plan.back', { version: near(version), from: near(from) }) : t(`project.plan.${plan.from === undefined ? 'first' : 'swap'}${plan.adrift ? 'Lost' : ''}${deliver ? 'Deliver' : ''}`, { version: near(version), from: near(from), go, live: liveWord(snapshot, t) })}</p>
+      {plan.adrift && kind === 'rollback' && <p className={css.warn}>{t(deliver ? 'project.plan.backLostDeliver' : 'project.plan.backLost')}</p>}
       {!deliver && <p data-site="">{t('project.plan.site', { site: plan.site ?? '' })}</p>}
       {plan.stage && kind === 'release' && <p className={css.warn} data-stage="">{t(plan.stage.unmet > 0 ? 'project.plan.stageUnmet' : 'project.plan.stage', { n: plan.stage.step + 1, unmet: plan.stage.unmet })}</p>}
       <ul className={css.points}>{plan.changes.map(text => <li key={text}>{text}</li>)}</ul>
       {plan.tell && <p className={css.dim}>{plan.tell}</p>}
       {plan.files.length > 0 && <Fold label={t('project.plan.files', { n: plan.files.length })}><ul className={css.points}>{plan.files.map(file => <li key={file.path}>{file.path} <small>{t(`project.plan.file.${file.kind}`)}</small></li>)}</ul></Fold>}</section>
     <section className={css.sec} data-cannot=""><h3>{t('project.plan.cannot')}</h3><ul className={css.points}><li>{t('project.plan.cannot.fixed')}</li>{plan.cannot.map(text => <li key={text}>{text}</li>)}</ul></section>
-    {kind === 'release' && !torn && <section className={css.sec}><h3>{t('project.plan.undo')}</h3><p>{t(`project.plan.undo.${plan.back}`)}</p></section>}
+    {kind === 'release' && !torn && <section className={css.sec}><h3>{t('project.plan.undo')}</h3><p>{t(plan.adrift && plan.back === 'none' ? 'project.live.noBack' : `project.plan.undo.${plan.back}`)}</p></section>}
     {kind === 'release' && <section className={css.sec}><h3>{t('project.plan.left')}</h3>{plan.left.files.length + plan.left.things.length === 0 ? <p>{t('project.plan.leftNone')}</p>
       : <ul className={css.points}>{plan.left.things.map(thing => <li key={thing}>{t('project.plan.leftThing', { title: thing })}</li>)}{/* 另一个仓库的内容自己带着说明，它不是改了没提交。 */}{plan.left.files.map(file => <li key={file}>{file.endsWith('（另一个仓库的内容，步骤里取了才会带上）') ? file : t('project.plan.leftFile', { file })}</li>)}</ul>}<p className={css.dim}>{t('project.plan.leftDeps')}</p></section>}
     {plan.carry.length > 0 && <section className={css.sec}><h3>{t('project.plan.carry')}</h3><ul className={css.points}>{plan.carry.map(({ name, changed }) => <li key={name}>{carryName(name, t)} <small>{t(changed ? 'project.plan.carryChanged' : 'project.plan.carrySame')}</small></li>)}</ul><p className={css.dim}>{t('project.plan.carryNote')}</p></section>}
@@ -124,6 +125,8 @@ export function ReleasePlanPage({ root, kind, snapshot, bridge, t, now, onBack, 
 
 /** 上线记录是单独从备份取回来的，线上是哪一版要他说：不清楚的那次总有核实过的能退，只有这种不给退回。 */
 const adrift = ({ now, live, previous }: ReleaseView) => now?.state === 'unclear' && live !== undefined && previous === undefined
+/** 取回来以后还没说是哪一版，再上的一次又一行都没跑：只有这种没成功的，有核实过的却没有能退的。 */
+const covered = ({ now, live, previous }: ReleaseView) => now?.state === 'failed' && !now.still && live !== undefined && previous === undefined
 /** 这一次换下来的那版；和它是同一版的，分不出是哪一次，不问。 */
 function replaced({ now, history }: ReleaseView) {
   const one = history.slice(history.findIndex(item => item.id === now?.id) + 1).find(item => item.end === 'ok')
@@ -145,6 +148,9 @@ export function ReleaseLivePage({ root, snapshot, bridge, t, now, onBack, onPage
   const patrol = snapshot.patrol, state = run?.state, site = patrol?.site, unsure = state === 'live' && run?.proof === 'reachable'
   const stuck = state === 'failed' || state === 'unclear', askHim = !run?.alive && (unsure || state === 'unclear' || (state === 'failed' && run?.blind === true)), deliver = site === undefined, lost = release !== undefined && adrift(release), prior = lost ? replaced(release) : undefined
   const isThis = (version: number) => t('project.live.isThis', { version: near(versionText(version, now, t)) })
+  // 为什么要他自己看。写了还没点同意的一次都没跑过，不能说它分不出；同意要在清单里点。旧的一份点过头、跑过的，分不出说的就是它。
+  const step = snapshot.commands?.items.find(item => item.kind === 'verify'), see = !stuck ? t('project.live.seePlan', { go: word }) : t(back ? 'project.down.back' : 'project.live.replan')
+  const why = !step ? 'maybeNote' : run?.blind && (step.agreed || step.was !== undefined) ? 'maybeBlind' : canVerify(snapshot) ? 'maybeLook' : 'maybeUnseen'
   const seeSite = !deliver && (stuck || state === 'live' || state === 'kept')
   const stop = doing === 'verify' ? { label: t('project.live.stopVerify'), title: t('project.live.stopVerifyTitle'), body: t(back ? 'project.live.stopVerifyBodyBack' : 'project.live.stopVerifyBody', { go }) }
     : doing === 'look' ? { label: t('project.live.stopLook'), title: t('project.live.stopLookTitle'), body: t('project.live.stopLookBody') }
@@ -152,7 +158,7 @@ export function ReleaseLivePage({ root, snapshot, bridge, t, now, onBack, onPage
   const mark = (as: 'live' | 'unchanged' | 'bad') => act(() => bridge.markRelease(root, run!.id, as))
   return <ProjectPage name="live" title={title} t={t} onBack={onBack}>
     {!release ? <><p className={css.why}>{t('project.live.gone', { go })}</p>{onRefresh && <div className={css.acts}><button type="button" className={page.btn} onClick={onRefresh}>{t('project.review.retry')}</button></div>}</> : !run ? <p className={css.why}>{liveText(release, go, live, now, t)}</p> : <>
-      <section className={css.sec} role="status"><LiveText run={run} release={release} go={go} live={live} deliver={deliver} verify={snapshot.commands?.items.some(item => item.kind === 'verify') === true} t={t} now={now} /></section>
+      <section className={css.sec} role="status"><LiveText run={run} release={release} go={go} live={live} deliver={deliver} byEye={t(`project.live.${why}${deliver ? 'Deliver' : ''}`, { live, see })} t={t} now={now} /></section>
       {(seeSite || askHim) && <section className={css.sec} data-look-site="">{seeSite && <div className={css.acts}><span className={css.site}>{site}</span><OpenSite root={root} bridge={bridge} t={t} /></div>}
         {run.tell && (stuck || unsure) && <p>{run.tell}</p>}
         {askHim && <div className={css.acts} role="group" aria-label={t('project.live.which')}>
@@ -166,7 +172,7 @@ export function ReleaseLivePage({ root, snapshot, bridge, t, now, onBack, onPage
         <button type="button" className={page.btn} onClick={() => onQuote(t(lost ? 'project.live.fixLost' : run.cause === 'bad' ? deliver ? 'project.live.fixBadDeliver' : 'project.live.fixBad' : missing(run) ? 'project.live.fixMiss' : state === 'unclear' ? 'project.live.fixUnclear' : 'project.live.fixText', { go: lost ? word : go, live, tail: run.tail ?? '', miss: missText(run, t) }))}>{t('project.live.fix')}</button>
         {(run.kind === 'release' || lost) && <button type="button" className={page.btn} onClick={() => onPage('release')}>{t('project.live.replan')}</button>}
         {!run.blind && <button type="button" className={page.btn} disabled={busy} onClick={() => act(() => bridge.lookRelease(root, run.id))}>{t('project.live.look')}</button>}</div>}
-      {stuck && !run.alive && !lost && release.previous === undefined && <p className={css.dim}>{t('project.live.noBack')}</p>}
+      {stuck && !run.alive && !lost && release.previous === undefined && <p className={css.dim}>{t(covered(release) ? 'project.live.noBackLost' : 'project.live.noBack', { live })}</p>}
       {error && !asking && <p className={css.alert} role="alert">{error}</p>}
       {(state === 'live' || state === 'kept') && patrol && <ReleaseRows root={root} release={release} patrol={patrol} bridge={bridge} go={word} busyRun={run.alive === true || doing !== undefined} verify={canVerify(snapshot)} t={t} now={now} onPage={to => { if (to !== 'live') onPage(to) }} noOpen />}
     </>}
@@ -186,11 +192,9 @@ function LiveText(props: LiveTextProps) {
   const { run, go, t } = props
   return <><LiveState {...props} />{run.alive && <p>{t(run.doing === 'verify' || run.doing === 'look' ? 'project.live.aliveLook' : 'project.live.alive', { go })}</p>}</>
 }
-interface LiveTextProps { run: ReleaseRun; release: ReleaseView; go: string; /** 现在这一版在哪，同 liveWord。 */ live: string; /** 没填网址：不提网站。 */ deliver: boolean; /** 项目写了怎么核实版本。 */ verify: boolean; t: WorkbenchText; now: number }
-function LiveState({ run, release, go, live, deliver, verify, t, now }: LiveTextProps) {
+interface LiveTextProps { run: ReleaseRun; release: ReleaseView; go: string; /** 现在这一版在哪，同 liveWord。 */ live: string; /** 没填网址：不提网站。 */ deliver: boolean; /** 为什么要他自己看。 */ byEye: string; t: WorkbenchText; now: number }
+function LiveState({ run, release, go, live, deliver, byEye, t, now }: LiveTextProps) {
   const version = near(versionText(run.version, now, t)), spent = Math.max(0, now - run.startedAt), back = run.kind === 'rollback'
-  /** 为什么要他自己看。 */
-  const byEye = t(`project.live.${run.blind && verify ? 'maybeBlind' : 'maybeNote'}${deliver ? 'Deliver' : ''}`)
   if (run.state === 'running') return <><p className={css.lead}>{t('project.live.running', { go, version: versionText(run.version, now, t) })}</p><p>{sinceText(spent, t)}</p><p className={css.dim}>{t(spent > LONG_MS ? 'project.live.long' : 'project.live.close')}</p></>
   if (run.state === 'verifying') return <p className={css.lead}>{t(run.doing === 'look' ? 'project.live.looking' : 'project.live.verifying', { live, version })}</p>
   if (run.state === 'live') return <><p className={css.lead}>{t(run.proof !== 'reachable' ? 'project.live.ok' : deliver ? 'project.live.maybeDeliver' : 'project.live.maybe', { live, version })}</p><p>{run.proof === 'reachable' ? byEye : t(run.proof === 'seen' ? 'project.live.okSeen' : 'project.live.okAt', { time: stampText(run.endedAt ?? run.startedAt, now, t) })}</p></>

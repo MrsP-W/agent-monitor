@@ -13,7 +13,7 @@ import { riskKinds, type CommandKind, type ProjectAnswer, type ReleaseFacts, typ
 import { secretName, unlock } from './automations.ts'
 import { commands, environment, line, secret, worktreeRoot, type Tree } from './changes.ts'
 import { redactExplainText } from './explain-sensitive.ts'
-import { leaderStamp, stopGroup } from './preview-process.ts'
+import { leaderStamp, psWait, stopGroup } from './preview-process.ts'
 import { checkCarry, commandFile, parseCommands, readCommands, stepDigest, type CommandsRead, type CommandStep } from './project-commands.ts'
 import { outcome, usualRemote } from './release-facts.ts'
 import { cutShort, leads, mentions, pushes, stepParts, type Split } from './release-guard.ts'
@@ -70,27 +70,29 @@ const unrun = ({ state, startedAt }: Release) => state === 'failed' && startedAt
 const byEye = (one: Release, verify: boolean) => one.state === 'failed' && !unrun(one) && (one.blind === true || (!verify && one.cause !== 'bad'))
 
 interface Back { sha: string; from: string; /** 清单上写「换下」的那一版。 */ shown: string; half: boolean; tell?: string }
-export interface Standing { now?: Release; live?: Release; /** 最后核实过的那次；now 是取回来的，就是它以前的那次。 */ sure?: Release; back?: Back; undone?: Release; /** now 那次一行都没跑，线上还是它以前那样，不算说不准。 */ still?: true }
+export interface Standing { now?: Release; live?: Release; /** 最后核实过的那次；now 是取回来的，就是它以前的那次。 */ sure?: Release; back?: Back; undone?: Release; /** now 那次一行都没跑，线上还是它以前那样，不算说不准。 */ still?: true; /** 上线记录取回来以后，线上是哪一版一直没定。 */ adrift?: true }
 /**
  * 从历次记录算出现在的样子，records 旧的在前。live 说不准时是上一次核实过的那版；
  * back 是能退回的那版：只退到核实过的，只知道网站能打开的不算。取回来的那次还没说清以前没有它：换下来的是哪版不知道，照记录退会多退。
  */
 export function standing(records: readonly Release[]): Standing {
   const sure: Release[] = []
-  let now: Release | undefined, live: Release | undefined, idle: Release | undefined, before: Release | undefined
+  let now: Release | undefined, live: Release | undefined, idle: Release | undefined, before: Release | undefined, lost = false
   for (const item of records) {
     // 没动过线上的，只写它的结果；线上是哪版、能退回哪版，照它以前的算。
     idle = unrun(item) ? item : undefined
-    if (idle) continue
+    // 没开始就收掉的（没核对过，也没问过他）一样：前面那次还等他看的，接着等。
+    if (idle || (item.state === 'kept' && item.startedAt === undefined && !item.proof)) continue
     if (item.state === 'kept') {
-      // 他说「没变」，只是说这次没动；之前那次没做完的，线上照样说不准，要接着请他处理。
-      if (item.proof !== 'version' && now && doubtful(now)) continue
+      // 他说「没变」，只是说这次没动；之前那次没做完、还等他看的，线上照样说不准，要接着请他处理。
+      if (item.proof !== 'version' && now && (doubtful(now) || asking(now))) continue
       now = item
-      if (item.proof === 'version') live = sure.at(-1)
+      if (item.proof === 'version') { live = sure.at(-1); lost = false }
       continue
     }
     now = item
     before = adrift(item) ? sure.at(-1) : undefined
+    if (adrift(item)) lost = true
     // 取回来的那次，当时核实过的还算核实过。
     if (item.state !== 'live' && !(adrift(item) && item.proof)) { live = sure.at(-1); continue }
     live = item
@@ -98,6 +100,7 @@ export function standing(records: readonly Release[]): Standing {
     const at = sure.findLastIndex(one => one.sha === item.sha)
     if (at >= 0 && item.kind === 'rollback') sure.length = at + 1
     if (item.proof === 'reachable') continue
+    lost = adrift(item)
     if (sure.at(-1)?.sha === item.sha) sure.pop()
     sure.push(item)
   }
@@ -114,11 +117,11 @@ export function standing(records: readonly Release[]): Standing {
   }
   const tell = back && told(back.sha), last = now && adrift(now) ? before : sure.at(-1)
   const latest = idle ?? now
-  return { ...(latest && { now: latest }), ...(idle && !(now && doubtful(now)) && { still: true as const }), ...(live && { live }), ...(last && { sure: last }), ...(back && { back: { ...back, ...(tell !== undefined && { tell }) } }), ...(live?.kind === 'rollback' && { undone: live }) }
+  return { ...(latest && { now: latest }), ...(idle && !(now && doubtful(now)) && { still: true as const }), ...(live && { live }), ...(last && { sure: last }), ...(back && { back: { ...back, ...(tell !== undefined && { tell }) } }), ...(live?.kind === 'rollback' && { undone: live }), ...(lost && { adrift: true as const }) }
 }
 
 interface Place { dir: string; root: string; prefix: string; common: string; git: Git; head: string; branch?: string; things: string[] }
-interface Ready { plan: ReleasePlan; /** 现在不能执行的原因。 */ stop?: string; place: Place; sha: string; from?: string; /** 换编号再问时用的那一版，见 judge()。 */ was?: string; run: string; verify?: string; carry: Record<string, string>; /** 带过、要带的文件，里面写着的值不能出现在记录里。 */ private: string[]; site?: string; /** 步骤推代码推给谁，没换成地址的。 */ sends: readonly string[]; /** 代码可能推到的每一处，见 routes()。 */ all: Routes }
+interface Ready { plan: ReleasePlan; /** 现在不能执行的原因。 */ stop?: string; place: Place; sha: string; from?: string; /** 线上还可能停着的别的版本，见 others()。 */ rest: string[]; run: string; verify?: string; carry: Record<string, string>; /** 带过、要带的文件，里面写着的值不能出现在记录里。 */ private: string[]; site?: string; /** 步骤推代码推给谁，没换成地址的。 */ sends: readonly string[]; /** 代码可能推到的每一处，见 routes()。 */ all: Routes }
 interface Job {
   id: string
   phase: 'run' | 'verify' | 'look'
@@ -146,15 +149,24 @@ const names = (data: string) => data.split('\0').filter(Boolean)
 const sum = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 const wordOf = (kind: 'release' | 'rollback', site: string | undefined) => kind === 'rollback' ? '退回' : site === undefined ? '交付' : '上线'
 const untouched = (kind: 'release' | 'rollback', site: string | undefined) => `还没有开始${wordOf(kind, site)}，${site === undefined ? '什么都' : '线上'}没有动过。`
-/** 这一次换下来的：在它以前最后上过、退回过的另一版，不管那次成没成。 */
-const replaced = (records: readonly Release[], sha: string) => records.findLast(one => one.sha !== sha)?.sha
+/**
+ * 除了 sha 这一版，线上还可能停着哪几版：最后核实过的，加上它以后跑过步骤的每一版。一行都没跑的、认定没上去的不算。
+ * 一版都没有时，用更早跑过的另一版，只看核实步骤认不认得出版本。
+ * 问的就是 sha 那一次的，records 只给到它以前：它要是没核实到的退回，会把退下来的那版也从核实过的里去掉。
+ */
+function others(records: readonly Release[], sha: string) {
+  const { sure } = standing(records), ran = records.filter(one => !unrun(one) && one.state !== 'kept'), rest = new Set(ran.slice(sure && ran.indexOf(sure)).map(one => one.sha))
+  rest.delete(sha)
+  const older = ran.findLast(one => one.sha !== sha)
+  return rest.size ? [...rest] : older ? [older.sha] : []
+}
 const notSaved: ProjectAnswer = { state: 'failed', why: '没存上，再点一次试试。' }
 const unread = ({ what, effect }: Broken) => `${what}读不出来。${effect}`
 
 const maxTail = 4000
 /** 一份记录最多留这么多，再早的不要：步骤一直往外写时，不能把硬盘写满的那份再整个读进来。 */
 const maxLog = 1024 * 1024
-/** 有的核实步骤会一直等到网站换成新版才结束，换了编号就等不到。它先等一会儿再看的也要等够，所以在它刚才用掉的时间上再加这么多。 */
+/** 有的核实步骤会一直等到网站换成新版才结束，换了编号就等不到。它先等一会儿再看的也要等够，所以每一遍在第一遍用掉的时间上再加这么多。 */
 const spareMs = 30_000
 /** 重开以后隔多久看一眼还在跑的步骤做完没有。它已经不归监控台管，做完了没有通知。 */
 const lookMs = 2000
@@ -374,7 +386,7 @@ export class Releases {
     const now = standing(records), returning = kind === 'rollback', target = returning ? now.back : undefined
     if (returning && !target) return null
     const read = await this.committed(place), project = read.state === 'ok' ? read.commands : undefined
-    const sha = target?.sha ?? place.head, from = target ? target.from : now.live?.sha, was = replaced(records, sha), go = wordOf(kind, site)
+    const sha = target?.sha ?? place.head, from = target ? target.from : now.live?.sha, go = wordOf(kind, site)
     // 退回往往是急着用：项目里那份缺了、坏了，就照他上次点过头、另存的那份做，带上次带的文件，清单上照样写明。
     const own = project ? project.rollback : returning ? agreed.rollback : undefined
     const main = returning ? own ?? agreed.release : project?.release, verify = project ? project.verify : returning ? agreed.verify : undefined
@@ -402,10 +414,12 @@ export class Releases {
     // 写坏了、读不出来的不是没写过：只说哪里不能用（在 blocked），不说「还没有自动检查」。
     const check: ReleasePlan['check'] = returning || read.state === 'broken' ? undefined : !project?.check ? { state: 'none' } : !same('check', project.check) ? { state: 'unseen' } : this.checked(key, place, sha, project.check.run, again)
     const taken = there === undefined ? undefined : records.findLast(one => one.state === 'live' && (one.kind === 'release' ? one.sha : one.from) === sha)
-    const known = there !== undefined, tell = returning ? target!.tell : project?.tell, shown = target ? target.shown : from
+    const known = there !== undefined, tell = returning ? target!.tell : project?.tell
+    // 取回来以后没定的，只能说最后核实过的是哪版；后来又上了、只知道网站打得开的那版不算。
+    const shown = target ? target.shown : now.adrift && now.live?.proof === 'reachable' ? now.sure?.sha : from
     const stage = returning ? undefined : await this.host.unmet(key), [to, all] = await Promise.all([addresses(place.git, place.branch, sends), routes(place.git, place.branch)])
     const plan: Omit<ReleasePlan, 'digest'> = {
-      kind, version, ...(shown !== undefined && { from: versionOf(shown)! }), ...(target?.half && { half: true as const }),
+      kind, version, ...(shown !== undefined && { from: versionOf(shown)! }), ...(target?.half && { half: true as const }), ...(now.adrift && { adrift: true as const }),
       ...(!returning && taken?.kind === 'rollback' && { undone: taken.endedAt ?? taken.agreedAt }), ...(stage && { stage }), ...(tell !== undefined && { tell }),
       changes: !known ? [] : returning ? (await this.titles(place, sha, from!)).map(missing(site)) : [...(await this.lost(place, from, sha)).map(missing(site)), ...await this.titles(place, from, sha)],
       files: !known ? [] : await this.files(place, from, sha),
@@ -421,7 +435,7 @@ export class Releases {
       none: `项目还没有自动检查，不能${go}。在群里让总负责写一份。`, failed: `自动检查没通过，不能${go}。`, unrun: `自动检查没跑起来，不能${go}。`,
       running: `正在查这一版，查完才能${go}。`, unseen: '',
     }[check.state])
-    return { plan: { digest, ...plan }, ...(stop !== undefined && { stop }), place, sha, ...(from !== undefined && { from }), ...(was !== undefined && { was }), run: main?.run ?? '', ...(verify && { verify: verify.run }), carry, private: [...new Set([...bring, ...carriedNames(records)])], sends, all, ...(site !== undefined && { site }) }
+    return { plan: { digest, ...plan }, ...(stop !== undefined && { stop }), place, sha, ...(from !== undefined && { from }), rest: others(records, sha), run: main?.run ?? '', ...(verify && { verify: verify.run }), carry, private: [...new Set([...bring, ...carriedNames(records)])], sends, all, ...(site !== undefined && { site }) }
   }
 
   /** 改了还没提交的文件，和这一版里的子模块（副本里只有空文件夹）：不会带上线。 */
@@ -482,7 +496,7 @@ export class Releases {
     }
   }
 
-  private async execute(key: string, id: string, job: Job, { place, sha, was, run, verify, carry, private: hidden, site, plan, sends, all }: Ready) {
+  private async execute(key: string, id: string, job: Job, { place, sha, rest, run, verify, carry, private: hidden, site, plan, sends, all }: Ready) {
     const copy = join(this.copies(key), id)
     let end: Patch, left: Process | undefined
     try {
@@ -502,7 +516,7 @@ export class Releases {
       else if (facts.miss) end = { state: 'unclear', tail: done.tail }
       else {
         Object.assign(job, { phase: 'verify', open: verify !== undefined })
-        end = await this.prove(key, id, job, { place, copy, cwd, sha, was }, verify, site)
+        end = await this.prove(key, id, job, { place, copy, cwd, sha, rest }, verify, site)
       }
     } catch (error) {
       // 步骤已经跑过、只是后面没核实成：线上多半已经变了，不能写成没成功。
@@ -559,10 +573,10 @@ export class Releases {
   }
 
   /**
-   * 线上是不是 sha 这一版。核实步骤说是的，文件一个不动、只换个编号再问它：换了还说是，就是没在看版本，说的不算（blind）。
+   * 线上是不是 sha 这一版。核实步骤说是的，文件一个不动、只换编号，把线上可能停着的别的版本都问一遍：有一个也说是，就分不出是哪一版，说的不算（blind）。
    * 上线、退回、再核对一次都只走这里。
    */
-  private async judge(key: string, id: string, job: Job, { place, copy, cwd, sha, was }: Asked, verify: string, patch: Patch = {}): Promise<{ said: 'yes' | 'no' | 'blind'; tail: string }> {
+  private async judge(key: string, id: string, job: Job, { place, copy, cwd, sha, rest }: Asked, verify: string, patch: Patch = {}): Promise<{ said: 'yes' | 'no' | 'blind'; tail: string }> {
     const ask = async (as: string, limit?: number, patch: Patch = {}) => {
       const done = await this.launch(key, id, job, verify, cwd, as, patch, limit)
       if (job.stopped) throw new Error('已经叫停')
@@ -570,23 +584,23 @@ export class Releases {
     }
     const first = await ask(sha, undefined, patch), told = (said: 'yes' | 'no' | 'blind') => ({ said, tail: first.tail })
     if (!first.ok) return told('no')
-    const turn = await turner(place.git, copy, sha, was), limit = first.took + (this.host.spareMs ?? spareMs)
-    if (!turn || !await turn.away()) return told('blind')
-    const other = await ask(turn.other, limit)
-    if (other.ok) return told('blind')
-    if (other.late) return told('yes')
-    // 说不是，也可能是网站正好断了一下：两边各再问一遍，都对得上才算。
-    if (!await turn.back() || !(await ask(sha)).ok || !await turn.away() || (await ask(turn.other, limit)).ok) return told('blind')
+    const turn = await turner(place.git, copy, sha, rest), limit = first.took + (this.host.spareMs ?? spareMs)
+    if (!turn) return told('blind')
+    // 说不是、到时限没说是的，都可能是网站正好断了、在重启：同样再问一圈，两圈都对得上才算。
+    for (const again of [false, true]) {
+      if (again && (!await turn.back() || !(await ask(sha, limit)).ok)) return told('blind')
+      for (const other of turn.others) if (!await turn.to(other) || (await ask(other, limit)).ok) return told('blind')
+    }
     return told('yes')
   }
 
   /** 从 sha 那一版另建一份副本问核实步骤，问完就删。 */
-  private async ask(key: string, id: string, job: Job, place: Place, sha: string, was: string | undefined, verify: string, carry: Readonly<Record<string, string>>, hidden: readonly string[]) {
+  private async ask(key: string, id: string, job: Job, place: Place, sha: string, rest: string[], verify: string, carry: Readonly<Record<string, string>>, hidden: readonly string[]) {
     const copy = join(this.copies(key), id)
     try {
       const cwd = await this.copy(place, copy, sha, carry)
       job.hide.push(...await valuesIn([cwd], hidden))
-      return (await this.judge(key, id, job, { place, copy, cwd, sha, was }, verify)).said
+      return (await this.judge(key, id, job, { place, copy, cwd, sha, rest }, verify)).said
     } finally { await this.drop(place, copy) }
   }
 
@@ -676,7 +690,7 @@ export class Releases {
       // 核实只是看，结论已经有了，它留下的直接收掉；上线、退回留下的可能还在往线上传，不能替他停。
       if (!over && job.phase !== 'run') job.halt ??= stopGroup(process.pid)
       if (job.halt) { await job.halt; over = await finished(process) }
-      return { ok: code === 0 && !late, late, took, tail: this.clean(await readEnd(file, size), job.hide).slice(-maxTail), ...(!over && job.phase === 'run' && { left: process }) }
+      return { ok: code === 0 && !late, took, tail: this.clean(await readEnd(file, size), job.hide).slice(-maxTail), ...(!over && job.phase === 'run' && { left: process }) }
     } finally {
       // 核实要连着问几遍，中间一直能停下。
       if (job.phase === 'run') job.open = false
@@ -740,7 +754,7 @@ export class Releases {
       const [place, records, settings] = await Promise.all([this.place(key), this.records(key), this.host.store.read(key, 'settings')])
       if (!Array.isArray(records)) return { state: 'failed', why: unread(records) }
       if (settings.state === 'broken') return { state: 'failed', why: unread(settings) }
-      const { now, sure } = standing(records)
+      const { now } = standing(records)
       const project = place ? null : await this.host.project(key)
       if (project && !await present(project.dir)) return { state: 'blocked', why: '找不到这个项目的文件夹了，把硬盘接上，或把文件夹放回原处再点。' }
       if (!place || now?.id !== id || !(now.state === 'failed' || asking(now))) return { state: 'changed' }
@@ -753,12 +767,14 @@ export class Releases {
       const { commands: agreed, site } = settings.state === 'ok' ? settings.value : {}
       if (!agreed?.verify || now.blind) {
         if (now.state === 'failed') void this.reach(key, id, site?.url)
-        return { state: 'blocked', why: agreed?.verify ? '核实的步骤分不出是不是这一版，请你自己看一眼。' : '项目没有写怎么核实是哪一版，请你自己看一眼。' }
+        if (agreed?.verify) return { state: 'blocked', why: '核实的步骤分不出是不是这一版，请你自己看一眼。' }
+        // 写了、他还没点过头的，不能说项目没有写。
+        const read = await this.committed(place)
+        return { state: 'blocked', why: read.state === 'ok' && read.commands.verify ? '核实的步骤写好了，你还没看过。先打开清单看一眼步骤，点同意。' : '项目没有写怎么核实是哪一版，请你自己看一眼。' }
       }
       await this.equip(job)
       begun = true
-      const was = replaced(records.slice(0, records.findIndex(one => one.id === id)), now.sha)
-      void this.relook(key, job, place, now, was, sure, agreed.verify.run, site?.url, carriedNames(records))
+      void this.relook(key, job, place, now, records, agreed.verify.run, site?.url)
       return { state: 'ok' }
     } catch (error) { return { state: 'failed', why: error instanceof Refused ? error.message : '没核对成，再点一次试试。' } } finally {
       if (!begun) this.jobs.delete(key)
@@ -766,28 +782,28 @@ export class Releases {
     }
   }
 
-  private async relook(key: string, job: Job, place: Place, now: Release, was: string | undefined, sure: Release | undefined, verify: string, site: string | undefined, hidden: readonly string[]) {
-    const { id } = now, copy = join(this.copies(key), id)
+  private async relook(key: string, job: Job, place: Place, now: Release, records: readonly Release[], verify: string, site: string | undefined) {
+    const { id } = now, { sure } = standing(records), copy = join(this.copies(key), id), hidden = carriedNames(records)
     await this.sweeping.get(key)
     // 上次中途退出留下的那份和它同名，收拾时又当成正在用的跳过了。
     job.hide.push(...await valuesIn([join(copy, place.prefix)], hidden))
     const { miss = now.miss } = await this.facts(key, id, place).catch((): ReleaseFacts => ({}))
     await this.drop(place, copy, this.trace(key, id))
-    const is = async (sha: string, was: string | undefined) => {
+    const is = async (sha: string, records: readonly Release[]) => {
       if (job.stopped) return 'no'
       try {
         // 当时带的文件后来变过的不带：这份内容他没有点过头。
         const carry: Record<string, string> = {}
         for (const [name, hash] of Object.entries(now.carry ?? {})) if (!await this.inside(place, name, sha) && await readFile(join(place.dir, name)).then(data => sum(data) === hash, () => false)) carry[name] = hash
-        return await this.ask(key, id, job, place, sha, was, verify, carry, hidden)
+        return await this.ask(key, id, job, place, sha, others(records, sha), verify, carry, hidden)
       } catch { return 'no' }
     }
     const settled = { miss: undefined, restored: undefined, endedAt: now.endedAt ?? this.host.now(), process: undefined, cause: undefined, tail: undefined, reachable: undefined, proof: 'version' as const }
     // 他说过不对劲的，认出是这一版也不改口：只记下线上确实是它，仍然不算能退回的那版。
     // 核对出来不对的，核实步骤说是也不算：改成不清楚，他看过网站说是新版才算。
-    let said = await is(now.sha, was), patch: Patch = { process: undefined }
+    let said = await is(now.sha, records.slice(0, records.findIndex(one => one.id === id))), patch: Patch = { process: undefined }
     if (said === 'yes') patch = miss ? { ...patch, ...(now.cause !== 'bad' && { state: 'unclear', cause: undefined }) } : now.cause === 'bad' ? { ...patch, proof: 'version' } : { ...settled, state: 'live' }
-    else if (said === 'no' && sure && sure.sha !== now.sha && (said = await is(sure.sha, now.sha)) === 'yes') patch = { ...settled, state: 'kept' }
+    else if (said === 'no' && sure && sure.sha !== now.sha && (said = await is(sure.sha, records)) === 'yes') patch = { ...settled, state: 'kept' }
     if (said === 'blind') patch.blind = true
     job.open = false
     await this.keepLog(key, id, job.hide)
@@ -911,7 +927,7 @@ const ps = promisify(execFile)
  * 程序编号会被系统重新分给别的程序，要连启动时间一起对上才是它；一组还有人时，编号不会再分出去。自己脱离这一组的认不出。
  */
 async function alive({ pid, startedAt }: Process) {
-  const { stdout } = await ps('/bin/ps', ['-axo', 'pid=,pgid=,stat=,lstart='], { env: { LC_ALL: 'C' }, timeout: 1500, maxBuffer: 16 * 1024 * 1024 })
+  const { stdout } = await ps('/bin/ps', ['-axo', 'pid=,pgid=,stat=,lstart='], { env: { LC_ALL: 'C' }, timeout: psWait, maxBuffer: 16 * 1024 * 1024 })
   const group = stdout.split('\n').flatMap(text => { const row = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/u.exec(text); return row && Number(row[2]) === pid ? [{ pid: Number(row[1]), state: row[3]!, at: Date.parse(row[4]!) }] : [] })
   const leader = group.find(one => one.pid === pid)
   // 领头的已经不在时没有启动时间可对，至少要是这次开机以后的：重启电脑以后编号从头分。
@@ -932,24 +948,24 @@ async function finished(process: Process) {
 const noHooks = ['-c', 'core.hooksPath=/dev/null']
 const within = (git: Git, copy: string): Git => (args, options) => git(['-C', copy, ...args], options)
 
-/** 拿这份副本去问核实步骤：was 是换编号时用的那一版。 */
-interface Asked { place: Place; copy: string; cwd: string; sha: string; was: string | undefined }
+/** 拿这份副本去问核实步骤：rest 是线上还可能停着的别的版本。 */
+interface Asked { place: Place; copy: string; cwd: string; sha: string; rest: string[] }
 /**
- * 换编号用的：只挪副本里的 Git 停在哪一笔，文件和暂存区不动。没有换下来的那一版、或者已经找不到了，就照原样另做一笔空的，只在副本里。
+ * 换编号用的：只挪副本里的 Git 停在哪一笔，文件和暂存区不动。没有别的版本可问、或者有的已经找不到了，就照原样另做一笔空的顶上，只在副本里。
  * 步骤把副本的 Git 弄坏了，做不成就是空的。
  */
-async function turner(git: Git, copy: string, sha: string, was: string | undefined) {
+async function turner(git: Git, copy: string, sha: string, rest: readonly string[]) {
   // 写明是哪份仓库：副本的那份被步骤删掉时，git 会往上找，挪到别人的仓库上去。
   const own = (...args: string[]) => git(['--git-dir', join(copy, '.git'), ...noHooks, ...args])
   const to = (id: string) => own('update-ref', 'HEAD', id).then(() => true, () => false)
   try {
     const home = line(await own('rev-parse', '--verify', 'HEAD^{commit}'))
-    const known = was !== undefined && await own('cat-file', '-e', was + '^{commit}').then(() => true, () => false)
-    const other = known ? was : line(await own('-c', 'user.name=监控台', '-c', 'user.email=monitor@localhost', 'commit-tree', '-p', sha, '-m', '换个编号再问', sha + '^{tree}'))
+    const there = await Promise.all(rest.map(id => own('cat-file', '-e', id + '^{commit}').then(() => true, () => false))), others = rest.filter((_id, i) => there[i])
+    if (!others.length || others.length < rest.length) others.push(line(await own('-c', 'user.name=监控台', '-c', 'user.email=monitor@localhost', 'commit-tree', '-p', sha, '-m', '换个编号再问', sha + '^{tree}')))
     // 先把步骤推过的记录带回项目，再收掉开头记的那份：挪动以后中途退出，重开时不能当成步骤换了版本。
     await bring(git, copy).catch(() => {})
     await rm(join(copy, noted), { force: true })
-    return { other, away: () => to(other), back: () => to(home) }
+    return { others, to, back: () => to(home) }
   } catch { return }
 }
 

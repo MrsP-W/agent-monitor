@@ -288,6 +288,17 @@ it('不清楚的三种「我看过」：是新版、没变、不对劲；说过�
   expect(await at.releases.mark(KEY, (await at.records())[0]!.id, 'bad')).toEqual({ state: 'changed' })
 })
 
+it('后来补写了核实步骤、他还没点同意：再核对一次说清是没看过，不说项目没有写', async () => {
+  const { verify, ...rest } = JSON.parse(await at.text('项目命令.json'))
+  await at.file('项目命令.json', JSON.stringify(rest))
+  at.commit('去掉核实')
+  await at.store.update(KEY, 'settings', value => { delete value.commands!.verify })
+  const { now } = await at.go()
+  await at.file('项目命令.json', JSON.stringify({ ...rest, verify }))
+  at.commit('补上核实')
+  expect(await at.releases.look(KEY, now!.id)).toEqual({ state: 'blocked', why: '核实的步骤写好了，你还没看过。先打开清单看一眼步骤，点同意。' })
+})
+
 it('没有核实步骤：只说网站能打开，等他看；说没变，线上按原来那版写', async () => {
   const { verify: _verify, ...rest } = JSON.parse(await at.text('项目命令.json'))
   await at.file('项目命令.json', JSON.stringify(rest))
@@ -1765,6 +1776,26 @@ it('单独取回以后不说是哪一版，直接再上一次：认得出新上�
   await at.settled(next)
   expect(at.live()).toBe('第二版')
 })
+it('单独取回以后不说是哪一版，再上一次又没成：两份清单都写明线上是哪一版不清楚；定了以后就没有，看过的那份作废', async () => {
+  const { next, two, three, id } = await fetched(), plan = await at.plan('release', next)
+  expect(plan).toMatchObject({ adrift: true, version: ms(three), from: ms(two) })
+  const saved = await at.records()
+  expect(await next.mark(KEY, id, 'live')).toEqual({ state: 'ok' })
+  expect(await next.run(KEY, plan.digest, riskKinds)).toEqual({ state: 'changed' })
+  expect(await at.plan('release', next)).not.toHaveProperty('adrift')
+  await at.store.update(KEY, 'releases', value => { value.releases = structuredClone(saved) })
+  await at.mark('坏', '1')
+  expect(await at.start('release', next)).toEqual({ state: 'ok' })
+  expect((await at.settled(next)).now).toMatchObject({ state: 'failed' })
+  await at.unmark('坏')
+  expect(await at.plan('rollback', next)).toMatchObject({ adrift: true, half: true, version: ms(two), from: ms(three) })
+  // 只知道网站打得开的那版不算核实过，清单上不能说成是。
+  await at.store.update(KEY, 'releases', value => { Object.assign(value.releases.at(-1)!, { state: 'live', proof: 'reachable' }) })
+  expect(await at.plan('release', next)).toMatchObject({ adrift: true, from: ms(two) })
+  expect(await at.start('rollback', next)).toEqual({ state: 'ok' })
+  expect((await at.settled(next)).now).toMatchObject({ kind: 'rollback', state: 'live', proof: 'version' })
+  expect(await at.plan('release', next)).not.toHaveProperty('adrift')
+})
 
 it('上线途中做备份：副本、带上的密码和没遮过的输出都不进备份，也不会因为副本里的文件在变而做不成；遮好的记录照样进', async () => {
   const fake = 'Qw7tReview88'
@@ -1894,6 +1925,8 @@ const verifying = async (run: string, change = {}) => { await at.write({ verify:
 const eyed = async (kind: 'release' | 'rollback' = 'release') => { const { now } = await at.go(kind); if (now!.proof === 'reachable') expect(await at.releases.mark(KEY, now!.id, 'live')).toEqual({ state: 'ok' }); return now! }
 /** 上线真的换，退回什么都没换、也不报错：服务器只会说「已经是最新」。 */
 const stuckBack = { release: { run: 'mkdir -p 成品 && touch "$ONLINE/开着" && cp 页面.txt "$ONLINE/页面.txt"', say: '传' }, rollback: { run: 'mkdir -p 成品 && touch "$ONLINE/开着" && echo 已经是最新', say: '退', cannot: [] } }
+/** 第几遍问的时候网站正在重启，一直等它好，那一遍等不到。 */
+const restarting = (n: number) => `echo 问 >> "$ONLINE/问过"; while [ "$(wc -l < "$ONLINE/问过")" -eq ${n} ]; do sleep 0.05; done`
 /** 分不出是哪一版的写法。第三项是每次开始以前做的事。 */
 const lax: [string, string, (() => unknown)?][] = [
   ['写 true', 'true'],
@@ -1903,6 +1936,7 @@ const lax: [string, string, (() => unknown)?][] = [
   ['拿写死的字去比', 'grep -q 版 "$ONLINE/页面.txt"'],
   ['写在脚本里', 'sh 看.sh'],
   ['两次问之间网站断了一下', 'echo 问 >> "$ONLINE/问过"; [ "$(wc -l < "$ONLINE/问过")" -ne 2 ]', () => at.unmark('问过')],
+  ['换编号问时网站正在重启，过了时限才好', `${restarting(2)}; [ -e "$ONLINE/开着" ]`, () => { at.host.spareMs = 500; return at.unmark('问过') }],
 ]
 it.each(lax)('核实步骤分不出是哪一版（%s）：上线、上线、退回没有一次写成核实过的，请他自己看', async (_name, run, before) => {
   await at.file('看.sh', '[ -e "$ONLINE/开着" ]\n')
@@ -1919,16 +1953,28 @@ it.each(lax)('核实步骤分不出是哪一版（%s）：上线、上线、退�
   await swept()
 })
 
+/** 准备时就失败，步骤一行都没跑。 */
+const unstarted = async () => {
+  const { environment } = at.host
+  at.host.environment = async () => undefined
+  expect((await at.go()).now).toMatchObject({ state: 'failed', tail: expect.stringContaining('线上没有动过') })
+  at.host.environment = environment
+}
+
 const waiting = 'while [ "$(cat "$ONLINE/版本" 2>/dev/null)" != "$RELEASE_COMMIT" ]; do sleep 0.05; done'
-it.each([
+const exact = [
   ['到网站上找编号', '[ "$(cat "$ONLINE/版本")" = "$RELEASE_COMMIT" ]'],
   ['拿副本停在哪一版去比', '[ "$(cat "$ONLINE/版本")" = "$(git rev-parse HEAD)" ]'],
   ['一直等到新版出现', `echo $$ >> "$ONLINE/编号"; ${waiting}`],
   ['等不到时叫它停也说是', `trap 'exit 0' TERM; echo $$ >> "$ONLINE/编号"; ${waiting}`],
-])('认得出版本的核实步骤（%s）：第一次上、同一版再上、上新的、没成功以后退回、退回，都记核实过，不留程序', async (_name, run) => {
+]
+/** 上线或退回一次，要直接核实过，不用他点。 */
+const done = async (kind: 'release' | 'rollback' = 'release') => { const { now } = await at.go(kind); expect(now).toMatchObject({ kind, state: 'live', proof: 'version' }); expect(now).not.toHaveProperty('blind') }
+/** 核实步骤记下的程序一个都不在了。 */
+const ended = () => { for (const pid of (at.live('编号') ?? '').split('\n').filter(Boolean)) expect(() => process.kill(Number(pid), 0)).toThrow() }
+it.each(exact)('认得出版本的核实步骤（%s）：第一次上、同一版再上、上新的、没成功以后退回、退回，都记核实过，不留程序', async (_name, run) => {
   at.host.spareMs = 300
   await verifying(run)
-  const done = async (kind: 'release' | 'rollback' = 'release') => { const { now } = await at.go(kind); expect(now).toMatchObject({ kind, state: 'live', proof: 'version' }); expect(now).not.toHaveProperty('blind') }
   await done()
   await done()
   await change('第二版')
@@ -1943,8 +1989,34 @@ it.each([
   await done()
   await done('rollback')
   expect(at.live()).toBe('第二版')
-  for (const pid of (at.live('编号') ?? '').split('\n').filter(Boolean)) expect(() => process.kill(Number(pid), 0)).toThrow()
+  ended()
   await swept()
+})
+it.each(exact)('认得出版本的核实步骤（%s）：中间夹着没成功的、没开始的，再上、同一版再上、退回，也都直接核实过', async (_name, run) => {
+  at.host.spareMs = 300
+  await verifying(run)
+  await done()
+  await change('第二版')
+  await at.mark('坏', '1')
+  expect((await at.go()).now).toMatchObject({ state: 'failed' })
+  await at.unmark('坏')
+  await unstarted()
+  await change('第三版')
+  await done()
+  await done()
+  await change('第四版')
+  await unstarted()
+  await done('rollback')
+  expect(at.live()).toBe('第一版')
+  ended()
+  await swept()
+}, 60_000)
+
+it('再问这一版时网站正在重启，过了时限才好：不一直等下去，按分不出算', async () => {
+  at.host.spareMs = 500
+  await verifying(`${restarting(3)}; [ "$(cat "$ONLINE/版本")" = "$RELEASE_COMMIT" ]`)
+  expect((await at.go()).now).toMatchObject({ state: 'live', proof: 'reachable', blind: true })
+  expect(at.live('问过')!.split('\n')).toHaveLength(3)
 })
 
 it('步骤先提交成品再传，核实拿副本停在哪一笔去比：换过编号以后还换回原来那一笔', async () => {
@@ -1953,7 +2025,7 @@ it('步骤先提交成品再传，核实拿副本停在哪一笔去比：换过�
   expect((await at.go()).now).toMatchObject({ state: 'live', proof: 'version' })
 })
 
-it('换编号再问时只换编号：文件和暂存区不动，问的先后是这一版、换下来的、这一版、换下来的', async () => {
+it('换编号再问时只换编号：文件和暂存区不动；线上可能停着的每一版都问，一共两圈，没开始的不问', async () => {
   await second()
   await at.go()
   const two = git(at.dir, 'rev-parse', 'HEAD')
@@ -1968,6 +2040,42 @@ it('换编号再问时只换编号：文件和暂存区不动，问的先后是�
   await at.go()
   expect(at.live('问过')!.split('\n')[1]).toBe(row(two))
   expect(git(at.dir, 'rev-parse', 'HEAD')).toBe(three)
+  // 核实过的第三版以后，第四版做到一半失败、又试了一次，第五版没开始。
+  const four = await change('第四版')
+  await at.mark('坏', '1')
+  for (const _time of [1, 2]) expect((await at.go()).now).toMatchObject({ state: 'failed' })
+  await at.unmark('坏')
+  await change('第五版')
+  await unstarted()
+  const six = await change('第六版')
+  await at.mark('问过')
+  expect((await at.go()).now).toMatchObject({ state: 'live', proof: 'version' })
+  expect(at.live('问过')!.split('\n').map(one => one.split(' ')[0])).toEqual([six, three, four, six, three, four])
+})
+
+/** 服务器每一版放一个文件夹，再把「现在」指过去；ln 少写了 -n，指过一次以后不报错，也不再换。 */
+const folders = { run: '[ -e "$ONLINE/坏" ] && exit 1; mkdir -p "$ONLINE/版/$RELEASE_COMMIT" && cp 页面.txt "$ONLINE/版/$RELEASE_COMMIT/" && ln -sf "$RELEASE_COMMIT" "$ONLINE/版/现在"; [ ! -e "$ONLINE/后坏" ]', say: '传' }
+it.each(['步骤自己失败', '准备时就失败'])('上一版已上线，中间一次%s，再上一版，线上没换：核实只看这一版的文件夹在不在，不算核实过；再核对一次也一样', async how => {
+  await verifying('[ -d "$ONLINE/版/$RELEASE_COMMIT" ]', { release: folders })
+  expect((await at.go()).now).toMatchObject({ state: 'live', proof: 'version' })
+  await change('第二版')
+  if (how === '准备时就失败') await unstarted()
+  else {
+    await at.mark('坏', '1')
+    expect((await at.go()).now).toMatchObject({ state: 'failed' })
+    await at.unmark('坏')
+  }
+  await change('第三版')
+  expect((await at.go()).now).toMatchObject({ state: 'live', proof: 'reachable', blind: true })
+  expect(at.live('版/现在/页面.txt')).toBe('第一版')
+  // 再上一次，这次放好了文件夹才报错：没问过核实步骤，等他点「再核对一次」。
+  await at.store.update(KEY, 'releases', value => { value.releases.pop() })
+  await at.mark('后坏')
+  const { now } = await at.go()
+  expect(now).toMatchObject({ state: 'failed' })
+  expect(await at.releases.look(KEY, now!.id)).toEqual({ state: 'ok' })
+  await quiet()
+  expect((await at.view()).now).toMatchObject({ state: 'failed', blind: true })
 })
 
 it('没有换下来的那一版，或者在项目里已经找不到了：另做一笔空的来问，只在副本里', async () => {
@@ -2085,6 +2193,39 @@ it('换编号再问时点停下：整组停掉，记成不清楚，不写成核�
   await swept()
 })
 
+it('线上可能停着两版时，核实一共问六遍：每一遍都停得下来，保持原样，不留程序', async () => {
+  await second()
+  await at.mark('坏', '1')
+  expect((await at.go()).now).toMatchObject({ state: 'failed' })
+  await at.unmark('坏')
+  await verifying('echo $$ >> "$ONLINE/编号"; while [ "$(wc -l < "$ONLINE/编号")" -eq "$(cat "$ONLINE/卡在")" ]; do sleep 0.05; done; [ "$(cat "$ONLINE/版本")" = "$RELEASE_COMMIT" ]')
+  await at.mark('卡在', '6')
+  const asked = (n: number) => vi.waitFor(() => { expect(at.live('编号')?.split('\n')).toHaveLength(n) }, { timeout: 20_000, interval: 20 })
+  await at.start()
+  await asked(6)
+  expect(await at.releases.stop(KEY)).toBe(true)
+  const { now } = await at.settled()
+  expect(now).toMatchObject({ state: 'unclear' })
+  await gone()
+  for (const n of [1, 2, 3, 4, 5, 6]) {
+    await at.unmark('编号')
+    await at.mark('卡在', String(n))
+    expect(await at.releases.look(KEY, now!.id)).toEqual({ state: 'ok' })
+    await asked(n)
+    expect(await at.releases.stop(KEY)).toBe(true)
+    await quiet()
+    expect((await at.view()).now).toEqual(now)
+    await gone()
+  }
+  await at.unmark('编号')
+  await at.mark('卡在', '0')
+  expect(await at.releases.look(KEY, now!.id)).toEqual({ state: 'ok' })
+  await quiet()
+  expect((await at.view()).now).toMatchObject({ state: 'live', proof: 'version' })
+  expect(at.live('编号')!.split('\n')).toHaveLength(6)
+  await swept()
+})
+
 it('换编号再问时强制退出监控台：整组跟着停掉；重开后是不清楚，不会因为副本停在别的编号上就说步骤换了版本', async () => {
   await hanging()
   await killed('running')
@@ -2191,10 +2332,21 @@ it('还没开始就停下、失败的那次：线上照原来的说，退回是�
   expect(await at.releases.mark(KEY, view.now!.id, 'live')).toEqual({ state: 'changed' })
   expect(await at.releases.look(KEY, view.now!.id)).toEqual({ state: 'ok' })
   const kept = await at.view()
-  expect(kept).toMatchObject({ live: { version: ms(two) }, previous: ms(at.first), now: { state: 'kept' }, history: [{ end: 'kept' }, {}, {}] })
-  for (const key of ['cause', 'tail', 'still']) expect(kept.now).not.toHaveProperty(key)
+  expect(kept).toMatchObject({ live: { version: ms(two) }, previous: ms(at.first), now: { state: 'live', version: ms(two) }, history: [{ end: 'kept' }, {}, {}] })
   expect((await at.go('rollback')).now).toMatchObject({ kind: 'rollback', state: 'live', proof: 'version', version: ms(at.first) })
   expect(at.live()).toBe('第一版')
+})
+
+it('上一次还等他看是不是新版，这一次又没开始：收掉以后照样能说，以后退回的就是那一版', async () => {
+  await second()
+  const id = (await at.go()).now!.id, two = git(at.dir, 'rev-parse', 'HEAD')
+  await at.store.update(KEY, 'releases', value => { Object.assign(value.releases.at(-1)!, { proof: 'reachable', blind: true }) })
+  await change('第三版')
+  const view = await halted()
+  expect(await at.releases.look(KEY, view.now!.id)).toEqual({ state: 'ok' })
+  expect((await at.view()).now).toMatchObject({ id, state: 'live', proof: 'reachable', blind: true })
+  expect(await at.releases.mark(KEY, id, 'live')).toEqual({ state: 'ok' })
+  expect(await at.go()).toMatchObject({ now: { state: 'live', proof: 'version' }, previous: ms(two) })
 })
 
 it('上一次就说不准，这一次又没开始：线上照样说不准；再核对一次，接着请他处理上一次', async () => {

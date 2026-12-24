@@ -18,8 +18,14 @@ const tail = (path: string) => path.split(/[/\\]/u).findLast(part => part.length
 /** 文件夹名：完整路径的最后一级。 */
 export const folderName = (dir: string) => tail(dir) || dir
 
-/** 一行行去掉 Markdown 记号，空行不要。 */
-const plainLines = (text: string) => text.split(/\r?\n|\r/u).map(part => part.replace(/\p{Cc}/gu, ' ').replace(/^\s*(?:[#>]+|[-*+]|\d+[.)])\s+/u, '').replace(/[*_`~]+/gu, '').replace(/\s+/gu, ' ').trim()).filter(Boolean)
+/**
+ * 成对包着字的记号：`代码`、**粗体**、~~删除线~~，和两边是空格或标点的 _斜体_、*斜体*。
+ * 夹在字母、数字、路径中间的 _ 和 * 是名字和命令的一部分，去掉就成了另一个文件。一对最多隔 300 字，免得很长的一行越找越慢。
+ */
+const PAIRED = /(?<!`)(`+)(?!`)(.{1,300}?)(?<!`)\1(?!`)|(?<![/\\]|\w(?=\*\*\w))\*\*(?![\s/\\])(.{0,300}?[^\s/\\、，,])\*\*(?![*/\\]|(?<=\w\*\*)\w)|~~(?!\s)(.{0,300}?\S)~~|(?<![\p{L}\p{N}_*/\\])([_*])(?![\s/\\.*_])(.{0,300}?[^\s/\\、，,*_])\5(?![\p{L}\p{N}_*/\\]|[.-]\w)/gu
+const unmarked = (text: string): string => text.replace(PAIRED, (_all, _ticks, code?: string, bold?: string, struck?: string, _mark?: string, slant?: string) => code ?? unmarked((bold ?? struck ?? slant)!))
+/** 一行行去掉 Markdown 记号，空行不要。整行都是记号的分隔线、代码块开头的那几个也不要。 */
+const plainLines = (text: string) => text.split(/\r?\n|\r/u).map(part => unmarked(part.replace(/\p{Cc}/gu, ' ').replace(/^\s*(?:[#>]+|[-*+]|\d+[.)])\s+/u, '').replace(/^\s*(?:[*_`~\s]+$|`{3,}|~{3,})/u, '')).replace(/\s+/gu, ' ').trim()).filter(Boolean)
 const opening = (line: string) => openingSentence(line, /[。！？?!；;]|\.(?=\s|$)/gu).trim()
 function cut(text: string, limit: number): string {
   const chars = Array.from(text)

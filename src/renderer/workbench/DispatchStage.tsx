@@ -27,15 +27,17 @@ export interface StagePageProps {
   onPassed: (says: string) => void
 }
 export function StagePage({ root, item, snapshot, bridge, t, now, loadImage, onBack, onChanges, onPreview, onThing, onQuote, onPassed }: StagePageProps) {
-  const [review, setReview] = useState<StageReview | null>(), [moved, setMoved] = useState<'fresh' | 'late'>()
+  const [review, setReview] = useState<StageReview | null>(), [away, setAway] = useState(false), [moved, setMoved] = useState<'fresh' | 'late'>()
   const { busy, error, act } = useAct(t), top = useRef<HTMLParagraphElement>(null), digest = useRef<string>(undefined), list = useRef<HTMLUListElement>(null), turn = useRef(0), closing = useRef(false)
-  const load = useCallback(() => { const mine = ++turn.current; void bridge.review(root).catch(() => null).then(next => {
+  const load = useCallback(() => { const mine = ++turn.current; void bridge.review(root).catch(() => null).then(got => {
     if (mine !== turn.current || closing.current) return
+    const next = got === 'away' ? null : got
     // 看着的时候内容变了：换成新的，点过的由后台按新的一份给。
     if (next && !next.stale && digest.current !== undefined && next.digest !== digest.current) setMoved(old => old ?? 'fresh')
     // 没读成的那次不算看过，还拿上一次看到的来比。
     if (next) digest.current = next.stale ? undefined : next.digest
     setReview(next)
+    setAway(got === 'away')
   }) }, [bridge, root])
   useEffect(() => { load(); return bridge.onChange(load) }, [bridge, load])
   useEffect(() => { if (moved) top.current?.focus() }, [moved])
@@ -44,7 +46,7 @@ export function StagePage({ root, item, snapshot, bridge, t, now, loadImage, onB
   useEffect(() => { if (was.current && !checking) { digest.current = undefined; setMoved(undefined); setReview(undefined); load() } was.current = checking }, [checking, load])
   const total = item.proposal!.milestones.length, final = review?.kind === 'final'
   const title = t(final || snapshot.stage?.state === 'final' ? 'project.review.final' : 'project.review.title')
-  if (!review) return <ProjectPage name="stage" title={title} t={t} onBack={onBack}><p className={css.why}>{t(review === null ? 'project.review.gone' : 'project.review.loading')}</p>{review === null && <div className={css.acts}><button type="button" className={page.btn} onClick={load}>{t('project.review.retry')}</button></div>}</ProjectPage>
+  if (!review) return <ProjectPage name="stage" title={title} t={t} onBack={onBack}><p className={css.why}>{t(review === undefined ? 'project.review.loading' : away ? 'project.away' : 'project.review.gone')}</p>{review === null && <div className={css.acts}><button type="button" className={page.btn} onClick={load}>{t('project.review.retry')}</button></div>}</ProjectPage>
 
   const step = item.proposal!.milestones[review.step], stale = review.stale
   const left = review.acceptance.items.filter(one => needsLook(review, one.id) && review.took[one.id] === undefined)

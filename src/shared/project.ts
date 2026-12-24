@@ -124,8 +124,10 @@ export interface ReleasePlan {
   digest: string
   kind: 'release' | 'rollback'
   version: number
-  /** 换下线上的哪一版；第一次上线为空。 */
+  /** 换下线上的哪一版；第一次上线为空。上线时有 adrift 的，是最后核实过的那一版。 */
   from?: number
+  /** 上线记录是从备份取回来的，到现在还没定线上是哪一版：不能说换下的就是 from。 */
+  adrift?: true
   /** 换下的那一版没做完，或不清楚做到哪。 */
   half?: true
   /** 这一版以前上过、又退下来了：什么时候退的。 */
@@ -217,6 +219,8 @@ export interface ProjectSnapshot {
   letters: SavedLetter[]
   /** 有的这一次没读成，少了的不等于没有。提醒名单靠它，不把没读到的当成处理了。 */
   missed?: true
+  /** 没读成是因为项目文件夹不在了：要他接上硬盘，或把文件夹放回原处。 */
+  away?: true
 }
 
 /** seen 他看过，做到了；noted 先这样，记着。 */
@@ -278,7 +282,8 @@ export interface ProjectBridge {
   read(key: string): Promise<ProjectSnapshot | null>
   onChange(listener: () => void): () => void
 
-  review(key: string): Promise<StageReview | null>
+  /** away 是项目文件夹不在了，后台过一会儿会自己请页面重读；null 是别的原因没读成。 */
+  review(key: string): Promise<StageReview | 'away' | null>
   recheck(key: string): Promise<ProjectAnswer>
   /** 记下他对一条标准点了什么。 */
   reviewLine(key: string, digest: string, line: string, took: Took): Promise<ProjectAnswer>

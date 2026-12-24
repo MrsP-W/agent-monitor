@@ -98,6 +98,8 @@ it('只取回上线记录：最后一次改成不清楚、记着是取回来的�
     [{ state: 'live', proof: 'version' }, { state: 'unclear', proof: 'version', restored: true }], [{ state: 'live', proof: 'seen' }, { state: 'unclear', proof: 'seen', restored: true }],
     // 只知道网站能打开的、没成的、核对过没上去的，都不是核实过这一版。
     [{ state: 'live', proof: 'reachable' }, { state: 'unclear', restored: true }], [{ state: 'failed', cause: 'bad', proof: 'version' }, { state: 'unclear', restored: true }],
+    // 取回来以后他还没说是哪一版，又取回一次。
+    [{ state: 'unclear', proof: 'version', restored: true }, { state: 'unclear', proof: 'version', restored: true }],
     [{ state: 'kept', proof: 'version' }, { state: 'unclear', restored: true }], [{ state: 'running' }, { state: 'unclear', restored: true }],
   ]) {
     await put(path, { version: 1, releases: [first, one('b', last!)] })

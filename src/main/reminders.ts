@@ -33,16 +33,18 @@ export class Reminders {
 
   /**
    * 每分钟报一遍现在还没定的事，不在里面的就是处理了。
-   * whole 是这一次读全了没有：没读全时报上来的照常提醒，没报上来的次数先留着，不然会被当成处理了，下次又从头提醒。
-   * unsure 是只有这几件说不准还在不在：只留它们的，别的照常清。
+   * whole 是群那边这一次读全了没有：没读全时报上来的照常提醒，没报上来的次数先留着，不然会被当成处理了，下次又从头提醒。
+   * unsure 是说不准还在不在的，写的是编号开头那一段：有它就只留它们的，别的照常清。
+   * 立项那几件不从群那边来，每次都是全的，没报上来就是处理了。
    * 提醒记录坏了就不弹，把哪份坏了交回来。
    */
-  async tick(waiting: readonly Waiting[], whole = true, unsure: readonly string[] = []): Promise<Broken | undefined> {
+  async tick(waiting: readonly Waiting[], whole = true, unsure?: readonly string[]): Promise<Broken | undefined> {
     const { store, show } = this.options
     let notice: Notice | undefined
+    const kept = (id: string) => !id.startsWith('case:') && (unsure ? unsure.some(start => id.startsWith(start)) : !whole)
     const saved = await store.update(null, 'reminders', ({ items }) => {
       const at = this.options.now()
-      if (whole) for (const id of Object.keys(items)) if (!unsure.includes(id) && !waiting.some(item => item.id === id)) delete items[id]
+      for (const id of Object.keys(items)) if (!kept(id) && !waiting.some(item => item.id === id)) delete items[id]
       // 关着的时候不记次数：再打开时，还没定的照样提醒他一次。
       if (!this.options.on()) return
       for (const { id } of waiting) items[id] ??= { since: at, times: 0 }

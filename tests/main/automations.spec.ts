@@ -315,7 +315,7 @@ it('检查连续没过，先清掉检查产物，只修两次，发一条拍板'
 })
 
 it('检查失败而额度不足，带上去掉控制符的末尾', async () => {
-  fake.script = 'for (let i = 0; i < 900; i++) console.log("第" + i + "条过了"); console.log("\\x1b[31m失败\\x1b[0m"); process.exit(1)'
+  fake.script = 'for (let i = 0; i < 900; i++) console.log("第" + i + "条过了"); console.log("\\x1b[31m失败\\x1b[0m"); process.exitCode = 1'
   const at = await project(check)
   at.quotas.mockResolvedValue([{ ...ok, state: 'out' }])
   await at.run()
@@ -1009,7 +1009,8 @@ it('到点检查没过、额度还读不到：副本留着每分钟再读，读�
   expect((await at.groups.rules(parent))![0]!.last!.state).toBe('checking')
   at.quotas.mockResolvedValue([ok])
   minute.waits[1]!.go()
-  await until(async () => expect(await at.texts()).toHaveLength(1))
+  // 修完马上又查、又去修，看到的可能已经是第二句。
+  await until(async () => expect((await at.texts())[0]).toContain('检查没过'))
 
   at = await start()
   at.clock.setMinutes(30)

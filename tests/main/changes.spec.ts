@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -368,7 +368,8 @@ it.each(['pre-commit', 'post-commit'])('%s 留下占着输出的后台程序：�
   try {
     await vi.waitFor(() => readFile(wrote), 8_000)
     expect(() => process.kill(pid, 0)).not.toThrow()
-  } finally { execFileSync('/usr/bin/pkill', ['-P', String(pid)]); try { process.kill(pid, 'SIGKILL') } catch {} }
+  // 有的系统里最后那条命令顶替了外壳，没有子程序可停。
+  } finally { spawnSync('/usr/bin/pkill', ['-P', String(pid)]); try { process.kill(pid, 'SIGKILL') } catch {} }
 })
 
 it('跨天的事从起头算，做完后只列今天，历史的每个文件按对应提交取行', async () => {

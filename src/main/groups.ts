@@ -1472,20 +1472,26 @@ export class Groups {
   }
   /**
    * 提醒名单里属于群的：没答的拍板和「允许这一次」、自动开工改好了等他看、副本改完等合回。
-   * 哪一样读不出来就少那一样，whole 是假的；整个读不了是 null。unsure 是读全了、只有这几件说不准还在不在。
+   * 哪一样读不出来就少那一样，whole 是假的；整个读不了是 null。unsure 是说不准还在不在的那几件，写的是编号开头那一段。
    */
   async waiting(): Promise<{ rows: Waiting[]; whole: boolean; unsure?: string[] } | null> { return this.waitingRows().catch(() => null) }
   private async waitingRows(): Promise<{ rows: Waiting[]; whole: boolean; unsure?: string[] } | null> {
     if (this.closed || this.options.disabled().includes('claude') || !await this.options.dispatch.available()) return null
     const groups = await this.list(), { rows, missed, unsure } = await this.heads()
     const found: Waiting[] = []
-    let whole = !missed
+    let whole = missed.length === 0
+    unsure.push(...missed.map(key => `head:${key}:`))
     const add = async (id: string, key: string, text: string, once?: true) => {
       found.push({ id, key, title: `${await this.displayName(key)}：等你拍板`, body: firstSentence(text, 159), ...(once && { once }) })
     }
     for (const { key, name, thing } of groups) {
       const messages = await this.sorted(key)
-      if (this.unreadLogs.has(key)) { whole = false; continue }
+      if (this.unreadLogs.has(key)) {
+        whole = false
+        // 项目群的拍板编号里没有是哪个群，只能都留着。每道题的编号只用一次，多留不会挡住新的。
+        unsure.push(...thing ? ['ask', 'auto', 'merge'].map(kind => `${kind}:${key}:`) : ['ask:'])
+        continue
+      }
       for (const ask of questions(key, name, messages, thing)) await add(ask.id, key, ask.text)
       if (thing?.state !== 'open') continue
       if (thing.auto) {
@@ -1509,16 +1515,15 @@ export class Groups {
     if (openAsks(messages).size || !groupTasks(own, [], false, own.length).every(task => task.state === 'done' || summed.has(task.id)) || ![...tasks.values()].some(task => task.doer.length)) return
     return own.findLast(message => message.kind === 'summary')
   }
-  /** 各项目现在有哪几件等他，每件一行。取不到的当没有，missed 说明没取全，unsure 是说不准还在不在的那几行。快照要看派活，派活检查里不能等它。 */
-  private async heads(): Promise<{ rows: BoardItem[]; missed: boolean; unsure: string[] }> {
-    const { snapshot } = this.options, turn = ++this.headTurn, unsure: string[] = []
-    if (!snapshot) return { rows: [], missed: false, unsure }
-    let missed = false
+  /** 各项目现在有哪几件等他，每件一行。取不到的当没有，missed 是没取全的那几个群，unsure 是说不准还在不在的那几行。快照要看派活，派活检查里不能等它。 */
+  private async heads(): Promise<{ rows: BoardItem[]; missed: string[]; unsure: string[] }> {
+    const { snapshot } = this.options, turn = ++this.headTurn, missed: string[] = [], unsure: string[] = []
+    if (!snapshot) return { rows: [], missed, unsure }
     const rows = (await Promise.all([...this.meta].map(async ([key, { name, thing }]): Promise<BoardItem[]> => {
       if (thing) return []
-      const state = await snapshot(key).catch(() => { missed = true; return undefined })
+      const state = await snapshot(key).catch(() => { missed.push(key); return undefined })
       if (!state) return []
-      if (state.missed) missed = true
+      if (state.missed) missed.push(key)
       const now = this.now(), day = dayKeyOf(new Date(now)), last = (await this.sorted(key)).findLast(message => !unseen(message))
       // 用量没读到，到线的那条还在不在说不准：只留住它的次数，不然读到了又从头提醒。别的照常清。
       // 他点过「这次继续」的已经处理了，再挡住算新的一次。

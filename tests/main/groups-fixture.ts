@@ -109,7 +109,8 @@ const receive = msg => {
   else if (text === '别处时区') out({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your 5-hour limit · resets 12:10pm (Mars/Base)" })
   else if (text === '上下文') out({ type: 'result', subtype: 'success', is_error: true, result: 'You have hit your context limit' })
   else if (text === '崩了') process.exit(3)
-  else if (text === '一直干') {}
+  // 叫它接着做原来的活，也一直干下去，不自己收尾。
+  else if (text === '一直干' || text.endsWith('\\n原来的活：\\n一直干')) {}
   else if (text.startsWith('动手：')) out({ type: 'control_request', request_id: 'r', request: { subtype: 'hook_callback', callback_id: 'look', input: JSON.parse(text.slice(3)) } })
   else if (text === '制作样稿' || text === '汇总样稿') {
     out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{}] })

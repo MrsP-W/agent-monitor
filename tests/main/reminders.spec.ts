@@ -68,6 +68,22 @@ it('中间有一次没读全：没报上来的次数留着，报上来的照常�
   expect(shown.map(item => [item.at, item.key])).toEqual([['5日09:00', 'dir:/甲'], ['5日09:31', 'dir:/乙'], ['5日10:00', 'dir:/甲'], ['5日10:31', 'dir:/乙']])
 })
 
+it('群那边一直没读全，立项停下、点了继续、又停下的照样马上再弹', async () => {
+  const stuck = wait('case:1:2')
+  for (now = time(9); now <= time(10, 15); now += 60_000) await reminders.tick(now < time(9, 5) || now >= time(9, 15) ? [stuck] : [], false)
+  expect(times()).toEqual(['5日09:00', '5日09:15', '5日10:15'])
+})
+
+it('一个项目没读成：只留住它的次数，别的项目处理过又冒出来的马上再弹', async () => {
+  const away = wait('head:dir:/甲:review:0'), other = wait('head:dir:/乙:review:0')
+  now = time(9)
+  await reminders.tick([away])
+  for (const rows of [[other], [], [other]]) { now += 60_000; await reminders.tick(rows, false, ['head:dir:/甲:']) }
+  now += 60_000
+  await reminders.tick([away, other])
+  expect(shown.map(item => [item.at, item.key])).toEqual([['5日09:00', 'dir:/head:dir:/甲:review:0'], ['5日09:01', 'dir:/head:dir:/乙:review:0'], ['5日09:03', 'dir:/head:dir:/乙:review:0']])
+})
+
 it('重启不从头来：每一分钟都重开一次，弹的次数和时间一样', async () => {
   await walk(time(8, 30), time(12, 30, 1), at => at >= time(9) ? [wait('甲')] : [], open)
   expect(times()).toEqual(['5日09:00', '5日10:00', '5日14:00', '5日18:00', '6日08:00', '6日12:00'])

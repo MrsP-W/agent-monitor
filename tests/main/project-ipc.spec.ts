@@ -30,7 +30,7 @@ function fake() {
     drafts: { read: vi.fn<ProjectHost['drafts']['read']>(async () => ({ drafts: [], letters: [], broken: [] })), save: vi.fn(async () => true), clear: vi.fn(async () => {}) },
     backup: { list: vi.fn(async () => ({ items: [] })), newest: vi.fn<ProjectHost['backup']['newest']>(async () => ({ id: '那一份', at: 9 })), request: vi.fn<ProjectHost['backup']['request']>(async () => ({ state: 'ok' })),
       byHand: vi.fn<ProjectHost['backup']['byHand']>(async () => ({ state: 'ok' })), restored: vi.fn(async () => undefined), seenRestored: vi.fn(async () => true), elsewhere: vi.fn(async (): Promise<string[]> => []), upgradeSaved: true },
-    project: vi.fn(async (which: string): Promise<object | undefined> => [key, other].includes(which) ? {} : undefined),
+    project: vi.fn(async (which: string): Promise<{ dir: string } | undefined> => [key, other].includes(which) ? { dir: root } : undefined),
     founded: vi.fn((which: string) => which === key),
     acceptanceBroken: vi.fn(async () => false), rulesBroken: vi.fn(async () => false), councilBroken: vi.fn<ProjectHost['councilBroken']>(async () => []), mergeCheck: vi.fn<ProjectHost['mergeCheck']>(() => undefined), stopMergeCheck: vi.fn(() => true),
     mergeCommands: vi.fn((): ProjectCommands | undefined => undefined), raised: vi.fn(), investigate: vi.fn<ProjectHost['investigate']>(async () => ({ state: 'ok', key: 'thing:查' })), arrived: vi.fn(async (_id: string) => true), going: vi.fn(async (_thing: string) => true),
@@ -112,6 +112,26 @@ it('读一个项目：各样拼到一起，少一样不影响别的', async () =
 it('打开清单时说明是重新打开的，页面自己刷新的不算，原样交给上线那边', async () => {
   for (const again of [[true], [false], []]) await project('plan', key, 'release', ...again)
   expect(host.releases.plan.mock.calls).toEqual([[key, 'release', true], [key, 'release', false], [key, 'release', undefined]])
+})
+
+it('项目文件夹不在、这次没读成的：快照和看结果都写明是文件夹的事，过几秒请界面自己再读；接上就好；别的原因照旧', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const dir = join(root, '外接硬盘')
+    host.project.mockResolvedValue({ dir })
+    host.stages.read.mockRejectedValue(new Error('没读成'))
+    host.stages.review.mockRejectedValue(new Error('没读成'))
+    expect(await project('review', key)).toBe('away')
+    expect(host.changed).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(5_000)
+    expect(host.changed.mock.calls).toEqual([[key]])
+    expect(await project('read', key)).toMatchObject({ missed: true, away: true })
+    await mkdir(dir)
+    expect(await project('review', key)).toBeNull()
+    const got = await project('read', key)
+    expect(got).toMatchObject({ missed: true })
+    expect(got).not.toHaveProperty('away')
+  } finally { vi.useRealTimers() }
 })
 
 it('没读全的，过几秒请界面重新取，越等越久，最长一分钟；等着时别处读全了也照样请一次，都读全了不再请', async () => {
