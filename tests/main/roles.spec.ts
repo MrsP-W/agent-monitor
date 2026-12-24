@@ -219,6 +219,37 @@ it('codex-review 选了 Antigravity 模型时按 Antigravity 清单判 missing�
   })
 })
 
+it('模型和强度没变、只改上限：那一家关掉了、清单没读到或模型下架了也能存，别的不动', async () => {
+  const saved = { model: 'gemini-4-carbon-high', note: '留着' }
+  for (const state of ['关掉', '没读到', '下架'] as const) {
+    const at = await setup({ saved: JSON.stringify({ roles: { 'codex-review': state === '下架' ? { ...saved, model: 'gemini-3-old-high' } : saved } }) })
+    await writeFile(join(at.home, 'bin/_agent-common.sh'), 'role_setting() { :; }\nrole_context() { :; }\n')
+    if (state === '关掉') at.disabled.push('antigravity')
+    if (state === '没读到') at.agy.mockResolvedValue(undefined)
+    const row = await at.row('codex-review')
+    expect((await at.roles.set('codex-review', row.model, row.effort, 200_000))?.roles.find(role => role.id === 'codex-review'), state).toMatchObject({ model: row.model, effort: 'high', context: 200_000 })
+    expect((await at.file()).roles['codex-review']).toEqual({ model: row.model + '-high', note: '留着', context: 200_000 })
+    await at.roles.set('codex-review', row.model, row.effort, defaultContextLimit)
+    expect((await at.file()).roles['codex-review']).toEqual({ model: row.model + '-high', note: '留着' })
+    // 换成别的模型、强度，照旧要在清单里。
+    expect(await at.roles.set('codex-review', 'gemini-9-none', 'high', 200_000)).toBeNull()
+    expect(await at.roles.set('codex-review', row.model, 'low', 200_000)).toBeNull()
+  }
+})
+
+it('在设置里关掉的几家跟着分工一起给页面，和没读到清单分得开；都开着就不带', async () => {
+  const at = await setup()
+  expect((await at.roles.read())!.off).toBeUndefined()
+  const unread = await setup()
+  unread.agy.mockResolvedValue(undefined)
+  const seen = (await unread.roles.read())!
+  expect([seen.models.antigravity, seen.off]).toEqual([[], undefined])
+  at.disabled.push('antigravity')
+  expect((await at.roles.read())!.off).toEqual(['antigravity'])
+  at.disabled.push('codex')
+  expect((await at.roles.set('claude-ui', 'opus', 'high'))!.off).toEqual(['codex', 'antigravity'])
+})
+
 it('项目交换开发和审查时使用各自的脚本角色，没有专用角色的岗位不覆盖默认分工', async () => {
   const base = { version: 1, roles: { 'claude-ui': { model: 'fable' }, 'agy-copy': { model: '原文案' }, 'codex-write': { model: '原开发' } } }
   const at = await setup({ saved: JSON.stringify(base) })

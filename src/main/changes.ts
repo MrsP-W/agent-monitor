@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { copyFile, lstat, open, readlink, realpath, rename, unlink } from 'node:fs/promises'
+import { lstat, open, readlink, realpath } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import { maxChangeFiles, maxChangeLines, maxCommitText, type ChangeCommit, type ChangeFile, type ChangeLine, type ChangePlace, type ChangesSnapshot, type ChangeText, type CommitResult } from '../shared/changes.ts'
+import { copyIndex, holdIndex, publishIndex, settleIndex } from './git-lock.ts'
 import { probeLoginShell } from './login-shell-environment.ts'
 
 const MAX_TEXT = 1024 * 1024
@@ -26,19 +27,20 @@ export async function environment(home: string) {
   return env
 }
 
-/** slow：要成批写文件的操作。半路掐断会留下只更新了一半的文件夹，多等一会儿。 */
-type Git = (args: string[], options?: { input?: string; index?: string; limit?: number; slow?: boolean }) => Promise<string>
+/** slow：要成批写文件的操作。半路掐断会留下只更新了一半的文件夹，多等一会儿。stop：退出监控台时停掉这一步。spawned：告诉进程编号。 */
+type Git = (args: string[], options?: { input?: string; index?: string; limit?: number; slow?: boolean; stop?: AbortSignal | undefined; spawned?: (pid: number) => void }) => Promise<string>
 
-export function commands(dir: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Git {
+export function commands(dir: string, env: NodeJS.ProcessEnv, always?: AbortSignal): Git {
   // 项目检查脚本也会调用 Git，不能让它们把通配符当成文件名。
   const literal = { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', GIT_NO_LAZY_FETCH: '1' }
-  return (args, { input, index, limit = 16 * MAX_TEXT, slow = false } = {}) => new Promise((resolve, reject) => {
+  return (args, { input, index, limit = 16 * MAX_TEXT, slow = false, stop: signal = always, spawned } = {}) => new Promise((resolve, reject) => {
     signal?.throwIfAborted()
     const committing = args[0] === 'commit', base = committing ? env : literal
     // 使用者若让 Git 省掉空白行前的空格，逐行解析会少算行号，读取时统一关掉。
     const child = spawn('git', committing ? args : ['-c', 'core.fsmonitor=false', '-c', 'diff.suppressBlankEmpty=false', ...args], {
       cwd: dir, env: index ? { ...base, GIT_INDEX_FILE: index } : base, detached: true,
     })
+    if (child.pid) spawned?.(child.pid)
     let bytes = 0, stopped: 'timeout' | 'overflow' | undefined
     const output: Buffer[] = [], errors: Buffer[] = []
     // 检查脚本还会开子进程。只杀 git 会留下它们继续写文件、占住管道。
@@ -60,12 +62,19 @@ export function commands(dir: string, env: NodeJS.ProcessEnv, signal?: AbortSign
     child.stdin.on('error', () => {})
     child.stdin.end(input)
     child.on('error', reject)
-    child.on('close', code => {
+    let tail: NodeJS.Timeout | undefined
+    const finish = (code: number | null) => {
       signal?.removeEventListener('abort', abort)
       clearTimeout(timer)
+      clearTimeout(tail)
+      // 留下的程序照常让它跑，它再写什么都读走不要，免得把它堵住。
+      for (const stream of [child.stdout, child.stderr]) stream.removeAllListeners('data').resume()
       if (stopped || code !== 0) reject(new GitError(code, Buffer.concat(errors).toString().trim(), stopped, Buffer.concat(output).toString()))
       else resolve(Buffer.concat(output).toString())
-    })
+    }
+    child.on('close', finish)
+    // 项目的检查可能留下后台程序，一直占着输出。Git 自己退出了就算提交完，最多再等 1.5 秒收齐它写的话。
+    if (committing) child.on('exit', code => { tail = setTimeout(finish, 1_500, code) })
   })
 }
 
@@ -94,12 +103,14 @@ export async function trees(folder: string, home: string) {
   const root = line(await git(['rev-parse', '--show-toplevel']))
   const prefix = relative(root, dir)
   const common = await commonDir(git)
-  const records = await git(['worktree', 'list', '--porcelain', '-z'])
+  const records = (await git(['worktree', 'list', '--porcelain', '-z'])).split('\0\0')
+  // 项目是别的仓库的子模块时，Git 列出来的第一行是它的记录文件夹，不是项目文件夹。
+  const inside = !records.some(record => record.startsWith(`worktree ${root}\0`))
   const result: Tree[] = []
-  for (const record of records.split('\0\0')) {
+  for (const record of records) {
     const fields = record.split('\0')
     if (!fields[0]?.startsWith('worktree ') || fields.includes('bare') || fields.some(field => field.startsWith('prunable'))) continue
-    const id = fields[0].slice(9), main = id === root, run = commands(id, env)
+    const listed = fields[0].slice(9), id = inside && listed === common ? root : listed, main = id === root, run = commands(id, env)
     const branch = fields.find(field => field.startsWith('branch refs/heads/'))?.slice('branch refs/heads/'.length)
     const head = fields.find(field => field.startsWith('HEAD '))?.slice(5)
     result.push({ id, record, git: run, main, common, scope: prefix ? [prefix + '/'] : [], ...(branch && { branch }), ...(head && !/^0+$/u.test(head) && { head }) })
@@ -197,7 +208,8 @@ async function workingFiles({ git, head, scope }: Tree, ancestor?: string) {
   const base = ancestor ?? head ?? line(await git(['hash-object', '-t', 'tree', '--stdin']))
   const raw = await git(['diff', ...summary, base, '--', ...scope])
   const others = await git(['ls-files', '--others', '--exclude-standard', '-z', '--', ...scope])
-  const untracked = new Set(others.split('\0').filter(name => name && !name.endsWith('/')))
+  // 副本里自带版本记录的新文件夹合不回项目，清单里也要列出来。
+  const untracked = new Set(others.split('\0').filter(name => name && (ancestor || !name.endsWith('/'))))
   const byPath = new Map(readSummary(raw).files.map(item => [item.path, item]))
   for (const path of untracked) byPath.set(path, file(path, byPath.has(path) ? 'edited' : 'added'))
   const all = [...byPath.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
@@ -207,8 +219,9 @@ async function workingFiles({ git, head, scope }: Tree, ancestor?: string) {
 const acceptanceHashes = new Map<string, { size: number; mtime: number; ino: number; hash: string }>()
 
 /** 提交前的防误操作仍用 pending。验收只比内容，从开工时的树取未变文件的摘要，
- * 再用磁盘内容覆盖改过的路径。暂存、提交和时间戳都不参与比较。 */
-export async function acceptanceState({ git, id, head, scope }: Tree, start?: string) {
+ * 再用磁盘内容覆盖改过的路径。暂存、提交和时间戳都不参与比较。
+ * 里面套着的另一个版本库按它自己的内容再算一遍；同一项目的内层工作树是别的活，不算。 */
+export async function acceptanceState({ git, id, head, scope, common }: Pick<Tree, 'git' | 'id' | 'head' | 'scope' | 'common'>, start?: string): Promise<{ origin: string; paths: string[]; last: number; stamp: string }> {
   const origin = start ?? head ?? line(await git(['hash-object', '-t', 'tree', '--stdin']))
   const [tree, changed, others] = await Promise.all([
     git(['ls-tree', '-rz', origin, '--', ...scope]),
@@ -221,7 +234,8 @@ export async function acceptanceState({ git, id, head, scope }: Tree, start?: st
     const tab = row.indexOf('\t'), [mode, , hash] = row.slice(0, tab).split(' ')
     files.set(row.slice(tab + 1), (mode === '120000' ? 'link:' : '') + hash)
   }
-  const paths = [...new Set((changed + others).split('\0').filter(name => name && !name.endsWith('/')))]
+  const paths = [...new Set((changed + others).split('\0').filter(Boolean).map(name => name.replace(/\/$/u, '')))]
+  const outside = new Set<string>(), inner: string[] = []
   let last = 0
   for (let i = 0; i < paths.length; i += 16) {
     await Promise.all(paths.slice(i, i + 16).map(async name => {
@@ -239,6 +253,18 @@ export async function acceptanceState({ git, id, head, scope }: Tree, start?: st
         if (!info) {
           files.delete(name)
           last = Math.max(last, (await lstat(parent)).mtimeMs)
+          return
+        }
+        if (info.isDirectory()) {
+          if (await worktreeRoot(path) !== path) return
+          const run: Git = (args, options) => git(['-C', name, ...args], options)
+          const own = await commonDir(run)
+          if (own === common) { outside.add(name); return }
+          const top = line(await run(['rev-parse', '--verify', 'HEAD']).catch(() => ''))
+          const state = await acceptanceState({ git: run, id: path, scope: [], common: own, ...(top && { head: top }) })
+          files.set(name, 'repo:' + state.stamp)
+          inner.push(...state.paths.map(path => join(name, path)))
+          last = Math.max(last, state.last)
           return
         }
         last = Math.max(last, info.mtimeMs)
@@ -272,7 +298,7 @@ export async function acceptanceState({ git, id, head, scope }: Tree, start?: st
   }
   const hash = createHash('sha256')
   for (const name of [...files.keys()].sort()) hash.update(name + '\0' + files.get(name) + '\0')
-  return { origin, paths, last, stamp: hash.digest('hex') }
+  return { origin, paths: [...paths.filter(name => !outside.has(name)), ...inner.sort()], last, stamp: hash.digest('hex') }
 }
 
 export async function pending(tree: Tree, count = true, ancestor?: string) {
@@ -306,7 +332,7 @@ export async function pending(tree: Tree, count = true, ancestor?: string) {
   return { changes, last, base, all }
 }
 
-export type Project = { dir: string; home: string; now: number; startedAt?: number; copies?: ReadonlySet<string> }
+export type Project = { dir: string; home: string; now: number; startedAt?: number; /** 各件事的副本、检查用的临时副本，不在这里列。 */ copies?: { has(id: string): boolean } }
 
 export async function readChanges(project: Project): Promise<ChangesSnapshot> {
   const { main, all } = await trees(project.dir, project.home)
@@ -369,6 +395,7 @@ export async function treeText(tree: Tree, main: Tree, project: Project, path: s
     const { all, untracked, base } = await workingFiles(tree, ancestor)
     item = all.slice(0, maxChangeFiles).find(file => file.path === path)
     if (!item) return null
+    if (path.endsWith('/')) return { state: 'repo', hunks: [] }
     if (untracked.has(path)) return newText(await newData(id, path))
     args = ['diff', base]
   } else {
@@ -392,6 +419,8 @@ export async function interrupted(tree: Tree, gitDir: string) {
 
 const failed = { state: 'failed' } as const
 
+export const gitFolder = async ({ git }: Tree) => line(await git(['rev-parse', '--absolute-git-dir']))
+
 export async function hasIdentity(git: Git) {
   // 有些机器会拿系统账号和主机名推测身份，不能代替用户设置的姓名和邮箱。
   for (const role of ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT']) {
@@ -403,81 +432,82 @@ export async function hasIdentity(git: Git) {
   return true
 }
 
-export async function commit(tree: Tree, selection: string[] | { ancestor: string }, stamp: string, text: string, busy: () => Promise<boolean>): Promise<CommitResult> {
+export async function commit(tree: Tree, selection: string[] | { ancestor: string }, stamp: string, text: string, busy: () => Promise<boolean>, stop?: AbortSignal): Promise<CommitResult> {
   const { git } = tree
+  const gitDir = await gitFolder(tree)
+  if (!await settleIndex(gitDir, git)) return { state: 'locked' }
   const paths = Array.isArray(selection) ? selection : undefined
   const ancestor = Array.isArray(selection) ? undefined : selection.ancestor
   const current = await pending(tree, false, ancestor)
   if (current.changes.stamp !== stamp) return { state: 'changed' }
   const selected = paths ? current.changes.files.filter(item => paths.includes(item.path)) : []
   if (paths && selected.length !== paths.length) return failed
+  // 文件和同名文件夹互换时，新旧两边不能只提交一边。
+  const gone = (item: ChangeFile) => item.kind === 'deleted' ? item.path : item.from
+  const inside = (a: string, b: string) => a.startsWith(b + '/') || b.startsWith(a + '/')
+  const together = paths ? current.all.filter(item => {
+    const old = gone(item)
+    return old !== undefined && !paths.includes(item.path) && selected.some(one => one.kind !== 'deleted' && inside(one.path, old))
+  }).map(item => item.path) : []
+  if (together.length) return { state: 'together', paths: together }
   if (await busy()) return { state: 'busy' }
-  const gitDir = line(await git(['rev-parse', '--absolute-git-dir']))
   if (await interrupted(tree, gitDir)) return failed
-  const index = join(gitDir, 'index'), lock = index + '.lock', temporary = join(gitDir, 'monitor-' + randomUUID())
   const list = (names: string[]) => names.map(name => name + '\0').join('')
   const sources = selected.flatMap(item => item.from ? [item.from] : [])
-  // 独占 Git 自己认可的锁。取得之前绝不清理它，发布之后也不能再删同名文件。
-  let published = false
-  const handle = await open(lock, 'wx', 0o600)
+  const held = await holdIndex(gitDir, tree.head ?? '', paths && [...sources, ...paths])
+  if (!held) return { state: 'locked' }
+  const { temporary } = held
   try {
-    await handle.close()
     if (!await hasIdentity(git)) return { state: 'identity' }
     if (paths) {
       // 从 HEAD 构造检查脚本和提交共用的快照，检查期间即使工作区再变也不会被重新读取。
       await git(['read-tree', current.base], { index: temporary })
       // 改名前的名字可能又有了新文件。它没被勾上，只记删除，不能把新内容一起带进去。
-      await git(['update-index', '--force-remove', '-z', '--stdin'], { index: temporary, input: list(sources) })
-      await git(['update-index', '--add', '--remove', '-z', '--stdin'], { index: temporary, input: list(paths) })
+      await git(['update-index', '--force-remove', '-z', '--stdin'], { index: temporary, input: list(selected.flatMap(item => gone(item) ?? [])) })
+      await git(['update-index', '--add', '--remove', '-z', '--stdin'], { index: temporary, input: list(selected.filter(item => item.kind !== 'deleted').map(item => item.path)) })
     } else {
       // 整份副本都要提交。保留手动加入暂存区的忽略文件，检查没过也不动原暂存区。
-      await copyFile(index, temporary)
-      await git(['add', '-A'], { index: temporary, slow: true })
-    }
-    try { await copyFile(index, lock) } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      await git(['read-tree', '--empty'], { index: lock })
+      await copyIndex(join(gitDir, 'index'), temporary)
+      await git(['add', '-A'], { index: temporary, slow: true, stop })
     }
     if ((await pending(tree, false, ancestor)).changes.stamp !== stamp) return { state: 'changed' }
-    const records = await git(['worktree', 'list', '--porcelain', '-z'])
-    const active = records.split('\0\0').find(record => record.startsWith('worktree ' + tree.id + '\0'))
-    if (active !== tree.record) return { state: 'changed' }
+    if (!(await git(['worktree', 'list', '--porcelain', '-z'])).split('\0\0').includes(tree.record)) return { state: 'changed' }
     if (await busy()) return { state: 'busy' }
     const readHead = async () => line(await git(['rev-parse', '--verify', 'HEAD'])
       .catch(() => git(['log', '-1', '--no-show-signature', '--format=%H'])).catch(() => ''))
     let sha: string
+    // 暂存后又改回原样时，没有内容可提交，不能去跑一次必定失败的提交。
+    const unchanged = line(await git(['write-tree'], { index: temporary })) === line(await git(['rev-parse', (tree.head ?? current.base) + '^{tree}']))
+    if (unchanged && paths) return { state: 'empty' }
     try {
-      await git(['commit', '-F', '-'], { index: temporary, input: text })
-      sha = await readHead()
+      if (unchanged) sha = tree.head!
+      else {
+        await git(['commit', '-F', '-'], { index: temporary, input: text, stop, spawned: held.note })
+        sha = await readHead()
+      }
     } catch (error) {
       if (!(error instanceof GitError)) throw error
       // post-commit 也可能卡住。分支已经前进时，不能让用户把同一次改动再提交一遍。
       sha = error.stopped ? await readHead() : ''
       if (!sha || sha === tree.head) {
+        if (stop?.aborted) return failed
         if (error.stopped === 'timeout') return { state: 'refused', detail: '提交前检查超过 5 分钟还没跑完，已停止检查。' }
-        if (error.code === 1) return { state: 'refused', detail: error.message.slice(-2000) }
+        if (error.code === 1) return { state: 'refused', detail: (error.message || error.output.trim()).slice(-2000) || '检查没有写明原因。' }
         throw error
       }
     }
     // 检查脚本可能格式化后重新暂存。只用最终提交同步勾选路径，免得下一次提交把它们退回去。
     try {
-      if (!paths) await git(['read-tree', sha], { index: lock })
-      else await git(['reset', '-q', sha || 'HEAD', '--pathspec-from-file=-', '--pathspec-file-nul'], { index: lock, input: list([...sources, ...paths]) })
-      await rename(lock, index)
-      published = true
+      await publishIndex(gitDir, temporary, git, paths && [...sources, ...paths])
     } catch {
       // 提交已经写入分支，不能误报失败让用户再提交一次。
     }
     return { state: 'ok', sha }
-  } finally {
-    await unlink(temporary).catch(() => {})
-    await unlink(temporary + '.lock').catch(() => {})
-    if (!published) await unlink(lock).catch(() => {})
-  }
+  } finally { await held.release() }
 }
 
 export async function commitChanges(project: Project, id: string, paths: string[], stamp: string, text: string,
-  busy: (nested: readonly string[]) => Promise<boolean>): Promise<CommitResult> {
+  busy: (nested: readonly string[]) => Promise<boolean>, stop?: AbortSignal): Promise<CommitResult> {
   if (!text.trim() || text.length > maxCommitText || !paths.length || paths.length > maxChangeFiles) return failed
   const { all } = await trees(project.dir, project.home)
   const tree = all.find(item => item.id === id)
@@ -486,6 +516,6 @@ export async function commitChanges(project: Project, id: string, paths: string[
   try {
     const nested: string[] = []
     for (const child of all) if (child.id.startsWith(id + '/') && await validTree(child)) nested.push(child.id)
-    return await commit(tree, paths, stamp, text.trim(), () => busy(nested))
+    return await commit(tree, paths, stamp, text.trim(), () => busy(nested), stop)
   } finally { writing.delete(tree.common) }
 }

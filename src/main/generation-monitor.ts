@@ -1,5 +1,6 @@
 import { createHash, hash as hashBytes, type Hash } from 'node:crypto'
 import { matchesCodexHome, pinCodexHomeAsync, sameCodexHome, type CodexHomeGrant } from './codex-home-grant.ts'
+import { subagentLogs } from './claude-subagents.ts'
 import type { MonitorTray } from './monitor-tray.ts'
 import { listCodexDirectory, openCodexLog } from './codex-session-tree.ts'
 import { createDraft, ingestRecord, type LogDraft } from '../renderer/workbench/monitor/parse.ts'
@@ -851,8 +852,7 @@ class LogDirectory {
         for (const name of await names(dir)) {
           if (name.endsWith('.jsonl')) add(dir, name)
           if (!/^[0-9a-f-]{36}$/iu.test(name)) continue
-          const children = join(dir, name, 'subagents')
-          for (const agent of await names(children)) if (/^agent-[a-z0-9-]+\.jsonl$/iu.test(agent)) add(children, agent)
+          for (const agent of await subagentLogs(join(dir, name), names)) add(agent.dir, agent.name)
         }
       }
     } else {
@@ -929,6 +929,8 @@ export class GenerationMonitor {
   unreadableLogs: (ListedLog & { size: number; identity: string })[] = []
   private readonly autoHomes = new Map<string, CodexHomeGrant>()
   private unavailableHomes = new Set<string>()
+  /** 设置里会写「有目录需要重新选择」的那些：授权对不上的，和外接盘拔掉等暂时读不到的。 */
+  private awayHomes = new Set<string>()
 
   constructor(private readonly onChange?: (revoked?: readonly string[]) => void, private readonly env = process.env, private readonly home = homedir(),
     private readonly subscribe: WatchRoot = watchRoot, private extraHomes?: readonly CodexHomeGrant[],
@@ -942,6 +944,7 @@ export class GenerationMonitor {
       this.directories.get(root)?.close()
       this.directories.delete(root)
       this.unavailableHomes.delete(old.path)
+      this.awayHomes.delete(old.path)
       for (const cache of [this.discovered, this.unverified, this.windowLogs]) for (const [path, log] of cache) {
         if (log.grant?.path !== old.path) continue
         cache.delete(path)
@@ -1158,7 +1161,7 @@ export class GenerationMonitor {
     }
     const archive = await primaryHome()
     checkAccess()
-    return { logs, archive, incomplete: catalogs.some(catalog => !catalog.complete),
+    return { logs, archive, incomplete: catalogs.some(catalog => !catalog.complete || catalog.revoked),
       /** 交付前再核对一次授权，扫描期间目录被换掉或主目录改了就不交付。 */
       verify: async () => {
         for (const grant of grants) if (!await matchesCodexHome(grant, checkAccess)) return false
@@ -1176,12 +1179,14 @@ export class GenerationMonitor {
     const files = new Map<string, GrantedGenerationLog & { historical: boolean }>()
     const seen = new Set<string>()
     let complete = true
+    // 授权失效的目录整个读不到。用量要说明没算全；续跑只看读得到的目录，不受影响。
+    let revoked = false
     for (const path of roots.paths[product]) {
       try {
         checkAccess()
         const location = await roots.resolve(path, product)
         checkAccess()
-        if (!location) continue
+        if (!location) { revoked = true; continue }
         const { root, configRoot, grant } = location
         if (seen.has(root)) continue
         seen.add(root)
@@ -1190,14 +1195,14 @@ export class GenerationMonitor {
         const failed = new Set<string>()
         const active = await dir.scan(product, new Date(), problems, new Set(), failed, checkAccess, !targetRoot || configRoot === targetRoot ? inactive : undefined)
         checkAccess()
-        if (grant && !await matchesCodexHome(grant, checkAccess)) continue
+        if (grant && !await matchesCodexHome(grant, checkAccess)) { revoked = true; continue }
         if (failed.size) complete = false
         for (const [listed, file] of inactive) files.set(listed, { ...file, product, configRoot, checkAccess, ...(grant && { grant }), historical: true })
         for (const [listed, file] of active) files.set(listed, { ...file, product, configRoot, checkAccess, ...(grant && { grant }), historical: false })
       } catch (error) { scanFailure(error, problems, product) }
     }
     checkAccess()
-    return { files, complete: complete && !problems[product] }
+    return { files, complete: complete && !problems[product], revoked }
   }
 
   async files(now = new Date(), sessionIds: unknown = []) {
@@ -1359,6 +1364,7 @@ export class GenerationMonitor {
     const roots = await logRoots(this.env, this.home, problems, homes, this.autoHomes, this.config, checkAccess)
     const live = new Set<string>()
     const invalid = new Set<string>()
+    const away = new Set(homes?.map(grant => grant.path))
     const unverified = new Map<string, GrantedGenerationLog>()
     const discovered = new Map<string, GrantedGenerationLog>()
     let sliceMismatch = false
@@ -1377,6 +1383,7 @@ export class GenerationMonitor {
           checkAccess()
           if (!location) { invalid.add(dirname(path)); continue }
           const { root: canonical, configRoot, grant } = location
+          if (grant) away.delete(grant.path)
           const st = await stat(canonical)
           checkAccess()
           if (!st.isDirectory() || seen.has(canonical)) continue
@@ -1490,10 +1497,13 @@ export class GenerationMonitor {
     this.failedInspections = failedInspections
     const revoked = [...invalid].filter(path => !this.unavailableHomes.has(path))
     this.unavailableHomes = invalid
+    // 断开和接回都说一声，设置里的「有目录需要重新选择」才跟得上。暂时读不到的不算撤销，已有的对话留着。
+    const moved = away.size !== this.awayHomes.size || [...away].some(path => !this.awayHomes.has(path))
+    this.awayHomes = away
     this.syncAudits()
     this.scheduleInitialCards()
     if (sliceMismatch || auditRewrite) this.notifyVersionChange()
-    if (revoked.length) this.onChange?.(revoked)
+    if (revoked.length || moved) this.onChange?.(revoked)
     return { discovered, health, failedInspections, unreadable }
   }
 

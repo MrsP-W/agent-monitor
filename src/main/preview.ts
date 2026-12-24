@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { setInterval as ticks } from 'node:timers/promises'
 import { stripVTControlCharacters } from 'node:util'
 import type { PreviewBridge, PreviewFailure, PreviewSnapshot } from '../shared/preview.ts'
+import { openable } from './openable.ts'
 import { dependenciesReady, detectPreview, outputFiles, outputStamp, previewDetail, previewEnvironment, previewFailure, type PreviewProject } from './preview-project.ts'
 import { reapPreviews, rememberGroup, stopGroup } from './preview-process.ts'
 import { findPage, groupListeners, staticSite } from './preview-web.ts'
@@ -15,6 +16,7 @@ interface Options {
   window(): Electron.BrowserWindow | undefined
   imageFromPng(bytes: Buffer): Electron.NativeImage
   openPath(file: string): Promise<string>
+  showItemInFolder(file: string): void
   home: string
   store: string
 }
@@ -103,6 +105,10 @@ export class Previews implements PreviewBridge {
     if (!result || !name || (await this.project(key))?.dir !== result.dir) return false
     const path = join(result.dir, name)
     if (await realpath(path).catch(() => '') !== path || await outputStamp(path) !== result.files.get(name)) return false
+    if (!openable(path)) {
+      this.options.showItemInFolder(path)
+      return true
+    }
     return await this.options.openPath(path).catch(() => '失败') === ''
   }
 

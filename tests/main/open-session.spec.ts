@@ -21,7 +21,7 @@ const cli = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const local = 'local_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 let home: string
 beforeEach(async () => { home = await realpath(await mkdtemp(join(tmpdir(), 'monitor-jump-'))) })
-afterEach(async () => { await rm(home, { recursive: true, force: true }) })
+afterEach(async () => { await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
 async function json(path: string, row: object) {
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, JSON.stringify(row) + '\n')

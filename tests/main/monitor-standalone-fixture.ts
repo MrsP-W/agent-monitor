@@ -108,7 +108,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
     return cancel
   }
   const electron = {
-    net: { fetch: explainFetch },
+    net: { fetch: explainFetch, isOnline: () => true, request: () => { throw new Error('测试里不访问网站') } },
     dialog: { showOpenDialog: chooseRoot },
     shell: { openExternal, openPath },
     webUtils: { getPathForFile },
@@ -116,6 +116,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
     ipcRenderer: Object.assign(renderer, { invoke }),
     contextBridge: { exposeInMainWorld: (_name: string, value: MonitorProductApi & { generationMonitor: Bridge }) => { bridge = value.generationMonitor; installations = value.installations } },
     app: Object.assign(app, {
+      commandLine: { appendSwitch() {} }, relaunch() {},
       setName() {}, setPath() {}, getPath: () => home, getVersion: () => '12.34.56', quit, whenReady: async () => {}, requestSingleInstanceLock: () => true,
       getLoginItemSettings, setLoginItemSettings,
     }),
@@ -165,7 +166,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
     }
     runInNewContext(readFileSync(join(home, filename), 'utf8'), {
       require: req, __dirname: home, process: { env: {}, argv: [], platform: process.platform, getuid: process.getuid }, Buffer, URL, crypto: globalThis.crypto, TextEncoder, TextDecoder, AbortController,
-      document: pageDocument, Event, window: pageWindow, Date, performance, setTimeout, clearTimeout, console,
+      document: pageDocument, Event, window: pageWindow, Date, performance, setTimeout, clearTimeout, setInterval, clearInterval, console,
     })
   }
   load('main.cjs')

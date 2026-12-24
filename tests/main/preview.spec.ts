@@ -17,7 +17,7 @@ beforeEach(async () => {
   dir = join(home, '项目')
   await mkdir(dir)
 })
-afterEach(async () => { await rm(home, { recursive: true, force: true }) })
+afterEach(async () => { await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
 
 it('只认明确的入口和唯一子项目，不运行脚本', async () => {
   await writeFile(join(dir, 'other.py'), '')

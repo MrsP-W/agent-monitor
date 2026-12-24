@@ -146,10 +146,11 @@ export class Roles {
   async read(): Promise<RolesSnapshot | null> {
     const script = await this.script()
     if (!script) return null
+    const off = (['codex', 'antigravity'] as const).filter(agent => this.disabled().includes(agent))
     const [codex, antigravity] = await Promise.all([this.codexModels(), this.antigravityModels()])
     // 清单可能要等几秒，选了什么放到最后读，免得把等的时候刚存的又显示成旧的。
     const models = { claude: claudeModels, codex, antigravity }, choices = await this.choices()
-    return { models, roles: roleIds.map((id): RoleSetting => {
+    return { models, ...(off.length > 0 && { off }), roles: roleIds.map((id): RoleSetting => {
       const { agent, model } = choices[id], known = models[agent].find(item => item.id === model)
       const effort = known && !known.efforts.length ? '' : choices[id].effort
       const context = hasContext(id, script) ? choices[id].context : undefined
@@ -168,7 +169,9 @@ export class Roles {
     const agent = !clear && role === 'codex-review'
       ? (typeof model === 'string' && isAgyReviewModel(model) ? 'antigravity' as const : 'codex' as const)
       : agentOf(role)
-    if (!clear) {
+    // 只改上限：模型、强度还是现在这份，那一家关掉了、清单读不到也不用再核对。
+    const now = (await this.choices())[role], same = context !== undefined && model === now.model && effort === now.effort
+    if (!clear && !same) {
       const known = (agent === 'claude' ? claudeModels : agent === 'codex' ? await this.codexModels() : await this.antigravityModels()).find(item => item.id === model)
       if (!known || (known.efforts.length ? !known.efforts.includes(effort as string) : effort !== '')) return null
     }
@@ -178,10 +181,10 @@ export class Roles {
         if (broken) await copyFile(this.path, `${this.path}.broken-${Date.now()}`)
         // 手工写在旁边的别的内容留着。
         const row = { ...record(roles[role]) }
-        delete row.model; delete row.effort
+        if (!same) { delete row.model; delete row.effort }
         if (clear || context === defaultContextLimit) delete row.context
         else if (context !== undefined) row.context = context
-        if (!reset) Object.assign(row, agent === 'antigravity' ? { model: effort ? `${model as string}-${effort as string}` : model } : { model, ...(effort !== '' && { effort }) })
+        if (!reset && !same) Object.assign(row, agent === 'antigravity' ? { model: effort ? `${model as string}-${effort as string}` : model } : { model, ...(effort !== '' && { effort }) })
         if (Object.keys(row).length) roles[role] = row
         else delete roles[role]
         await writeFileAtomic(this.path, JSON.stringify({ ...file, version: 1, roles }, null, 2) + '\n', { mode: 0o600 })

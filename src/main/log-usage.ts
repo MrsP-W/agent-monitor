@@ -1,11 +1,10 @@
 import * as fs from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import type { CodexHomeGrant } from './codex-home-grant.ts'
 import { codexSessionBinding } from './codex-session-binding.ts'
 import { openCodexLog } from './codex-session-tree.ts'
 import type { GroupTokens } from '../shared/dispatch.ts'
-import { partOf } from '../shared/group-tasks.ts'
+import { partOf, type PartSpan } from '../shared/group-tasks.ts'
 import type { SessionUsage } from '../shared/project-usage.ts'
 
 /** 主进程核对过的一份日志。读之前再比一次设备号和节点号，文件被换掉就不读。额外添加的目录带授权，从核对过的目录句柄逐级打开。 */
@@ -21,7 +20,7 @@ export interface LogUsageRequest {
 }
 
 export type GroupLog = Pick<UsageLog, 'path' | 'dev' | 'ino'> & (
-  { agent: 'claude' } | { agent: 'codex' | 'antigravity'; checkRun?: string; taskAt?: number; session: string; startedAt: number; endedAt?: number }
+  { agent: 'claude'; session?: string; /** 帮手自己的编号，主对话的日志没有。 */ helper?: string } | { /** 存下的用量按它认。同一件活打回重做的几轮用同一个，缺了用日志路径。 */ source?: string; /** 有一轮的日志读不到，算出来的数偏少。 */ partial?: true; id?: string; checkRun?: string; taskAt?: number; agent: 'codex' | 'antigravity'; session: string; startedAt: number; endedAt?: number }
 )
 /** 成效统计用的一份派活日志（Codex 为 rollout，Antigravity 为 events.jsonl）。 */
 export interface EffectLog {
@@ -51,7 +50,10 @@ export interface GroupUsageRequest {
   now: number
   sessions: string[]
   logs: GroupLog[]
-  parts: { id: string; startedAt: number }[]
+  owners?: Record<string, string>
+  /** 从什么时候起在替哪句话干。session 是哪份日志：对话编号，或帮手自己的编号。 */
+  turns?: { session: string; at: number; origin: string }[]
+  parts: ({ id: string } & PartSpan)[]
 }
 /** 一份日志（派活按每次派出分开）贡献的用量。日志被清掉后，靠存下的这份接着算。 */
 export interface UsageSource { today: GroupTokens; tasks: Record<string, GroupTokens> }
@@ -113,16 +115,8 @@ export function originOf(cwd: string, copies?: readonly CopyOrigin[]): string {
   return matched ? stripSlash(matched.dir) : cwd
 }
 
-/** 从 groups.json 读出全部另开的事的副本到原项目目录的映射，已删掉的副本也保留在记录里。 */
-export async function readCopyOrigins(store: string, parentDirs?: ReadonlyMap<string, string>): Promise<CopyOrigin[]> {
-  let raw: unknown
-  try {
-    raw = JSON.parse(await readFile(join(store, 'groups.json'), 'utf8'))
-  } catch {
-    return []
-  }
-  const index = object(raw)
-  if (!index) return []
+/** 从群登记里取出全部另开的事的副本到原项目目录的映射，已删掉的副本也保留在记录里。 */
+export function copyOriginsOf(index: Readonly<Record<string, unknown>>, parentDirs?: ReadonlyMap<string, string>): CopyOrigin[] {
   const origins: CopyOrigin[] = []
   const seen = new Set<string>()
   const push = (copy: unknown, dir: string) => {
@@ -156,7 +150,7 @@ export function startOfDay(now: number, daysAgo = 0) {
 
 function ingest(state: FileState, agent: GroupLog['agent'], line: Buffer) {
   // 只解析带用量的行，外加找到工作目录或会话编号之前的行。正文不解析也不留存。
-  const relevant = line.includes(agent === 'codex' ? '"token_count"' : '"usage"')
+  const relevant = line.includes(agent === 'codex' ? '"token_count"' : '"usage"') || (agent === 'antigravity' && line.includes('"input_tokens"'))
   const needMeta = (!state.cwd && line.includes('"cwd"'))
     || (!state.session && ((agent === 'codex' && line.includes('"session_meta"'))
       || (agent === 'antigravity' && line.includes('"conversation_id"'))))
@@ -179,14 +173,16 @@ function ingest(state: FileState, agent: GroupLog['agent'], line: Buffer) {
   const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : typeof row.timestamp === 'number' ? row.timestamp : NaN
   if (agent === 'antigravity') {
     const step = object(row.step_update) ?? (row.type === 'step_update' ? row : undefined)
-    const usage = object(step?.usage)
+    // 只读的活没有派活脚本记的那份，看的是它自己的对话记录：用量和时间直接写在这一行上。
+    const own = step === undefined && row.step_index !== undefined
+    const usage = own ? row : object(step?.usage)
     if (!usage) return
     const input = count(usage.input_tokens), cache = count(usage.cache_read_tokens ?? 0), output = count(usage.output_tokens ?? 0)
     if (input === undefined || cache === undefined || output === undefined) return
     const tokens = input + cache + output
-    const stepId = step?.step_id ?? step?.step_index ?? step?.id ?? row.step_id
+    const stepId = step?.step_id ?? step?.step_index ?? step?.id ?? row.step_id ?? row.step_index
     const id = stepId === undefined ? 'offset:' + state.offset : 'step:' + stepId
-    if (tokens > (state.entries.get(id)?.tokens ?? 0)) state.entries.set(id, { tokens, at })
+    if (tokens > (state.entries.get(id)?.tokens ?? 0)) state.entries.set(id, { tokens, at: own && typeof row.created_at === 'string' ? Date.parse(row.created_at) : at })
     return
   }
   if (agent === 'codex') {
@@ -285,6 +281,8 @@ function runOfEntry<T extends { startedAt: number; endedAt?: number }>(runs: rea
 }
 
 const ARCHIVE = 'archived_sessions'
+/** 帮手开口，和监控台记下它在替哪句话干，前后差不了这么多。 */
+const HELPER_SLACK_MS = 60_000
 
 /** 固定住核对过的主目录，归档清单和每个文件都从这个句柄逐级打开，中途换成链接也读不到别处。 */
 function openArchive({ home, dev, ino }: NonNullable<LogUsageRequest['archive']>) {
@@ -364,7 +362,7 @@ export class LogUsage {
 export class GroupLogUsage {
   private readonly groups = new Map<string, Map<string, FileState>>()
 
-  read({ key, now, parts, logs, sessions }: GroupUsageRequest): GroupUsage {
+  read({ key, now, parts, logs, sessions, owners, turns }: GroupUsageRequest): GroupUsage {
     const previous = this.groups.get(key), files = new Map<string, FileState>()
     this.groups.set(key, files)
     const today = startOfDay(now)
@@ -374,14 +372,14 @@ export class GroupLogUsage {
       if (!source) result.sources.set(id, source = { today: {}, tasks: {} })
       return source
     }
-    const add = (source: UsageSource, agent: GroupLog['agent'], entry: Entry, taskAt?: number) => {
+    const add = (source: UsageSource, agent: GroupLog['agent'], entry: Entry, taskAt?: number, owner?: string) => {
       if (!entry.tokens || entry.at > now) return
       result.lastAt = Math.max(result.lastAt, entry.at)
       if (entry.at >= today) {
         result.today[agent] = (result.today[agent] ?? 0) + entry.tokens
         source.today[agent] = (source.today[agent] ?? 0) + entry.tokens
       }
-      const part = taskAt === undefined ? undefined : partOf(parts, taskAt)
+      const part = owner ? { id: owner } : taskAt === undefined ? undefined : partOf(parts, taskAt)
       if (!part) return
       const row = result.tasks.get(part.id) ?? {}
       row[agent] = (row[agent] ?? 0) + entry.tokens
@@ -390,8 +388,10 @@ export class GroupLogUsage {
       own[agent] = (own[agent] ?? 0) + entry.tokens
       result.last.set(part.id, Math.max(result.last.get(part.id) ?? 0, entry.at))
     }
-    const replies = new Map<string, { entry: Entry; source: UsageSource }>()
+    const replies = new Map<string, { entry: Entry; source: UsageSource; session: string | undefined; helper: string | undefined }>()
+    const turnsOf = Map.groupBy(turns ?? [], turn => turn.session)
     const windows = new Map<string, Extract<GroupLog, { startedAt: number }>[]>()
+    let unread: unknown
     for (const log of logs) {
       if (log.agent !== 'claude') {
         const runs = windows.get(log.path) ?? []
@@ -407,25 +407,45 @@ export class GroupLogUsage {
         const source = sourceOf(log.path)
         for (const [id, entry] of state.entries) {
           const prior = replies.get(id)
-          if (!prior) replies.set(id, { entry, source })
+          if (!prior) replies.set(id, { entry, source, session: log.session, helper: log.helper })
           else prior.entry = { tokens: Math.max(prior.entry.tokens, entry.tokens), at: Math.min(prior.entry.at, entry.at) }
         }
-      } catch { continue }
+      } catch (error) {
+        // 列出来以后才被清掉的，外面用存下的数。别的读不出来不能当成没用过：读完其余的，这一次算没算成。
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') unread ??= error
+      }
     }
-    for (const { entry, source } of replies.values()) add(source, 'claude', entry, entry.at)
+    if (unread) throw unread
+    for (const { entry, source, session, helper } of replies.values()) {
+      // 后台帮手可能一直干到别的事开了头，按派它的那句话算。没记下的才按当时轮到谁，旧版派的帮手后来又被叫起来，之前那些也是没记下的。
+      const own = turnsOf.get(helper!), first = own?.[0], of = (list = turnsOf.get(session!)) => list?.findLast(turn => turn.at <= entry.at)
+      const origin = (first && entry.at > first.at - HELPER_SLACK_MS ? of(own) ?? first : of())?.origin
+      add(source, 'claude', entry, entry.at, origin ? owners?.[origin] : undefined)
+    }
+    const dispatched = new Map<string, { run: Extract<GroupLog, { startedAt: number }>; path: string; at: number; tokens: number }>()
     for (const [path, runs] of windows) {
       // 续接复用同一份累计日志。脚本只记到秒，交界的一秒只归给后派的活。
       runs.sort((a, b) => a.startedAt - b.startedAt)
       const state = files.get(path)
       if (!state) continue
-      for (const run of runs) sourceOf(path + ':' + run.startedAt)
-      for (const entry of state.entries.values()) {
+      for (const run of runs) sourceOf((run.source ?? path) + ':' + run.startedAt)
+      for (const [id, entry] of state.entries) {
         const run = runOfEntry(runs, entry.at)
         if (!run) continue
         // Antigravity 的步骤没有时间时，按这件活派出的本地日期入账。
         const at = Number.isFinite(entry.at) ? entry.at : run.startedAt
-        add(sourceOf(path + ':' + run.startedAt), run.agent, { at, tokens: entry.tokens }, run.taskAt ?? (sessions.includes(run.session) ? run.startedAt : undefined))
+        const item = { run, path, at, tokens: entry.tokens }
+        // 打回和续接用同一段会话，交界的步骤可能两份日志都有，按会话加步骤编号只算一次，归最早那次派活。
+        const key = run.agent === 'antigravity' && state.session && id.startsWith('step:') ? state.session + ':' + id : path + '\n' + id
+        const prior = dispatched.get(key)
+        if (!prior) dispatched.set(key, item)
+        else dispatched.set(key, { ...(run.startedAt < prior.run.startedAt ? item : prior), tokens: Math.max(prior.tokens, item.tokens) })
       }
+    }
+    for (const { run, path, at, tokens } of dispatched.values()) {
+      const inside = sessions.includes(run.session)
+      add(sourceOf((run.source ?? path) + ':' + run.startedAt), run.agent, { at, tokens }, run.taskAt ?? (inside ? run.startedAt : undefined),
+        run.checkRun ? owners?.[run.checkRun] : inside && run.id ? owners?.[run.id] : undefined)
     }
     return result
   }

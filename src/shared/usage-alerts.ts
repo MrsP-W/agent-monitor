@@ -23,8 +23,10 @@ export type QuotaAlert =
   | (QuotaCell & { readonly kind: 'low'; readonly exhausted: boolean; readonly resetsAt?: number })
 export type UsageAlert = QuotaAlert | { readonly kind: 'stale'; readonly staleSince: number }
 
-export function quotaAlertKey(item: QuotaAlert) {
-  return [item.agent, item.group ?? '', item.window, item.kind].join(':')
+/** 要记上的键，第一个用来判断这次是否报过。真正用完单独算一种；报过用完就把快用完也记上，读数小幅回升时不再报。 */
+export function quotaAlertKeys(item: QuotaAlert): [string, ...string[]] {
+  const cell = [item.agent, item.group ?? '', item.window].join(':')
+  return item.kind === 'low' && item.exhausted ? [cell + ':out', cell + ':low'] : [cell + ':' + item.kind]
 }
 
 /** 空列表表示读到新鲜额度，撤回断更只清除旧上报。 */

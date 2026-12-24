@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { normalizeProject, projectAllowed, redactExplainText } from '../../src/main/explain.ts'
-import { isExplainSensitive } from '../../src/main/explain-sensitive.ts'
+import { hasExplainCredential, isExplainSensitive } from '../../src/main/explain-sensitive.ts'
 import type { ExplainRequest } from '../../src/main/ipc.ts'
 import inventory from '../fixtures/monitor-ipc.json'
 import { standaloneFixture } from './monitor-standalone-fixture.ts'
@@ -28,7 +28,7 @@ function reply(tokens = 37, text = '正在等你确认。') {
 
 async function fixture(saved?: object) {
   const home = await mkdtemp(join(tmpdir(), 'monitor-explain-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const file = join(home, 'monitor-explain.json')
   if (saved) {
     const switches = Array.isArray(saved) ? saved : 'disabled' in saved ? saved.disabled : []
@@ -68,7 +68,7 @@ it('按绝对路径和子目录边界放行', () => {
 it('主窗口经预加载桥读写设置，拦住关闭、未放行、超额和伪造窗口的调用', async () => {
   const { settings, explain, explainFetch, handlers, event } = await fixture(['approval'])
   expect(inventory.requests).toHaveLength(21)
-  expect(inventory.events).toHaveLength(10)
+  expect(inventory.events).toHaveLength(12)
   expect([...handlers.keys()].sort()).toEqual(inventory.requests.map(name => 'monitor:' + name).sort())
   expect((await settings.get()).explain).toEqual({ enabled: false, projects: [], sensitiveWords: [], month: expect.stringMatching(/^\d{4}-\d{2}$/), monthTokens: 0, monthLimit: 2_000_000 })
   expect(await explain(request)).toEqual(fail('off'))
@@ -531,6 +531,28 @@ it.each(protectedSamples)('敏感规则命中 %s', sample => {
   expect(isExplainSensitive(sample, [])).toBe(true)
 })
 
+it.each([
+  ['密钥：Abc123xyz789', 'Abc123xyz789'], ['访问令牌：Abc123xyz789', 'Abc123xyz789'], ['令牌=Abc123xyz789', 'Abc123xyz789'],
+  ['私钥: "Abc123xyz789"', 'Abc123xyz789'], ['邮箱授权码：Abc123xyz789', 'Abc123xyz789'], ['访问码：a1b2', 'a1b2'],
+  ['登录凭证：Abc123xyz789', 'Abc123xyz789'], ['凭据：Abc123xyz789', 'Abc123xyz789'],
+  ['用 glpat-AbCdEfGhIjKlMnOpQrSt 拉代码', 'glpat-'], ['编号 LTAI5tAbCdEfGhIjKlMnOpQr', 'LTAI5t'],
+  ['编号 AKIDz8krbsJ5yKBZQpn74WFkmLPx3', 'AKIDz8'], ['sk_live_abcdefghijklmnop', 'sk_live_'], ['sk_test_abcdefghijklmnop', 'sk_test_'],
+  ['rk_live_abcdefghijklmnop', 'rk_live_'], ['ya29.a0AfH6SMBabcdef', 'ya29'],
+  // 冒号后面是说明而不是真密钥时也照拦，和「密码：」一致：宁可少解读一次。
+  ['密钥：在设置里填写', '在设置里填写'],
+])('中文写的密钥和常见服务商的密钥既拦下也遮住 %s', (sample, value) => {
+  expect(isExplainSensitive(sample, [])).toBe(true)
+  expect(hasExplainCredential(sample)).toBe(true)
+  expect(redactExplainText(sample)).toContain('[已隐藏]')
+  expect(redactExplainText(sample)).not.toContain(value)
+})
+
+it.each(['密钥：', '令牌=""', '私钥：\n', '授权码: ', '要换一把新密钥吗？', '令牌已经过期', '凭证号：100012', '凭证类型：付款',
+  'glpat-', 'LTAI', 'AKID', 'sk_live_', 'ya29.', '改 sk_test_mode 这个开关'])('只提到密钥、没有写出值时不拦 %s', sample => {
+  expect(isExplainSensitive(sample, [])).toBe(false)
+  expect(redactExplainText(sample)).toBe(sample)
+})
+
 it('仅在设置了「总账」后拦截含该词的解读', async () => {
   const { enable, settings, explain, explainFetch } = await fixture()
   await enable()
@@ -648,10 +670,22 @@ const credentialCases: [string, string][] = [
   ['--config.auth.header value123', 'value123'], ['{"credential hint": "复合键值"}', '复合键值'],
   ['{"key":\n  "跨行值"}', '跨行值'], ['token=one&auth=Basic second123', 'second123'],
   ['--verbose --secretFile value123', 'value123'], ['外层={"nestedAuth":"内层值"}', '内层值'],
+  ['SMTP_PASS=abc12345', 'abc12345'], ['DB_PASS: "两个 词"', '两个 词'], ['{"smtp_pass":"abc12345"}', 'abc12345'], ['dbPass: abc12345', 'abc12345'], ['mail-pass=abc12345', 'abc12345'],
+  ['SESSION=abc12345', 'abc12345'], ['PHPSESSID=abc12345', 'abc12345'], ['Cookie: sid=abc12345; theme=深色', 'abc12345'], ['Cookie: theme=深色; sid=abc12345', 'abc12345'],
+  ["curl -H 'Cookie: sid=abc12345' https://example.org", 'abc12345'], [String.raw`{\"cookie\":\"sid=abc12345\"}`, 'abc12345'], ['set-cookie: SESSION=abc12345; Path=/', 'abc12345'],
+  ['curl -u admin:abc12345 https://example.org', 'abc12345'], ["curl -sSu 'admin:两个 词' https://example.org", '两个 词'], ['curl --user=admin:abc12345 -v', 'abc12345'], ['curl -v -uadmin:abc12345', 'abc12345'],
+  ['curl -b sid=abc12345 https://example.org', 'abc12345'], ['curl -s --cookie "sid=abc12345; a=b"', 'abc12345'],
+  ['docker login -u me -p abc12345 registry.example.org', 'abc12345'], ['podman login -pabc12345 host', 'abc12345'], ['helm registry login -u me -p abc12345 host', 'abc12345'], ['ncftpput -u me -p abc12345 host', 'abc12345'],
+  ['redis-cli -h db -a abc12345 ping', 'abc12345'], ['zip -r -P abc12345 a.zip b', 'abc12345'], ['unzip -P abc12345 a.zip', 'abc12345'], ['7z x -pabc12345 a.7z', 'abc12345'], ['rar a -hpabc12345 a.rar b', 'abc12345'],
+  ['openssl enc -aes256 -pass pass:abc12345 -in a', 'abc12345'], ['openssl rsa -passin pass:abc12345', 'abc12345'], ['lftp -u me,abc12345 host', 'abc12345'],
+  ['origin\thttps://me:abc12345@github.com/a/b.git (push)', 'abc12345'], ["fatal: 'https://x-access-token:abc12345@example.org/a.git'", 'abc12345'],
+  ['sshpass -pabc12345 ssh', 'abc12345'], ['mysql -pabc12345 shop', 'abc12345'], ['mysql -h db -u root -pabc12345 shop', 'abc12345'],
+  ['QyNTUxOQAAACDx\n-----END OPENSSH PRIVATE KEY-----', 'QyNTUxOQAAACDx'], [String.raw`AbC=\n-----END RSA PRIVATE KEY-----\n`, 'AbC='],
 ]
 
 const ordinaryCases = ['mkdir -p dir', 'ssh -p 22', 'mysql -P 3306', 'psql -p 5432', 'notmysql -p x',
-  'mysql --verbose -p x', '选项 --token', 'token 用量 300', 'keyboard', 'monkey patch', 'author 是谁', '关键 key 在于测试',
+  'mysql --verbose -p x', 'mysql -h db --print-defaults', 'pass: 12', '# pass 12', '{"pass": true}', 'tests_pass: 12', 'compass: 北', 'bypass=1', 'sessionId=abc', 'session: 甲', 'cookie: string', 'cookies: 3',
+  'docker run -u 1000:1000 -p 8080:80 img', 'docker compose -p shop up', 'docker login registry.example.org', 'redis-cli -a', 'cp -a x y', 'rsync -a a b', 'unzip -p a.zip b.txt', '7z a out.7z x', 'openssl rand -hex 8', 'lftp -u me host', 'curl -u 名字', 'curl https://example.org/user:abc', 'curl -o a:b', '普通一行\n-----END-----', '选项 --token', 'token 用量 300', 'keyboard', 'monkey patch', 'author 是谁', '关键 key 在于测试',
   'keyboard=x', 'monkey: x', 'author=x', 'authority: x', '--keyboard x', '--monkey x', '--author x', '--authority x',
   'DB_PASSWORD=', 'DB_PASSWORD=\nMODE=dev', 'Authorization:\nContent-Type: text/plain', '--password= --verbose', '--password=""', "--password ''", 'client_credentials: ""', String.raw`{\"auth\":\"\"}`]
 
@@ -665,6 +699,16 @@ it.each(credentialCases)('凭据键守卫同时拦截并遮挡非空值 %s', (sa
 it.each(ordinaryCases)('凭据键守卫保留普通文本与空值 %s', sample => {
   expect(isExplainSensitive(sample, [])).toBe(false)
   expect(redactExplainText(sample)).toBe(sample)
+})
+
+it('很长的怪内容也很快看完', () => {
+  // 每一种都是某条规则会从很多个位置重新开始找的样子。
+  for (const part of ['a', 'a ', 'abc\\n', String.raw`\n`, ' ', '=', '-', 'curl x ', 'mysql x ', 'docker login x ', 'zip x ', 'cookie: x ', '-----BEGIN KEY ']) {
+    const text = part.repeat(100_000 / part.length), from = performance.now()
+    redactExplainText(text)
+    isExplainSensitive(text, [])
+    expect(performance.now() - from, part).toBeLessThan(3000)
+  }
 })
 
 it('凭据键守卫命中后模拟 fetch 零调用，普通端口参数仍能发送', async () => {

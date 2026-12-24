@@ -1,11 +1,13 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { execFileSync, spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { standaloneFixture } from './monitor-standalone-fixture.ts'
 import { Groups } from '../../src/main/groups.ts'
+import { ProjectChecks } from '../../src/main/project-check.ts'
+import { ProjectStore } from '../../src/main/project-store.ts'
 import { maxChangeFiles, maxChangeLines, maxCommitText } from '../../src/shared/changes.ts'
 import type { DispatchRun } from '../../src/shared/dispatch.ts'
 
@@ -23,11 +25,11 @@ const put = (path: string, text = '一行\n') => writeFile(join(root, path), tex
 const index = () => readFile(join(root, '.git/index'))
 const save = (title = '起点') => { git('add', '-A'); git('commit', '-qm', title) }
 
-function group(dir = root) {
+function group(dir = root, more: Partial<ConstructorParameters<typeof Groups>[0]> = {}) {
   const state = vi.fn(async () => ({ at: Date.now(), runs: [] as DispatchRun[] }))
   mkdirSync(join(home, '群'), { recursive: true })
   writeFileSync(join(home, '群/groups.json'), JSON.stringify({ [key]: { dir, models: {} } }))
-  const groups = new Groups({ home, store: join(home, '群'), disabled: () => [], dispatch: { state },
+  const groups = new Groups({ home, store: join(home, '群'), disabled: () => [], dispatch: { state }, ...more,
     projects: { read: async () => [{ key, name: key, chats: [{ dir, hidden: false }] }] } } as ConstructorParameters<typeof Groups>[0])
   const places = async () => (await groups.changes(key))!.places
   const main = async () => (await places())[0]!
@@ -48,7 +50,7 @@ beforeEach(async () => {
   git('config', 'user.name', '测试')
   git('config', 'user.email', 'test@example.org')
 })
-afterEach(async () => { vi.mocked(spawn).mockReset(); vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }) })
+afterEach(async () => { vi.mocked(spawn).mockReset(); vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
 
 it('没有首个提交也能看和提交，只按字面处理名字，保留没勾的暂存', async () => {
   const { groups, main, commit, detail } = group()
@@ -104,7 +106,7 @@ it('提交检查只看到勾选项，检查失败与锁被占时原暂存区逐�
   expect(await commit(stamp, ['b'])).toEqual({ state: 'refused', detail: 'b\n检查未通过' })
   expect(await index()).toEqual(before)
   await put('.git/index.lock', '别人的锁')
-  expect(await commit(stamp, ['b'])).toEqual({ state: 'failed' })
+  expect(await commit(stamp, ['b'])).toEqual({ state: 'locked' })
   expect(await readFile(join(root, '.git/index.lock'), 'utf8')).toBe('别人的锁')
   expect(await index()).toEqual(before)
 })
@@ -191,7 +193,7 @@ it('群内外写任务和 Claude 正在动手都拦，提交前再查，跳过�
   const live = Reflect.get(groups, 'live')
   live.set(key, { turn: {}, look: false })
   expect(await commit(stamp, ['a'])).toEqual({ state: 'busy' })
-  live.set(key, { turn: {}, look: true })
+  live.set(key, { turn: {}, look: true, tasks: [] })
   state.mockResolvedValue({ ...running, runs: [{ ...active, role: 'read' }, { ...active, state: 'done' }, { ...active, dir: root + '二' }] })
   expect((await commit(stamp, ['a'])).state).toBe('ok')
 })
@@ -354,6 +356,22 @@ it.each(['pre-commit', 'post-commit'])('%s 超时后结束整组进程，只在�
   expect(git('show', ':a')).toBe('改动')
 })
 
+it.each(['pre-commit', 'post-commit'])('%s 留下占着输出的后台程序：提交照常很快完成，程序接着跑，写多少都不堵也不被停掉', async phase => {
+  await put('a'); save()
+  await put('a', '改动')
+  const pidFile = join(home, '后台程序'), wrote = join(home, '写完了')
+  await writeFile(join(root, '.git/hooks', phase), `#!/bin/sh\n(sleep 3; head -c 20000000 /dev/zero; echo 好 > "${wrote}"; sleep 30) &\necho $! > "${pidFile}"\n`, { mode: 0o755 })
+  const { main, commit } = group(), { stamp } = await main(), started = Date.now()
+  expect(await commit(stamp, ['a'])).toEqual({ state: 'ok', sha: git('rev-parse', 'HEAD').trim() })
+  expect(Date.now() - started).toBeLessThan(6_000)
+  const pid = Number(await readFile(pidFile, 'utf8'))
+  try {
+    await vi.waitFor(() => readFile(wrote), 8_000)
+    expect(() => process.kill(pid, 0)).not.toThrow()
+  // 有的系统里最后那条命令顶替了外壳，没有子程序可停。
+  } finally { spawnSync('/usr/bin/pkill', ['-P', String(pid)]); try { process.kill(pid, 'SIGKILL') } catch {} }
+})
+
 it('跨天的事从起头算，做完后只列今天，历史的每个文件按对应提交取行', async () => {
   const yesterday = Date.now() - 86_400_000
   await put('a')
@@ -428,7 +446,7 @@ it('提交完成后即使暂存区副本更新失败也返回成功，原暂存�
   await put('a'); save()
   await put('a', '新内容')
   const before = await index()
-  await writeFile(join(root, '.git/hooks/post-commit'), '#!/bin/sh\nmkdir .git/index.lock.lock\n', { mode: 0o755 })
+  await writeFile(join(root, '.git/hooks/post-commit'), '#!/bin/sh\nfor file in .git/monitor-*; do mkdir "$file.index.lock"; done\n', { mode: 0o755 })
   const { main, commit } = group()
   const result = await commit((await main()).stamp, ['a'])
   expect(result).toEqual({ state: 'ok', sha: git('rev-parse', 'HEAD').trim() })
@@ -436,6 +454,98 @@ it('提交完成后即使暂存区副本更新失败也返回成功，原暂存�
   expect(await index()).toEqual(before)
   await expect(readFile(join(root, '.git/index.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
+
+const gone = (path: string) => expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+const slowHook = (seconds: number) => writeFile(join(root, '.git/hooks/pre-commit'), `#!/bin/sh\necho $$ > "${join(home, '检查进程')}"\nsleep ${seconds}\n`, { mode: 0o755 })
+const hookPid = () => vi.waitFor(async () => {
+  const pid = Number(await readFile(join(home, '检查进程'), 'utf8'))
+  expect(pid).toBeGreaterThan(1)
+  return pid
+}, 15_000)
+
+it('退出时等正在进行的提交收尾，之后不再接新的提交', async () => {
+  await put('a'); save()
+  await put('a', '改动')
+  await slowHook(1)
+  const { groups, main, commit } = group(), { stamp } = await main()
+  const request = commit(stamp, ['a'])
+  await hookPid()
+  expect(groups.count).toBe(1)
+  await groups.shutdown()
+  expect(groups.count).toBe(0)
+  expect(git('show', 'HEAD:a')).toBe('改动')
+  expect(git('status', '--porcelain')).toBe('')
+  await gone(join(root, '.git/index.lock'))
+  expect((await request).state).toBe('ok')
+  await put('a', '再改')
+  expect(await commit(stamp, ['a'])).toEqual({ state: 'failed' })
+})
+
+it('退出时提交检查迟迟不完，到时停掉它并放开锁，项目原样留着', async () => {
+  await put('a'); save()
+  await put('a', '改动')
+  await slowHook(310)
+  const before = await index(), head = git('rev-parse', 'HEAD')
+  const { groups, main, commit } = group(root, { writesMs: 100 })
+  const request = commit((await main()).stamp, ['a'])
+  const pid = await hookPid()
+  await groups.shutdown()
+  expect(await request).toEqual({ state: 'failed' })
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow())
+  await gone(join(root, '.git/index.lock'))
+  expect(git('rev-parse', 'HEAD')).toBe(head)
+  expect(await index()).toEqual(before)
+  expect((await readdir(join(root, '.git'))).filter(name => name.startsWith('monitor-'))).toEqual([])
+})
+
+/** 在另一个进程里提交，检查跑起来以后像崩溃那样直接没了。 */
+async function crash(paths: string[]) {
+  const code = `const { readChanges, commitChanges } = await import(${JSON.stringify(resolve('src/main/changes.ts'))})
+    const project = ${JSON.stringify({ dir: root, home, now: 1 })}, place = (await readChanges(project)).places[0]
+    await commitChanges(project, place.id, ${JSON.stringify(paths)}, place.stamp, '崩溃前的提交', async () => false)`
+  const child = spawn(process.execPath, ['--import', 'tsx/esm', '--input-type=module', '-e', code], { stdio: 'ignore' })
+  const pid = await hookPid()
+  // 等锁里记下检查的进程。
+  await new Promise(done => setTimeout(done, 500))
+  child.kill('SIGKILL')
+  await new Promise(done => child.once('exit', done))
+  return pid
+}
+
+it('崩溃留下的锁：检查还在跑时不碰，跑完后收拾干净，暂存区跟上已经成功的提交，没勾的暂存留着', async () => {
+  await put('a'); await put('b'); save()
+  await put('a', '改动'); await put('b', '待提交'); git('add', 'b')
+  await slowHook(6)
+  const pid = await crash(['a'])
+  const { main, commit } = group()
+  expect(await commit((await main()).stamp, ['b'])).toEqual({ state: 'locked' })
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), 15_000)
+  await vi.waitFor(() => expect(git('show', 'HEAD:a')).toBe('改动'))
+  await rm(join(root, '.git/hooks/pre-commit'))
+  // 收拾完清单和刚才看的不一样，要再看一眼。
+  expect(await commit((await main()).stamp, ['b'])).toEqual({ state: 'changed' })
+  await gone(join(root, '.git/index.lock'))
+  expect(git('show', ':a')).toBe('改动')
+  expect(git('diff', '--cached', '--name-only')).toBe('b\n')
+  expect((await commit((await main()).stamp, ['b'])).state).toBe('ok')
+  expect(git('status', '--porcelain')).toBe('')
+  expect((await readdir(join(root, '.git'))).filter(name => name.startsWith('monitor-'))).toEqual([])
+}, 60_000)
+
+it('崩溃时提交还没成功：下次放开锁就能提交，原来的暂存一个字节不动', async () => {
+  await put('a'); await put('b'); save()
+  await put('a', '暂存'); git('add', 'a'); await put('a', '改动')
+  await slowHook(310)
+  const before = await index(), pid = await crash(['a'])
+  process.kill(-Number(execFileSync('/bin/ps', ['-p', String(pid), '-o', 'pgid='], { encoding: 'utf8' })), 'SIGKILL')
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow())
+  expect(await index()).toEqual(before)
+  await rm(join(root, '.git/hooks/pre-commit'))
+  const { main, commit } = group()
+  expect((await commit((await main()).stamp, ['a'])).state).toBe('ok')
+  expect(git('log', '--format=%s')).toBe('这次提交\n起点\n')
+  expect(git('status', '--porcelain')).toBe('')
+}, 60_000)
 
 it('敏感文件只认配置扩展名、私钥和实际环境文件，源码、模板和公钥证书照常勾选', async () => {
   const marked = ['.env', '.env.local', '.npmrc', 'id_ed25519', '私钥.key', 'certificate.pem', 'password', 'private-key.json',
@@ -596,4 +706,77 @@ it('使用者让 Git 省掉空白行前的空格时，行号也不错位', async
   await put('a', '甲\n\n旧\n'); save(); await put('a', '甲\n\n新\n')
   expect((await group().detail('a'))?.hunks[0]).toEqual([{ kind: 'same', text: '甲', was: 1, now: 1 }, { kind: 'same', text: '', was: 2, now: 2 },
     { kind: 'removed', text: '旧', was: 3 }, { kind: 'added', text: '新', now: 3 }])
+})
+
+it.each(['文件', '符号链接'])('文件夹换成同名%s：一起勾上能提交；只勾一半时说明要一起勾哪些', async reason => {
+  await mkdir(join(root, '子'))
+  await put('子/甲')
+  await put('子/乙')
+  save()
+  await rm(join(root, '子'), { recursive: true })
+  if (reason === '文件') await put('子', '新内容\n')
+  else await symlink('别处', join(root, '子'))
+  const { main, commit } = group(), { stamp, files } = await main()
+  expect(files.map(file => file.path)).toEqual(['子', '子/乙', '子/甲'])
+  const before = await index()
+  expect(await commit(stamp, ['子'])).toEqual({ state: 'together', paths: ['子/乙', '子/甲'] })
+  expect(await commit(stamp, ['子', '子/甲'])).toEqual({ state: 'together', paths: ['子/乙'] })
+  expect(await index()).toEqual(before)
+  expect(await commit(stamp, ['子', '子/甲', '子/乙'])).toMatchObject({ state: 'ok' })
+  expect(git('ls-tree', '--name-only', '-r', '-z', 'HEAD')).toBe('子\0')
+  expect(git('status', '--porcelain')).toBe('')
+})
+
+it('文件换成同名文件夹，只勾里面的新文件时也说明要一起勾上原来那个', async () => {
+  await put('子')
+  save()
+  await unlink(join(root, '子'))
+  await mkdir(join(root, '子'))
+  await put('子/甲')
+  const { main, commit } = group(), { stamp } = await main()
+  expect(await commit(stamp, ['子/甲'])).toEqual({ state: 'together', paths: ['子'] })
+  expect(await commit(stamp, ['子/甲', '子'])).toMatchObject({ state: 'ok' })
+})
+
+it('同一秒内改成一样长的内容，提交别的文件以后仍列在清单里', async () => {
+  await put('甲', '零')
+  await put('乙', '零')
+  save()
+  const { main, commit } = group()
+  for (let same = false; !same;) {
+    await new Promise(resolve => setTimeout(resolve, 1005 - Date.now() % 1000))
+    const second = Math.floor(Date.now() / 1000)
+    for (const name of ['甲', '乙']) await unlink(join(root, name))
+    git('checkout', '--', '.')
+    for (const name of ['甲', '乙']) await put(name, '三')
+    same = second === Math.floor(Date.now() / 1000)
+  }
+  // 真点合回、提交时已经过了那一秒。
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  const { stamp, files } = await main()
+  expect(files.map(file => file.path)).toEqual(['乙', '甲'])
+  expect(await commit(stamp, ['甲'])).toMatchObject({ state: 'ok' })
+  expect((await main()).files.map(file => file.path)).toEqual(['乙'])
+})
+
+it('检查用的临时副本不列在「看改动」里，按它的位置取内容、提交都不行；别的工作树照常', async () => {
+  await put('甲', '一\n')
+  save()
+  const checks = new ProjectChecks({ root: join(home, '数据'), home, store: new ProjectStore(join(home, '数据')), environment: async () => ({ HOME: home, PATH: '/usr/bin:/bin' }) })
+  const { groups, places, detail, commit } = group(root, { checks })
+  // 检查真的在跑时，它那一份就在这个位置。
+  const inside = [join(home, '.agent-monitor/checks/12345678/中文 项目')], mine = join(home, '别的副本')
+  for (const [i, at] of [...inside, mine].entries()) {
+    git('worktree', 'add', '-q', '-b', '分支' + i, at)
+    await writeFile(join(at, '甲'), '改了\n')
+  }
+  expect((await places()).map(place => place.id)).toEqual([root, mine])
+  const { stamp } = (await places()).find(place => place.id === mine)!
+  for (const at of inside) {
+    expect(await detail('甲', undefined, at)).toBeNull()
+    expect(await commit(stamp, ['甲'], '提交', at)).toEqual({ state: 'failed' })
+  }
+  expect((await detail('甲', undefined, mine))?.hunks).toHaveLength(1)
+  expect(await commit(stamp, ['甲'], '提交', mine)).toMatchObject({ state: 'ok' })
+  expect(groups.count).toBe(0)
 })

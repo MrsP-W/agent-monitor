@@ -8,7 +8,9 @@ export interface CommitteeMember {
   agent: CommitteeAgent
   /** 参会用的模型，写给人看的名字。 */
   model: string
-  /** 额度用完了，这时恢复；能参会时没有。 */
+  /** 额度用完了，现在不能参会。 */
+  out?: true
+  /** 用完的额度这时恢复；读不到恢复时间时没有。 */
   backAt?: number
   /** 设置里关掉了，不参会，也不会收到资料。 */
   off?: true
@@ -65,6 +67,8 @@ export interface Bot {
   effort: string
   /** false 是只能看，不能改文件。Claude Code 沿用使用者自己的权限设置，界面不写成硬限制。 */
   write: boolean
+  /** 这一版刚改的：助手、模型或强度和上一版不同。 */
+  changed?: true
   /** 只有开工后的总负责可能带：本项目这段对话的上限（contextLimits 里的一个）。没带按默认的上限。 */
   context?: number
 }
@@ -249,9 +253,15 @@ export const charterPrefix = 'committee:'
 export interface CommitteeSnapshot {
   /** 同时评估的立项已达到上限。 */
   busy: boolean
+  /** 现在不能评估新想法的原因：agents 只开着 Claude Code 一家，tools 派活工具缺失或不能运行。已有的立项和项目照常能看。 */
+  blocked?: 'agents' | 'tools'
   members: CommitteeMember[]
   /** 新的在前。 */
   cases: CommitteeCase[]
+  /** 哪几份在等他动手，立项的编号。和提醒、菜单栏是同一份名单。 */
+  waiting: string[]
+  /** 有几份立项记录读不出来，又认不出是哪个项目的。没有就不写。 */
+  lost?: number
   /** 新项目放在哪个文件夹下。 */
   home: string
   models: Record<CommitteeAgent, RoleModel[]>
@@ -259,7 +269,7 @@ export interface CommitteeSnapshot {
 
 /** 返回 false 是没做成，界面提示再试。 */
 export interface CommitteeBridge {
-  /** 本机没有派活脚本或关掉了 Claude 时为 null，入口不出现。 */
+  /** 关掉了 Claude，或者不能立项又没有任何立项记录时为 null，入口不出现。 */
   read(): Promise<CommitteeSnapshot | null>
   /** 有变化就叫一声，由界面重新 read。返回取消订阅。 */
   onChange(listener: () => void): () => void

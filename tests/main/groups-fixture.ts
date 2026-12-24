@@ -1,11 +1,15 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, vi } from 'vitest'
+import { command } from '../command.ts'
 import type { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
 import type { Dispatch } from '../../src/main/dispatch.ts'
-import { Groups } from '../../src/main/groups.ts'
+import { DraftStore } from '../../src/main/draft-store.ts'
+import { Groups, type GroupsOptions } from '../../src/main/groups.ts'
+import { ProjectChecks } from '../../src/main/project-check.ts'
+import { ProjectStore } from '../../src/main/project-store.ts'
 import { defaultContextLimit, type AgentQuota, type DispatchProjectSource, type DispatchRun, type GroupMessage } from '../../src/shared/dispatch.ts'
 
 /** 整套测试一起跑时起进程会慢，多等一会儿。 */
@@ -68,9 +72,15 @@ const compact = trigger => {
 const done = () => out({ type: 'result', subtype: 'success', is_error: false, result: '' })
 const session = args.at(-1)
 const project = process.env.FAKE_PROJECT
+// 和真的一样：没说过话的对话接不回来，已经有文件的编号不能拿来新开。
+const past = fs.existsSync(project + '/' + session + '.jsonl') ? fs.readFileSync(project + '/' + session + '.jsonl', 'utf8') : ''
+if (args.at(-2) === '--resume' ? !/"type":"(?:user|assistant)"/.test(past) : past) {
+  process.stderr.write(past ? 'Error: Session ID ' + session + ' is already in use.' : 'No conversation found with session ID: ' + session)
+  process.exit(1)
+}
 let buffer = ''
 const receive = msg => {
-  const text = msg.message.content[0].text.replace(/^（额度：[^\\n]*\\n/, '').replace(/^（这句选的是[^\\n]*\\n\\n/, '')
+  const text = msg.message.content[0].text.replace(/^（额度：[^\\n]*\\n/, '').replace(/^(?:（(?:(?:这句选的是|这句接着说|这是新的一件事)[^\\n]*|这件事的现有标准[\\s\\S]*?\\n）)\\n)+\\n/, '')
   const paused = fs.existsSync('暂停记录')
   if (!paused && text !== '/compact') {
     fs.mkdirSync(project, { recursive: true })
@@ -99,7 +109,8 @@ const receive = msg => {
   else if (text === '别处时区') out({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your 5-hour limit · resets 12:10pm (Mars/Base)" })
   else if (text === '上下文') out({ type: 'result', subtype: 'success', is_error: true, result: 'You have hit your context limit' })
   else if (text === '崩了') process.exit(3)
-  else if (text === '一直干') {}
+  // 叫它接着做原来的活，也一直干下去，不自己收尾。
+  else if (text === '一直干' || text.endsWith('\\n原来的活：\\n一直干')) {}
   else if (text.startsWith('动手：')) out({ type: 'control_request', request_id: 'r', request: { subtype: 'hook_callback', callback_id: 'look', input: JSON.parse(text.slice(3)) } })
   else if (text === '制作样稿' || text === '汇总样稿') {
     out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{}] })
@@ -114,7 +125,7 @@ const receive = msg => {
     \`], { stdio: 'ignore' })
     out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{}] }); done()
   }
-  else if (text.startsWith('监控台刚重启')) done()
+  else if (text.startsWith('监控台刚重启')) { if (!fs.existsSync('接着干着')) done() }
   else if (text.includes('，报告：')) { say('【总结】收到交回了。'); done() }
   else { out({ type: 'assistant', parent_tool_use_id: 'sub', message: { role: 'assistant', model: 'x', content: [{ type: 'text', text: '【汇报】子代理的话' }] } }); say('答：' + text); done() }
 }
@@ -124,7 +135,7 @@ process.stdin.on('data', chunk => {
   while ((i = buffer.indexOf('\\n')) >= 0) {
     const msg = JSON.parse(buffer.slice(0, i))
     buffer = buffer.slice(i + 1)
-    if (msg.type === 'control_request') { if (fs.existsSync('慢答应')) continue; if (!fs.existsSync('不先问')) out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } }); else setTimeout(() => process.exit(0), 50); continue }
+    if (msg.type === 'control_request') { fs.writeFileSync(process.env.FAKE_INPUT + '.hooks', JSON.stringify(msg.request.hooks)); if (fs.existsSync('慢答应')) continue; if (!fs.existsSync('不先问')) out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } }); else setTimeout(() => process.exit(0), 50); continue }
     if (msg.type === 'control_response') { if (msg.response.request_id === 'ask') continue; if (msg.response.request_id !== 'r') { fs.appendFileSync('答复', JSON.stringify(msg.response) + '\\n'); continue } say('答：' + JSON.stringify(msg.response.response)); done(); continue }
     fs.appendFileSync(process.env.FAKE_INPUT, JSON.stringify(msg) + '\\n')
     if (compacting) pending.push(msg)
@@ -136,23 +147,27 @@ process.stdin.on('end', () => process.exit(0))
 
 async function setup(projects?: DispatchProjectSource[]) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'groups-')))
-  cleanups.push(() => rm(home, { recursive: true, force: true }))
+  // 退出后可能还有 Git 命令在写，文件夹没空就等一下再删。
+  cleanups.push(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const dir = join(home, 'shop'), bin = join(home, 'claude'), log = join(home, 'calls.jsonl'), inputLog = join(home, 'inputs.jsonl'), store = join(home, 'store')
   await mkdir(dir)
-  await writeFile(bin, cli)
-  await chmod(bin, 0o755)
-  const runs: DispatchRun[] = [], reports = new Map<string, string>(), disabled: string[] = [], notify = vi.fn<(key: string, name: string, message: GroupMessage) => void>(), stop = vi.fn(async (id: string) => { runs.find(run => run.id === id)!.state = 'stopped'; return 'stopped' as const })
-  const state = vi.fn(async () => ({ at: 0, runs })), onAsks = vi.fn()
+  command(bin, cli)
+  const runs: DispatchRun[] = [], reports = new Map<string, string>(), disabled: string[] = [], notify = vi.fn<(key: string, name: string, message: GroupMessage) => void>(), stop = vi.fn(async (id: string) => { Object.assign(runs.find(run => run.id === id)!, { state: 'stopped', byMe: true }); return 'stopped' as const })
+  const state = vi.fn(async () => ({ at: 0, runs })), onAsks = vi.fn(), changed = vi.fn<(key: string) => void>()
   const detail = vi.fn(async (id: string) => ({ run: runs.find(run => run.id === id)!, task: '', report: reports.get(id) ?? '给总指挥：改快了一半。\n\n细节' }))
   const previewImage = vi.fn((filePath: string) => `data:image/png;base64,${Buffer.from(filePath).toString('base64')}`)
   const openExternal = vi.fn(async () => {}), showItemInFolder = vi.fn()
   const openPath = vi.fn(async (_filePath: string) => '')
   const project = join(home, '.claude/projects/p')
   const available = vi.fn(async () => ({ state: { agent: 'claude' as const, available: true } as { agent: 'claude'; available: boolean; problem?: 'signed-out' | 'not-installed' }, binary: { path: bin, revision: '', directories: [] }, env: { HOME: home, PATH: process.env.PATH, CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000', FAKE_LOG: log, FAKE_INPUT: inputLog, FAKE_PROJECT: project } as NodeJS.ProcessEnv }))
+  const discover = async () => (await available()).binary
   const quotas = vi.fn(async (): Promise<AgentQuota[]> => [])
   const source = projects ?? [{ key: 'cg-1', name: '网店', chats: [{ dir, hidden: false }] }]
 
-  const open = (now = Date.now, dispatch?: Dispatch, shutdownMs = 2_000, idleMs = 10_000, reader?: MonitorUsageReader) => {
+  const projectStore = new ProjectStore(store)
+  const checks = new ProjectChecks({ root: store, home, store: projectStore, environment: async () => ({ HOME: home, PATH: '/usr/bin:/bin' }) })
+
+  const open = (now = Date.now, dispatch?: Dispatch, shutdownMs = 2_000, idleMs = 10_000, reader?: MonitorUsageReader, extra: Partial<GroupsOptions> = {}) => {
     // 默认模拟已立项的群。升级、恢复测试自己提供完整登记。
     const path = join(store, 'groups.json')
     if (!existsSync(path)) {
@@ -164,17 +179,19 @@ async function setup(projects?: DispatchProjectSource[]) {
       mkdirSync(store, { recursive: true })
       writeFileSync(path, JSON.stringify(Object.fromEntries(entries)))
     }
-    const groups = new Groups({ now, store, home, quotas, idleMs, lostMs: 200, shutdownMs, notify, previewImage, openPath, showItemInFolder, openExternal, ...(reader && { usage: reader.group.bind(reader), effectUsage: reader.effect.bind(reader) }), disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, refreshShellEnvironment: async () => ({}), environment: () => ({ HOME: home, PATH: home + ':' + process.env.PATH }), root: async () => join(home, '.claude') },
-      onAsks, dispatch: dispatch ?? { available: async () => true, state, runsOn: async () => [], days: async () => [], effectRuns: async () => ({ writes: [], reviews: [], excluded: [], outcomeSince: null }), stop, detail } })
+    const groups = new Groups({ now, store, home, quotas, idleMs, lostMs: 200, shutdownMs, notify, previewImage, openPath, showItemInFolder, openExternal, ...(reader && { usage: reader.group.bind(reader), effectUsage: reader.effect.bind(reader) }), disabled: () => disabled, roles: async () => chosen, configurable: async () => true, projects: { read: async () => source }, cli: { available, discover, refreshShellEnvironment: async () => ({}), environment: () => ({ HOME: home, PATH: home + ':' + process.env.PATH }), root: async () => join(home, '.claude') },
+      checks, projectStore, onAsks, onChange: changed, dispatch: dispatch ?? { available: async () => true, state, runsOn: async () => [], days: async () => [], effectRuns: async () => ({ writes: [], reviews: [], excluded: [], outcomeSince: null }), stop, detail }, drafts: new DraftStore(join(home, 'data')), ...extra })
     cleanups.push(() => groups.shutdown())
     return groups
   }
+  /** 「没发出去」里有哪几句。 */
+  const letters = async () => (await new DraftStore(join(home, 'data')).read()).letters
   const said = async (groups: Groups, key = 'cg-1') => (await groups.chat(key))!.messages.map(message => [message.from, message.kind, message.text])
   const calls = async () => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { args: string[]; rolesFile: string; cwd: string; pid: number; limit?: string })
   const inputs = async () => (await readFile(inputLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { type: string; message: { role: string; content: ({ type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } })[] } })
   const texts = async () => (await inputs()).map(row => (row.message.content[0] as { text: string }).text)
   const entry = async () => JSON.parse(await readFile(join(store, 'groups.json'), 'utf8'))['cg-1']
   const session = async () => (await entry()).session as string
-  return { home, dir, store, project, quotas, source, runs, reports, state, detail, onAsks, disabled, notify, stop, previewImage, openPath, openExternal, showItemInFolder, available, open, said, calls, inputs, texts, entry, session }
+  return { home, dir, store, projectStore, checks, project, quotas, source, runs, reports, state, detail, onAsks, changed, disabled, notify, stop, previewImage, openPath, openExternal, showItemInFolder, available, discover, open, letters, said, calls, inputs, texts, entry, session }
 }
 export { chosen, cleanups, follow, setup, until }

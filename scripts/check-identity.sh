@@ -7,10 +7,13 @@ private='^[0-9]+\+[^@[:space:]]+@users\.noreply\.github\.com$'
 # GitHub 网页上合并时，提交者固定写 GitHub 自己的地址，它不是个人邮箱。
 github='^noreply@github\.com$'
 bad=0
+# 先取完再查：直接接在循环后面时，读取失败不会让脚本停下，一条没查也算通过。
+rows="$(git log --format='%H%x09%ae%x09%ce' "$@")" || { echo "已拦下：读不到提交范围「$*」，一条提交都没查。请确认范围写对、基准分支已取到本机。" >&2; exit 1; }
 while IFS=$'\t' read -r sha author committer; do
+  [ -n "$sha" ] || continue
   [[ "$author" =~ $private ]] || { echo "已拦下：提交 ${sha:0:7} 的作者邮箱不是 GitHub 隐私邮箱。" >&2; bad=1; }
   [[ "$committer" =~ $private || "$committer" =~ $github ]] || { echo "已拦下：提交 ${sha:0:7} 的提交者邮箱不是 GitHub 隐私邮箱。" >&2; bad=1; }
-done < <(git log --format='%H%x09%ae%x09%ce' "$@")
+done <<< "$rows"
 if [ "$bad" -ne 0 ]; then
   cat >&2 <<'EOF'
 怎么改：在本仓库运行 git config user.email "<编号>+<用户名>@users.noreply.github.com"（编号在 GitHub「Settings → Emails」里），

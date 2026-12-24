@@ -77,11 +77,15 @@ it('links a Claude agent transcript to its parent session from the discovered di
   const parentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
   const parent = createDraft({ path: `/tmp/project/${parentId}.jsonl`, product: 'claude' })
   const child = createDraft({ path: `/tmp/project/${parentId}/subagents/agent-a123.jsonl`, product: 'claude' })
+  const worker = createDraft({ path: `/tmp/project/${parentId}/subagents/workflows/wf_1/agent-b456.jsonl`, product: 'claude' })
+  ingestLines(worker, line({ type: 'user', timestamp: NOW, message: { role: 'user', content: '工作流里的子任务' } }), NOW)
   ingestLines(parent, line({ type: 'user', timestamp: NOW, message: { role: 'user', content: '父任务' } }), NOW)
   ingestLines(child, line({ type: 'user', timestamp: NOW, message: { role: 'user', content: '子任务' } }), NOW)
-  const view = publishDrafts([parent, child], NOW)
-  expect(view.sessions.find(item => item.id === child.id)?.parentId).toBe(parent.id)
-  expect(view.sessions.find(item => item.id === child.id)?.surface).toBe('subagent')
+  const view = publishDrafts([parent, child, worker], NOW)
+  for (const { id } of [child, worker]) {
+    expect(view.sessions.find(item => item.id === id)?.parentId).toBe(parent.id)
+    expect(view.sessions.find(item => item.id === id)?.surface).toBe('subagent')
+  }
 })
 
 describe('Codex and Antigravity folds', () => {
@@ -1127,6 +1131,13 @@ it('上报非原生项 summary（首句或错误标签、脱敏且限 60 码点�
         content: [{ type: 'text', text: longQuestion }],
       } }),
     ].join('')],
+    ['/code.jsonl', [
+      line({ type: 'user', timestamp: now - 2000, cwd: '/work/code', entrypoint: 'cli', message: { content: '继续' } }),
+      line({ type: 'assistant', timestamp: now - 1000, cwd: '/work/code', entrypoint: 'cli', message: {
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: '「保留？」和 a!=b 都要改吗？选好告诉我，要改吗？' }],
+      } }),
+    ].join('')],
     ['/err.jsonl', [
       line({ type: 'session_meta', timestamp: now - 2000, payload: { id: 'codex-err', cwd: '/work/pay', source: 'cli' } }),
       line({ type: 'turn.failed', timestamp: now - 1000, error: { message: 'quota exceeded' } }),
@@ -1140,6 +1151,7 @@ it('上报非原生项 summary（首句或错误标签、脱敏且限 60 码点�
   const logs: MonitorLog[] = [
     listed({ product: 'claude', path: '/ask.jsonl' }, Buffer.byteLength(filesByPath.get('/ask.jsonl')!)),
     listed({ product: 'claude', path: '/long.jsonl' }, Buffer.byteLength(filesByPath.get('/long.jsonl')!)),
+    listed({ product: 'claude', path: '/code.jsonl' }, Buffer.byteLength(filesByPath.get('/code.jsonl')!)),
     listed({ product: 'codex', path: '/err.jsonl' }, Buffer.byteLength(filesByPath.get('/err.jsonl')!)),
     listed({ product: 'claude', path: '/native.jsonl' }, Buffer.byteLength(filesByPath.get('/native.jsonl')!)),
   ]
@@ -1168,6 +1180,7 @@ it('上报非原生项 summary（首句或错误标签、脱敏且限 60 码点�
     expect(ask?.summary).toBe('先确认 api_key=[redacted:credential] 需要发布吗？')
     expect(ask?.summary).not.toContain('第二行')
     expect(Array.from(long?.summary ?? '')).toHaveLength(60)
+    expect(items.find(item => item.sessionId === 'claude:/code.jsonl')?.summary).toBe('「保留？」和 a!=b 都要改吗？')
     expect(err?.summary).toBe('额度不足')
     expect(native?.nativeKind).toBe('question')
     expect(native?.summary).toBeUndefined()

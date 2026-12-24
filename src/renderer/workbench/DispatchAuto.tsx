@@ -5,12 +5,14 @@ import type { WorkbenchText } from './WorkbenchShell.tsx'
 import { DISPATCH_REFRESH_MS, Tag } from './DispatchParts.tsx'
 import { useForeground } from './foreground.ts'
 import { blankForm, checkExamples, draftOf, firstRun, formOf, formProblem, markAutoSeen, resetAutoSeen, resultLive, resultTag, resultTagText, resultText, resultUrgent, stoppedAs, whenText, type AutoForm } from './monitor/auto-view.ts'
+import { isEscape } from './monitor/keys.ts'
+import { itemOf, keepNotes, listOf, noteChanged, noteFailed, useNotes, wordOf } from './monitor/notes.ts'
 import page from './DispatchPage.module.css'
 import css from './DispatchAuto.module.css'
 
-type AutoBridge = Pick<DispatchBridge, 'rules' | 'saveRule' | 'pauseRule' | 'removeRule' | 'runRule'>
-/** 一份没存的草稿：dirty 是他动过，unsaved 是存过一次没存上。 */
-interface Draft { form: AutoForm; dirty?: boolean | undefined; unsaved?: boolean | undefined }
+type AutoBridge = Pick<DispatchBridge, 'rules' | 'saveRule' | 'pauseRule' | 'removeRule' | 'runRule' | 'project'>
+/** 一份没存的草稿：dirty 是他动过，unsaved 是存过一次没存上，restored 是重开后放回来的，表单自己出现时不抢焦点。 */
+interface Draft { form: AutoForm; dirty?: boolean | undefined; unsaved?: boolean | undefined; restored?: true | undefined }
 /** 新加的那一条的草稿放在这个位置，改的放在各自规则的 id 下。 */
 const NEW = ''
 /**
@@ -20,6 +22,7 @@ const NEW = ''
 interface Kept { rules?: AutoRule[] | undefined; drafts: Map<string, Draft>; open?: string | undefined; saving?: string | undefined; shown: ReadonlySet<string> }
 const memory = new Map<string, Kept>()
 const watchers = new Set<() => void>()
+const placeOf = (key: string) => `auto:${key}` as const
 const keptOf = (key: string): Kept => { let kept = memory.get(key); if (!kept) memory.set(key, kept = { drafts: new Map(), shown: new Set() }); return kept }
 /** 收起开着的那一份：动过或没存上的留着，原样没动的不留。 */
 function leave(kept: Kept) {
@@ -27,6 +30,24 @@ function leave(kept: Kept) {
   if (draft && !draft.dirty && !draft.unsaved && kept.saving !== kept.open) kept.drafts.delete(kept.open!)
   kept.open = undefined
 }
+keepNotes('auto', {
+  read: key => {
+    const kept = memory.get(key), drafts = [...kept?.drafts ?? []].filter(([, draft]) => draft.dirty || draft.unsaved).map(([slot, { form, unsaved }]) => ({ slot, form, ...(unsaved && { unsaved }) }))
+    return drafts.length > 0 ? { drafts, ...(drafts.some(draft => draft.slot === kept!.open) && { open: kept!.open }) } : null
+  },
+  put: (key, value) => {
+    const drafts = listOf(value.drafts, (item): [string, Draft] | undefined => {
+      const slot = wordOf(item.slot), form = itemOf(item.form), kind = form?.kind, time = wordOf(form?.time), text = wordOf(form?.text), command = wordOf(form?.command)
+      if (slot === undefined || (kind !== 'say' && kind !== 'check') || time === undefined || text === undefined || command === undefined) return undefined
+      return [slot, { form: { ...(slot !== NEW && { id: slot }), kind, time, text, command }, dirty: true, unsaved: item.unsaved === true || undefined, restored: true }]
+    })
+    if (drafts.length === 0) return
+    const kept = keptOf(key)
+    kept.drafts = new Map([...drafts, ...kept.drafts])
+    kept.open ??= drafts.find(([slot]) => slot === value.open)?.[0]
+    for (const watcher of watchers) watcher()
+  },
+})
 export function resetAutoMemory() { memory.clear(); resetAutoSeen() }
 
 /**
@@ -46,7 +67,9 @@ export function DispatchAuto({ group, bridge, t, now, thingOf, onThing, onBack }
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   // 离开这一页时还没回来的请求，回来后落在记着的那份上：开着的页面不管是不是发请求的那一个，都跟着重画。
   useEffect(() => { const mine = () => redraw(count => count + 1); watchers.add(mine); return () => { watchers.delete(mine) } }, [])
-  const update = useCallback((change: (kept: Kept) => void) => { change(keptOf(key)); for (const watcher of watchers) watcher() }, [key])
+  const update = useCallback((change: (kept: Kept) => void) => { change(keptOf(key)); noteChanged(placeOf(key)); for (const watcher of watchers) watcher() }, [key])
+  useNotes(bridge.project)
+  const lost = noteFailed(placeOf(key))
   /** 读不出来：上次读到的还留着看。 */
   const [unread, setUnread] = useState(false)
   /** 正在做的那个动作，和没做成的那一条。 */
@@ -99,7 +122,7 @@ export function DispatchAuto({ group, bridge, t, now, thingOf, onThing, onBack }
       leave(now)
       const had = now.drafts.get(to)
       if (!had) now.drafts.set(to, { form: make() })
-      else if (kind !== undefined && now.saving !== to) had.form = { ...had.form, kind }
+      else { had.restored = undefined; if (kind !== undefined && now.saving !== to) had.form = { ...had.form, kind } }
       now.open = to
     })
   }
@@ -119,6 +142,7 @@ export function DispatchAuto({ group, bridge, t, now, thingOf, onThing, onBack }
       if (!ok) mine.unsaved = true
       else if (mine.form === filled) { now.drafts.delete(slot); if (now.open === slot) now.open = undefined }
     })
+    if (ok) noteChanged(placeOf(key), true)
   }
   /** 改的那一条在原位展开；新加的，或改的那条已经不在列表里了，放在列表下面。 */
   const inRow = form !== undefined && slot !== NEW && !gone && rules !== undefined
@@ -127,7 +151,7 @@ export function DispatchAuto({ group, bridge, t, now, thingOf, onThing, onBack }
   // 页面在前台、结果真的显示出来了，才算他看过。
   useEffect(() => { if (foreground && rules) markAutoSeen(key, rules, covered) }, [foreground, rules, covered, key])
 
-  const formBox = form && <RuleForm form={form} t={t} now={now} saving={kept.saving === slot} locked={kept.saving !== undefined} paused={rules?.find(rule => rule.id === slot)?.paused === true} problem={problem}
+  const formBox = form && <RuleForm quiet={draft?.restored === true} lost={lost && draft?.dirty === true} form={form} t={t} now={now} saving={kept.saving === slot} locked={kept.saving !== undefined} paused={rules?.find(rule => rule.id === slot)?.paused === true} problem={problem}
     error={draft?.unsaved ? t(gone ? 'dispatch.auto.form.gone' : 'dispatch.auto.form.failed', { n: maxRules }) : undefined}
     onChange={setForm} onSave={() => void save()} onCancel={() => update(now => { if (now.open !== undefined) now.drafts.delete(now.open); now.open = undefined })} />
   const adds = (first: boolean) => <div className={css.adds}>
@@ -165,8 +189,13 @@ function RuleRow({ rule, now, t, editing, drafted, busy, locked, failed, asking,
   thingOf: (key: string) => GroupThing | undefined; onThing: (key: string, changes: boolean) => void
   onPause: () => void; onRun: () => void; onEdit: () => void; onRemoveAsk: (on: boolean) => void; onRemove: () => void
 }) {
-  const last = rule.last, outId = useId(), askBox = useRef<HTMLDivElement>(null)
-  useEffect(() => { if (asking) askBox.current?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true }) }, [asking])
+  const last = rule.last, outId = useId(), keep = useRef<HTMLButtonElement>(null), remove = useRef<HTMLButtonElement>(null), asked = useRef(false)
+  // 焦点先落在「先留着」上，免得一下回车就删了；收起后放回原来的按钮。
+  useEffect(() => {
+    if (asking) keep.current?.focus({ preventScroll: true })
+    else if (asked.current) remove.current?.focus({ preventScroll: true })
+    asked.current = asking
+  }, [asking])
   const what = rule.kind === 'say' ? rule.text : rule.command
   const thing = last?.thing !== undefined ? thingOf(last.thing) : undefined
   const live = resultLive(last), as = last && stoppedAs(last, thing), urgent = last !== undefined && resultUrgent(last.state)
@@ -182,27 +211,27 @@ function RuleRow({ rule, now, t, editing, drafted, busy, locked, failed, asking,
         <p className={css.lastRow} data-state={last.state}><b>{t('dispatch.auto.last')}</b><Tag s={as === 'merged' ? 'done' : resultTag(last.state)}>{resultTagText(last, t, as)}</Tag>
           <span>{resultText(last, t, as)}</span><time>{whenText(last.at, now, t)}</time>
           {last.thing !== undefined && thing && <button type="button" className={urgent ? page.btn : css.link} data-solid={urgent ? '' : undefined} onClick={() => onThing(last.thing!, toChanges)}>{t(toChanges ? 'dispatch.auto.toChanges' : 'dispatch.auto.toThing', { title: thing.title })}</button>}
-          {last.text && <button type="button" className={css.link} aria-expanded={shown} aria-controls={shown ? outId : undefined} onClick={onShown}>{t(shown ? 'dispatch.auto.textHide' : 'dispatch.auto.textShow')}</button>}</p>
-        {last.text && shown && <pre id={outId} className={css.out} tabIndex={0}>{last.text}</pre>}</>}
+          {last.text && last.text !== resultText(last, t, as) && <button type="button" className={css.link} aria-expanded={shown} aria-controls={shown ? outId : undefined} onClick={onShown}>{t(shown ? 'dispatch.auto.textHide' : 'dispatch.auto.textShow')}</button>}</p>
+        {last.text && last.text !== resultText(last, t, as) && shown && <pre id={outId} className={css.out} tabIndex={0}>{last.text}</pre>}</>}
     </div>
-    {asking ? <div ref={askBox} className={css.ask} role="alertdialog" aria-label={t('dispatch.auto.removeAsk')}>
+    {asking ? <div className={css.ask} role="alertdialog" aria-label={t('dispatch.auto.removeAsk')} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); if (!busy) onRemoveAsk(false) } }}>
       <p>{t('dispatch.auto.removeAsk')}</p>
       <button type="button" className={page.btn} data-danger="" disabled={locked} onClick={onRemove}>{t(busy ? 'dispatch.auto.removing' : 'dispatch.auto.removeYes')}</button>
-      <button type="button" className={page.btn} disabled={busy} onClick={() => onRemoveAsk(false)}>{t('dispatch.auto.removeNo')}</button>
+      <button ref={keep} type="button" className={page.btn} disabled={busy} onClick={() => onRemoveAsk(false)}>{t('dispatch.auto.removeNo')}</button>
       {failed && <span className={css.bad} role="status">{t('dispatch.auto.failed')}</span>}
     </div> : <div className={css.acts}>
       <button type="button" className={page.btn} data-quiet="" disabled={locked} onClick={onPause}>{t(rule.paused ? 'dispatch.auto.resume' : 'dispatch.auto.pause')}</button>
       <button type="button" className={page.btn} data-quiet="" disabled={locked || live} title={live ? t('dispatch.auto.runLive') : undefined} onClick={onRun}>{t('dispatch.auto.run')}</button>
       <button type="button" className={page.btn} data-quiet="" onClick={onEdit}>{t(drafted ? 'dispatch.auto.editDraft' : 'dispatch.auto.edit')}</button>
-      <button type="button" className={page.btn} data-quiet="" disabled={locked} onClick={() => onRemoveAsk(true)}>{t('dispatch.auto.remove')}</button>
+      <button ref={remove} type="button" className={page.btn} data-quiet="" disabled={locked} onClick={() => onRemoveAsk(true)}>{t('dispatch.auto.remove')}</button>
       {failed && <span role="status">{t('dispatch.auto.failed')}</span>}
     </div>}
   </li>
 }
 
 const KINDS: readonly AutoDraft['kind'][] = ['say', 'check']
-function RuleForm({ form, t, now, saving, locked, paused, problem, error, onChange, onSave, onCancel }: {
-  form: AutoForm; t: WorkbenchText; now: number
+function RuleForm({ form, quiet, lost, t, now, saving, locked, paused, problem, error, onChange, onSave, onCancel }: {
+  form: AutoForm; /** 重开后自己放回来的：出现时不抢焦点。 */ quiet: boolean; /** 填的内容没存住，和「存上这条」没成不是一回事。 */ lost: boolean; t: WorkbenchText; now: number
   /** saving 这一份正在存；locked 有一份正在存，这会儿都不能再存；paused 改的那一条暂停着。 */
   saving: boolean; locked: boolean; paused: boolean; problem: string | undefined
   /** 上一次没存上的说明。 */
@@ -211,7 +240,7 @@ function RuleForm({ form, t, now, saving, locked, paused, problem, error, onChan
 }) {
   const why = useId(), box = useRef<HTMLFormElement>(null)
   // 一打开就能填；换着改另一条时也回到第一格。
-  useEffect(() => { box.current?.querySelector<HTMLElement>('input[type="time"]')?.focus({ preventScroll: true }); box.current?.scrollIntoView?.({ block: 'nearest' }) }, [form.id])
+  useEffect(() => { if (quiet) return; box.current?.querySelector<HTMLElement>('input[type="time"]')?.focus({ preventScroll: true }); box.current?.scrollIntoView?.({ block: 'nearest' }) }, [form.id])
   const kindKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
     event.preventDefault()
@@ -243,5 +272,6 @@ function RuleForm({ form, t, now, saving, locked, paused, problem, error, onChan
       <button type="button" className={page.btn} disabled={saving} onClick={onCancel}>{t('dispatch.auto.form.cancel')}</button>
       <span id={why} data-s={error !== undefined ? 'bad' : undefined} role={error !== undefined ? 'alert' : undefined}>{error ?? problem ?? ''}</span>
     </div>
+    {lost && <p className={css.bad} role="alert">{t('dispatch.notes.lost')}</p>}
   </form>
 }

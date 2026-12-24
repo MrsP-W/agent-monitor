@@ -38,7 +38,7 @@ async function setup() {
   const reader = new MonitorUsageReader('', home, () => ({ text: Promise.resolve(snapshot), kill() {} }), observe, agy)
   onTestFinished(async () => {
     await reader.close()
-    await rm(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
   await copyFile(fixture, join(home, 'usage.json'))
   const install = async (body = 'cat "$HOME/usage.json"', path = binary) => {

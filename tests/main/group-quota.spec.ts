@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { GroupQuota, quotaPrefix, warnings } from '../../src/main/group-quota.ts'
+import { failure, GroupQuota, quotaPrefix, warnings } from '../../src/main/group-quota.ts'
 import { lookOf, type AgentQuota, type GroupMessage } from '../../src/shared/dispatch.ts'
 import { groupTasks } from '../../src/shared/group-tasks.ts'
 
@@ -45,4 +45,20 @@ it('权限不继承只看，直接派出的汇报区分完成和一方失败，�
   expect(state(report)).toBe('done')
   expect(state({ ...report, direct: '另一句' })).toBe('idle')
   expect(state({ ...report, id: '失败', from: 'antigravity', kind: 'failed' }, report)).toBe('blocked')
+})
+
+it.each([
+  "API Error: Request blocked before it reached Anthropic's API (HTTP 403) · the network this request came from isn't allowed: usually an unsupported region, or a VPN, proxy or hosting network",
+  'API Error: Unable to connect to API (ECONNREFUSED)',
+  'Unable to connect to API. Check your internet connection',
+  'API Error: Connection error.',
+  'Request timed out. Check your internet connection and proxy settings',
+])('Claude 连不上网时写明是网络的事，不只说出错停下了：%s', text => {
+  expect(failure(text)).toBe('Claude Code 连不上网，已经改的文件留着。看看网络或代理，好了再说一句就接着干。')
+})
+
+it('不是网络的出错照旧，额度和登录仍写自己的', () => {
+  expect(failure('API Error: 500 Internal server error')).toBe('Claude Code 出错停下了，已经改的文件留着。再说一句就接着干。')
+  expect(failure("You've hit your 5-hour limit")).toContain('额度用完了')
+  expect(failure('Not logged in · Please run /login')).toContain('还没登录')
 })

@@ -362,7 +362,7 @@ export class ChatMonitor {
   }
 }
 
-export function chatQuit(chat: { readonly count: number; shutdown(): Promise<unknown> }, confirm: (n: number) => boolean, quit: () => void) {
+export function chatQuit(chat: { readonly count: number; shutdown(): Promise<unknown> }, confirm: (n: number) => boolean | Promise<boolean>, quit: () => void) {
   let stopping = false
   let ready = false
   return (event: { preventDefault(): void }) => {
@@ -370,8 +370,13 @@ export function chatQuit(chat: { readonly count: number; shutdown(): Promise<unk
     event.preventDefault()
     if (!stopping) {
       stopping = true
-      if (confirm(chat.count)) void chat.shutdown().then(() => { ready = true; quit() })
-      else stopping = false
+      const answered = (yes: boolean) => {
+        if (yes) void chat.shutdown().then(() => { ready = true; quit() })
+        else stopping = false
+      }
+      const answer = confirm(chat.count)
+      if (typeof answer === 'boolean') answered(answer)
+      else void answer.then(answered)
     }
     return false
   }

@@ -175,7 +175,7 @@ describe('local usage', () => {
 
 it('returns database tokens within three seconds and uses a late widget on the next sample', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-delayed-widget-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const started = Promise.withResolvers<undefined>()
   const blocked = Promise.withResolvers<string>()
   const readFile = vi.fn((_file: string) => { started.resolve(undefined); return { text: blocked.promise, kill() {} } })
@@ -226,7 +226,7 @@ it('returns database tokens within three seconds and uses a late widget on the n
 
 it.each(['ENOENT', 'EIO'])('rereads the widget on the next sample after a late %s', async (code) => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-late-widget-error-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const started = Promise.withResolvers<undefined>()
   const blocked = Promise.withResolvers<string>()
   const readFile = vi.fn((file: string) => ({ text: readText(file, 'utf8'), kill() {} }))
@@ -285,7 +285,7 @@ it('reports absent, empty, unreadable and recovered local usage separately', asy
     const recovered = await reader.read()
     expect(recovered.antigravity).toMatchObject({ state: 'ok', quotas: [{ usedPercent: 20 }] })
     expect(recovered.claude).toBeUndefined()
-  } finally { await rm(home, { recursive: true, force: true }) }
+  } finally { await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('includes the most recently modified database when its name sorts beyond the cap', async () => {
@@ -313,7 +313,7 @@ it('includes the most recently modified database when its name sorts beyond the 
       await utimes(newest + '-wal', later, later)
       expect((await reader.read()).antigravity).toMatchObject({ state: 'ok', tokens: 49, partial: true })
     } finally { active.close() }
-  } finally { await rm(home, { recursive: true, force: true }) }
+  } finally { await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('reads token metadata with the minified desktop ESM worker', async () => {
@@ -329,7 +329,7 @@ it('reads token metadata with the minified desktop ESM worker', async () => {
     const usage = await desktopUsageFixture(home)
     expect(usage.antigravity).toMatchObject({ state: 'ok', tokens: 73 })
     expect(usage.antigravity.partial).toBeUndefined()
-  } finally { await rm(home, { recursive: true, force: true }) }
+  } finally { await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('evicts the least recently used decoded database across scans under both global budgets', async () => {
@@ -396,13 +396,13 @@ it('evicts the least recently used decoded database across scans under both glob
   } finally {
     vi.doUnmock('node:sqlite')
     vi.doUnmock('node:worker_threads')
-    await rm(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })
 
 it('reads the snapshot in a child process: one at a time while it hangs, and close() ends it at once', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-hung-widget-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const pidFile = join(home, 'reader.pid')
   // Stands in for an open() that macOS holds until the access prompt is answered.
   const directory = join(home, 'Library/Group Containers/Y5PE65HELJ.com.steipete.codexbar')
@@ -435,7 +435,7 @@ it('reads the snapshot in a child process: one at a time while it hangs, and clo
 
 it('tells a missing snapshot from an unreadable one through the child reader', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-child-widget-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   await expect(spawnSnapshotRead(join(home, 'absent.json')).text).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(spawnSnapshotRead(home).text).rejects.not.toHaveProperty('code')
   await writeFile(join(home, 'present.json'), '{"entries":[]}')
@@ -444,7 +444,7 @@ it('tells a missing snapshot from an unreadable one through the child reader', a
 
 it('子进程拒绝命名管道、符号链接和悬空链接', async () => {
   const home = await mkdtemp(join(tmpdir(), 'monitor-widget-fifo-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const fifo = join(home, 'widget-snapshot.json')
   execFileSync('mkfifo', [fifo])
   const regular = join(home, 'regular')
@@ -471,7 +471,7 @@ async function usageDatabase() {
   const db = new DatabaseSync(file)
   onTestFinished(async () => {
     db.close()
-    await rm(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
   db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (metadata BLOB)')
   const gen = db.prepare('INSERT INTO gen_metadata(data) VALUES (?)')
@@ -832,7 +832,7 @@ it('子进程能读到 8 MB 快照并限制更大的输出', async () => {
 
 it('缺快照时核对两个应用目录，只有快照也能显示原有额度', async () => {
   const home = await mkdtemp(join(tmpdir(), 'monitor-codexbar-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const reader = localReader(home)
   expect((await reader.read()).widgetState).toBe('not-installed')
   for (const dir of ['Applications', '系统应用']) {
@@ -853,7 +853,7 @@ it('缺快照时核对两个应用目录，只有快照也能显示原有额度'
 
 it('超时后确认没装 CodexBar，下一次采样复用结果', async () => {
   const home = await mkdtemp(join(tmpdir(), 'monitor-late-install-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const blocked = Promise.withResolvers<string>()
   const read = vi.fn(() => ({ text: blocked.promise, kill() {} }))
   const reader = localReader(home, read)

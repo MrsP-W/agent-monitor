@@ -4,7 +4,7 @@ import { checkHead } from './dispatch.ts'
 type Scope = '测试' | '类型检查' | '构建' | '检查'
 
 /** 只在命令位置找检查。引号内是一整个参数，正文按行依次跳过，不回扫分隔符。 */
-function commandParts(input: string) {
+export function commandParts(input: string) {
   const parts: string[][] = []
   const delimiters: string[] = []
   let args: string[] = [], word = '', redirect = '', masked = /[\r\n`]|\$\(/u.test(input)
@@ -71,6 +71,44 @@ function scopeOf(head: string): Scope {
   return '检查'
 }
 
+const off = String.raw`(?:=(?!(?:false|none|no|0|report|disable)$).*)?$`
+const rewriteFlag = new RegExp(String.raw`^(?:-u|--?(?:bless|overwrite|fix(?:-(?!dry-run)[\w-]+)?|write|apply(?:-unsafe)?|update(?:-(?:golden(?:s|-files)?|snapshots?))?|test-update-snapshots|updateSnapshot|snapshot-update|force-regen|regen-all))` + off, 'u')
+// 只有这四种会改文件，report、review 这类只给人看。
+const inlineSnapshot = /^--inline-snapshot[= ](?:[\w-]+,)*(?:create|fix|trim|update)(?:,|$)/u
+const rewriteEnv = /^(?:(?:\w+_)?UPDATE_(?:SNAP(?:S|SHOTS?)?|GOLDENS?|GOLDEN_FILES|EXPECT(?:ED)?|FIXTURES?|BASELINES?)|(?:SNAPSHOTS?|GOLDENS?|INSTA)_UPDATE|(?:\w+_)?BLESS|APPROVE|REGENERATE)=(?!(?:false|none|no|0)?$)|^(?:TRYBUILD|SNAPSHOTS?)=(?:update|overwrite)$/iu
+
+/** 会顺手改文件的检查：自动修复、更新快照，或脚本名里写着修复、更新、格式化、覆盖、录制、重新生成。只写着 snapshot、golden 的多半只是比对，不算。words 是去掉引号的命令，before 是命令前面设的变量。 */
+export function rewrites(words: readonly string[], before: readonly string[] = []) {
+  const [program = '', ...params] = words
+  const script = ['npm', 'yarn', 'pnpm', 'bun'].includes(basename(program)) && params.find(word => !word.startsWith('-') && word !== 'run' && word !== 'exec')
+  return before.some(word => rewriteEnv.test(word)) || params.some((param, i) => rewriteFlag.test(param) || inlineSnapshot.test(param === '--inline-snapshot' ? param + ' ' + params[i + 1] : param)) ||
+    !!script && /(?:^|[^a-z])(?:(?:auto)?fix|update|format|(?:over)?write|snap|accept|approve|record|regen(?:erate)?|bless|u)(?![a-z])/u.test(script.replace(/(?<=[a-z])(?=[A-Z])/gu, '-').toLowerCase())
+}
+
+/** 后面还要再跟一个值的参数。不带值的可以连写在前面，例如 sudo -nu 谁。 */
+const optionValue: Record<string, RegExp> = {
+  env: /^(?:-u|--unset|-C|--chdir)$/u, timeout: /^(?:-k|-s|--kill-after|--signal)$/u, time: /^(?:-o|-f|--output|--format)$/u,
+  caffeinate: /^-[dimsu]*[tw]$/u, nice: /^(?:-n|--adjustment)$/u, exec: /^-[cl]*a$/u,
+  sudo: /^(?:-[ABbEeHiKklNnPSsVv]*[CDghpRrTtUu]|--(?:close-from|chdir|group|host|prompt|chroot|role|command-timeout|type|other-user|user))$/u,
+}
+const wrappers = new Set(['command', 'nohup', '!', '{', ...Object.keys(optionValue)])
+
+/** 命令前面设的变量和 time、env、caffeinate、sudo 这类套在外面的命令占了几个词。wrapped 表示套了命令，只设变量不算。 */
+export function commandPrefix(args: readonly string[]) {
+  let count = 0, wrapped = false
+  while (count < args.length) {
+    const arg = args[count]!
+    if (/^[A-Za-z_]\w*=/u.test(arg) || arg === 'env' && /^[A-Za-z_]\w*=/u.test(args[count + 1] ?? '')) { count++; continue }
+    const wrapper = basename(arg)
+    if (!wrappers.has(wrapper) || wrapper === 'command' && /^-[vV]/u.test(args[count + 1] ?? '')) break
+    wrapped = true
+    count++
+    for (; args[count]?.startsWith('-'); count++) if (optionValue[wrapper]?.test(args[count]!)) count++
+    if (wrapper === 'timeout') count++
+  }
+  return { count, wrapped }
+}
+
 /** 能认出检查就返回，只有整行都符合前台检查语法时才可凭退出状态判通过。 */
 export function observedCommand(input: unknown, background = false) {
   if (typeof input !== 'string' || input.length > 20_000) return
@@ -80,25 +118,14 @@ export function observedCommand(input: unknown, background = false) {
   /** 参数里的完整路径，照原样留着引号；在不在本项目里由知道项目位置的一方核对。 */
   const paths: string[] = []
   for (const [index, args] of parts.entries()) {
-    let i = 0
-    if (args[i] === 'cd' || args[i] === 'pushd' || args[i] === 'popd') {
+    if (args[0] === 'cd' || args[0] === 'pushd' || args[0] === 'popd') {
       if (index || args[0] !== 'cd' || args.length !== 2 || /[$`\\~*?]/u.test(args[1]!)) excludedRun = true
       else folder = args[1]!.replace(/['"]/gu, '')
       if (!folder) excludedRun = true
       continue
     }
-    while (i < args.length) {
-      const arg = args[i]!
-      if (/^[A-Za-z_]\w*=/u.test(arg) || arg === 'env' && /^[A-Za-z_]\w*=/u.test(args[i + 1] ?? '')) { i++; continue }
-      const wrapper = basename(arg)
-      if (!['timeout', 'time', 'command', 'nohup', 'env', '!', '{'].includes(wrapper)) break
-      plain = false
-      i++
-      while (args[i]?.startsWith('-')) {
-        if (['-k', '-s', '--kill-after', '--signal'].includes(args[i++]!)) i++
-      }
-      if (wrapper === 'timeout') i++
-    }
+    const prefix = commandPrefix(args), i = prefix.count
+    if (prefix.wrapped) plain = false
     const program = args[i]
     if (!program) { plain = false; continue }
     const words = [basename(program), ...args.slice(i + 1)]
@@ -106,6 +133,8 @@ export function observedCommand(input: unknown, background = false) {
     if (!head) { plain = false; continue }
     checks.push(command)
     scopes.add(scopeOf(head))
+    if (rewrites(words.map(word => word.replace(/['"]/gu, '')), args.slice(0, i).map(word => word.replace(/['"]/gu, '')))) excludedRun = true
+    if (args.slice(0, i).some(word => /^(?:-C|--ch(?:dir|root)|-[ABbEeHiKklNnPSsVv]*[DR])/u.test(word))) excludedRun = true
     const count = head.split(' ').length
     if (words[count - 1]!.includes(':')) partial = true
     if (isAbsolute(program) || program.split('/').includes('..') || /[$`\\]/u.test(program)) excludedRun = true

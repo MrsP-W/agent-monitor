@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { permitOptions, type GroupMessage, type GroupSay } from '../shared/dispatch.ts'
+import { commandOf } from './look-only.ts'
 
-type Post = (message: Omit<GroupMessage, 'id' | 'at'> & { id?: string }) => Promise<void>
+/** agent 是哪个帮手问的，它自己问的没有。 */
+type Post = (message: Omit<GroupMessage, 'id' | 'at'> & { id?: string }, agent?: string) => Promise<void>
 type Input = Record<string, unknown>
 interface Pending {
   request: string
   input: Input
+  /** 哪个帮手问的，它自己问的没有。 */
+  agent: string | undefined
   showing?: Promise<void>
 }
 
@@ -23,12 +27,13 @@ const field = (name: string, value: unknown) => {
 }
 
 function question(tool: string, input: Input, description: unknown) {
-  const action = tool === 'Bash' ? '运行一条命令' : tool === 'Write' ? '写入一个文件'
+  const command = tool === 'Bash' || commandOf(input) !== undefined
+  const action = command ? '运行一条命令' : tool === 'Write' ? '写入一个文件'
     : ['Edit', 'MultiEdit', 'NotebookEdit'].includes(tool) ? '改一个文件'
     : tool === 'Read' ? '读取一个文件' : '使用一个工具'
   const reason = typeof description === 'string' && description ? '它说是为了：' + visible(description) : ''
   // 常用工具按字段展示原文，连同额外选项一起列出。嵌套的输入保留完整结构。
-  const detail = ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)
+  const detail = command || ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)
     ? Object.entries(input).map(([name, value]) => field(name, value)).join('\n')
     : visible(JSON.stringify(input))
   return { text: 'Claude Code 想' + action + '，允许这一次吗？' + reason, permit: { tool: visible(tool), detail } }
@@ -47,6 +52,7 @@ export class Permits {
   constructor(private readonly child: ChildProcessWithoutNullStreams, private readonly post: Post) {}
   get waiting() { return this.pending.size > 0 }
   has(id: string) { return this.pending.has(id) }
+  asker(id: string) { return this.pending.get(id)?.agent }
 
   reply(request_id: string, response?: object) {
     const body = response ? { subtype: 'success', request_id, response } : { subtype: 'error', request_id, error: '不支持这种请求。' }
@@ -58,7 +64,7 @@ export class Permits {
   }
 
   /** 收到就登记，显示排在前面的话之后。只等消息写完，不等总指挥点选。 */
-  receive(request: string, data: { tool_name: string; input: Input; description?: unknown }, blocked: boolean, before: Promise<void>) {
+  receive(request: string, data: { tool_name: string; input: Input; description?: unknown }, agent: string | undefined, blocked: boolean, before: Promise<void>) {
     const { tool_name: tool, input, description } = data
     if (typeof request !== 'string' || !request) return before
     if (this.seen.has(request)) return Promise.all([before, this.cancel(request, true)]).then(() => {})
@@ -72,18 +78,18 @@ export class Permits {
       void this.reply(request, deny('这一步太长，看不清全部内容。请拆小再问。'))
       return before
     }
-    const id = randomUUID(), item: Pending = { request, input }
+    const id = randomUUID(), item: Pending = { request, input, agent }
     this.pending.set(id, item)
     return before.then(async () => {
       if (!this.pending.has(id)) return
-      item.showing = this.post({ id, from: 'claude', kind: 'ask', options: [...permitOptions], ...ask })
+      item.showing = this.post({ id, from: 'claude', kind: 'ask', options: [...permitOptions], ...ask }, agent)
       try { await item.showing } catch {
         if (this.pending.delete(id)) await this.reply(request, deny())
       }
     })
   }
 
-  async answer(id: string, text: string): Promise<GroupSay> {
+  async answer(id: string, text: string, task?: string): Promise<GroupSay> {
     const item = this.pending.get(id)
     if (!item?.showing) return 'failed'
     this.pending.delete(id)
@@ -91,7 +97,7 @@ export class Permits {
     const sent = await this.reply(item.request, allow ? { behavior: 'allow', updatedInput: item.input } : deny())
     await item.showing
     if (sent && valid) {
-      await this.post({ from: 'me', kind: 'say', text, answer: id })
+      await this.post({ from: 'me', kind: 'say', text, answer: id, ...(task && { task }) })
       return 'ok'
     }
     await this.post(expiredPermit(id))

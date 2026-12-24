@@ -39,6 +39,8 @@ export interface MonitorStep {
   readonly callId?: string
   /** Shell source retained even when a command is classified as a file operation. */
   readonly command?: string
+  /** 助手自己写的一句说明：这条命令在做什么。Claude 的命令会带；认不出原因的报错也用它带上原文。界面优先显示它。 */
+  readonly note?: string
   /** Step lifecycle. */
   readonly status: MonitorStatus
 }
@@ -146,6 +148,16 @@ export interface MonitorSession {
   readonly reads?: readonly MonitorRead[]
 }
 
+/** 使用者自己开的会话。子代理归在开它的会话里，数会话时不算。 */
+export const isMainSession = (session: Pick<MonitorSession, 'parentId' | 'surface'>): boolean => session.parentId === undefined && session.surface !== 'subagent'
+
+/** 每家有几个会话，不含子代理。 */
+export function mainSessionCounts(sessions: readonly MonitorSession[]): Record<MonitorAgent, number> {
+  const counts = { codex: 0, antigravity: 0, claude: 0 }
+  for (const session of sessions) if (isMainSession(session)) counts[session.agent]++
+  return counts
+}
+
 /** 本地会话中可见的消息或工具记录。 */
 export interface MonitorMessage {
   /** 写入这条记录时的工作目录。 */
@@ -234,6 +246,9 @@ export const EMPTY_MONITOR: MonitorSnapshot = { sessions: [], running: 0 }
 
 /** Maximum number of recent messages and Codex occurrence identities retained per conversation. */
 export const MONITOR_MESSAGE_CAP = 400
+
+/** 放不下时先丢最旧的工具记录，留住提问和回复；说的话本身就放不下时，最近的工具记录仍留这么多条。 */
+export const MONITOR_KEPT_TOOLS = 100
 
 /** How much of one log file a single read may pull. */
 export const MONITOR_READ_MAX = 1_500_000

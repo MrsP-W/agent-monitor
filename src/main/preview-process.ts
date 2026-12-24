@@ -6,8 +6,10 @@ import { promisify } from 'node:util'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
 
 const run = promisify(execFile)
+/** 问系统有哪些程序最多等多久。平常几十毫秒；几家助手一起跑满时会超过一两秒，等不到就会把做完的上线记成不清楚。 */
+export const psWait = 10_000
 export async function leaderStamp(pid: number) {
-  const { stdout } = await run('/bin/ps', ['-p', String(pid), '-o', 'pgid=,lstart='], { env: { LC_ALL: 'C' }, timeout: 1500 })
+  const { stdout } = await run('/bin/ps', ['-p', String(pid), '-o', 'pgid=,lstart='], { env: { LC_ALL: 'C' }, timeout: psWait })
   const row = /^(\d+)\s+(.+)$/u.exec(stdout.trim())
   return row && Number(row[1]) === pid ? row[2] : undefined
 }

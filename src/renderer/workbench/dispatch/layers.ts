@@ -43,11 +43,11 @@ export function createWaveLayers(): (c: WaveCanvas & Pick<CanvasRenderingContext
     const pw = Math.round(W * ratio), ph = Math.round(H * ratio)
     const resized = [fit(under, pw, ph), fit(over, pw, ph)].some(Boolean)
 
-    // 底层和顶层：数据没变时，只在时钟过了一秒、写出来的时长变了、闪烁翻面或名字反白变化时重画。
+    // 底层和顶层：数据没变时，只在时钟过了一秒、写出来的时长变了、闪烁翻面、名字反白或哪一道收窄放宽时重画。
     // 时长按各自的起点进位，和时钟的整秒不在同一刻，所以把实际写出来的字放进键里，字一变就重画。
     const waiting = S.rows.some(row => row.waitText)
     const texts = JSON.stringify([S.unlinkedText, ...S.rows.flatMap(row => [row.waitText, row.errorText])])
-    const key = `${frame.revision}/${ratio}/${Math.floor(frame.now / 1000)}/${frame.still}/${waiting && S.blink}/${S.rows.map(row => +row.hot).join('')}/${texts}`
+    const key = `${frame.revision}/${ratio}/${Math.floor(frame.now / 1000)}/${frame.still}/${waiting && S.blink}/${S.rows.map(row => +row.hot + 2 * +row.quiet).join('')}/${texts}`
     if (resized || key !== staticKey) {
       staticKey = key
       for (const [layer, paint] of [[under, paintUnder], [over, paintOver]] as const) {

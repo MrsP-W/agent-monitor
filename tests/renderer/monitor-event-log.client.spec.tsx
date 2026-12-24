@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { commandDescription } from '../../src/renderer/workbench/monitor/events.ts'
+import { createDraft, ingestLines, publishDrafts } from '../../src/renderer/workbench/monitor/parse.ts'
+import { commandDescription, recentActivity, recentTotals, RECENT_MS } from '../../src/renderer/workbench/monitor/events.ts'
 import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorkbenchShell, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 import css from '../../src/renderer/workbench/WorkbenchShell.module.css'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { agentKey, dispatchSources, monitorAgents } from '../../src/renderer/workbench/MonitorSettings.tsx'
+import { agentKey, dispatchSources } from '../../src/renderer/workbench/MonitorSettings.tsx'
 import type { MonitorSession, MonitorSnapshot, MonitorStep } from '../../src/renderer/workbench/monitor/model.ts'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (match, name: string) => String(params?.[name] ?? match))
@@ -51,7 +52,7 @@ afterEach(() => {
   localStorage.clear()
 })
 
-it('shows running and failed in the title row, apart from the clamped detail', () => {
+it('shows running and failed beside the clamped detail, outside the text that gets cut', () => {
   vi.spyOn(Date, 'now').mockReturnValue(100)
   mount({ running: 1, sessions: [session('codex', [
     { id: 'done', at: 10, action: 'read', label: 'README.md', status: 'done' },
@@ -61,11 +62,11 @@ it('shows running and failed in the title row, apart from the clamped detail', (
   for (const [id, label] of [['codex:run', zh['monitor.lane.running']], ['codex:fail', zh['monitor.error']]] as const) {
     const state = row(id).querySelector('[data-event-state]')!
     expect(state.textContent).toBe(label)
-    // The state shares the title line with the session and source tag; the detail is its sibling block.
-    expect(state.parentElement!.querySelector('[data-event-source]')).not.toBeNull()
-    const body = state.parentElement!.nextElementSibling!
-    expect(body.contains(state)).toBe(false)
-    expect(body.textContent).not.toContain(label)
+    // 状态和说明同一行，但不在会被截断的那一段里；会话名和出处在自己那一格。
+    const detail = state.parentElement!.querySelector('.' + css.eventDetail)!
+    expect(detail.contains(state)).toBe(false)
+    expect(detail.textContent).not.toContain(label)
+    expect(state.parentElement!.querySelector('[data-event-source]')).toBeNull()
   }
   expect(row('codex:run').textContent).toContain('搜索文件内容')
   const item = within(row('codex:run').closest('li')!)
@@ -79,6 +80,7 @@ it('shows running and failed in the title row, apart from the clamped detail', (
   expect(row('codex:run').closest('li')!.getAttribute('data-status')).toBe('running')
   const sheet = readFileSync('src/renderer/workbench/WorkbenchShell.module.css', 'utf8')
   expect(sheet).toMatch(/\.eventBody\s*\{[^}]*white-space: nowrap;/u)
+  expect(sheet).toMatch(/\.eventState\s*\{[^}]*flex: none;/u)
 })
 
 it.each([
@@ -89,6 +91,49 @@ it.each([
   ['osascript -e script', '运行 AppleScript'], ['/usr/bin/custom-tool arg', '运行 custom-tool'],
 ])('describes %s by its executable', (command, expected) => {
   expect(commandDescription(command)).toBe(expected)
+})
+
+it.each([
+  ['cd /demo/shop && pnpm vitest run a.spec.ts', '运行测试'], ['cd "/demo/a b"; git status --short', '查看改动状态'],
+  ['export CI=1; TOKEN=$(cat t) pnpm typecheck', '检查类型'], ['# 先看改动\nset -e\ngit -C /demo/shop commit -m x', '提交改动'],
+  ['ROOT=/demo\ncd $ROOT\npnpm build', '打包'], ['pnpm install --frozen-lockfile', '安装依赖'], ['git stash list', '运行 git'],
+  ['A=1 B="2 3" node --test', '运行测试'], ['FILES=(a b)\nls $FILES', '列出文件'],
+  // 只有准备、没有后文时，照样写出这一步本身；变量的值不写出来，里面可能有密钥。
+  ['cd /demo/shop', '切换目录'], ['TOKEN=abc123', '设置变量'], ['sleep 5', '等待'],
+  ['echo ---; mkdir -p out && timeout 60 npx tsc --noEmit', '检查类型'],
+])('跳过进目录、设变量这些准备，说后面真正在做的事：%s', (command, expected) => {
+  expect(commandDescription(command)).toBe(expected)
+})
+
+it.each([
+  ["python3 - <<'E'\nprint(1)\nE", '运行一段脚本'], ['python3 -c "print(1)"', '运行一段脚本'], ['python3 -B /demo/tools/report.py --week', '运行 report.py'],
+  ['node scripts/release.mjs', '运行 release.mjs'], ['bash "/demo/a b/check.sh"', '运行 check.sh'], ['python3 -m unittest', '运行测试'],
+  ['for f in *.ts; do echo $f; done', '循环处理'], ['if [ -f a ]; then cat a; fi', '运行一段脚本'], ['greet() { echo hi; }; greet', '运行一段脚本'],
+  ["sed -i '' s/a/b/ x.ts", '修改文件'], ["sed -n '1,20p' src/a.ts", '查看 a.ts'], ['pnpm dev', '启动服务'], ['pnpm run check:types', '运行 check:types'], ['pnpm exec electron .', '运行 electron'],
+])('脚本、包管理器和改文件说清在做什么：%s', (command, expected) => {
+  expect(commandDescription(command)).toBe(expected)
+})
+
+it('读不懂的长命令也立刻有结果，不会把界面卡住', () => {
+  const started = performance.now()
+  for (const command of ['A=' + '$(a)'.repeat(900) + '|x', 'cd ' + 'a '.repeat(1900) + '|', 'A="' + 'x'.repeat(3900), 'A=1 '.repeat(900), 'cd "a" '.repeat(500) + '(', '#\n'.repeat(1900), '$((('.repeat(900)]) commandDescription(command)
+  expect(performance.now() - started).toBeLessThan(1000)
+})
+
+it('命令自带说明时事件写说明，没有时按命令写；说明变了也跟着变', () => {
+  vi.spyOn(Date, 'now').mockReturnValue(10_000)
+  const draft = createDraft({ identity: '/demo', product: 'claude', path: '/demo' })
+  const call = (id: string, input: object) => JSON.stringify({ type: 'assistant', timestamp: 9000, cwd: '/demo', message: { id: 'm', content: [{ type: 'tool_use', id, name: 'Bash', input }] } })
+  const read = (...lines: string[]) => { ingestLines(draft, lines.map(line => line + '\n').join(''), 10_000); return publishDrafts([draft], 10_000).sessions }
+  const before = read(call('a', { command: 'cd /demo && pnpm vitest run', description: '跑一遍登录页的测试' }), call('b', { command: 'cd /demo && git diff' }))
+  expect(before[0]!.steps.map(step => step.note)).toEqual(['跑一遍登录页的测试', undefined])
+  const view = mount({ running: 0, sessions: before })
+  const shown = () => [...document.querySelectorAll('[data-monitor-region="events"] .' + css.eventDetail)].map(item => item.textContent)
+  expect(shown()).toEqual(expect.arrayContaining(['跑一遍登录页的测试', '查看改动']))
+  const after = read(call('a', { command: 'cd /demo && pnpm vitest run', description: '跑全部测试' }))
+  expect(after[0]).not.toBe(before[0])
+  view.publish({ running: 0, sessions: after })
+  expect(shown()).toEqual(expect.arrayContaining(['跑全部测试', '查看改动']))
 })
 
 it.each(['day', 'night'])('keeps the command toggle and wrapping text in the description column (%s)', theme => {
@@ -110,8 +155,10 @@ it.each(['day', 'night'])('keeps the command toggle and wrapping text in the des
     expect(original.parentElement).toBe(toggle.parentElement)
     expect(toggle.parentElement!.parentElement).toBe(listItem)
     expect(getComputedStyle(event).gridTemplateColumns).toBe('subgrid')
-    expect(getComputedStyle(event.querySelector('.' + css.eventText)!).gridColumn).toBe('description')
-    expect(getComputedStyle(original.parentElement!).gridColumn).toBe('description')
+    // jsdom 不认 grid-area 的两段写法，直接看样式文件。
+    expect(event.querySelector('.' + css.eventBody)).not.toBeNull()
+    expect(sheet).toMatch(/\.eventBody\s*\{ grid-area: 1 \/ description;/u)
+    expect(getComputedStyle(original).gridColumn).toBe('description / -1')
     expect(getComputedStyle(original).whiteSpace).toBe('pre-wrap')
     expect(getComputedStyle(original).overflowWrap).toBe('anywhere')
     const shellStyle = getComputedStyle(document.querySelector('[data-dsh-workbench]')!)
@@ -120,7 +167,7 @@ it.each(['day', 'night'])('keeps the command toggle and wrapping text in the des
       (_, token: string) => shellStyle.getPropertyValue(token)).replace(/\s/gu, '')
     expect(color(original)).toBe(theme === 'day' ? 'rgb(19,19,19)' : 'rgb(236,235,230)')
     expect(color(toggle)).toBe(theme === 'day' ? 'rgb(98,95,89)' : 'rgb(150,147,140)')
-    expect(sheet).toMatch(/@container \(max-width: 406px\)\s*\{[^@]*?\.eventRow\s*\{[^}]*8px \[description\] minmax\(0, 1fr\)/u)
+    expect(sheet).toMatch(/@container \(max-width: 680px\)\s*\{[^@]*?\.eventRow\s*\{[^}]*14px \[description\] minmax\(0, 1fr\)/u)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'result.txt' } })
     fireEvent.click(within(screen.getByRole('region', { name: zh['monitor.searchResults'] })).getByRole('button', { name: /文件 ·/u }))
     const detail = within(document.querySelector<HTMLElement>('[data-monitor-region="detail"]')!)
@@ -132,23 +179,61 @@ it.each(['day', 'night'])('keeps the command toggle and wrapping text in the des
   } finally { style.remove() }
 })
 
-it('numbers each source tag as the dispatch center does', () => {
+it('names, orders and colours every source as the dispatch center does', () => {
   vi.spyOn(Date, 'now').mockReturnValue(100)
-  const view = mount({ running: 0, sessions: [] })
-  // 调度中心数据格里三家的顺序就是它的编号。
-  const names = [...view.container.querySelectorAll('[data-dispatch-wave] [data-dispatch-sources] p')].map(p => p.firstChild!.textContent!.trim())
-  view.unmount()
-  expect(names).toEqual(dispatchSources.map(agent => zh[agentKey(agent)]))
-  const dispatch = new Map(names.map((name, index) => [name, String(index + 1).padStart(2, '0')]))
-  expect(dispatch.size).toBe(monitorAgents.length)
-  mount({ running: 0, sessions: monitorAgents.map((agent, index) =>
+  mount({ running: 0, sessions: dispatchSources.map((agent, index) =>
     session(agent, [{ id: 'step', at: 10 + index, action: 'read', label: 'a.ts', status: 'done' }])) })
-  for (const agent of monitorAgents) {
+  const dispatch = [...document.querySelectorAll('[data-dispatch-wave] section > header > [data-agent]')]
+  expect(dispatch.map(item => item.getAttribute('data-agent'))).toEqual(dispatchSources)
+  for (const [index, agent] of dispatchSources.entries()) {
     const name = zh[agentKey(agent)]
-    expect(dispatch.has(name), `调度中心没有来源「${name}」：事件标签的名称要和调度中心一致`).toBe(true)
-    expect(row(`${agent}:step`).querySelector('[data-event-source]')!.textContent,
-      '事件来源标签的编号取自 MonitorSettings.tsx 的 dispatchSources，顺序要和调度中心一致').toBe(`${dispatch.get(name)} — ${name}`)
+    expect(dispatch[index]!.textContent).toBe(`${name} 1`)
+    expect(row(`${agent}:step`).querySelector('[data-event-source]')!.textContent, '事件里的出处要和调度中心用同一个名字，不带编号').toBe(name)
+    // 颜色跟着 data-agent 走，两边认的是同一个。
+    expect(row(`${agent}:step`).closest('li')!.getAttribute('data-agent')).toBe(agent)
   }
+})
+
+it('连着几条是同一个会话时，名字、项目和出处只写一次；说明后面写文件在哪个目录', () => {
+  vi.spyOn(Date, 'now').mockReturnValue(100)
+  const step = (id: string, at: number, label: string): MonitorStep => ({ id, at, action: 'edit', label, status: 'done' })
+  mount({ running: 0, sessions: [
+    { ...session('codex', [step('one', 10, '/work/shop/src/styles/theme.css'), step('two', 20, '/work/shop/README.md'), step('four', 40, '/elsewhere/notes.md')]), cwd: '/work/shop' },
+    session('claude', [step('three', 30, 'b.ts')]),
+  ] })
+  const text = (id: string, part: string) => row(id).querySelector('.' + part)?.textContent
+  expect(['codex:four', 'claude:three', 'codex:two', 'codex:one'].map(id => text(id, css.eventSession!))).toEqual(['codex 会话', 'claude 会话', 'codex 会话', undefined])
+  expect(text('codex:two', css.eventProject!)).toBe('shop')
+  expect(row('codex:one').querySelector('[data-event-source]')).toBeNull()
+  expect(row('codex:one').getAttribute('title'), '省掉名字的那几行，鼠标停上去仍能看到是哪个会话').toBe('codex 会话')
+  expect(text('codex:one', css.eventDetail!)).toBe('编辑 theme.css')
+  expect(text('codex:one', css.eventPlace!)).toBe('src/styles')
+  // 就在项目最外层的文件不用写目录。
+  expect(text('codex:two', css.eventPlace!)).toBeUndefined()
+})
+
+it('事件标题旁写近 30 分钟做了几步、改了几个文件、出错几次；没有就不写', () => {
+  const now = 10_000_000
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const step = (id: string, ago: number, more: Partial<MonitorStep> = {}): MonitorStep => ({ id, at: now - ago, action: 'edit', label: 'a.ts', status: 'done', ...more })
+  const steps = [step('old', RECENT_MS), step('a', 3000), step('b', 2000), step('c', 1000, { label: 'b.ts' }), step('d', 500, { action: 'read', status: 'error' })]
+  const view = mount({ running: 0, sessions: [session('codex', steps)] })
+  expect(document.querySelector('[data-monitor-region="events"] .' + css.cardHint)!.textContent).toBe('出错 1 次 · 近 30 分钟 4 步 · 改了 2 个文件')
+  view.unmount()
+  mount({ running: 0, sessions: [session('codex', [step('old', RECENT_MS)])] })
+  expect(document.querySelector('[data-monitor-region="events"] .' + css.cardHint)).toBeNull()
+  // 活动图和这一行数的是同一批步骤；格子对齐到整半分钟，时间往前走时整排左移。
+  const events = steps.map(item => ({ session: session('codex', steps), step: item }))
+  expect(recentTotals(events, now)).toEqual({ steps: 4, files: 2, errors: 1 })
+  // 主会话和它开的子代理改同一个文件只算一个，日志写的是相对路径还是完整路径都一样；不同项目里同名的文件分开算。
+  const edited = (id: string, cwd: string, label: string) => ({ session: { ...session('codex', []), id, cwd }, step: step(id, 10, { label }) })
+  expect(recentTotals([edited('main', '/work/shop', 'src/a.ts'), edited('child', '/work/shop', '/work/shop/src/a.ts'), edited('other', '/work/blog', 'src/a.ts')], now).files).toBe(2)
+  const slots = recentActivity(events, dispatchSources, now)
+  expect(slots).toHaveLength(60)
+  expect(slots.reduce((n, slot) => n + slot.counts[0]!, 0)).toBe(4)
+  expect(slots.reduce((n, slot) => n + slot.errors, 0)).toBe(1)
+  const later = recentActivity(events, dispatchSources, now + 30_000)
+  expect(later.slice(0, -1)).toEqual(slots.slice(1))
 })
 
 it('keeps the scope trace still and prints nothing in when reduced motion is requested', () => {
@@ -251,11 +336,11 @@ it('hides secrets in the main row and in its expanded records', () => {
     { id: 'b', at: 20, action: 'command', label: secret, status: 'done' },
   ]), title: '部署 token=sessionsecret99' }] })
   const card = document.querySelector('[data-monitor-region="events"]') as HTMLElement
-  fireEvent.click(card.querySelector('details summary')!)
-  expect(card.querySelectorAll('details button')).toHaveLength(2)
+  fireEvent.click(within(card).getByRole('button', { name: '展开 2 条记录' }))
+  expect(card.querySelectorAll('.' + css.eventRecords + ' button')).toHaveLength(2)
   fireEvent.click(within(card).getByRole('button', { name: '看原命令' }))
   for (const leaked of ['hunter2hunter2', 'sk-abcdefghijklmnop1234', 'sessionsecret99']) {
-    expect(card.textContent, `事件区露出了应遮掉的「${leaked}」：会话名、主行明细和展开记录都要经过 redactText`).not.toContain(leaked)
+    expect(card.textContent, `事件区露出了应遮掉的「${leaked}」：会话名、主行明细和展开记录都要经过 safeToolText`).not.toContain(leaked)
   }
   expect(card.querySelector('pre')!.textContent).toContain('[redacted:credential]')
   expect(card.querySelector('pre')!.textContent).toContain('[redacted:token]')
@@ -311,15 +396,15 @@ it('refreshes a listed group in place when it gains a step', () => {
   const repeat = (id: string, at: number): MonitorStep => ({ id, at, action: 'read', label: 'README.md', status: 'done' })
   const view = mount({ running: 0, sessions: [session('codex', [repeat('a', 10), repeat('b', 20)])] })
   const card = document.querySelector('[data-monitor-region="events"]') as HTMLElement
-  fireEvent.click(card.querySelector('details summary')!)
+  fireEvent.click(within(card).getByRole('button', { name: '展开 2 条记录' }))
   const group = card.querySelector('li')!
   view.publish({ running: 0, sessions: [session('codex', [repeat('a', 10), repeat('b', 20), repeat('c', 30)])] })
   // Same row, new head: it must not replay the print-in, which would clip the open records.
   expect(card.querySelector('li')).toBe(group)
   expect(row('codex:c').closest('li')).toBe(group)
   expect(group.hasAttribute('data-enter'), '已有的折叠组收到新步骤只刷新内容，不重播打印进场').toBe(false)
-  expect(card.querySelector('details')!.open).toBe(true)
-  expect(card.querySelectorAll('details button')).toHaveLength(3)
+  expect(within(card).getByRole('button', { name: '收起 3 条记录' }).textContent).toBe('×3')
+  expect(card.querySelectorAll('.' + css.eventRecords + ' button')).toHaveLength(3)
   // The step did arrive, so the scope trace still jumps.
   expect(scopeTicks(timers)).toHaveLength(1)
 })
@@ -357,8 +442,6 @@ it('prints in the first live event of a ready but empty list, not the first load
   expect(row('codex:one').closest('li')!.hasAttribute('data-enter'), '监控已就绪、列表为空时到来的第一条事件要播进场').toBe(true)
 })
 
-/** 顶部运行行在替身排版里的高度。 */
-const LIVE_ROW = 27
 /**
  * jsdom 不排版：给事件行一个假高度（另加 1 像素下边线），行的位置按它前面各行的高度累加；并记下量过哪些行的高度。
  */
@@ -372,7 +455,7 @@ function rowHeights(height: (item: Element) => number) {
   })
   vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
     let top = 0
-    for (let item = this.previousElementSibling; item; item = item.previousElementSibling) top += isRow(item) ? height(item) + 1 : LIVE_ROW
+    for (let item = this.previousElementSibling; item; item = item.previousElementSibling) top += height(item) + 1
     return top
   })
   return read
@@ -520,18 +603,23 @@ it('上一轮让位还没走完又来一批（隔 30 毫秒）：旧行从当前
   expect(eventItems().slice(1).map(motionOf)).toEqual([[false, true, '62'], [false, true, '62'], [false, true, '62']])
 })
 
-it('同一轮里顶部的运行行被新事件行接替：让位按每一行实际挪了多少算，不是新行的高度', () => {
+it('同一轮里有一组又做了一步、挪到上面：让位按每一行实际挪了多少算，不是新行的高度', () => {
   vi.useFakeTimers({ now: 100 })
-  vi.setSystemTime(100)
   reducedMotion(false)
   rowHeights(() => 61)
-  const old = arrival('a', 10)
-  const busy = (steps: MonitorStep[]): MonitorSession => ({ ...session('codex', steps), status: 'running', activityAt: 90, lastRecordedAt: 90 })
-  const view = mount({ running: 1, sessions: [busy([old])] })
-  const live = () => eventList().querySelectorAll('[data-running-session]')
-  expect(live(), '前提：会话在跑但没有正在执行的步骤时，顶部有一条运行行').toHaveLength(1)
-  view.publish({ running: 1, sessions: [busy([old, { id: 'b', at: 95, action: 'command', label: 'pnpm test', status: 'running' }])] })
-  expect(live(), '前提：新步骤的事件行接替了运行行').toHaveLength(0)
-  // 新行 62 像素顶进来，27 像素的运行行同时消失：留下的那一行实际只往下挪了 35 像素。
-  expect(eventItems().map(motionOf)).toEqual([[true, false, ''], [false, true, String(62 - LIVE_ROW)]])
+  const steps = [arrival('a', 10), arrival('b', 20), arrival('c', 30)]
+  const view = mount({ running: 0, sessions: [session('codex', steps)] })
+  view.publish({ running: 0, sessions: [session('codex', [...steps, { ...arrival('a', 40), id: 'a2' }, arrival('d', 50)])] })
+  expect(eventItems().map(item => item.querySelector('[data-workbench-trace]')!.getAttribute('data-workbench-trace'))).toEqual(['codex:d', 'codex:a2', 'codex:c', 'codex:b'])
+  // 上面多了新行，又插进来挪上去的那一组：c、b 实际各往下挪了两行；挪上去的那一组不滑。
+  expect(eventItems().map(motionOf)).toEqual([[true, false, ''], [false, false, ''], [false, true, '124'], [false, true, '124']])
+})
+
+it('正在运行的清单在调度中心，事件里不重复列一遍', () => {
+  vi.spyOn(Date, 'now').mockReturnValue(100)
+  const busy: MonitorSession = { ...session('codex', [arrival('a', 10)]), status: 'running', activityAt: 90, lastRecordedAt: 90 }
+  mount({ running: 1, sessions: [busy] })
+  expect(document.querySelectorAll('[data-running-session]')).toHaveLength(1)
+  expect(document.querySelector('[data-monitor-region="activity"] [data-running-session]')).not.toBeNull()
+  expect(eventItems()).toHaveLength(1)
 })

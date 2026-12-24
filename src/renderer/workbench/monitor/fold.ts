@@ -8,7 +8,7 @@ import { antigravitySystemTags, codexDirective, codexNotifications, codexReplyTa
   hiddenCodexPrompt, internalTagNames, isInternal, openPagePayload, pastedContent, questionReplyEnvelope, userRequest } from './prompt-tags.ts'
 
 export type FoldedNote = {
-  kind: 'continued' | 'system' | 'notification' | 'memory' | 'receipt' | 'handoff'
+  kind: 'continued' | 'system' | 'notification' | 'memory' | 'receipt' | 'handoff' | 'attached'
   injected: string
 }
 
@@ -18,12 +18,21 @@ export type Injected = FoldedNote & {
   additional?: FoldedNote[]
   /** 明确包在提问或粘贴块内的正文也可能是系统标签的示例。 */
   wrapped?: true
-  /** 含粘贴块时优先用块外提问命名。 */
+  /** 含粘贴块时优先用块外提问命名，回答拍板题的用那道题命名。 */
   prompt?: string
 }
 
-/** 监控台换新对话时把交接写在第一条消息前面（src/main/handoff.ts、groups.ts），前面可能还有额度提醒。 */
-const HANDOFF = /^((?:（额度：[^\n]*）\n)?这是同一个群，换了一段新对话。以前同意过的事不等于这次也同意[^]*?\n完整群记录在 [^\n]*，只有要查细节时才读。)\n\n总指挥现在说：\n/u
+/**
+ * 监控台替总指挥加在话前面的几样，写法和次序照 src/main/groups.ts 的 send 和 say：额度提醒、分工有变、立项要求、换新对话的交接，
+ * 再是这句选了什么、说的是哪件事、现有标准。剩下的才是他说的话。那边改了写法，tests/main 里拿真送出去的话核对的几条会不通过。
+ */
+const ROWS = String.raw`(?:无|- [^\n]*(?:\n- [^\n]*)*)`
+const REMARK = String.raw`（(?:这句选的是「[^\n]*|这是新的一件事，前面的事没说停就照旧。|这句接着说「[^\n]*」这件事。|这件事的现有标准，要改要删时照抄编号和原文：(?:\n\d+\. [^\n]*)+\n)）`
+const LEAD = new RegExp(String.raw`^(?:（额度：[^\n]*）\n)?(?:岗位分工已更新。以这份分工为准，替代立项时的安排：\n${ROWS}\n\n)?`
+  + String.raw`(?:(?:本项目以「产品说明\.md」为依据。\n岗位分工\n${ROWS}\n本期不做\n${ROWS}\n\n)?`
+  + String.raw`(?:这是同一个群，换了一段新对话。以前同意过的事不等于这次也同意[^]*?\n完整群记录在 [^\n]*，只有要查细节时才读。\n\n)?总指挥现在说：\n)?`
+  + String.raw`(?:${REMARK}(?:\n${REMARK})*\n\n)?`, 'u')
+const ASKED = '你问的这一条：\n'
 const CONTINUED = /^\s*This session is being continued from a previous conversation\b/u
 const CLAUDE_NOTIFICATION = /^(?:[ \t]*\r?\n)* {0,3}<(?:ci-monitor-event|side-sessions-event|cross-session-message|scheduled-task|task-notification)(?:\s[^<>]*)?>/iu
 const notificationOrigins = new Set(['task_notification', 'auto_continuation', 'host_synthetic', 'peer'])
@@ -411,11 +420,12 @@ function splitPastes(text: string): Injected | undefined {
 /** 拆出可见正文和可展开的提示。只有正文包裹时，提示原文为空。 */
 export function splitInjected(text: string, source?: Source): Injected | undefined {
   if (source !== 'antigravity-model' && CONTINUED.test(text)) return { kind: 'continued', body: '', injected: text.trim() }
-  const handoff = source === 'claude' ? HANDOFF.exec(text) : null
-  if (handoff) {
-    const rest = text.slice(handoff[0].length), inner = splitInjected(rest, source)
-    const note: FoldedNote = { kind: 'handoff', injected: handoff[1]!.trim() }
-    return inner ? { ...inner, ...(inner.injected ? { additional: [note, ...inner.additional ?? []] } : note) } : { ...note, body: rest.trim() }
+  const lead = source === 'claude' ? LEAD.exec(text)![0] : ''
+  if (lead) {
+    const rest = text.slice(lead.length), inner = splitInjected(rest, source)
+    const note: FoldedNote = { kind: lead.includes('这是同一个群，换了一段新对话。') ? 'handoff' : 'attached', injected: lead.replace('总指挥现在说：\n', '').trim() }
+    if (inner) return { ...inner, ...(inner.injected ? { additional: [note, ...inner.additional ?? []] } : note) }
+    return { ...note, body: rest.trim(), ...(rest.startsWith(ASKED) && { prompt: rest.slice(ASKED.length).trim() }) }
   }
   if (source === 'codex') {
     const reply = questionReplyEnvelope.exec(text)

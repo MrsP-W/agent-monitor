@@ -49,6 +49,9 @@ it('重复注入、来源过滤、写意见拦截、滚动追踪、路由切换�
   form.prepend(document.createElement('button'))
   await frame()
   expect(tell('places').at(-1).places.a).toEqual({ x: 41, y: 22 })
+  // 在页面自己的输入框里选词时按 Esc，不算要退出。
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true }))
+  expect(tell('escape')).toHaveLength(0)
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
   expect(tell('escape')).toHaveLength(1)
   ask('picking', { on: false })

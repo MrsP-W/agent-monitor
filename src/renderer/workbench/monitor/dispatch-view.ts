@@ -1,5 +1,5 @@
-import { openAsks, type BoardItem, type ContextUse, type DispatchRun, type DispatchStep, type GroupInfo, type GroupMessage, type GroupTask, type GroupThing, type GroupTokens, type ThingRef } from '../../../shared/dispatch.ts'
-import { taskClosed, taskParts } from '../../../shared/group-tasks.ts'
+import { stoppedByMe, type BoardItem, type ContextUse, type DispatchRun, type DispatchStep, type GroupInfo, type GroupThing, type GroupTokens, type ThingRef } from '../../../shared/dispatch.ts'
+import { openingSentence } from '../../../shared/sentence.ts'
 import type { WorkbenchKey } from '../locales/workbench.ts'
 import type { MonitorSession } from './model.ts'
 import type { StuckPoint } from './stuck.ts'
@@ -18,12 +18,35 @@ const tail = (path: string) => path.split(/[/\\]/u).findLast(part => part.length
 /** 文件夹名：完整路径的最后一级。 */
 export const folderName = (dir: string) => tail(dir) || dir
 
+/**
+ * 成对包着字的记号：`代码`、**粗体**、~~删除线~~，和两边是空格或标点的 _斜体_、*斜体*。
+ * 夹在字母、数字、路径中间的 _ 和 * 是名字和命令的一部分，去掉就成了另一个文件。一对最多隔 300 字，免得很长的一行越找越慢。
+ */
+const PAIRED = /(?<!`)(`+)(?!`)(.{1,300}?)(?<!`)\1(?!`)|(?<![/\\]|\w(?=\*\*\w))\*\*(?![\s/\\])(.{0,300}?[^\s/\\、，,])\*\*(?![*/\\]|(?<=\w\*\*)\w)|~~(?!\s)(.{0,300}?\S)~~|(?<![\p{L}\p{N}_*/\\])([_*])(?![\s/\\.*_])(.{0,300}?[^\s/\\、，,*_])\5(?![\p{L}\p{N}_*/\\]|[.-]\w)/gu
+const unmarked = (text: string): string => text.replace(PAIRED, (_all, _ticks, code?: string, bold?: string, struck?: string, _mark?: string, slant?: string) => code ?? unmarked((bold ?? struck ?? slant)!))
+/** 一行行去掉 Markdown 记号，空行不要。整行都是记号的分隔线、代码块开头的那几个也不要。 */
+const plainLines = (text: string) => text.split(/\r?\n|\r/u).map(part => unmarked(part.replace(/\p{Cc}/gu, ' ').replace(/^\s*(?:[#>]+|[-*+]|\d+[.)])\s+/u, '').replace(/^\s*(?:[*_`~\s]+$|`{3,}|~{3,})/u, '')).replace(/\s+/gu, ' ').trim()).filter(Boolean)
+const opening = (line: string) => openingSentence(line, /[。！？?!；;]|\.(?=\s|$)/gu).trim()
+function cut(text: string, limit: number): string {
+  const chars = Array.from(text)
+  return chars.length > limit ? chars.slice(0, limit).join('').trimEnd() + '…' : text
+}
+
 /** 原话的第一句，去掉 Markdown 记号。 */
-export function firstSentence(text: string, limit = 90): string {
-  const line = text.split(/\r?\n|\r/u).map(part => part.replace(/\p{Cc}/gu, ' ').replace(/^\s*(?:[#>]+|[-*+]|\d+[.)])\s+/u, '').replace(/[*_`~]+/gu, '').trim()).find(Boolean) ?? ''
-  const picked = (/^.+?(?:[。！？?!；;]|\.(?=\s|$))/u.exec(line)?.[0] ?? line).replace(/\s+/gu, ' ').trim()
-  const chars = Array.from(picked)
-  return chars.length > limit ? chars.slice(0, limit).join('').trimEnd() + '…' : picked
+export const firstSentence = (text: string, limit = 90): string => cut(opening(plainLines(text)[0] ?? ''), limit)
+
+/** 看得出是什么事：去掉标点至少六个字，也不是停在冒号上。 */
+const telling = (title: string) => !/[：:]$/u.test(title) && Array.from(title.replace(/[^\p{L}\p{N}]/gu, '')).length >= 6
+/** 一件事先拿他的原话当标题：第一句话。看不出是什么事就连这一行一起取，还不够再接下一行。后台起名、页面上先显示的名字都用它。 */
+export function thingTitle(words: string, limit = 20): string {
+  let title = ''
+  for (const line of plainLines(words)) {
+    const before = title && title + ' '
+    title = before + opening(line)
+    if (!telling(title)) title = before + line
+    if (telling(title)) break
+  }
+  return cut(title, limit)
 }
 
 /** 命令只取前两个词，路径只留最后一级。 */
@@ -74,12 +97,15 @@ export function nowText(steps: readonly DispatchStep[], t: Text, running = true)
   const after = merged.findLastIndex((group, index) => index > said && (group.kind === 'test' || group.kind === 'edit'))
   if (after < 0) return sentence
   const next = phrase(merged[after]!, running && after === merged.length - 1, t)
-  return `${/[。！？?!；;.…]$/u.test(sentence) ? sentence : sentence + '。'}${next}`
+  return `${/[。！？?!；;.…][”’」』"'）)】\]]*$/u.test(sentence) ? sentence : sentence + '。'}${next}`
 }
 
-/** 10 分钟没动静才提醒；最后一步是还没结果的测试或命令时，它本来就要等，不算。 */
-export function stalledMinutes(run: Pick<DispatchRun, 'state' | 'lastAt' | 'steps'>, now: number): number | undefined {
-  if (run.state !== 'running' || now - run.lastAt < STALL_MS) return undefined
+/** 一件活此刻在做什么：模型写完后脚本在验收或审查时直接这么写。 */
+export const runNow = (run: Pick<DispatchRun, 'gate' | 'steps'>, t: Text) => run.gate ? t(`dispatch.gate.${run.gate}`) : nowText(run.steps, t)
+
+/** 10 分钟没动静才提醒；正在验收、审查，或最后一步是还没结果的测试或命令时，它本来就要等，不算。 */
+export function stalledMinutes(run: Pick<DispatchRun, 'state' | 'gate' | 'lastAt' | 'steps'>, now: number): number | undefined {
+  if (run.state !== 'running' || run.gate || now - run.lastAt < STALL_MS) return undefined
   const last = run.steps.at(-1)
   if (last && (last.kind === 'test' || last.kind === 'command') && last.ok === undefined) return undefined
   return Math.floor((now - run.lastAt) / 60_000)
@@ -111,8 +137,14 @@ export function rivalSessions(sessions: readonly MonitorSession[], group: Pick<G
     .sort((a, b) => lastMoveAt(b) - lastMoveAt(a))
 }
 
-/** 总看板四段的先后：等你拍板、遇到阻碍、正在推进、今天交付。 */
-export const boardKinds = ['ask', 'blocked', 'running', 'done'] as const satisfies readonly BoardItem['kind'][]
+/** 群的文件夹和它还开着的每份副本里，另外在改的对话：群和这些事自己的会话都不算，同一段只列一次。 */
+export function rivalsIn(sessions: readonly MonitorSession[], places: readonly Pick<GroupInfo, 'dir' | 'sessions'>[], now: number): MonitorSession[] {
+  const own = places.flatMap(place => place.sessions ?? [])
+  return [...new Map(places.flatMap(place => rivalSessions(sessions, { dir: place.dir, sessions: own }, now)).map(session => [session.id, session])).values()].sort((a, b) => lastMoveAt(b) - lastMoveAt(a))
+}
+
+/** 总看板各段的先后：等你拍板、遇到阻碍、正在推进、你点停的、今天交付。 */
+export const boardKinds = ['ask', 'blocked', 'running', 'stopped', 'done'] as const satisfies readonly BoardItem['kind'][]
 
 /** 三家对话里原生的「等你决定」（选择题、计划确认）。project 是归到的群，归不到时为空。 */
 export interface NativeAsk { readonly id: string; readonly project?: string | undefined; readonly at: number; readonly session: MonitorSession; readonly text: string }
@@ -136,7 +168,7 @@ export function nativeAsks(points: readonly StuckPoint[], groups: readonly Pick<
 
 export type BoardRow = { readonly type: 'item'; readonly id: string; readonly at: number; readonly item: BoardItem } | { readonly type: 'native'; readonly id: string; readonly at: number; readonly ask: NativeAsk }
 export interface BoardSection { readonly kind: BoardItem['kind']; readonly rows: readonly BoardRow[] }
-/** 总看板按四段排好，空的段不要；原生待决定并进「等你拍板」，和群里的问题一起按时间倒序。其余段照接口给的顺序。 */
+/** 总看板按段排好，空的段不要；原生待决定并进「等你拍板」，和群里的问题一起按时间倒序。其余段照接口给的顺序。 */
 export function boardSections(items: readonly BoardItem[], natives: readonly NativeAsk[] = []): BoardSection[] {
   return boardKinds.map(kind => {
     const rows: BoardRow[] = items.filter(item => item.kind === kind).map(item => ({ type: 'item', id: item.id, at: item.at, item }))
@@ -155,50 +187,6 @@ export const outsideOpen = (runs: readonly Pick<DispatchRun, 'state'>[]) => runs
 /** 「刚刚」「41 分钟前」。 */
 export const agoText = (at: number, now: number, t: Text) => now - at < 60_000 ? t('dispatch.just') : t('dispatch.ago', { span: spanText(now - at, t) })
 
-/**
- * 消息流里的一段：一件事（和任务卡说的「一件事」一样，按 taskParts 归）在时间上占的那一段，messages 照时间排。
- * 记下的要求、监控台的话、问进度的话不属于哪件事，留在它出现的位置；最前面没有总指挥开头的那段单独算一段。
- */
-export interface GroupTurn {
-  readonly key: string
-  readonly messages: readonly GroupMessage[]
-  /** 已经有总结、后面又说了新事的，缩成一行：总指挥的话和总结。 */
-  readonly fold?: { readonly say: GroupMessage; readonly summary: GroupMessage } | undefined
-}
-/**
- * 所有段的消息接起来就是原来那一串，一条不多、一条不少、顺序不变。
- * 交回得晚的汇报归在旧的那件事里，显示仍在它交回的时间；落在一件事的总结之后时，从它起单独成段，不跟着缩起来。
- */
-export function groupTurns(messages: readonly GroupMessage[]): GroupTurn[] {
-  const parts = taskParts(messages), open = openAsks(messages)
-  const starts = new Map(parts.map(part => [part.id, part])), owner = new Map(parts.flatMap(part => part.messages.map(message => [message.id, part] as const)))
-  const spans: { part: (typeof parts)[number] | undefined; messages: GroupMessage[] }[] = []
-  for (const message of messages) {
-    const begun = starts.get(message.id)
-    if (begun || !spans.length) spans.push({ part: begun, messages: [message] })
-    else spans.at(-1)!.messages.push(message)
-  }
-  return spans.flatMap(({ part, messages: span }): GroupTurn[] => {
-    const say = span[0]!, summary = span.findLast(message => message.kind === 'summary' && owner.get(message.id) === part)
-    // 总结之后又接着做、还没做完的也不缩，出错和没答的问题要看得见。
-    if (!part || !summary || part === parts.at(-1) || !taskClosed(part, open)) return [{ key: say.id, messages: span }]
-    const late = span.findIndex((message, index) => index > span.indexOf(summary) && owner.has(message.id) && owner.get(message.id) !== part)
-    const inside = late < 0 ? span : span.slice(0, late)
-    return [{ key: say.id, messages: inside, fold: { say, summary } }, ...(late < 0 ? [] : [{ key: span[late]!.id, messages: span.slice(late) }])]
-  })
-}
-
-/** 任务卡上的状态牌用哪种样式。 */
-export const taskTag = { running: 'run', waiting: 'ask', blocked: 'error', done: 'done', idle: 'stopped' } as const satisfies Record<GroupTask['state'], string>
-/** 用户动过的展开或收起：只对同一件事、同一种完成状态有效。 */
-export interface CardChoice { readonly id: string; readonly done: boolean; readonly open: boolean }
-/** 任务卡展开没有：做完的默认收成一行（有标准没做到或没法核对的除外），没做完的默认展开；换了一件事或这件事有了新动静（做完了、又做起来了）就回到默认。 */
-export function cardOpen(task: Pick<GroupTask, 'id' | 'state' | 'acceptance'>, choice?: CardChoice): boolean {
-  const done = task.state === 'done'
-  // 做完了但有标准没做到或没法核对：照样展开，一眼看得到是哪条。
-  const failing = task.acceptance?.items.some(item => item.state === 'unmet' || item.state === 'unsure') === true
-  return choice && choice.id === task.id && choice.done === done ? choice.open : !done || failing
-}
 /** 三家合计花了多少；还没统计出来或是零时为空，不显示。 */
 export function tokenSum(tokens: GroupTokens | undefined): number | undefined {
   if (!tokens) return undefined
@@ -243,11 +231,12 @@ export function keepEffort(efforts: readonly string[], prior: string): string {
   return best
 }
 
-/** 「41 分」「1 小时 12 分」。 */
+/** 「41 分钟」「1 小时 12 分钟」「2 天 23 小时」。 */
 export function spanText(ms: number, t: Text): string {
   const minutes = Math.max(0, Math.floor(ms / 60_000))
   if (minutes < 1) return t('dispatch.time.under')
   const hours = Math.floor(minutes / 60)
+  if (hours >= 24) return t('dispatch.time.days', { d: Math.floor(hours / 24), h: hours % 24 })
   return hours ? t('dispatch.time.hours', { h: hours, m: minutes % 60 }) : t('dispatch.time.minutes', { m: minutes })
 }
 /** 群清单里的时间：今天写几点几分，昨天写「昨天」，更早写日期。 */
@@ -302,13 +291,13 @@ export function groupFamily(groups: readonly GroupInfo[]): GroupFamily {
   return { roots, live, closed }
 }
 /**
- * 另开的一件事现在的样子：preparing 正在准备；failed 没建成；ask 等你拍板；busy 在干活；done 做完了，可以看改动；idle 没在干；
- * merged、dropped 已经收尾。做完是按最后一条是不是收尾的总结认的。
+ * 另开的一件事现在的样子：preparing 正在准备；failed 没建成；ask 等你拍板；busy 在干活；done 做完了，可以看改动；stopped 你点了停下；idle 没在干；
+ * merged、dropped 已经收尾。做完是按最后一条是不是收尾的总结认的，点停以后没接着干的除外。
  */
-export type ThingLook = 'preparing' | 'failed' | 'ask' | 'busy' | 'done' | 'idle' | 'merged' | 'dropped'
-export function thingLook(info: Pick<GroupInfo, 'busy' | 'waiting' | 'last'> & { readonly thing: Pick<GroupThing, 'state'> }): ThingLook {
+export type ThingLook = 'preparing' | 'failed' | 'ask' | 'busy' | 'done' | 'stopped' | 'idle' | 'merged' | 'dropped'
+export function thingLook(info: Pick<GroupInfo, 'busy' | 'waiting' | 'last' | 'halted'> & { readonly thing: Pick<GroupThing, 'state'> }): ThingLook {
   if (info.thing.state !== 'open') return info.thing.state
-  return info.waiting ? 'ask' : info.busy ? 'busy' : info.last?.kind === 'summary' ? 'done' : 'idle'
+  return info.waiting ? 'ask' : info.busy ? 'busy' : info.halted ? 'stopped' : info.last?.kind === 'summary' ? 'done' : info.last && stoppedByMe(info.last) ? 'stopped' : 'idle'
 }
 /** 一个群现在同时在干几件：群自己那段对话在干算一件，正在准备的也算。 */
 export const busyThings = (root: Pick<GroupInfo, 'busy'>, live: readonly GroupInfo[]) => (root.busy ? 1 : 0) + live.filter(item => item.thing?.state === 'preparing' || (item.thing?.state === 'open' && item.busy)).length

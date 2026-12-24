@@ -69,7 +69,7 @@ it('counts unanswered cards in the rail and the overview, and stays quiet when t
 it('opens the overview on the card a notification points at', async () => {
   const hub = fakeBridge({ serviceId: 'local', running: true, cards: [ask, notice] })
   const view = await mount(hub.bridge)
-  fireEvent.click(view.getByRole('button', { name: zh['monitor.sources'] }))
+  fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
   expect(document.querySelector('[aria-label="卡点提醒"]')).toBeNull()
   hub.focus(53)
   expect(document.querySelector('[data-autoloop-card="53"]')?.hasAttribute('data-focused')).toBe(true)
@@ -619,12 +619,12 @@ it('多项派活回执按每张卡汇总所有候选，重复来源只在全部�
   expect(view.getByRole('log').textContent).not.toContain('停在这里等你')
   // 还没关联到会话的中台请求，调度中心在“全部”里也要算进“等你”，和上面两处对得上。
   const waitCell = () => view.container.querySelector('[data-dispatch-wave] [data-kind="wait"]')!
-  expect(waitCell().querySelector('h4 b')!.textContent).toBe('1')
+  expect(waitCell().querySelector('b')!.textContent).toBe('1')
   expect(waitCell().textContent).toContain('来源未确定')
   expect(waitCell().textContent).toContain('等你决定')
   fireEvent.click(filter(/^Claude Code/u))
   expect(view.queryByText('▲ 等你决定')).toBeNull()
-  expect(waitCell().querySelector('h4 b')!.textContent).toBe('0')
+  expect(waitCell().querySelector('b')!.textContent).toBe('0')
   hub.push({ running: true, serviceId: 'hub', cards: [ask, y] })
   fireEvent.click(filter(/^Codex/u))
   expect(view.getByRole('region', { name: '卡点提醒' }).textContent).toContain(y.title)
@@ -779,12 +779,11 @@ it.each([false, true])('两类卡共用最后一次点击，日志核对后按�
   }
 })
 
-it.each([true, false])('中台已配置为 %s 时，离线标记、设置和来源说明同步显示或隐藏', async configured => {
+it.each([true, false])('中台已配置为 %s 时，离线标记、隐私说明和来源说明同步显示或隐藏', async configured => {
   const hub = fakeBridge({ serviceId: null, running: false, cards: [], ...(!configured && { unconfigured: true }) })
   const view = await mount(hub.bridge)
   expect(!!view.queryByText(zh['autoloop.offline'])).toBe(configured)
   fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
   expect(view.container.textContent?.includes(zh['monitor.privacyHub'])).toBe(configured)
-  fireEvent.click(view.getByRole('button', { name: zh['monitor.sources'] }))
   expect(view.container.textContent?.includes(zh['monitor.sourcesHubNote'])).toBe(configured)
 })

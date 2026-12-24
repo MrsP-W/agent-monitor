@@ -117,13 +117,14 @@ it('shows all six groups, the app version, health and the age of the actual Code
   expect(view.getAllByRole('heading', { level: 3 }).map(item => item.textContent)).toEqual(['外观', '提醒', '启动和窗口', '数据来源', '模型与提供方', '关于'])
   expect(view.getAllByRole('switch', { checked: true })).toHaveLength(6)
   expect(view.getByText(t('monitor.privacy', { hub: '' }))).toBeTruthy()
-  const time = new Date(now - 300_000).toLocaleString()
+  // 当天只写几点几分。
+  const at = new Date(now - 300_000), time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
   expect(view.getByText('上次更新 ' + time)).toBeTruthy()
   clock.mockReturnValue(now + 1)
   refresh()
   expect(view.getByText('上次更新 ' + time + ' · 已超过 5 分钟')).toBeTruthy()
   const row = view.getByRole('switch', { name: '显示 Claude Code' }).closest('label')!
-  expect(row.textContent).toContain('会话 1 · 检查正常')
+  expect(row.textContent).toContain('检查正常 · 会话 1 · ')
 })
 
 it('keeps muted types in attention and removes a hidden source from every overview projection', async () => {
@@ -133,7 +134,7 @@ it('keeps muted types in attention and removes a hidden source from every overvi
   async function toggle(name: string) {
     await act(async () => { fireEvent.click(view.getByRole('switch', { name })) })
   }
-  await toggle('Agent 失败时提醒')
+  await toggle('出错时提醒')
   await toggle('等你确认时提醒')
   click('总览')
   expect(view.getByText('需要关注 · 2')).toBeTruthy()
@@ -151,13 +152,34 @@ it('keeps muted types in attention and removes a hidden source from every overvi
   fireEvent.change(view.getByRole('searchbox'), { target: { value: '待答复会话' } })
   expect(view.getByText(zh['monitor.noMatches'])).toBeTruthy()
   fireEvent.change(view.getByRole('searchbox'), { target: { value: '' } })
-  click('来源')
-  const source = within(view.container.querySelector('[data-monitor-region="sources"]') as HTMLElement).getByText('Claude Code').closest('li')!
-  expect(source.textContent).toContain('会话 1')
+  // 关掉的一家在设置里仍写着它有几个会话。
   await open()
+  expect(view.getByRole('switch', { name: '显示 Claude Code' }).closest('label')!.textContent).toContain('会话 1')
   await toggle('显示 Claude Code')
   click('总览')
   expect(view.getByText('需要关注 · 2')).toBeTruthy()
+})
+
+it('额外的 Codex 目录失效时，设置里 Codex 那一行写明要重新选择；没有失效时照常显示检查结果', async () => {
+  const shell = (invalid: readonly string[]) => <WorkbenchShell t={t} useActivity={select => select(activity)}
+    useMonitor={select => select(EMPTY_MONITOR)} sessionOf={() => undefined} SessionProvider={({ children }) => <>{children}</>} renderSlot={() => null}
+    settingsBridge={{ get: async () => ({ version: '5.46.0', disabled: [], extraCodexHomes: ['/外接盘/codex'], ...(invalid.length && { invalidCodexHomes: invalid }) }), set: async () => ({ version: '5.46.0', disabled: [] }) }} />
+  const row = async (invalid: readonly string[]) => {
+    const view = render(shell(invalid))
+    fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
+    await act(async () => {})
+    const text = (agent: string) => view.container.querySelector(`[data-source='${agent}']`)!.textContent!
+    const got = { codex: text('codex'), claude: text('claude'), page: view.container.textContent! }
+    view.unmount()
+    return got
+  }
+  const fine = await row([])
+  expect(fine.page).not.toContain('有目录需要重新选择')
+  const lost = await row(['/外接盘/codex'])
+  expect(lost.codex).toContain('有目录需要重新选择')
+  expect(lost.codex).not.toContain(zh['monitor.sourceUnchecked'])
+  expect(lost.claude).not.toContain('有目录需要重新选择')
+  expect(lost.page).toContain('目录已变更或不可用，请重新选择')
 })
 
 it('额度、做完和开机打开各有开关，登录项待批准时说明去哪里允许，最新版本在浏览器里打开', async () => {

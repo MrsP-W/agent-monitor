@@ -3,6 +3,7 @@ import { agentKey } from './MonitorSettings.tsx'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import type { MonitorSession } from './monitor/model.ts'
 import type { AwayItem, AwayPeriod } from './monitor/away.ts'
+import { safeToolText } from './monitor/tool-text.ts'
 import css from './WorkbenchShell.module.css'
 
 const FIRST_ROWS = 5
@@ -26,7 +27,7 @@ export function AwaySummary({ period, items, shown, t, time, nameOf, projectOf, 
       <button type="button" onClick={onDismiss}>{t('away.dismiss')}</button></header>
     <ul>{rows.map(item => {
       const { session, point } = item
-      const title = session ? nameOf(session) : point?.card?.title ?? ''
+      const title = session ? nameOf(session) : safeToolText(point?.card?.title ?? '')
       const project = session && projectOf(session)
       return <li key={item.key}><button type="button" onClick={() => onOpen(item)}>
         <em data-state={item.state}>{t(`away.state.${item.state}`)}</em>

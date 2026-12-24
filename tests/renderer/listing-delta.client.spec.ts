@@ -105,6 +105,6 @@ it('只发变化的新版与每次整份的旧版吃同一串日志事件，逐�
     fresh.dispose(); full.dispose(); vi.useRealTimers(); vi.unstubAllGlobals()
     delete document.documentElement.dataset.foreground
     delete document.documentElement.dataset.visible
-    await rm(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })

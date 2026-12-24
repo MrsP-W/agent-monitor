@@ -6,16 +6,19 @@ import { promisify, stripVTControlCharacters } from 'node:util'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { acceptCount, type Acceptance, type Criterion, type Proof } from '../shared/acceptance.ts'
 import { withFileLock, writeFileAtomic } from '../shared/atomic-write/index.ts'
-import type { CommitteeAgent, Milestone } from '../shared/committee.ts'
+import { recordWrites } from './write-gate.ts'
+import { committeeAgents, type CommitteeAgent, type Milestone } from '../shared/committee.ts'
 import type { DispatchRun } from '../shared/dispatch.ts'
 import type { TaskPart } from '../shared/group-tasks.ts'
+import type { Took } from '../shared/project.ts'
 import { runCheck } from './automations.ts'
 import { acceptanceState, secret, trees, validTree } from './changes.ts'
-import { body, ReadOnlyProcess, sources, type CheckCost } from './committee-run.ts'
+import { body, Exhausted, ReadOnlyProcess, sources, type CheckCost } from './committee-run.ts'
 import { classifyCommand, readDispatchTail, readSafeFile } from './dispatch.ts'
 import { hasExplainCredential, isExplainSensitive, redactExplainText } from './explain-sensitive.ts'
-import { observedCommand, observedOutcome } from './observed-command.ts'
+import { commandPrefix, observedCommand, observedOutcome, rewrites } from './observed-command.ts'
 import type { GroupsOptions } from './groups.ts'
+import { commandOf } from './look-only.ts'
 
 // 只在验收证据中排除常见的类型声明、计数变量和本机地址。自定义敏感词仍按原文查。
 function evidenceProbe(text: string) {
@@ -31,29 +34,35 @@ function checkText(text: string, words: readonly string[]) {
   return redactExplainText(text)
 }
 
-export type Edit = { text: string; index?: number; source?: number }
+export const longStandard = '有标准超过 60 字，已略过。请缩短后再列。'
+/** 标准只存成一行、不带加粗。Claude 照抄原文写回来时，换行、加粗和首尾空格都会丢。 */
+export const oneLine = (text: string) => text.replace(/\*\*/gu, '').replace(/\s+/gu, ' ').trim()
+/** 带 index 的是改和删，text 照原样留着「原文 → 新的」或原文，由 edit 对照现有标准核实。 */
+export type Edit = { text: string; index?: number; source?: number; drop?: true }
 export function edits(lines: string[], plan = false, tooLong?: () => void) {
   const result: Edit[] = []
   let count = 0
   for (const line of lines) {
     let text = line.trim()
-    const change = !plan && /^改\s*(\d+)\s*[：:]\s*(.+)$/u.exec(text)
-    const drop = !plan && /^删\s*(\d+)$/u.exec(text)
-    if (drop) { if (count < 5) result.push({ index: Number(drop[1]), text: '' }); continue }
-    if (!plan && !change && /^(?:改|删)\s*\d/u.test(text)) continue
-    text = (change ? change[2]! : text.replace(/^加\s*[：:]/u, '')).trim()
+    const old = !plan && /^(改|删)\s*(\d+)\s*(?:[：:]\s*(.*))?$/u.exec(text)
+    if (!old && !plan && /^(?:改|删)\s*\d/u.test(text)) continue
+    if (old && old[1] === '删') { if (count < 5) result.push({ index: Number(old[2]), text: old[3] ?? '', drop: true }); continue }
+    text = (old ? old[3] ?? '' : text.replace(/^加\s*[：:]/u, '')).trim()
     const source = /（立项书\s*(\d+)）$/u.exec(text)
     if (source) text = text.slice(0, source.index).trim()
-    if (!text) continue
-    if ([...text].length > 60) { tooLong?.(); continue }
+    if (!text && !old) continue
+    if (!old && [...text].length > 60) { tooLong?.(); continue }
     if (count >= 5) continue
-    result.push({ text, ...(change && { index: Number(change[1]) }), ...(source && { source: Number(source[1]) }) })
+    result.push({ text, ...(old && { index: Number(old[2]) }), ...(source && { source: Number(source[1]) }) })
     count++
   }
   return result
 }
 
-interface RecordOfTask extends Acceptance {
+/** 要他亲自看的那一条去哪看：thing 去合回那件；file 是项目里的相对路径；preview 打开用一用；site 要等上线以后才看得出。 */
+export type Look = { kind: 'thing'; key: string } | { kind: 'file'; path: string } | { kind: 'preview' | 'site' }
+export interface RecordOfTask extends Acceptance {
+  addedBy?: Record<string, string>
   reminded?: true
   unavailable?: true
   original: Record<string, string>
@@ -63,9 +72,18 @@ interface RecordOfTask extends Acceptance {
   before?: string
   stamp?: string
   round?: string
+  /** 被用量上限挡住、没核对的，他加了用量再排上。 */
+  limited?: true
   write?: Pick<DispatchRun, 'id' | 'dir' | 'startedAt'>
   gate?: { id: string; stamp: string }
   observed?: Observed[]
+  /** 以下几项只有阶段和总验收有。by 是核对的那一家；why 是没核对成的原因；took 是他逐条点的，重新核对就作废；looks 是每一条去哪看。 */
+  by?: CommitteeAgent
+  why?: string
+  took?: Record<string, Took>
+  looks?: Record<string, Look>
+  /** 这次核对前跑的自动检查没通过。 */
+  checkFailed?: true
 }
 const maxObserved = 8
 const fresh = (): RecordOfTask => ({ items: [], doer: [], original: {}, seen: {}, costs: [] })
@@ -81,12 +99,18 @@ function validProof(proof: Proof) {
 function validItem(item: Criterion) {
   if (typeof item.id !== 'string' || typeof item.text !== 'string' || (item.from !== undefined && typeof item.from !== 'string')) return false
   if (item.state === 'open' || item.state === 'checking') return true
-  if (item.state === 'unsure') return typeof item.why === 'string'
+  if (item.state === 'unsure') return typeof item.why === 'string' && (item.retry === undefined || item.retry === true)
   return (item.state === 'met' || item.state === 'unmet' && typeof item.why === 'string') &&
     Array.isArray(item.proof) && item.proof.length > 0 && item.proof.every(validProof)
 }
+const validLook = (look: Look) => record(look) && (look.kind === 'preview' || look.kind === 'site' ||
+  look.kind === 'thing' && typeof look.key === 'string' || look.kind === 'file' && typeof look.path === 'string')
 function valid(task: RecordOfTask) {
   return record(task) && Array.isArray(task.items) && task.items.every(validItem) &&
+    (task.by === undefined || committeeAgents.includes(task.by)) && (task.why === undefined || typeof task.why === 'string') &&
+    (task.checkFailed === undefined || task.checkFailed === true) && (task.limited === undefined || task.limited === true) &&
+    (task.took === undefined || record(task.took) && Object.values(task.took).every(took => took === 'seen' || took === 'noted')) &&
+    (task.looks === undefined || record(task.looks) && Object.values(task.looks).every(validLook)) &&
     (task.origin === undefined || typeof task.origin === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(task.origin)) &&
     Array.isArray(task.doer) && task.doer.every(agent => ['claude', 'codex', 'antigravity'].includes(agent)) &&
     [task.before, task.stamp, task.round].every(value => value === undefined || typeof value === 'string') &&
@@ -98,9 +122,14 @@ function valid(task: RecordOfTask) {
       task.observed.every(t => typeof t.stamp === 'string' && typeof t.commandId === 'string' && typeof t.passed === 'boolean' && (t.partial === undefined || typeof t.partial === 'boolean') &&
         ['测试', '类型检查', '构建', '检查'].includes(t.scope) &&
         validProof(t.proof) && t.proof.kind === 'test' && t.proof.by === 'monitor' && t.proof.raw.length <= 5000)) &&
-    [task.original, task.seen].every(map => record(map) && Object.values(map).every(value => typeof value === 'string')) &&
+    [task.original, task.seen, task.addedBy ?? {}].every(map => record(map) && Object.values(map).every(value => typeof value === 'string')) &&
     Array.isArray(task.costs) && task.costs.every(cost => typeof cost.id === 'string' && Number.isFinite(cost.at) &&
       ['claude', 'codex', 'antigravity'].includes(cost.agent) && (typeof cost.run === 'string' || Number.isSafeInteger(cost.tokens)))
+}
+
+/** 整份标准记录读不读得出来。备份也用它。 */
+export function validBook(value: unknown): value is Record<string, RecordOfTask> {
+  try { return record(value) && Object.values(value as object).every(valid) } catch { return false }
 }
 
 /** 群记录保留多久，这份也保留多久。坏文件只读，不能用一份空白覆盖。 */
@@ -108,6 +137,8 @@ export class AcceptanceBook {
   readonly tasks = new Map<string, RecordOfTask>()
   private saving = Promise.resolve()
   private constructor(private path: string, private words: () => readonly string[]) {}
+  /** 记录读不出来：什么都不往里写，靠它推进的都先停用。 */
+  get broken() { return !this.path }
   /** 老记录也按现在的敏感词处理。 */
   private filter(task: RecordOfTask) {
     const words = this.words()
@@ -122,13 +153,16 @@ export class AcceptanceBook {
   static async load(path: string, words: () => readonly string[] = () => []) {
     const book = new AcceptanceBook(path, words)
     try {
-      const data = JSON.parse(await readFile(path, 'utf8')) as Record<string, RecordOfTask>
-      if (!record(data) || !Object.values(data).every(valid)) throw new Error('标准记录不完整')
+      const data: unknown = JSON.parse(await readFile(path, 'utf8'))
+      if (!validBook(data)) throw new Error('标准记录不完整')
       for (const [id, task] of Object.entries(data)) {
         if (task.items.some(item => item.state === 'checking')) {
           task.items = task.items.map(item => item.state === 'checking' ? reopen(item) : item)
           delete task.round
         }
+        task.items = task.items.map(item => item.state === 'unsure' && [mismatched, nobody].some(why => item.why.endsWith(why)) ? { ...item, retry: true } : item)
+        // 以前自动生成的标准可能带换行和加粗。
+        task.items = task.items.map(item => ({ ...item, text: oneLine(item.text) }))
         book.filter(task)
         book.tasks.set(id, task)
       }
@@ -137,16 +171,33 @@ export class AcceptanceBook {
     }
     return book
   }
-  save() {
+  /** flush 是真的写进磁盘才算存好：照它往下推、下达新活以前用。 */
+  save(flush = false) {
     if (!this.path) return Promise.resolve()
     return this.saving = this.saving.catch(() => {}).then(() => {
       for (const task of this.tasks.values()) this.filter(task)
-      return writeFileAtomic(this.path, JSON.stringify(Object.fromEntries(this.tasks)), { mode: 0o600, dirMode: 0o700 })
+      return recordWrites.write(() => writeFileAtomic(this.path, JSON.stringify(Object.fromEntries(this.tasks)), { mode: 0o600, dirMode: 0o700, flush }))
     })
   }
   get(id: string) {
     if (!this.tasks.has(id)) this.tasks.set(id, fresh())
     return this.tasks.get(id)!
+  }
+  /** 阶段和总验收的标准单独记一份，不挂在哪一件事上。已经有了就照原来的，编号不变。 */
+  stage(id: string, texts: readonly string[], from?: string) {
+    const task = this.get(id)
+    if (!task.items.length) task.items = texts.map(text => ({ id: randomUUID(), text: oneLine(text), state: 'open', ...(from && { from }) }))
+    return task
+  }
+  /** 这几份以前的结论和他点过的都不算数了；标准原文和用量留着。 */
+  forget(ids: readonly string[]) {
+    for (const id of ids) {
+      const task = this.tasks.get(id)
+      if (!task) continue
+      task.items = task.items.map(reopen)
+      task.doer = []
+      for (const part of ['checkedAt', 'stamp', 'round', 'by', 'why', 'took', 'looks', 'checkFailed'] as const) delete task[part]
+    }
   }
   view(id: string): Acceptance | undefined {
     const task = this.tasks.get(id)
@@ -157,6 +208,26 @@ export class AcceptanceBook {
   }
   merge(part: TaskPart) {
     let changed = false
+    // 先列标准后改分工目标时，只带走拆出的那句新增的标准。
+    const owner = part.messages[0]?.owner
+    const prior = owner && owner !== part.id ? this.tasks.get(owner) : undefined
+    if (prior?.addedBy) {
+      const addedBy = prior.addedBy
+      prior.items = prior.items.filter(item => {
+        if (addedBy[item.id] !== part.id) return true
+        const task = this.get(part.id)
+        task.items.push(item)
+        for (const field of ['original', 'seen'] as const) {
+          const value = prior[field][item.id]
+          if (value !== undefined) task[field][item.id] = value
+          delete prior[field][item.id]
+        }
+        delete addedBy[item.id]
+        delete task.round
+        changed = true
+        return false
+      })
+    }
     for (const m of part.messages) {
       const other = this.tasks.get(m.id)
       if (m.id === part.id || !other) continue
@@ -182,13 +253,22 @@ export class AcceptanceBook {
     }
     return changed
   }
-  edit(id: string, changes: Edit[], named: boolean, done: string[] = [], stage?: Milestone) {
+  edit(id: string, changes: Edit[], named: boolean, done: string[] = [], stage?: Milestone, origin?: string) {
     const task = this.get(id), lines: string[] = [], prior = task.items.slice()
     const refused = new Set<string>()
-    for (const { index, text, source } of changes) {
+    for (const { index, text: raw, source, drop } of changes) {
+      const written = oneLine(raw)
       const old = index === undefined ? undefined : prior[index - 1]
       if (index !== undefined && !named) { refused.add('只有你亲口要求才能改或删，原标准保留了。'); continue }
       if (index !== undefined && (!old || !task.items.includes(old))) { refused.add('找不到第 ' + index + ' 条，原标准没动。'); continue }
+      let text = written
+      if (old) {
+        const rest = text.startsWith(old.text) ? text.slice(old.text.length) : undefined
+        const next = drop ? rest : /^\s*→\s*(\S.*)$/u.exec(rest ?? '')?.[1]
+        if (next === undefined || drop && next) { refused.add('第 ' + index + ' 条是「' + old.text + '」，写的原文对不上，原标准没动。'); continue }
+        if ([...next].length > 60) { refused.add(longStandard); continue }
+        text = next
+      }
       if (text && task.items.some(item => item.text === text)) {
         if (old) refused.add('这条标准已经有了，原标准没动。')
         continue
@@ -200,6 +280,10 @@ export class AcceptanceBook {
         const original = task.original[old.id]
         if (original && text) task.original[item.id] = original
         if (text && task.seen[old.id]) task.seen[item.id] = task.seen[old.id]!
+        if (task.addedBy?.[old.id]) {
+          if (text) task.addedBy[item.id] = task.addedBy[old.id]!
+          delete task.addedBy[old.id]
+        }
         delete task.original[old.id]
         delete task.seen[old.id]
         task.items.splice(task.items.indexOf(old), 1, ...text ? [item] : [])
@@ -207,7 +291,8 @@ export class AcceptanceBook {
           (original ? '（立项书原文「' + original + '」）' : ''))
       } else {
         task.items.push(item)
-        if (stage || from) task.original[item.id] = stage ? text : from!
+        if (origin && origin !== id) (task.addedBy ??= {})[item.id] = origin
+        if (stage || from) task.original[item.id] = stage ? raw : from!
         lines.push('加上「' + text + '」')
       }
     }
@@ -221,7 +306,6 @@ export class AcceptanceBook {
     task.items[task.items.indexOf(item)] = verdict === 'met' ? { ...base(item), state: verdict, proof: [seen] }
       : { ...base(item), state: verdict, proof: [seen], why: seen.text }
     task.seen[criterion] = stamp
-    if (historical) task.stamp = stamp
     await this.save()
     return true
   }
@@ -236,8 +320,9 @@ export function verdict(items: Criterion[]) {
 /** 一行里可能先查再派，或者自己改完再派。只用来记录谁动手，不授予工具权限。 */
 export function toolWork(tool: string, input: { command?: unknown }, project = process.cwd(), cwd = project): { agents: CommitteeAgent[]; remind: boolean } {
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) return { agents: ['claude'], remind: true }
-  if (tool !== 'Bash') return { agents: [], remind: false }
-  if (typeof input.command !== 'string' || !input.command.trim()) return { agents: ['claude'], remind: false }
+  const raw = commandOf(input)
+  if (tool !== 'Bash' && raw === undefined) return { agents: [], remind: false }
+  if (!raw?.trim()) return { agents: ['claude'], remind: false }
   const agents = new Set<CommitteeAgent>(), args: string[] = []
   let remind = false
   const output = (target: string) => {
@@ -247,18 +332,10 @@ export function toolWork(tool: string, input: { command?: unknown }, project = p
   }
   const segment = () => {
     if (!args.length) return
-    const parts = args.splice(0)
-    while (parts.length) {
+    const words = args.splice(0), { count } = commandPrefix(words)
+    const before = words.slice(0, count), parts = words.slice(count)
+    if (parts.length) {
       const name = basename(parts[0]!)
-      if (/^\w+=/u.test(parts[0]!) || ['nohup', 'env', 'command'].includes(name)) { parts.shift(); continue }
-      if (name === 'timeout') {
-        parts.shift()
-        while (parts[0]?.startsWith('-')) {
-          if (['-k', '-s', '--kill-after', '--signal'].includes(parts.shift()!)) parts.shift()
-        }
-        if (/^\d+(?:\.\d+)?[smhd]?$/u.test(parts[0] ?? '')) parts.shift()
-        continue
-      }
       if (name === 'codex-worker' || name === 'agy-worker') {
         if (parts[1] !== '--read') {
           agents.add(name === 'codex-worker' ? 'codex' : 'antigravity')
@@ -277,17 +354,19 @@ export function toolWork(tool: string, input: { command?: unknown }, project = p
             awk && /\bsystem\s*\(|\|/u.test(line)) { agents.add('claude'); return }
         if (name === 'sort' && parts.includes('-o')) output(parts[parts.indexOf('-o') + 1] ?? '')
         if (find || awk || ['sort', 'jq', 'echo', 'printf', 'ps', 'date', 'which', 'whoami', 'uname', 'du', 'df', 'cut', 'uniq', 'tr', 'tsc', 'vue-tsc'].includes(name) ||
-          name === 'git' && /^git\s+(?:(?:-C|-c)\s+\S+\s+)*(?:add|commit|push)\b/u.test(line) ||
-          /^(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:test|type-?check)(?:[:\s]|$)/u.test(line)) return
+          name === 'git' && /^git\s+(?:(?:-C|-c)\s+\S+\s+)*(?:add|commit|push)\b/u.test(line)) return
+        const kind = classifyCommand(line)
+        if (kind === 'test' && rewrites(parts, before)) { agents.add('claude'); return }
+        if (/^(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:test|type-?check)(?:[:\s]|$)/u.test(line)) return
         const unsafe = parts.some(p => /^(?:--(?:output|ext-diff|textconv|pre|exec|exec-batch|open-files-in-pager)(?:=|$)|branch$)/u.test(p))
-        if (unsafe || classifyCommand(line) === 'command') agents.add('claude')
+        if (unsafe || kind === 'command') agents.add('claude')
       }
       return
     }
     agents.add('claude')
   }
   // 保留带空格的路径和任务原文，分隔符只在引号外生效。
-  const command = input.command
+  const command = raw
     .replace(/\$\(cat\s+<<\s*'([\w]+)'\s*\n[\s\S]*?\n\1\s*\)/gu, '任务正文')
     .replace(/(?:^|\s)2>&1(?=\s|[;|&)]|$)/gu, ' ')
   const tokens = command.match(/(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\;&|()>])+|[12]?>>?|[;&|()\n]|\S/gu) ?? []
@@ -320,7 +399,7 @@ export async function codeState(dir: string, home: string, work?: string, copy?:
     paths: code.paths.filter(path => !privatePath(path)).map(path => relative(folder, join(root.id, path))) }
 }
 type Code = Awaited<ReturnType<typeof codeState>>
-type Test = { partial?: boolean; commandId: string; proof: Proof & { kind: 'test' }; passed: boolean }
+type Test = { partial?: boolean; /** 监控台自己跑的，不是看到助手跑的。只在核对阶段时有，不存。 */ own?: true; commandId: string; proof: Proof & { kind: 'test' }; passed: boolean }
 type Observed = Test & { stamp: string; scope: '测试' | '类型检查' | '构建' | '检查' }
 const commandId = (command: string) => createHash('sha256').update(command.trim()).digest('hex')
 
@@ -427,7 +506,7 @@ export async function cleanAcceptanceCopies(store: string) {
   }
 }
 
-type CheckHost = GroupsOptions & { rolesFile?: string }
+export type CheckHost = GroupsOptions & { rolesFile?: string }
 async function rerun(host: CheckHost, command: string, copy: string, signal: AbortSignal, notices: Set<string>) {
   const env = { ...host.cli.environment('claude', await host.cli.root('claude')), AGENT_ROLES_FILE: host.rolesFile }
   // 只有这次检查可以写这个临时副本。用户同时在原副本新建的文件绝不清理。
@@ -467,7 +546,7 @@ export async function fileProof(dir: string, { path, start, end }: Location, by:
   return { kind: 'file', by, at: Date.now(), text, name: path + ':' + start + '-' + end, raw }
 }
 
-type Answer = { id: string; state: 'met' | 'unmet' | 'unsure'; text: string; proof?: number | Location }
+type Answer = { id: string; state: 'met' | 'unmet' | 'unsure'; text: string; proof?: number | Location; look?: unknown }
 function parse(raw: string, items: Criterion[]): Answer[] | undefined {
   try {
     const rows = JSON.parse(body(raw))?.items
@@ -478,50 +557,105 @@ function parse(raw: string, items: Criterion[]): Answer[] | undefined {
 }
 
 const unsure = (item: Criterion, why: string): Criterion => ({ ...base(item), state: 'unsure', why })
-async function verify(host: CheckHost, task: RecordOfTask, code: Code, process: ReadOnlyProcess, signal: AbortSignal, gateTest?: Test) {
-  const items = task.items.filter(item => item.state === 'checking')
-  const words = host.sensitiveWords?.() ?? []
+/** 没核对成、下次收尾要再核对的两种理由。以前的记录没有标记，也按这两句认。 */
+const mismatched = '核对的回答没能和标准一一对应。', nobody = '没动过手的助手目前都不可用或额度已用完。'
+const retry = (item: Criterion, why: string): Criterion => ({ ...base(item), state: 'unsure', why, retry: true })
+/** 能当依据的检查结果：对着现在的内容跑的，同一条命令只留最近一次。 */
+function testRecords(observed: readonly Observed[], stamp: string, words: readonly string[], first?: Test) {
   const tests = new Map<string, Test>()
-  if (gateTest) tests.set(gateTest.commandId, gateTest)
-  for (const test of task.observed ?? []) {
-    if (test.stamp !== code.stamp || sensitive(test.proof.raw, words)) continue
+  if (first) tests.set(first.commandId, first)
+  for (const test of observed) {
+    if (test.stamp !== stamp || sensitive(test.proof.raw, words)) continue
     if ((tests.get(test.commandId)?.proof.at ?? -Infinity) <= test.proof.at) tests.set(test.commandId, test)
   }
-  const records = [...tests.values()]
+  return [...tests.values()]
+}
+
+type Thing = { key: string; title: string }
+interface Question {
+  items: Criterion[]
+  code: Code
+  records: Test[]
+  /** 按这个先后问，前一家用不了再问下一家。 */
+  order: readonly CommitteeAgent[]
+  account: (cost: CheckCost) => void
+  /** 只有阶段和总验收有：还没合回的事。要他亲自看的，顺便问清去哪看。 */
+  things?: readonly Thing[]
+}
+/** missed：format 两次都没按格式答；quota 额度用完；none 都用不了。 */
+type Answered = { by: CommitteeAgent; items: Criterion[]; looks: Record<string, Look> } | { missed: 'format' | 'quota' | 'none' }
+
+function lookOf(value: unknown, things: readonly Thing[], words: readonly string[]): Look | undefined {
+  if (value === 'try') return { kind: 'preview' }
+  if (value === 'site') return { kind: 'site' }
+  if (!value || typeof value !== 'object') return
+  const { file, thing } = value as { file?: unknown; thing?: unknown }
+  if (typeof file === 'string') return isAbsolute(file) || privatePath(file) || isExplainSensitive(file, words) ? undefined : { kind: 'file', path: file }
+  const found = typeof thing === 'number' ? things[thing - 1] : undefined
+  return found && { kind: 'thing', key: found.key }
+}
+
+/** 交给一家只读核对。每条结论都要有能核实的依据，说做到了又拿不出来的算没法核对。 */
+async function consult(host: CheckHost, { items, code, records, order, account, things }: Question, process: ReadOnlyProcess, signal: AbortSignal): Promise<Answered> {
+  const words = host.sensitiveWords?.() ?? []
   const instruction = `只读核对每一条标准。只读当前项目的相关代码，不读密钥、凭据和项目外的文件。只交 JSON，格式如下。
 {"items":[{"id":"标准编号","state":"met","text":"一句白话","proof":1}]}
 每条交一次。做到了填 met，没做到填 unmet，看不出填 unsure。用简短中文说明依据或差在哪里，不写文件名、命令。proof 只填能证明这一条的检查编号，或 {"path":"项目相对路径","start":起始行号,"end":结束行号}，从 1 开始，最多40行。检查通过不能说明所有标准都做到了。没有证据只能填 unsure。\n` +
+    (things ? `这些标准说的是整个项目现在的样子。没做到、看不出，或要他亲自看一眼才放心的，加一项 look 写去哪看：看一份文件就清楚的填 {"file":"项目相对路径"}，要打开用一用的填 "try"${things.length ? '，在另开的事里做了、还没合回来的填 {"thing":编号}' : ''}。要等上线以后才看得出的，state 填 unsure，look 填 "site"。说不出去哪看就不加。\n` : '') +
     sources({ 标准: items.map(base), 改动: code.paths.filter(path => !isExplainSensitive(path, words)).slice(0, 100),
-      检查: records.map((test, i) => ({ 编号: i + 1, 来源: 'stamp' in test ? '监控台看到的运行结果' : '派活检查', 通过: test.passed, 记录: test.proof.raw.slice(-5000) })) })
+      检查: records.map((test, i) => ({ 编号: i + 1, 来源: 'stamp' in test ? '监控台看到的运行结果' : '派活检查', 通过: test.passed, 记录: test.proof.raw.slice(-5000) })),
+      ...(things?.length && { 还没合回来的事: things.map(({ title }, i) => ({ 编号: i + 1, 名称: title })) }) })
   const quotas = await host.quotas?.('Gemini').catch(() => [])
-  for (const agent of ['codex', 'claude', 'antigravity'] as const) {
-    if (task.doer.includes(agent) || host.disabled().includes(agent) || quotas?.some(q => q.agent === agent && q.state === 'out')) continue
+  let missed: 'quota' | 'none' = 'none'
+  for (const agent of order) {
+    if (host.disabled().includes(agent)) continue
+    if (quotas?.some(q => q.agent === agent && q.state === 'out')) { missed = 'quota'; continue }
     for (let attempt = 0; attempt < 2; attempt++) {
       signal.throwIfAborted()
       let raw: string
       try {
-        raw = await process.run(host, code.folder, agent, instruction + (attempt ? '\n上次格式不对。请按格式完整重答。' : ''),
-          { account: cost => task.costs.push(cost) })
-      } catch { break }
+        raw = await process.run(host, code.folder, agent, instruction + (attempt ? '\n上次格式不对。请按格式完整重答。' : ''), { account })
+      } catch (error) {
+        if (error instanceof Exhausted) missed = 'quota'
+        break
+      }
       const rows = parse(raw, items)
       if (!rows) {
         if (!attempt) continue
-        return items.map(item => unsure(item, '核对的回答没能和标准一一对应。'))
+        return { missed: 'format' }
       }
-      return Promise.all(rows.map(async (row, i): Promise<Criterion> => {
+      const looks: Record<string, Look> = {}
+      const judged = await Promise.all(rows.map(async (row, i): Promise<Criterion> => {
         const item = items[i]!
+        const look = things && lookOf(row.look, things, words)
+        // 只有说看不出的才是要等上线：说了做到、没做到又拿不出依据的，留着「网站」会催他先上线。
+        if (look && (look.kind !== 'site' || row.state === 'unsure')) looks[item.id] = look
         if (!row.text.trim() || row.text.length > 120 || /[\r\n`]|[\p{L}\d_-]+\.[a-z][\w-]*\b|(?:npm|git|node|bash|pnpm)\s/iu.test(row.text) ||
-          sensitive(row.text, words)) return unsure(item, '没能说明这条标准的依据。')
+          sensitive(row.text, words)) return unsure(item, row.state === 'unmet' ? '核对的助手说没做到，但没能说明依据。' : '没能说明这条标准的依据。')
         if (row.state === 'unsure') return unsure(item, row.text)
         const test = typeof row.proof === 'number' ? records[row.proof - 1] : undefined
-        const proof = test && (test.passed || row.state === 'unmet') ? { ...test.proof, text: row.text, by: 'stamp' in test ? test.proof.by : agent }
+        // 阶段核对时，助手自己跑的只当依据：监控台亲自跑的那条才能不用他看。
+        const by = things ? test?.own ? 'monitor' : agent : test && 'stamp' in test ? test.proof.by : agent
+        const proof = test && (test.passed || row.state === 'unmet') ? { ...test.proof, text: row.text, by }
           : row.proof && typeof row.proof === 'object' ? await fileProof(code.folder, row.proof, agent, row.text, words) : undefined
-        if (!proof) return unsure(item, '没有找到能核实这条标准的证据。')
+        if (!proof) return unsure(item, row.state === 'unmet' ? '核对的助手说没做到，但没给出能核实的依据：' + row.text : '没有找到能核实这条标准的证据。')
         return row.state === 'met' ? { ...base(item), state: 'met', proof: [proof] }
           : { ...base(item), state: 'unmet', why: row.text, proof: [proof] }
       }))
+      return { by: agent, items: judged, looks }
     }
   }
+  return { missed }
+}
+
+const checkers = ['codex', 'claude', 'antigravity'] as const
+async function verify(host: CheckHost, task: RecordOfTask, code: Code, process: ReadOnlyProcess, signal: AbortSignal, gateTest?: Test) {
+  const items = task.items.filter(item => item.state === 'checking')
+  const records = testRecords(task.observed ?? [], code.stamp, host.sensitiveWords?.() ?? [], gateTest)
+  const answer = await consult(host, { items, code, records, order: checkers.filter(agent => !task.doer.includes(agent)),
+    account: cost => task.costs.push(cost) }, process, signal)
+  if ('items' in answer) return answer.items
+  if (answer.missed === 'format') return items.map(item => retry(item, mismatched))
   return items.map((item): Criterion => {
     const scope = /^(?:全部|所有|这次的|项目的)?(?:自动)?(验收|测试|类型检查|构建|检查|验收检查|验收命令)(?:全部|都)?(?:通过|成功)[。！]?$/u.exec(item.text)?.[1]
     const relevant = records.filter(t => 'scope' in t ? t.scope === scope || scope === '检查' : scope !== '构建' && scope !== '类型检查')
@@ -530,7 +664,7 @@ async function verify(host: CheckHost, task: RecordOfTask, code: Code, process: 
       return test.passed ? { ...base(item), state: 'met', proof: [test.proof] }
         : { ...base(item), state: 'unmet', why: test.proof.text, proof: [test.proof] }
     }
-    return unsure(item, task.doer.length === 3 ? '三家都动过手，没有其他助手能独立核对。' : '没动过手的助手目前都不可用或额度已用完。')
+    return task.doer.length === 3 ? unsure(item, '三家都动过手，没有其他助手能独立核对。') : retry(item, nobody)
   })
 }
 
@@ -554,7 +688,7 @@ export class TaskCheck {
         const changed = code.stamp !== task.stamp
         task.items = task.items.map(item => {
           if (task.seen[item.id] === code.stamp && (item.state === 'met' || item.state === 'unmet')) return item
-          return changed || item.state === 'open' ? { ...base(item), state: 'checking' } : item
+          return changed || item.state === 'open' || item.state === 'unsure' && item.retry ? { ...base(item), state: 'checking' } : item
         })
         if (!task.items.some(item => item.state === 'checking')) return
         await book.save()
@@ -605,5 +739,65 @@ export class TaskCheck {
       else delete task.round
       await book.save()
     }
+  }
+}
+
+export interface StageCheck {
+  /** 这一阶段里动过手的几家，先找没动过手的核对。设置里关掉的不算能核对的。 */
+  doer: CommitteeAgent[]
+  /** 没有没动过手的能核对时，由审查岗核对；没有这个岗、或者它关着，就照固定顺序找一家。 */
+  reviewer?: CommitteeAgent | undefined
+  things: readonly Thing[]
+  /** 先把他同意过的自动检查跑一遍，结果当依据；没有就不跑。 */
+  check?: ((signal: AbortSignal) => Promise<{ command: string; passed: boolean; text: string; at: number } | undefined>) | undefined
+}
+export const cutShort = '核对到一半，监控台关掉了。'
+const missedWhy = { format: '核对的助手交回的结果看不懂，再核对一次试试。', quota: '能核对的助手额度用完了，等恢复以后再核对。', none: '能核对的助手现在都用不了，过一会儿再核对。' }
+
+/**
+ * 阶段和总验收：对着整个项目现在的内容逐条核对，不管是哪件事做的。
+ * 核对成了才换掉上一次的结论；没成时旧结论原样留着，why 写明原因。停下时 signal.reason 就是原因。
+ */
+export async function checkStage(host: CheckHost, book: AcceptanceBook, id: string, dir: string, { doer, reviewer, things, check }: StageCheck,
+  process: ReadOnlyProcess, signal: AbortSignal) {
+  const task = book.get(id), words = host.sensitiveWords?.() ?? []
+  // 先写好原因再开始：断电、强制退出时来不及补，重开后看到的就是这一句。
+  task.why = cutShort
+  let why: string | undefined = '核对的时候内容又变了，再核对一次。'
+  try {
+    await book.save()
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const code = await codeState(dir, host.home, undefined, undefined, task.origin)
+      task.origin ??= code.origin
+      signal.throwIfAborted()
+      const ran = await check?.(signal).catch(() => undefined)
+      signal.throwIfAborted()
+      const test = ran && !sensitive(ran.command, words) ? evidence(host, ran.command, ran.passed, ran.text, ran.at) : undefined
+      const observed = [...book.tasks.values()].flatMap(row => row.observed ?? [])
+      if (test) observed.push({ ...test, own: true, stamp: code.stamp, scope: '检查' })
+      // 名单里有 Claude 只会是额度用完：设置里关掉它，群就读不到，到不了这里。用完的等恢复，不改找动过手的。
+      const off = host.disabled().filter(agent => agent !== 'claude'), on = checkers.filter(agent => !off.includes(agent))
+      const order = on.filter(agent => !doer.includes(agent)), spare = on.find(agent => agent === reviewer)
+      const answer = await consult(host, { items: task.items.map(reopen), code, things, account: cost => task.costs.push(cost),
+        records: testRecords(observed, code.stamp, words),
+        order: spare && !order.includes(spare) ? [...order, spare] : order.length ? order : on }, process, signal)
+      signal.throwIfAborted()
+      if ('missed' in answer) { why = missedWhy[answer.missed]; return }
+      if ((await codeState(dir, host.home, undefined, undefined, task.origin)).stamp !== code.stamp) continue
+      signal.throwIfAborted()
+      const { items, looks, by } = answer
+      Object.assign(task, { items, looks, by, doer: [...doer], stamp: code.stamp, checkedAt: (host.now ?? Date.now)() })
+      if (ran?.passed === false) task.checkFailed = true
+      else delete task.checkFailed
+      delete task.took
+      why = undefined
+      return
+    }
+  } catch {
+    why = !signal.aborted ? '项目的内容读不全，或者记录没存上，没能核对。' : typeof signal.reason === 'string' ? signal.reason : cutShort
+  } finally {
+    if (why) task.why = why
+    else delete task.why
+    await book.save()
   }
 }

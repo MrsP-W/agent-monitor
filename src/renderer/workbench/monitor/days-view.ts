@@ -52,11 +52,11 @@ export function doneGroups(done: readonly RecapDone[]): DoneGroup[] {
   return [...groups.values()]
 }
 
-/** 待办四段的先后：等你拍板、卡住、停着没做完、还在做。 */
-export const todoKinds = ['ask', 'blocked', 'idle', 'running'] as const satisfies readonly RecapTodo['kind'][]
+/** 待办各段的先后：等你拍板、卡住、你点停的、停着没做完、还在做。 */
+export const todoKinds = ['ask', 'blocked', 'stopped', 'idle', 'running'] as const satisfies readonly RecapTodo['kind'][]
 export type TodoRow = { readonly type: 'item'; readonly id: string; readonly at: number; readonly item: RecapTodo } | { readonly type: 'native'; readonly id: string; readonly at: number; readonly ask: NativeAsk }
 export interface TodoGroup { readonly kind: RecapTodo['kind']; readonly rows: readonly TodoRow[] }
-/** 待办按四段排好，空的段不要。原生待决定并进「等你拍板」，和群里的问题一起按时间倒序（和「现在」同一个口径）；其余照接口给的顺序。 */
+/** 待办按段排好，空的段不要。原生待决定并进「等你拍板」，和群里的问题一起按时间倒序（和「现在」同一个口径）；其余照接口给的顺序。 */
 export function todoGroups(todo: readonly RecapTodo[], natives: readonly NativeAsk[] = []): TodoGroup[] {
   return todoKinds.map(kind => {
     const rows: TodoRow[] = todo.filter(item => item.kind === kind).map(item => ({ type: 'item', id: item.id, at: item.at, item }))
@@ -119,4 +119,4 @@ export function sinceDay({ at, outcomeSince }: Pick<EffectSnapshot, 'at' | 'outc
   return t('dispatch.effect.since', { date: text })
 }
 /** 最后结果的状态牌用哪种样式：要改的醒目，没跑完的描边，其余平常。 */
-export const effectTag = { passed: 'done', done: 'done', returned: 'done', unreviewed: 'done', no_card: 'done', blocked: 'failed', out_of_scope: 'failed', check_failed: 'failed', not_run: 'stopped', error: 'stopped', unfinished: 'stopped' } as const satisfies Record<EffectResult, string>
+export const effectTag = { passed: 'done', done: 'done', returned: 'done', unreviewed: 'done', no_card: 'done', blocked: 'failed', out_of_scope: 'failed', check_failed: 'failed', not_run: 'stopped', error: 'stopped', unfinished: 'stopped', stopped: 'stopped' } as const satisfies Record<EffectResult, string>

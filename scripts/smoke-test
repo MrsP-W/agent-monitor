@@ -11,6 +11,9 @@ import subprocess
 import sys
 
 
+IDENTIFIER = 'io.github.mrsp-w.agent-monitor'
+
+
 def require(condition, message):
     if not condition:
         sys.exit(f'成品冒烟检查失败：{message}')
@@ -78,7 +81,7 @@ def check(bundle):
         require(plist.get(key) == version, f'{key} 应为 {version}')
     require(package.get('version') == version, f'package.json 版本应为 {version}')
     require(package.get('main') == 'main.cjs', 'package.json 的主入口应为 main.cjs')
-    require(plist.get('CFBundleIdentifier') == 'io.github.mrsp-w.agent-monitor', '应用标识错误')
+    require(plist.get('CFBundleIdentifier') == IDENTIFIER, '应用标识错误')
     for key in ('NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
         require(plist.get(key) == '用于在群里说话转成文字，录音只在本机识别。', f'Info.plist 的 {key} 缺少本机识别说明')
     speech = contents / 'MacOS' / 'group-speech'
@@ -123,13 +126,14 @@ def check(bundle):
     inventory = json.loads((source / 'tests/fixtures/monitor-ipc.json').read_text())
     channels = set(inventory['requests'])
     events = set(inventory['events'])
-    require((len(channels), len(events)) == (21, 10), 'IPC 清单应包含 21 个请求和 10 个推送')
+    require((len(channels), len(events)) == (21, 12), 'IPC 清单应包含 21 个请求和 12 个推送')
     check_model_schemas(app / 'model-schemas.json')
     require((app / 'model-resolver.cjs').is_file(), '缺少离线模型解析器')
     preload = (app / 'preload.cjs').read_text()
     for code in [main, preload]:
-        actions = set(re.findall(r"""["'](committee-[a-z-]+)["']""", code))
-        require(actions == set(inventory['committeeActions']), '委员会调度动作与清单不符，请同步主进程和预加载脚本')
+        for prefix, name in [('committee', '委员会'), ('project', '立项以后')]:
+            actions = set(re.findall(rf"""["']({prefix}-[a-z-]+)["']""", code))
+            require(actions == set(inventory[prefix + 'Actions']), f'{name}的调度动作与清单不符，请同步主进程和预加载脚本')
     preview = json.loads((source / 'scripts/preview-ipc.json').read_text())
     require(preview['request'] in channels and preview['event'] in events, '清单缺少看效果通道')
     for action in preview['actions']:
@@ -143,7 +147,18 @@ def check(bundle):
     print(f'成品冒烟检查通过：版本 {version}，{len(originals) + 5} 份许可，{len(channels)} 个 IPC 接口、{len(events)} 个推送通道，图标、内嵌样式和签名齐全。')
 
 
+def check_backup(bundle):
+    # 旧版的版本号和接口清单本来就和当前源码不同，只确认是监控台自己的包、内容没被动过。
+    with (bundle / 'Contents/Info.plist').open('rb') as handle:
+        require(plistlib.load(handle).get('CFBundleIdentifier') == IDENTIFIER, '应用标识错误')
+    signed = subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(bundle)])
+    require(signed.returncode == 0, '签名不完整，这份备份可能被改动过')
+
+
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
-        sys.exit('用法：smoke-test "应用路径.app"')
-    check(Path(sys.argv[1]).resolve())
+    if len(sys.argv) == 3 and sys.argv[1] == '--backup':
+        check_backup(Path(sys.argv[2]).resolve())
+    elif len(sys.argv) == 2:
+        check(Path(sys.argv[1]).resolve())
+    else:
+        sys.exit('用法：smoke-test [--backup] "应用路径.app"')

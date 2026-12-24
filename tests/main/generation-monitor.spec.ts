@@ -1044,6 +1044,64 @@ it('补写卷标识后，正在运行的监控立即作废未绑定卷的旧读�
   } finally { monitor.close(); await rm(home, { recursive: true, force: true }) }
 })
 
+it('工作流派出的子 Agent 日志也列进项目用量，同目录的流水记录不算', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'monitor-workflow-')))
+  const session = join(home, '.claude/projects/demo/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+  await mkdir(join(session, 'subagents/workflows/wf_1'), { recursive: true })
+  const paths = [session + '.jsonl', join(session, 'subagents/agent-a1.jsonl'), join(session, 'subagents/workflows/wf_1/agent-b2.jsonl')]
+  for (const path of [...paths, join(session, 'subagents/workflows/wf_1/journal.jsonl')]) await writeFile(path, '{}\n')
+  const monitor = new GenerationMonitor(undefined, {}, home, undefined, [])
+  try {
+    const { logs, incomplete } = await monitor.usageLogs(['claude'])
+    expect(logs.map(log => log.path).sort()).toEqual(paths.sort())
+    expect(incomplete).toBe(false)
+  } finally { monitor.close(); await rm(home, { recursive: true, force: true }) }
+})
+
+it('额外目录授权失效时项目用量说明没算全，续跑清单照常给出其余目录', async () => {
+  const { home, grant, paths } = await grantedFixture()
+  const day = join(home, '.codex/sessions/2026/12/01'), main = join(day, 'rollout-main.jsonl')
+  await mkdir(day, { recursive: true })
+  await writeFile(main, '{}\n')
+  const read = async (item: typeof grant) => {
+    const monitor = new GenerationMonitor(undefined, {}, home, undefined, [item])
+    try {
+      const { logs, incomplete } = await monitor.usageLogs(['codex'])
+      return { paths: logs.map(log => log.path).sort(), incomplete, catalog: (await monitor.resumeCatalog('codex'))?.has(main) }
+    } finally { monitor.close() }
+  }
+  try {
+    expect(await read(grant)).toEqual({ paths: [main, ...paths].sort(), incomplete: false, catalog: true })
+    expect(await read({ ...grant, identity: '换过的目录' })).toEqual({ paths: [main], incomplete: true, catalog: true })
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
+
+it('额外目录断开和接回都通知一次界面，设置里的「需要重新选择」跟着变', async () => {
+  const { home, grant } = await grantedFixture(), away = grant.path + '-拔掉了'
+  const changes: (readonly string[] | undefined)[] = []
+  const monitor = new GenerationMonitor(revoked => { if (revoked) changes.push(revoked) }, {}, home, undefined, [grant])
+  const scan = async () => { monitor.invalidateWindow(); await monitor.files() }
+  try {
+    await scan()
+    expect(changes).toEqual([])
+    await rename(grant.path, away)
+    await scan(); await scan()
+    expect(changes).toEqual([[]])
+    await rename(away, grant.path)
+    await scan(); await scan()
+    expect(changes).toEqual([[], []])
+    // 原位置换成了别的目录，授权对不上，也一样。
+    await rename(grant.path, away)
+    await mkdir(join(grant.path, 'sessions'), { recursive: true })
+    await scan(); await scan()
+    expect(changes.slice(2)).toEqual([[grant.path]])
+    await rm(grant.path, { recursive: true })
+    await rename(away, grant.path)
+    await scan(); await scan()
+    expect(changes.slice(3)).toEqual([[]])
+  } finally { monitor.close(); await rm(home, { recursive: true, force: true }) }
+})
+
 describe.each(['发现', '续跑清单'])('%s 遇到授权撤销', operation => {
   it.each(['解析目录', '遍历目录', '检查首批文件'])('%s 返回后不会再向已撤销目录发起访问', async stage => {
     const { home, root, grant } = await grantedFixture(25)

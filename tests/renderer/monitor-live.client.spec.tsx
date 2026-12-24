@@ -214,7 +214,7 @@ it('shows database usage while the widget waits and displays its quota on the ne
     const reading = () => view.queryAllByText('正在读取额度').length
     await act(async () => { await vi.advanceTimersByTimeAsync(2_999) })
     expect(reading()).toBe(2)
-    expect(card('antigravity').textContent).toContain('5 小时未提供')
+    expect(card('antigravity').textContent, '额度还没读到时写读取中，不写未提供').toContain('5 小时读取中')
     await act(async () => { await vi.advanceTimersByTimeAsync(1) })
     expect(card('antigravity').textContent).toContain('全期 73')
     expect(view.getByText(zh['monitor.codexBarPermission'])).toBeTruthy()
@@ -591,9 +591,9 @@ it('后台持续采样并冻结显示，聚焦后五个视图同步到最新运�
       expect(sourceFilter(label).dataset.state).toBe(count ? 'running' : 'idle')
       expect(view.container.querySelector('button[data-agent="' + agent + '"]')?.textContent).toContain(count + ' 运行')
     }
-    // 没关联到会话的进程（这里的 Codex）只在事件区列出，对话区不重复。
+    // 正在运行的清单在调度中心，没关联到会话的进程（这里的 Codex）也只在那里列出，对话区不重复。
     expect(view.container.querySelectorAll('[data-stream-running]')).toHaveLength(claude)
-    expect(view.container.querySelectorAll('[data-monitor-region="events"] [data-event-state="running"]')).toHaveLength(codex + claude)
+    expect(view.container.querySelectorAll('[data-monitor-region="activity"] li[data-event-state="running"]')).toHaveLength(codex + claude)
   }
   try {
     await advance(0)
@@ -623,7 +623,7 @@ it('后台持续采样并冻结显示，聚焦后五个视图同步到最新运�
     await advance(0)
     check(1, 1)
     expect(view.getByRole('log').textContent).not.toContain('PID 21')
-    expect(view.container.querySelector('[data-monitor-region="events"]')?.textContent).toContain('运行中 · 未关联会话 · PID 21')
+    expect(view.container.querySelector('[data-monitor-region="activity"]')?.textContent).toContain('运行中 · 未关联会话 · PID 21')
     vi.setSystemTime(now + 181_000)
     await advance(30_000)
     check(1, 1) // The process still owns this expired log.
@@ -687,7 +687,7 @@ it.each(['失焦', '隐藏'])('%s时仅由主进程唤醒，也能收到新问�
     stop(); host.dispose(); vi.useRealTimers()
     delete document.documentElement.dataset.foreground
     delete document.documentElement.dataset.visible
-    await rm(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })
 
@@ -829,7 +829,7 @@ it('无关联进程的 Antigravity 会话到期时用现有快照更新运行数
   } finally { stop(); vi.useRealTimers() }
 })
 
-it('清单内容相同时只刷新来源面板的最近检查成功时间', async () => {
+it('清单内容相同时只刷新设置里各来源的最近检查成功时间', async () => {
   const now = 1_800_000_000_000
   vi.useFakeTimers({ now })
   const health = { codex: 'ok', claude: 'ok', antigravity: 'missing' }
@@ -843,14 +843,17 @@ it('清单内容相同时只刷新来源面板的最近检查成功时间', asyn
     const view = render(<WorkbenchShell t={translate} useActivity={select => select(activity)} useMonitor={useMonitor}
       sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
     await act(async () => vi.advanceTimersByTimeAsync(0))
-    fireEvent.click(view.getByRole('button', { name: zh['monitor.sources'] }))
-    const checked = (at: number) => t('monitor.sourceChecked', { time: new Date(at).toLocaleString() })
-    expect(view.getAllByText(checked(now))).toHaveLength(2)
+    fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
+    const clock = (at: number) => { const date = new Date(at); return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}` }
+    const checked = (at: number) => t('monitor.sourceChecked', { time: clock(at) })
+    const sources = (text: string) => [...view.container.querySelectorAll('[data-source]')].filter(row => row.textContent!.includes(text)).map(row => row.getAttribute('data-source'))
+    expect(sources(checked(now))).toEqual(['codex', 'claude'])
     publish.mockClear()
     translate.mockClear()
-    await act(async () => vi.advanceTimersByTimeAsync(30_000))
-    expect(view.queryAllByText(checked(now + 30_000))).toHaveLength(2)
-    expect(view.getByText(zh['monitor.sourceNeverChecked'])).toBeTruthy()
+    // 每 30 秒查一次，写到分钟：过一分钟才看得出变化。
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    expect(sources(checked(now + 60_000))).toEqual(['codex', 'claude'])
+    expect(sources(zh['monitor.sourceNeverChecked'])).toEqual(['antigravity'])
     expect(publish).not.toHaveBeenCalled()
     expect(translate.mock.calls.map(([key]) => key)).not.toContain('monitor.sourcesNote')
   } finally { stop(); vi.useRealTimers() }

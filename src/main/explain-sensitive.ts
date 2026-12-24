@@ -3,7 +3,9 @@ function hasExplainBusinessTerm(value: string, sensitiveWords: readonly string[]
   return sensitiveWords.some(word => lower.includes(word.toLowerCase()))
 }
 
-const credential = /(?<![a-z\d])(?:(?:sk-|gh[pousr]_|github_pat_|xox[abpr]-|AKIA)[\w.-]*|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})|\bBearer\b(?:[ \t]+[a-z\d._~+/=-]+)?|-----BEGIN (?:[A-Z\d]+ )*KEY(?: BLOCK)?-----/iu
+const credential = /(?<![a-z\d])(?:(?:sk-|gh[pousr]_|github_pat_|xox[abpr]-|AKIA)[\w.-]*|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[\w.-]{16,}|LTAI[a-z\d]{12,}|AKID[a-z\d]{16,}|[rs]k_(?:live|test)_[a-z\d]{12,}|ya29\.[\w.-]{10,})|\bBearer\b(?:[ \t]+[a-z\d._~+/=-]+)?|-----BEGIN (?:[A-Z\d]+ )*KEY(?: BLOCK)?-----|(?<![a-z\d+/=])(?:[a-z\d+/=]+(?:\\[rn]|\s){1,4})?-----END (?:[A-Z\d]+ )*KEY(?: BLOCK)?-----/iu
+/** 请求里带的登录凭据：Cookie: 名=值，后面几项一起遮。 */
+const cookie = /(?<![\w-])(?:set-)?cookie(?:\\?["'])?\s*:\s*(?:\\?["'])?[^\s=;"'\\]+=[^\r\n"'\\]*/iu
 // 日志可能是 JSON，或嵌在另一层 JSON 字符串里。
 const quote = String.raw`(?:\\?["'])?`
 // 只从首个前缀段扫描整串；下划线后也能直接匹配键，长环境变量名只扫描一次。
@@ -16,22 +18,42 @@ const quotedValue = [
   String.raw`\\'(?:[^\\]|\\\\(?:\\\\|\\')?|\\(?![\\']))+(?:\\')?`,
 ].join('|')
 const bareStart = String.raw`(?!\\?["'])[^\s"',;，；}\]]`
-// 先识别有赋值符的字段、有值的长参数，或指定客户端的 -p，再统一核对键名。
+// 先识别有赋值符的字段、有值的长参数，或指定客户端直接带密码的短参数，再统一核对键名。
 const identifier = String.raw`[\p{L}\p{N}_][\p{L}\p{N}_.-]*`
 const keyBoundary = String.raw`(?<![\w.-])`
 // 赋值后可换行接引号；空的环境变量或 HTTP 头在行末结束。
 const fieldSpace = String.raw`[ \t]*(?:\r?\n\s*(?=\\?["']))?`
+// 同一个短参数在别的命令里不是密码，所以连命令一起认；命令和它之间最多隔 12 个词。
+const between = String.raw`(?:[ \t]+[^\s|;&]+){0,12}?[ \t]+`
+const mysql = '(?:mysql|mysqldump|mysqladmin|mariadb)'
+const passwordFlags = [
+  // mysql 的 -p 隔一格写的多半是库名，只有紧跟在命令后面才按密码算。
+  String.raw`${mysql}[ \t]+-p[ \t]+`, String.raw`${mysql}${between}-p(?=\S)`,
+  String.raw`sshpass[ \t]+-p[ \t]*`,
+  String.raw`(?:docker|podman|nerdctl|buildah|skopeo|helm[ \t]+registry)[ \t]+login${between}-p[ \t]*`,
+  String.raw`ncftp(?:put|get|ls|batch)?${between}-p[ \t]*`,
+  String.raw`redis-cli${between}-a[ \t]+`,
+  String.raw`(?:zip|unzip)${between}-P[ \t]*`,
+  String.raw`(?:7z[az]?|rar|unrar)${between}-h?p(?=\S)`,
+  String.raw`openssl${between}-pass(?:in|out)?[ \t]+pass:`,
+  String.raw`lftp${between}-u[ \t]*(?=\\?["']?[^\s"',]+,)`,
+  // curl 的 -u 名:密码，和带着登录信息的 -b 名=值。
+  String.raw`curl[ \t](?:[^\r\n]{0,400}?[ \t])?(?:(?:-[a-zA-Z]*u|--user)(?:[ \t]+|=)?(?=\\?["']?[^\s"':=]+:)|(?:-b|--cookie)(?:[ \t]+|=)?(?=\\?["']?[^\s"'=]+=))`,
+]
 const fieldPrefix = new RegExp([
-  String.raw`(?<short>${keyBoundary}(?:mysql|mysqldump|mysqladmin|mariadb|sshpass)[ \t]+-p)[ \t]+`,
+  String.raw`(?<short>${keyBoundary}(?:${passwordFlags.join('|')})(?=\S))`,
   String.raw`${keyBoundary}--(?<option>${identifier})(?:[ \t]*=(?:[ \t]+(?!\s|--))?|\s+)`,
   String.raw`(?:\\?["'](?<label>[\p{L}\p{N}_. \t-]+)\\?["']|(?<![\p{L}\p{N}_.-])(?<field>${identifier}))\s*[:=：]${fieldSpace}`,
 ].join('|'), 'gu')
 
 function isCredentialKey(name: string) {
-  if (/password|passwd|pwd|secret|token|credential|口令|密码/iu.test(name)) return true
+  // 「凭证号」「凭证类型」这类是记账凭证，不是登录凭证。
+  if (/password|passwd|pwd|secret|token|credential|口令|密码|密钥|私钥|令牌|授权码|访问码|凭据|凭证(?![号编类日摘])/iu.test(name)) return true
+  // 「SMTP_PASS」「dbPass」是密码，测试结果里的 pass: 12 不是；大写的 SESSION 是登录信息，别处的 session 只是对话编号。
+  if (/^[A-Z][A-Z\d_]*_PASS(?:_|$)|^(?:PHPSESSID|J?SESSION(?:_?ID)?)$/u.test(name)) return true
   // 按驼峰和缩写边界识别独立词段，保留已有的连写键名及 hotkey。
   const words = name.replace(/(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/gu, '_')
-  return /(?:^|[^a-z])(?:(?:api|private|access|hot)?key|auth(?:orization)?)(?:$|[^a-z])/iu.test(words)
+  return /(?:^|[^a-z])(?:(?:api|private|access|hot)?key|auth(?:orization)?|(?:db|database|smtp|imap|mail|email|mysql|pg|postgres|redis|mongo|s?ftp|ssh|proxy|ldap|admin|root|user|login)[^a-z]pass)(?:$|[^a-z])/iu.test(words)
 }
 
 function valuePattern(bare: string) {
@@ -64,7 +86,7 @@ const email = /(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_.%+-]+@(?:(?:[\p{L}\p{N}_-]+\.)
 const mainlandMobile = /(?<!\d)(?:(?:\+?86|0086)[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)/u
 const hostLabel = String.raw`(?:[a-z\d_-]+|(?<![\p{L}\p{N}_.-])[\p{L}\p{N}_-]+)`
 const privateHostname = new RegExp(String.raw`(?<![a-z\d_.-])(?:[\w-]+\.)*(?:localhost|home\.arpa|${hostLabel}\.(?:local|internal|corp|lan|intranet|localdomain))(?![a-z\d_-]|\.[a-z\d_-])`, 'iu')
-const valuePatterns = [credential, userinfo, privateHostname, email]
+const valuePatterns = [credential, cookie, userinfo, privateHostname, email]
 const patterns = [personal, ...valuePatterns]
 
 function privateV4(a: number, b: number) {
@@ -203,7 +225,7 @@ function hasBankCard(value: string) {
 
 // 检查记录里可遮挡一般隐私，但含凭据时整条证据都不能用。
 export function hasExplainCredential(value: string): boolean {
-  return credential.test(value) || userinfo.test(value) || !credentialRanges(value).next().done || !jwtTokens(value).next().done
+  return credential.test(value) || cookie.test(value) || userinfo.test(value) || !credentialRanges(value).next().done || !jwtTokens(value).next().done
 }
 
 export function isExplainSensitive(value: string, sensitiveWords: readonly string[]): boolean {

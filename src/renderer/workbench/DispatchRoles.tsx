@@ -4,6 +4,8 @@ import { IconChevronLeftOutlineMedium } from '../primitives/icons/index.tsx'
 import { useForeground } from './foreground.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import { agentInitials, agentKeys, countText, dispatchAgents, keepEffort, modelName } from './monitor/dispatch-view.ts'
+import { isEscape } from './monitor/keys.ts'
+import { sourcesNow, watchSources } from './monitor/sources.ts'
 import css from './DispatchPage.module.css'
 
 /** 「已保存」显示多久。 */
@@ -22,20 +24,21 @@ export const effortText = (id: string, t: WorkbenchText) => id in effortKeys ? t
 const looseName = (id: string, t: WorkbenchText) => id === 'default' ? t('dispatch.roleEffort.default') : modelName(id) || id
 
 /** 换页再回来先显示上次看到的分工；哪些角色还在存也记着。 */
-const memory: { roles?: RolesSnapshot | null | undefined; saving: ReadonlySet<RoleId> } = { saving: new Set() }
+const memory: { roles?: RolesSnapshot | null | undefined; /** 读到时开着哪几家助手：开关变了，模型清单要重新读，之前的不再显示。 */ of?: string; saving: ReadonlySet<RoleId> } = { saving: new Set() }
 /** 保存排着队来，离开这一页也不断。 */
 let roleQueue: Promise<RolesSnapshot | null> | undefined
 /** 每存一次、每取一次加一，晚到的旧结果不盖掉新的。 */
 let rolesTurn = 0
 const views = new Set<() => void>()
 const keep = (change: Partial<typeof memory>) => { Object.assign(memory, change); for (const view of views) view() }
-const watch = (view: () => void) => { views.add(view); return () => { views.delete(view) } }
+const watch = (view: () => void) => { views.add(view); const off = watchSources(view); return () => { views.delete(view); off() } }
+const rolesNow = () => memory.of === sourcesNow() ? memory.roles : undefined
 /** 测试之间清掉记住的分工。 */
 export function resetRolesMemory() { memory.roles = undefined; memory.saving = new Set(); roleQueue = undefined; rolesTurn = 0 }
 
 /** 默认分工：在 Claude 里直接派活时按它来，不影响委员会立的项目。放在监控台「设置」里，自己取、自己存。 */
 export function DefaultRoles({ bridge, t, onBack }: { bridge: Pick<DispatchBridge, 'roles' | 'setRole'>; t: WorkbenchText; onBack: () => void }) {
-  const roles = useSyncExternalStore(watch, () => memory.roles), saving = useSyncExternalStore(watch, () => memory.saving)
+  const roles = useSyncExternalStore(watch, rolesNow), sources = useSyncExternalStore(watch, sourcesNow), saving = useSyncExternalStore(watch, () => memory.saving)
   const foreground = useForeground()
   /** 没存上时再取一遍。 */
   const [reread, setReread] = useState(0)
@@ -45,9 +48,9 @@ export function DefaultRoles({ bridge, t, onBack }: { bridge: Pick<DispatchBridg
     const turn = ++rolesTurn
     // 还有没存完的，等存完再取，免得取回旧的。
     const fresh = async (): Promise<RolesSnapshot | null> => { if (!roleQueue) return bridge.roles(); await roleQueue; return fresh() }
-    void fresh().then(next => { if (live && turn === rolesTurn) keep({ roles: next }) }, () => {})
+    void fresh().then(next => { if (live && turn === rolesTurn) keep({ roles: next, of: sources }) }, () => {})
     return () => { live = false }
-  }, [bridge, foreground, reread])
+  }, [bridge, foreground, reread, sources])
   const save = useCallback(async (id: RoleId, choice?: Choice) => {
     rolesTurn++
     const row = (change: (role: RoleSetting) => RoleSetting) => { if (memory.roles) keep({ roles: { ...memory.roles, roles: memory.roles.roles.map(role => role.id === id ? change(role) : role) } }) }
@@ -69,7 +72,7 @@ export function DefaultRoles({ bridge, t, onBack }: { bridge: Pick<DispatchBridg
     const last = roleQueue === saved
     if (last) roleQueue = undefined
     // 后面还有没存完的，只更新这一行；整份换掉会把它们先显示的新值盖回去。
-    if (next && last) keep({ roles: next })
+    if (next && last) keep({ roles: next, of: sourcesNow() })
     else if (next) row(role => next.roles.find(item => item.id === id) ?? role)
     else { if (before) row(() => before); setReread(count => count + 1) }
     return next !== null
@@ -93,7 +96,7 @@ export function DispatchRoles({ snapshot, saving, t, onSave, onBack }: {
   useEffect(() => { back.current?.focus({ preventScroll: true }) }, [])
   // 按 Esc 回到设置。
   useEffect(() => {
-    const keydown = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) { event.preventDefault(); onBack() } }
+    const keydown = (event: globalThis.KeyboardEvent) => { if (isEscape(event) && !event.defaultPrevented) { event.preventDefault(); onBack() } }
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
   }, [onBack])
@@ -107,24 +110,29 @@ export function DispatchRoles({ snapshot, saving, t, onSave, onBack }: {
       <p className={css.rIntro}>{t('dispatch.rolesIntro')}</p>
       {!snapshot ? <p className={css.rWait}>{t(snapshot === null ? 'dispatch.rolesNone' : 'dispatch.detailLoading')}</p> : (() => {
         // 「总负责」不在这里：每个项目有自己的总负责，它的模型和上限在项目的岗位分工里定。
-        const shown = snapshot.roles.filter((role): role is DefaultRole => role.id !== 'claude-lead')
+        // 在设置里关掉的那家，不管清单还在不在，都打开后才能选；现在选的先留着，不算选不到了。
+        const { off = [] } = snapshot, listed = (agent: Agent) => off.includes(agent) ? [] : snapshot.models[agent]
+        const shown = snapshot.roles.filter((role): role is DefaultRole => role.id !== 'claude-lead').map(({ missing, ...role }): DefaultRole => missing && !off.includes(role.agent) ? { ...role, missing } : role)
         // 「做界面」是所在对话里的帮手，不单独设上限；别的角色有上限时才这么写。
         const shared = shown.some(role => role.context !== undefined)
         /** 「上限」是什么意思，写在第一个上限下面。 */
         const explained = roleIds.find(id => shown.some(role => role.id === id && role.context !== undefined))
         const reviewGroups: ModelGroup[] = [
-          { label: t(agentKeys.codex), models: snapshot.models.codex.filter(item => !isAgyReviewModel(item.id)) },
-          { label: t(agentKeys.antigravity), models: snapshot.models.antigravity.filter(item => isAgyReviewModel(item.id)) },
+          { label: t(agentKeys.codex), models: listed('codex').filter(item => !isAgyReviewModel(item.id)) },
+          { label: t(agentKeys.antigravity), models: listed('antigravity').filter(item => isAgyReviewModel(item.id)) },
         ].filter(group => group.models.length > 0)
         const reviewModels = reviewGroups.flatMap(group => group.models)
+        /** 审查现在选的那一家关掉了或清单没读到，另一家的还能选。 */
+        const review = shown.find(role => role.id === 'codex-review'), reviewer: Agent = review && isAgyReviewModel(review.model) ? 'antigravity' : 'codex', mine = t(agentKeys[reviewer])
+        const reviewGap = reviewGroups.length === 1 && reviewGroups[0]!.label !== mine ? t(off.includes(reviewer) ? 'dispatch.roleOtherOff' : 'dispatch.roleOtherOnly', { agent: mine, other: reviewGroups[0]!.label }) : undefined
         return dispatchAgents.map(agent => {
-          const models = snapshot.models[agent], rows = roleIds.flatMap(id => roleGroup(id) === agent ? shown.filter(role => role.id === id) : [])
+          const models = listed(agent), rows = roleIds.flatMap(id => roleGroup(id) === agent ? shown.filter(role => role.id === id) : [])
           return rows.length > 0 && <section key={agent} className={css.rGroup} data-agent={agent} aria-label={t(agentKeys[agent])}>
             <h3><span className={css.ava} data-agent={agent} data-small="" aria-hidden="true">{agentInitials[agent]}</span>{t(agentKeys[agent])}</h3>
-            {models.length === 0 && <p className={css.rNone}>{t('dispatch.roleNoModels')}</p>}
+            {models.length === 0 && <p className={css.rNone} data-off={off.includes(agent) ? '' : undefined}>{t(rows.some(role => role.id === 'codex-review') && reviewModels.length > 0 ? off.includes(agent) ? 'dispatch.roleOffButReview' : 'dispatch.roleNoModelsButReview' : off.includes(agent) ? 'dispatch.roleOff' : 'dispatch.roleNoModels', { agent: t(agentKeys[agent]) })}</p>}
             <ul>{rows.map(role => <RoleRow key={role.id} role={role}
               models={role.id === 'codex-review' ? reviewModels : models}
-              groups={role.id === 'codex-review' ? reviewGroups : undefined}
+              groups={role.id === 'codex-review' ? reviewGroups : undefined} gap={role.id === 'codex-review' ? reviewGap : undefined}
               shared={shared && role.id === 'claude-ui'} limitId={limitId} explain={role.id === explained} pending={saving?.has(role.id) === true} t={t} onSave={onSave} />)}</ul>
           </section>
         })
@@ -134,7 +142,7 @@ export function DispatchRoles({ snapshot, saving, t, onSave, onBack }: {
 }
 
 type DefaultRole = RoleSetting & { id: Exclude<RoleId, 'claude-lead'> }
-function RoleRow({ role, models, groups, shared, limitId, explain, pending, t, onSave }: { role: DefaultRole; models: readonly RoleModel[]; groups?: readonly ModelGroup[] | undefined; shared: boolean; /** 「上限」那句解释的 id，和它是不是写在这一行。 */ limitId: string; explain: boolean; pending: boolean; t: WorkbenchText; onSave: (id: RoleId, choice?: Choice) => Promise<boolean> }) {
+function RoleRow({ role, models, groups, gap, shared, limitId, explain, pending, t, onSave }: { role: DefaultRole; models: readonly RoleModel[]; groups?: readonly ModelGroup[] | undefined; /** 现在选的那一家关掉了或没读到清单，写明先留着、能换成哪家。 */ gap?: string | undefined; shared: boolean; /** 「上限」那句解释的 id，和它是不是写在这一行。 */ limitId: string; explain: boolean; pending: boolean; t: WorkbenchText; onSave: (id: RoleId, choice?: Choice) => Promise<boolean> }) {
   /** 正在存的那一份：存的过程中先显示它，没存上就退回原值。 */
   const [saving, setSaving] = useState<{ choice?: Choice | undefined }>()
   const [note, setNote] = useState<'saved' | 'failed'>()
@@ -203,6 +211,7 @@ function RoleRow({ role, models, groups, shared, limitId, explain, pending, t, o
       {role.changed && !readOnly && <button type="button" className={css.more} disabled={busy} aria-label={t('dispatch.roleResetLabel', { role: name })} onClick={() => void save()}>{t('dispatch.roleReset')}</button>}
     </div>
     {explain && <p id={limitId} className={css.rHint}>{t('dispatch.roleContextHelp')}</p>}
+    {gap && !alert && <p className={css.rHint}>{gap}</p>}
     {alert && <p id={noteId} className={css.rNote} role="alert">{alert}</p>}
   </li>
 }

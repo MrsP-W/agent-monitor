@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import css from './ModelSettings.module.css'
@@ -87,6 +87,21 @@ function readProviderDraft(data: ModelSnapshot): ProviderDraft | undefined {
   } catch { /* 无法读取的草稿按过期处理。 */ }
   storeProviderDraft()
 }
+/** 自己存过别的设置后版本会变，没存的新增服务商跟着换成新版本，不当成过期的。 */
+function carryProviderDraft(before: ModelSnapshot, after: ModelSnapshot) {
+  const draft = readProviderDraft(before)
+  if (draft && before.profile === after.profile) storeProviderDraft({ ...draft, version: after.version })
+}
+
+/** 设置分两块，各存各的：存其中一块时，另一块读到的内容没变就不动它，没存的输入留着。 */
+type Part = 'connection' | 'defaults'
+/** 这一块显示的内容，用来判断是不是在别处改过。 */
+function partContent(part: Part, data: ModelSnapshot, route: string) {
+  if (part === 'defaults') return JSON.stringify([data.profile, data.defaults, data.covered.defaults, data.dynamic.defaults])
+  const official = route === data.official.route
+  const { efforts: _efforts, ...shown } = (official ? data.official : data.providers.find(p => p.route === route)) ?? emptyProvider
+  return JSON.stringify([data.profile, shown, data.protocols, official ? data.covered.official : data.covered.providers, !official && data.dynamic.providers, data.inheritanceUnavailable])
+}
 
 function Connection({ data, current, t, save, draft, cancel }: {
   data: ModelSnapshot; current: ProviderView; t: WorkbenchText; save: Save; draft: ProviderDraft | undefined; cancel(): void
@@ -149,14 +164,19 @@ function Connection({ data, current, t, save, draft, cancel }: {
   </form>
 }
 
-function Defaults({ data, t, save }: { data: ModelSnapshot; t: WorkbenchText; save: Save }) {
+function Defaults({ data, t, save, chosen, select }: {
+  data: ModelSnapshot; t: WorkbenchText; save: Save; chosen: Selection | undefined; select(next: Selection): void
+}) {
   const providers = [data.official, ...data.providers].filter(p => Object.keys(p.efforts).length > 0)
-  const [selection, select] = useState(() => {
+  const offered = chosen && providers.find(p => p.route === chosen.provider)?.efforts[chosen.model]
+  const configured = () => {
     const current = providers.find(p => p.route === data.defaults.provider)
     const provider = current ?? providers[0]
     const model = current && Object.hasOwn(current.efforts, data.defaults.model) ? data.defaults.model : Object.keys(provider?.efforts ?? {})[0] ?? ''
     return { provider: provider?.route ?? '', model, reasoningEffort: provider?.efforts[model]?.includes(data.defaults.reasoningEffort) ? data.defaults.reasoningEffort : '' }
-  })
+  }
+  // 选的那个已经没有了，就回到现在用的。
+  const selection = chosen && offered && (!chosen.reasoningEffort || offered.includes(chosen.reasoningEffort)) ? chosen : configured()
   const models = providers.find(p => p.route === selection.provider)?.efforts ?? {}
   const options = (items: string[]) => items.map(id => <option key={id}>{id}</option>)
   return <form className={css.group} onSubmit={(e) => { e.preventDefault(); void save({ kind: 'defaults', ...selection }) }}>
@@ -188,7 +208,12 @@ export function ModelSettings({ bridge, t }: { bridge: ModelSettingsBridge; t: W
   const [draft, setDraft] = useState<ProviderDraft>()
   const [status, setStatus] = useState<SettingsFailure | ReloadMessage | 'loading' | 'partial' | ReadRetry>('loading')
   const [busy, setBusy] = useState(false)
+  /** 变了就重建连接那张表单。 */
   const [generation, setGeneration] = useState(0)
+  /** 选了还没存的默认模型。 */
+  const [chosen, choose] = useState<Selection>()
+  const acted = useRef<Part>('connection')
+  const lastRead = useRef<ModelSnapshot>()
   type Ticket = Pick<NonNullable<ModelSnapshot['pending']>, 'ticket' | 'route'>
   const [pending, setPending] = useState<Ticket | null>(null)
   useEffect(() => {
@@ -198,6 +223,7 @@ export function ModelSettings({ bridge, t }: { bridge: ModelSettingsBridge; t: W
       if (r.ok) {
         const restored = readProviderDraft(r.data)
         setDraft(restored); pick(restored ? newRoute : r.data.official.route)
+        lastRead.current = r.data
         setData(r.data); setPending(r.data.pending); setStatus(r.data.pending?.step ?? '')
       }
       else setStatus(r.error)
@@ -211,11 +237,19 @@ export function ModelSettings({ bridge, t }: { bridge: ModelSettingsBridge; t: W
   async function reload(message: ReloadMessage, target = route) {
     const r = await bridge.read().catch((): Reply<ModelSnapshot> => ({ ok: false, error: 'unavailable' }))
     if (!r.ok) {
-      setData(undefined)
+      // 存的是默认模型时，上面没存的连接还在屏幕上，先锁住，读到了再接着填。
+      if (acted.current === 'connection') setData(undefined)
       setStatus({ error: r.error, message, target })
       return
     }
-    setData(r.data); setPending(r.data.pending); setGeneration(n => n + 1)
+    const before = lastRead.current
+    const unchanged = (part: Part) => part !== acted.current && !!before && partContent(part, before, route) === partContent(part, r.data, route)
+    if (before && (message === 'saved' || message === 'partialShared')) carryProviderDraft(before, r.data)
+    lastRead.current = r.data
+    setData(r.data); setPending(r.data.pending)
+    if (!unchanged('defaults')) choose(undefined)
+    if (unchanged('connection')) { setStatus(r.data.pending?.step ?? message); return }
+    setGeneration(n => n + 1)
     const restored = readProviderDraft(r.data)
     setDraft(restored)
     pick(target === newRoute && restored ? newRoute : r.data.providers.some(p => p.route === target) ? target : r.data.official.route)
@@ -231,6 +265,7 @@ export function ModelSettings({ bridge, t }: { bridge: ModelSettingsBridge; t: W
   const save: Save = async (change, intent = 'keep', secret) => {
     if (!data || busy) return
     setBusy(true); setStatus('')
+    acted.current = change.kind === 'defaults' ? 'defaults' : 'connection'
     try {
       const r = await bridge.save({ version: data.version, change, key: intent, ...(secret ? { value: secret } : {}) })
       if (!r.ok) { if (r.error === 'stale') await reload('stale'); else setStatus(r.error); return }
@@ -262,7 +297,7 @@ export function ModelSettings({ bridge, t }: { bridge: ModelSettingsBridge; t: W
     {status === 'loading' && <div className={css.placeholder} aria-hidden="true">{Array.from({ length: 9 }, (_, index) => <i key={index} />)}</div>}
     {data?.inheritanceUnavailable && <p>{t('model.inheritance')}</p>}
     {pending && <code>{pending.route}</code>}
-    {data && current && !pending && <fieldset className={css.body} disabled={busy || data.inheritanceUnavailable}>
+    {data && current && !pending && <fieldset className={css.body} disabled={busy || data.inheritanceUnavailable || typeof status === 'object'}>
       <div className={css.group}>
         <label>{t('model.provider')}<select value={route} onChange={e => selectRoute(e.target.value)}>
           <option value={data.official.route}>{t('model.official')}</option>
@@ -274,7 +309,7 @@ export function ModelSettings({ bridge, t }: { bridge: ModelSettingsBridge; t: W
         <Connection key={generation + ':' + route} data={data} current={current} t={t} save={save}
           draft={route === newRoute ? draft : undefined} cancel={() => { storeProviderDraft(); selectRoute(data.official.route) }} />
       </div>
-      <Defaults key={generation} data={data} t={t} save={save} />
+      <Defaults data={data} t={t} save={save} chosen={chosen} select={choose} />
     </fieldset>}
   </section>
 }

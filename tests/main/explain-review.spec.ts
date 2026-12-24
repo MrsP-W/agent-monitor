@@ -19,7 +19,7 @@ const idle = {sequence: [], idleMinutes: 0, failureCount: 0, lastFailed: false, 
 vi.mock('electron', () => ({}))
 async function hostFixture() {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'explain-review-')))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const cwd = join(home, 'demo')
   await mkdir(cwd)
   await mkdir(join(home, '.dsh'))
@@ -352,7 +352,7 @@ it('主进程拒绝超过十二步、未知动作以及将自由文本装入计�
 it('二审读取解读密钥遵循 DSH_HOME', async () => {
   const { readCredentialRef } = await import('../../src/main/model-settings.ts')
   const home = await mkdtemp(join(tmpdir(), 'explain-key-'))
-  onTestFinished(() => rm(home, {recursive: true, force: true}))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   vi.stubEnv('DSH_HOME', home)
   try {
     await writeFile(join(home, '.credentials.yaml'), JSON.stringify({version: 1, refs: {OPENAI_API_KEY: 'synthetic-override'}}), {mode: 0o600})

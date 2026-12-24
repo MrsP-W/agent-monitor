@@ -367,7 +367,7 @@ it('从小结、决定记录、看板点一条群消息：取这个群的聊天�
   expect(api.chat.mock.calls).toEqual([['网店', '早']])
 })
 
-it('要跳的那条在记录里已经找不到：说一声就不再等，之后来了新消息照常跟到底，不乱滚', async () => {
+it('要跳的那条在记录里已经找不到：说一声就不再等，之后它真来了也不乱跳', async () => {
   const messages = [msg('m1', 'me', 'say', '第一件', 50), msg('m2', 'claude', 'summary', '好了。', 40)]
   const api = bridge([group('网店')], { 网店: messages })
   api.decisionItems = [decision('没了', 20)]
@@ -381,7 +381,7 @@ it('要跳的那条在记录里已经找不到：说一声就不再等，之后�
   // 那条后来才冒出来也不再跳过去抢焦点。
   messages.push(msg('没了', 'claude', 'ask', '要上线吗？', 0))
   await tick(CHAT_REFRESH_MS)
-  expect(screen.getAllByRole('article').at(-1)!.textContent).toContain('要上线吗？')
+  expect(screen.getByRole('heading', { level: 4, name: '要上线吗？' })).toBeTruthy()
   expect((document.activeElement as HTMLElement).dataset.msg).toBeUndefined()
   expect(document.querySelector('[data-reveal]')).toBeNull()
 })
@@ -520,9 +520,9 @@ it('小结和决定记录里另开的事写「群名 · 事名」：点开去那
   expect(api.openResult).toHaveBeenCalledWith('网店#1', 'm9', 2)
   fireEvent.click(screen.getByRole('button', { name: '到「网店 · 改结算页」群里看这条：结算页改成一步' }))
   await settle()
-  expect(api.chat.mock.calls).toEqual([['网店#1', '早']])
-  expect(screen.getByRole('region', { name: '网店 · 改结算页' })).toBeTruthy()
-  expect(within(screen.getByRole('navigation', { name: t('dispatch.things') })).getByRole('button', { name: /^改结算页/u }).getAttribute('aria-current')).toBe('true')
+  // 两段在同一页，编号只带给那件事。
+  expect(api.chat.mock.calls).toEqual([['网店'], ['网店#1', '早']])
+  expect(screen.getByRole('region', { name: '改结算页' }).contains(document.activeElement)).toBe(true)
   expect(groupButton('网店').getAttribute('aria-current')).toBe('true')
   expect((document.activeElement as HTMLElement).dataset.msg).toBe('早')
   // 待办里的也去那件事。
@@ -531,7 +531,7 @@ it('小结和决定记录里另开的事写「群名 · 事名」：点开去那
   api.chat.mockClear()
   fireEvent.click(screen.getByRole('button', { name: '到「网店 · 改结算页」群里看这条：上线新结算页' }))
   await settle()
-  expect(api.chat.mock.calls[0]).toEqual(['网店#1', 'a1'])
+  expect(api.chat.mock.calls).toContainEqual(['网店#1', 'a1'])
   // 决定记录。
   fireEvent.click(within(boardRow()).getByRole('button'))
   await show('决定记录')
@@ -543,7 +543,7 @@ it('小结和决定记录里另开的事写「群名 · 事名」：点开去那
   api.chat.mockClear()
   fireEvent.click(screen.getByRole('button', { name: '到「网店 · 改结算页」群里看这条：要上线吗？' }))
   await settle()
-  expect(api.chat.mock.calls).toEqual([['网店#1', '早']])
+  expect(api.chat.mock.calls).toEqual([['网店'], ['网店#1', '早']])
 })
 
 it('另开的事已经找不到了：小结和决定记录里那条还写着「群名 · 事名」，但点不了', async () => {
@@ -592,7 +592,7 @@ it('成效：两家并排写件数、一次通过、用量和用时；分母为 
   const none = '还没有数据'
   expect(cells()).toEqual([['做了', '8 件', '0 件'], ['没做完', '1 件', '0 件'], ['返过工', '3 件', '0 件'], ['验收一次通过', '75%8 件里 6 件', none], ['审查一次通过', '3 件里 2 件', none], ['每件一般用量', '320 万', none], ['每件一般用时', '25 分钟', none]])
   expect(panel().textContent).toContain('一次通过从12月18日开始记。')
-  expect(screen.getByRole('region', { name: '代码审查' }).textContent).toContain('审了 6 次，其中 2 次查出上线前必须改的问题。')
+  expect(screen.getByRole('region', { name: '代码审查' }).textContent).toContain('审了 6 次，其中 2 次查出必须先改的问题。')
   expect(regionTexts('最费的活')).toEqual(['CX网店Codex审查有问题要改结算页加优惠券1,240 万返工 2 次', 'AG网店Antigravity审查通过补搜索测试310 万没返工'])
   // 横条按最费的那件比长短。
   expect([...panel().querySelectorAll<HTMLElement>('i > i')].map(bar => bar.style.width)).toEqual(['100%', '25%'])
@@ -612,7 +612,7 @@ it('成效：起始日期支持 null、同年和跨年；审查没查出问题�
   api.effect.mockResolvedValueOnce(effect(7, { outcomeSince: new Date(2026, 11, 14, 9).getTime(), reviews: { total: 4, blocked: 0 } }))
   await tick(EFFECT_REFRESH_MS)
   expect(panel().textContent).toContain('一次通过从12月14日开始记。')
-  expect(panel().textContent).toContain('审了 4 次，没有查出上线前必须改的问题。')
+  expect(panel().textContent).toContain('审了 4 次，没有查出必须先改的问题。')
   api.effect.mockResolvedValueOnce(effect(7, { outcomeSince: new Date(2025, 11, 31, 9).getTime() }))
   await tick(EFFECT_REFRESH_MS)
   expect(panel().textContent).toContain('一次通过从2025年12月31日开始记。')
@@ -748,4 +748,25 @@ it('成效：7 天读到后切 30 天加载中、失败和点再试一次都不�
   expect(panel().textContent).not.toContain('结算页加优惠券')
   await act(async () => { retry30.open(effect(30, { agents: { codex: summary({ jobs: 15 }), antigravity: summary({ jobs: 4 }) }, top: [] })) })
   expect(cells()[0]).toEqual(['做了', '15 件', '4 件'])
+})
+
+it('成效里接着派过几次的活，点开后标题和列表一样，写明共几次、合计用时，下面是最后一次', async () => {
+  const api = bridge()
+  api.effect.mockResolvedValue(effect(7, { top: [
+    job('多次', '结算页加优惠券', 2_000_000, { runs: 3, rework: 2, durationMs: 50 * min }), job('缺时间', '改搜索', 2_000_000, { runs: 2, rework: 1 }), job('一次', '补测试', 1_000_000, { durationMs: 5 * min })] }))
+  api.detail.mockImplementation(async id => ({ run: { id, session: 's', agent: 'codex', role: 'write', dir: '/p', title: '把第三条意见改掉', model: 'm', state: 'done', startedAt: now - 20 * min, lastAt: now - 10 * min, endedAt: now - 10 * min, files: 0, steps: [] }, task: '', report: '' }))
+  await open(api)
+  await show('成效')
+  const drawer = () => screen.getByRole('complementary', { name: t('dispatch.drawer') })
+  for (const [title, note] of [['结算页加优惠券', '这件活前后派了 3 次，合计用了 50 分钟。下面是最后一次。'], ['改搜索', '这件活前后派了 2 次。下面是最后一次。']] as const) {
+    fireEvent.click(screen.getByRole('button', { name: `看这件活的细节：${title}` }))
+    await settle()
+    expect(within(drawer()).getByRole('heading', { level: 2 }).textContent).toBe(title)
+    expect(drawer().textContent).toContain(note)
+    expect(drawer().textContent).toContain('用了 10 分钟')
+  }
+  fireEvent.click(screen.getByRole('button', { name: '看这件活的细节：补测试' }))
+  await settle()
+  expect(within(drawer()).getByRole('heading', { level: 2 }).textContent).toBe('补测试')
+  expect(drawer().textContent).not.toContain('前后派了')
 })

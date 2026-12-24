@@ -38,7 +38,8 @@ export const lineKey = (line: Pick<ChangeLine, 'kind' | 'was' | 'now'>) => line.
 
 /** 路径拆成名字和所在文件夹。 */
 export function splitPath(path: string): { name: string; dir: string } {
-  const at = path.lastIndexOf('/')
+  // 结尾带斜杠的是整个文件夹，名字连斜杠一起留着。
+  const at = path.lastIndexOf('/', path.length - 2)
   return at < 0 ? { name: path, dir: '' } : { name: path.slice(at + 1), dir: path.slice(0, at) }
 }
 
@@ -152,15 +153,28 @@ function lineSaid(note: ChangeNote, t: Text): string {
  * 像存密码的文件不带原文：这段话会发给模型，密码不能跟着出去。
  * 不在这里截断，超没超 maxGroupText 由调用方在发之前告诉总指挥。
  */
-export function notesText(notes: readonly ChangeNote[], t: Text, thing = false): string {
-  const items = notes.map((note, index) => {
+export const notesText = (notes: readonly ChangeNote[], t: Text, thing: boolean | 'ended' = false) => [t('dispatch.changes.say.head', { n: notes.length }), ...notesSaid(notes, t, thing)].join('\n\n')
+/** 副本没了，这几条要另外发：拼成一段，连同哪几段不是他写的（点名派活不看）。 */
+export function notesMoved(notes: readonly ChangeNote[], t: Text): { text: string; quoted: [from: number, to: number][] } {
+  let text = t('dispatch.changes.say.head', { n: notes.length }), from = 0
+  const quoted: [number, number][] = []
+  for (const [index, said] of notesSaid(notes, t, 'ended').entries()) {
+    const own = notes[index]!.text.trim(), at = text.length + 2 + said.lastIndexOf(own)
+    quoted.push([from, at]); from = at + own.length
+    text += `\n\n${said}`
+  }
+  if (from < text.length) quoted.push([from, text.length])
+  return { text, quoted }
+}
+/** 每条一段；ended 是那份副本已经没了，不再说它在哪。 */
+function notesSaid(notes: readonly ChangeNote[], t: Text, thing: boolean | 'ended'): string[] {
+  return notes.map((note, index) => {
     // 另开的事只有它那一份副本，改动是和项目比出来的，不分提交没提交。
-    const where = (thing ? [t('dispatch.thing.say.place', { dir: note.place }), note.path, lineSaid(note, t)]
+    const where = (thing ? [thing !== 'ended' && t('dispatch.thing.say.place', { dir: note.place }), note.path, lineSaid(note, t)].filter(Boolean)
       : [placeSaid(note, t), note.commit ? t('dispatch.changes.say.commit', { sha: note.commit.sha.slice(0, 12), title: note.commit.title }) : t('dispatch.changes.say.open'), note.path, lineSaid(note, t)]).join('，')
     const stale = note.stale ? t(`dispatch.changes.say.stale.${note.stale}`) : ''
     return [`${index + 1}. ${where}${stale}`, note.line && !note.secret && `   ${t('dispatch.changes.say.was', { text: clip(note.line.text.trim(), QUOTE_LIMIT) })}`, `   ${t('dispatch.changes.say.note', { text: note.text.trim() })}`].filter(Boolean).join('\n')
   })
-  return [t('dispatch.changes.say.head', { n: notes.length }), ...items].join('\n\n')
 }
 export const notesTooLong = (text: string) => text.length > maxGroupText
 
@@ -178,18 +192,20 @@ export const MERGE_PATHS = 20
  * 合回时两边改到了同一处：请这件事自己在副本里合好。文件多了只列前面的。
  * 整句不超过一句话的上限：路径只列完整的，放不下的和多出来的一起写成「还有几个」。
  */
-export function conflictText(paths: readonly string[], t: Text): string {
+export const conflictText = (paths: readonly string[], t: Text) => mergePathsText('conflict', paths, paths.length, t)
+/** 副本里有带不进项目的：nested 是自带版本记录的文件夹，left 是没入库的文件，stray 是原来那条分支上的提交。发回这件事去处理。 */
+export function mergePathsText(kind: 'conflict' | 'nested' | 'left' | 'stray', paths: readonly string[], total: number, t: Text): string {
   const more = (n: number) => t('dispatch.thing.merge.pathsMore', { n })
-  let room = maxGroupText - t('dispatch.thing.say.conflict', { paths: '' }).length
+  let room = maxGroupText - t(`dispatch.thing.say.${kind}`, { paths: '' }).length
   const listed: string[] = []
   for (const path of paths.slice(0, MERGE_PATHS)) {
-    const line = `- ${path}`, left = paths.length - listed.length - 1
+    const line = `- ${path}`, left = total - listed.length - 1
     // 列了这一条以后，还要留得下后面那句「还有几个」。
     if (line.length + 1 + (left > 0 ? more(left).length + 1 : 0) > room) break
     listed.push(line); room -= line.length + 1
   }
-  if (paths.length > listed.length) listed.push(more(paths.length - listed.length))
-  return t('dispatch.thing.say.conflict', { paths: listed.join('\n') })
+  if (total > listed.length) listed.push(more(total - listed.length))
+  return t(`dispatch.thing.say.${kind}`, { paths: listed.join('\n') })
 }
 /** 合回时项目自己的检查没过：原话发回这件事去修。检查的输出只带最后一段，保证不超过一句话的上限。 */
 export function mergeRefusedText(detail: string, t: Text): string {

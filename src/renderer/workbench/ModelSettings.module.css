@@ -11,12 +11,13 @@
   color: var(--dsh-monitor-ink);
 }
 .editor h4 { margin: 0; font-size: 13px; font-weight: 500; line-height: 20px; }
-.editor > :is(p, code) { display: block; margin: 4px 18px; overflow-wrap: anywhere; }
+.editor > :is(p, code) { display: block; margin: 4px 20px; overflow-wrap: anywhere; }
+.editor > h3 + p { margin-top: 12px; }
 .editor p { color: var(--dsh-monitor-muted); line-height: 1.55; overflow-wrap: anywhere; }
 .editor code { font-family: var(--ds-font-family-code); }
 .body, .fields { border: 0; min-width: 0; margin: 0; padding: 0; }
 .body, .fields, .form, .group { display: grid; gap: 12px; }
-.body { margin-inline: 18px; gap: 4px; }
+.body { margin-inline: 20px; gap: 4px; }
 .group { min-width: 0; padding-block: 10px; }
 .group + .group { border-top: 1px solid var(--dsh-monitor-edge); padding-block-start: 14px; }
 .editor :is(.group, .form) > p { margin: 0; }
@@ -56,6 +57,6 @@
 .fields > .button { justify-self: start; margin-inline-start: var(--model-indent); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-inline-start: var(--model-indent); }
 /* Holds the editor's place while the first read is in flight, so the page below does not jump. */
-.placeholder { display: grid; gap: 12px; margin: 10px 18px 6px; }
+.placeholder { display: grid; gap: 12px; margin: 10px 20px 6px; }
 .placeholder i { display: block; height: 34px; border-radius: var(--dsw-radius-sm); background: var(--dsh-monitor-inset); opacity: .55; }
 .placeholder i:nth-child(even) { opacity: .35; }

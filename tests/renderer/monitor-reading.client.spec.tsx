@@ -86,15 +86,15 @@ it('only groups data needed by the current page for 500 sessions and 400 visible
   view.publish({ ...snapshot, conversations: { [appended.sessionId]: { ...appended } }, unread: { s0: 1 } })
   const unchanged = counts()
   const noWork = { events: 0, parents: 0, repos: 0, stream: 0 }
-  expect({ switched, added, unchanged }).toEqual({ switched: { ...noWork, events: 1, parents: 2, stream: 1 }, added: { ...noWork, stream: 1 }, unchanged: noWork })
+  // 会话清单变了才数会话：顶部、对话栏的排序、调度中心各一遍。清单没变时一遍也不数。
+  expect({ switched, added, unchanged }).toEqual({ switched: { ...noWork, events: 1, parents: 3, stream: 1 }, added: { ...noWork, stream: 1 }, unchanged: noWork })
 
   reset()
-  fireEvent.click(nav.getByRole('button', { name: zh['monitor.sources'] }))
-  view.publish({ ...snapshot, sessions: [...sessions], conversations: { [appended.sessionId]: appended } })
   fireEvent.click(nav.getByRole('button', { name: zh['rail.settings'] }))
+  view.publish({ ...snapshot, sessions: [...sessions], conversations: { [appended.sessionId]: appended } })
   view.publish({ ...snapshot, sessions: [...sessions], conversations: { [first.sessionId]: first } })
-  // 顶部的会话数和对话栏的排序各随清单数一遍，换两次共四遍；清单没变时一遍也不数。
-  expect(counts()).toEqual({ ...noWork, parents: 4 })
+  // 打开设置时数一遍各家的会话；之后清单每换一次，顶部、对话栏的排序和设置各数一遍。
+  expect(counts()).toEqual({ ...noWork, parents: 7 })
 })
 
 it('rebuilds recent events when a future step becomes visible or the catalog changes', () => {
@@ -227,12 +227,12 @@ it.each([
   }
 })
 
-it.each(['settings', 'sources', 'detail'] as const)('returns to %s after following a tray item', (page) => {
+it.each(['settings', 'detail'] as const)('returns to %s after following a tray item', (page) => {
   const file = { path: 'result.txt', name: 'result.txt', content: 'result', fresh: false, action: 'write' as const, at: 10 }
   const sessions = [{ ...session(0), files: [file] }, session(1)]
   const view = mount({ running: 0, sessions, conversations: { ['s0']: conversation('s0', 20) } })
-  if (page === 'settings' || page === 'sources') {
-    fireEvent.click(view.getByRole('button', { name: zh[page === 'settings' ? 'rail.settings' : 'monitor.sources'] }))
+  if (page === 'settings') {
+    fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
   } else {
     if (page === 'detail') {
     fireEvent.change(view.getByRole('searchbox'), { target: { value: 'result.txt' } })
@@ -341,19 +341,20 @@ it('keeps the event heading outside the scrolling, expandable list', () => {
   expect(header.parentElement).toBe(card)
   expect(timeline.parentElement).toBe(card)
   expect(timeline.children).toHaveLength(1)
-  expect(timeline.querySelectorAll('details button')).toHaveLength(0)
-  const details = timeline.querySelector('details')!
-  details.open = true
-  fireEvent(details, new Event('toggle'))
-  expect(timeline.querySelectorAll('details button')).toHaveLength(20)
-  details.open = false
-  fireEvent(details, new Event('toggle'))
-  expect(timeline.querySelectorAll('details button')).toHaveLength(0)
-  fireEvent.click(timeline.querySelector('details summary')!)
-  expect(timeline.querySelectorAll('details button')).toHaveLength(20)
+  // 重复的步骤收成一行，点次数才列出每一次；再点收起。
+  const records = () => timeline.querySelectorAll('li li button')
+  const more = () => within(timeline as HTMLElement).getByRole('button', { name: /^(?:展开|收起) 20 条记录$/u })
+  expect(records()).toHaveLength(0)
+  expect(more().textContent).toBe('×20')
+  fireEvent.click(more())
+  expect(records()).toHaveLength(20)
+  fireEvent.click(more())
+  expect(records()).toHaveLength(0)
+  fireEvent.click(more())
+  expect(records()).toHaveLength(20)
   view.publish({ running: 0, sessions: [{ ...first, steps: [...steps.slice(1), { ...steps[0]!, id: 'new', at: 21 }] }] })
-  expect(timeline.querySelector('details')?.open).toBe(true)
-  expect(timeline.querySelector('details button')?.getAttribute('data-workbench-trace')).toBe('s0:new')
+  expect(more().getAttribute('aria-expanded')).toBe('true')
+  expect(records()[0]?.getAttribute('data-workbench-trace')).toBe('s0:new')
   const sheet = readFileSync('src/renderer/workbench/WorkbenchShell.module.css', 'utf8')
   expect(sheet).toMatch(/\.eventCard\s*\{[^}]*flex-direction: column;[^}]*overflow: hidden;/u)
   expect(sheet).toMatch(/\.eventCard > \.cardHead\s*\{[^}]*flex: none;/u)

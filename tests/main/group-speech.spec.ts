@@ -11,7 +11,7 @@ afterEach(() => vi.restoreAllMocks())
 
 async function fixture() {
   const home = await mkdtemp(join(tmpdir(), 'group-speech-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home)
   onTestFinished(host.dispose)
   const spawn = vi.spyOn(childProcess, 'spawn')

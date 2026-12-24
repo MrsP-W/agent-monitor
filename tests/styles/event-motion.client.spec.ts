@@ -149,3 +149,12 @@ it('新记录进场只动 transform 和 opacity，每行最多两段动画，记
   expect(declared('.eventRow[data-enter]::before', 'transform')).toBe('scaleX(0)')
   expect(declared('.eventRow[data-enter] .eventOpen::before', 'opacity')).toBe('0')
 })
+
+it('事件标题栏变窄时先让出统计，标题不折行，「需要关注」的数字不被切', () => {
+  const sheet = readFileSync('src/renderer/workbench/WorkbenchShell.module.css', 'utf8')
+  const of = (name: string) => Object.fromEntries(parseRules(sheet)
+    .filter(rule => rule.selectors.includes('.shell[data-monitor] .eventCard ' + name)).flatMap(rule => rule.declarations))
+  expect(of('.cardHeading'), '标题要写 flex: none 和 white-space: nowrap，否则窗口 780 宽时「事件」两个字会竖着排').toMatchObject({ flex: 'none', 'white-space': 'nowrap' })
+  expect(of('.cardHint'), '旁边的统计要能收缩、截短，地方先留给标题和关注数').toMatchObject({ 'min-width': '0', overflow: 'hidden' })
+  expect(sheet, '卡片窄到 460 以内要藏掉统计，否则关注数会被切掉').toMatch(/@container \(max-width: 460px\) \{[^@]*\.eventCard \.cardHint \{ display: none; \}/u)
+})

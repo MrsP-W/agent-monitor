@@ -12,7 +12,7 @@ const digestOf = (monitor: AutoloopMonitor, id: unknown) => monitor.current().ca
 
 async function fixture() {
   const home = await mkdtemp(join(tmpdir(), 'monitor-autoloop-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const directory = join(home, '.agent-autoloop')
   await mkdir(directory)
   const configPath = join(directory, 'config.json')

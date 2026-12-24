@@ -23,7 +23,8 @@ export type Criterion = { id: string; text: string; /** 对应立项书里的哪
   | { state: 'open' | 'checking' }
   | { state: 'met'; proof: [Proof, ...Proof[]] }
   | { state: 'unmet'; why: string; proof: [Proof, ...Proof[]] }
-  | { state: 'unsure'; why: string }
+  /** retry：不是看不出，是当时没人能核对，下次收尾再核对一次。 */
+  | { state: 'unsure'; why: string; retry?: true }
 )
 /** 挂在 GroupTask 上。doer 是动手做的那几家，它们自己说做到了不算。 */
 export interface Acceptance { items: Criterion[]; doer: Exclude<Checker, 'monitor' | 'me'>[]; checkedAt?: number }

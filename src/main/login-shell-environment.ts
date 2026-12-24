@@ -15,10 +15,11 @@ const PROBE_ENVIRONMENT = { DISABLE_AUTO_UPDATE: 'true', ZSH_TMUX_AUTOSTARTED: '
 /**
  * Resolve login-shell read settings.
  * @param env - Desktop process environment.
- * @returns Validated per-candidate deadline; `DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS` defaults to 10000.
+ * @param fallback - Deadline when `DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS` is unset.
+ * @returns Validated per-candidate deadline.
  */
-export function resolveDesktopLoginShellConfig(env: NodeJS.ProcessEnv): DesktopLoginShellConfig {
-  return { timeoutMs: resolveDurationMs(env, 'DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS', 10_000) }
+export function resolveDesktopLoginShellConfig(env: NodeJS.ProcessEnv, fallback = 10_000): DesktopLoginShellConfig {
+  return { timeoutMs: resolveDurationMs(env, 'DSH_DESKTOP_LOGIN_SHELL_TIMEOUT_MS', fallback) }
 }
 
 function accountShell() {
@@ -46,25 +47,39 @@ export function probeLoginShell(home = homedir(), source = process.env): Promise
   return entry.result
 }
 
-async function inspectLoginShell(home: string, source: NodeJS.ProcessEnv): Promise<Probe> {
+/** 断网打开登录终端跑一条命令，取两个标记中间打印的；打不开、认不出的换下一种。 */
+async function ask<T>(home: string, source: NodeJS.ProcessEnv, command: string, maxBuffer: number, parse: (values: string[]) => T | undefined, shells = loginShellCandidates(accountShell()), { timeoutMs } = resolveDesktopLoginShellConfig(source)): Promise<{ shell: string; value: T } | undefined> {
   const env = { ...source, HOME: home, USER: source.USER ?? loginUsername(source), ...PROBE_ENVIRONMENT }
-  const account = accountShell()
-  const shells = loginShellCandidates(account)
   for (const shell of shells) {
     const output = await new Promise<string | undefined>(done => {
       const child = execFile('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)(deny network*)', shell, '-ilc', command], {
-        cwd: home, env, timeout: resolveDesktopLoginShellConfig(source).timeoutMs, killSignal: 'SIGKILL', maxBuffer: 65536,
+        cwd: home, env, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer,
       }, (error, stdout) => done(error ? undefined : stdout))
       child.stdin?.end()
     })
-    const parts = output?.split(marker)
-    const values = parts?.[1]?.split('\0')
-    if (parts?.length === 3 && values?.length === fields.length + 1) {
-      return { inspected: shell === account, values: Object.fromEntries(fields.flatMap((key, i) =>
-        values[i] ? [[key, values[i].replace(/\n$/u, '')]] : [])) }
-    }
+    const parts = output?.split(marker), value = parts?.length === 3 ? parse(parts[1]!.split('\0')) : undefined
+    if (value !== undefined) return { shell, value }
   }
-  return { inspected: false, values: {} }
+}
+
+async function inspectLoginShell(home: string, source: NodeJS.ProcessEnv): Promise<Probe> {
+  const account = accountShell()
+  const found = await ask(home, source, command, 65536, values => values.length !== fields.length + 1 ? undefined : Object.fromEntries(fields.flatMap((key, i) =>
+    values[i] ? [[key, values[i].replace(/\n$/u, '')]] : [])))
+  return found ? { inspected: found.shell === account, values: found.value } : { inspected: false, values: {} }
+}
+
+/** 终端自己记账用的、上面为了不卡住临时加的，都不是他设的。 */
+const own = ['_', 'PWD', 'OLDPWD', 'SHLVL', ...Object.keys(PROBE_ENVIRONMENT)]
+/**
+ * 登录终端里的全部变量，和他自己打开终端时一样。每次现取，他刚改过的也算；取不到为空。变量的值里可以有换行，所以用空字符隔开。
+ * 只问他自己用的那种：换一种也打得开，但读不到他写的设置，会少掉大半变量又看不出来。电脑忙时开得慢，所以多等一会儿。
+ */
+export async function terminalVariables(home = homedir(), source = process.env): Promise<NodeJS.ProcessEnv | undefined> {
+  const all = `${delimiter}; /usr/bin/perl -e 'print map { "$_=$ENV{$_}\\0" } keys %ENV'; ${delimiter}`
+  const account = accountShell()
+  const found = await ask(home, source, all, 4 * 1024 * 1024, values => values.some(value => value.startsWith('PATH=')) ? values.filter(value => value.includes('=')) : undefined, account ? [account] : FALLBACK_SHELLS, resolveDesktopLoginShellConfig(source, 30_000))
+  return found && Object.fromEntries(found.value.map(value => [value.slice(0, value.indexOf('=')), value.slice(value.indexOf('=') + 1)]).filter(([key]) => !own.includes(key!)))
 }
 
 export function loginUsername(source: NodeJS.ProcessEnv) {

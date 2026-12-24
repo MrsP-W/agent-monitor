@@ -15,7 +15,7 @@ import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { mathFromMarkdown } from 'mdast-util-math'
 import { gfm } from 'micromark-extension-gfm'
 import { math } from 'micromark-extension-math'
-import { cjkFriendlyStrong } from './cjkFriendlyStrong.ts'
+import { cjkFriendlyStrong } from '../../../shared/cjk-friendly-strong.ts'
 import { mathCompatibility } from './mathCompatibility.ts'
 import { windowsPathDestinations } from './windows-path-destinations.ts'
 

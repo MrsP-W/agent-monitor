@@ -1,15 +1,13 @@
 import type { ChatAgent, ChatError, ChatTask } from '../shared/chat.ts'
+import { failureText } from '../shared/failure-text.ts'
 import { outputLimit } from './chat-cli.ts'
 
-const SIGNED_OUT_ERROR_PATTERN =
-  /unauthenticated|unauthorized|not (?:logged|signed) in|login required|please (?:log|sign) in|run \/login|authentication[\s_-]*(?:failed|error|required|invalid|expired)|failed to authenticate|invalid api key|token expired|session expired|(?<![\w/.-])401(?![\w/-]|\.\w)|未登录|没登录|请先登录|重新登录|登录已过期/iu
-const QUOTA_ERROR_PATTERN =
-  /\b(?:resource_exhausted|out of credits|hit your (?:\d+[- ]hour |weekly |daily |monthly |session |usage )?limit|insufficient[\s_-]+(?:credits?|quota)|(?:quota|(?:usage|rate)[\s_-]+limit)[\s_-]+(?:reached|exceeded|exhausted)|too many requests)\b|(?<![\w/.-])429(?![\w/-]|\.\w)|(?:额度|配额)(?:已)?(?:用完|不足)/iu
+const signedOut = failureText('signed-out'), quota = failureText('quota')
 
-/** 群聊、快捷回复和后台派活共用。报错中提到额度接口并不代表额度耗尽。 */
+/** 群聊、快捷回复和后台派活共用。说法写在 shared/failure-text.ts，提到额度接口或快到上限都不算用完。 */
 export function accountError(value: string) {
-  if (SIGNED_OUT_ERROR_PATTERN.test(value)) return 'signed-out'
-  if (QUOTA_ERROR_PATTERN.test(value)) return 'quota'
+  if (signedOut.test(value)) return 'signed-out'
+  if (quota.test(value)) return 'quota'
 }
 
 export function classify(value: unknown): ChatError | undefined {

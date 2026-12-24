@@ -1,12 +1,13 @@
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { EffectLogUsage, GroupLogUsage, LogUsage, originOf, readCopyOrigins, type EffectLogWindow, type UsageLog } from '../../src/main/log-usage.ts'
+import { EffectLogUsage, GroupLogUsage, LogUsage, originOf, copyOriginsOf, type EffectLogWindow, type UsageLog } from '../../src/main/log-usage.ts'
 import { GenerationMonitor } from '../../src/main/generation-monitor.ts'
 import { pinCodexHomeAsync, type CodexHomeGrant } from '../../src/main/codex-home-grant.ts'
 import { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
+import { taskOwners, taskParts } from '../../src/shared/group-tasks.ts'
 
 const now = new Date(2026, 11, 16, 15).getTime()
 const hour = 3_600_000
@@ -171,14 +172,12 @@ it('Antigravity 按会话给出项目目录，和日志用量一起返回，定�
 
 it('副本和已删除副本的 Claude、Codex、Antigravity 用量都算回原项目目录', async () => {
   const dir = await realpath(await home())
-  const store = join(dir, 'store')
   const projectDir = join(dir, 'work/网店')
   const liveCopy = join(dir, '.agent-monitor/copies/1/网店')
   const deletedCopy = join(dir, '.agent-monitor/copies/2/网店')
   // liveCopy 存在，deletedCopy 故意不创建以模拟已经删掉的副本。
   await mkdir(liveCopy, { recursive: true })
-  await mkdir(store, { recursive: true })
-  await writeFile(join(store, 'groups.json'), JSON.stringify({
+  const copies = copyOriginsOf({
     'cg-1': { dir: projectDir },
     'thing:1': {
       dir: liveCopy,
@@ -188,9 +187,8 @@ it('副本和已删除副本的 Claude、Codex、Antigravity 用量都算回原�
       dir: deletedCopy,
       thing: { parent: 'cg-1', title: '改结账', state: 'dropped', openedAt: now - 2 * hour, copy: deletedCopy, branch: 't/2', base: 'a' },
     },
-  }))
+  })
 
-  const copies = await readCopyOrigins(store)
   expect(originOf(liveCopy, copies)).toBe(projectDir)
   expect(originOf(join(liveCopy, 'packages/web'), copies)).toBe(projectDir)
   expect(originOf(deletedCopy, copies)).toBe(projectDir)
@@ -387,4 +385,181 @@ it('成效用量在日志缺失、软链、单行超限或整文件超限时标�
   })
   expect(res.totals).toEqual({ 'ok-job': 50 })
   expect(res.incomplete.sort()).toEqual(['file-limit-job', 'line-limit-job', 'missing-job', 'sym-job', 'tail-limit-job'])
+})
+
+it('群用量按 activeAt 和 activeOrder 归属，旧事恢复后互不串算，旧格式请求仍可照常读', async () => {
+  const dir = await home()
+  const t0 = now - 60_000
+  const claudeFile = join(dir, 'claude.jsonl')
+  const codexFile = join(dir, 'codex.jsonl')
+  await writeFile(claudeFile,
+    claude('a-1', t0 + 2_000, 100, '/work/demo')
+    + claude('b-1', t0 + 15_000, 200, '/work/demo')
+    + claude('a-2', t0 + 35_000, 400, '/work/demo'))
+  await writeFile(codexFile,
+    row({ type: 'session_meta', payload: { id: 'c1', cwd: '/work/demo' } })
+    + codex(t0 + 12_000, 300, 300)
+    + codex(t0 + 32_000, 800, 500))
+  const cInfo = await stat(claudeFile, { bigint: true })
+  const xInfo = await stat(codexFile, { bigint: true })
+  const logs = [
+    { agent: 'claude' as const, path: claudeFile, dev: String(cInfo.dev), ino: String(cInfo.ino) },
+    { agent: 'codex' as const, path: codexFile, dev: String(xInfo.dev), ino: String(xInfo.ino), session: 's-1', startedAt: t0 + 11_000, endedAt: t0 + 14_000 },
+    { agent: 'codex' as const, path: codexFile, dev: String(xInfo.dev), ino: String(xInfo.ino), session: 's-1', startedAt: t0 + 31_000, endedAt: t0 + 34_000 },
+  ]
+  const reader = new GroupLogUsage()
+  // 旧格式只传 startedAt 时照常读取并写入内存缓存。
+  const legacy = reader.read({
+    key: 'cg-1',
+    now,
+    sessions: ['s-1'],
+    parts: [{ id: 'a', startedAt: t0 }, { id: 'b', startedAt: t0 + 10_000 }],
+    logs,
+  })
+  expect(legacy.tasks.get('a')).toEqual({ claude: 100 })
+  expect(legacy.tasks.get('b')).toEqual({ claude: 600, codex: 800 })
+
+  // 复用缓存并带上 activeAt/activeOrder：甲恢复后乙的用量不算给甲，甲恢复后的用量也不算给乙。
+  const split = reader.read({
+    key: 'cg-1',
+    now,
+    sessions: ['s-1'],
+    parts: [
+      { id: 'b', startedAt: t0 + 10_000, activeAt: [t0 + 10_000], activeOrder: [2] },
+      { id: 'a', startedAt: t0, activeAt: [t0, t0 + 30_000], activeOrder: [0, 4] },
+    ],
+    logs,
+  })
+  expect(split.tasks.get('a')).toEqual({ claude: 500, codex: 500 })
+  expect(split.tasks.get('b')).toEqual({ claude: 200, codex: 300 })
+
+  // 同毫秒切换时按 activeOrder 归属，不按数组顺序错算。
+  const sameMs = join(dir, 'same-ms.jsonl')
+  await writeFile(sameMs, claude('s-1', t0 + 10_000, 77, '/work/demo'))
+  const sInfo = await stat(sameMs, { bigint: true })
+  const ordered = reader.read({
+    key: 'cg-2',
+    now,
+    sessions: ['s-1'],
+    parts: [
+      { id: 'b', startedAt: t0 + 10_000, activeAt: [t0 + 10_000], activeOrder: [2] },
+      { id: 'a', startedAt: t0, activeAt: [t0, t0 + 10_000], activeOrder: [0, 1] },
+    ],
+    logs: [{ agent: 'claude' as const, path: sameMs, dev: String(sInfo.dev), ino: String(sInfo.ino) }],
+  })
+  expect(ordered.tasks.get('b')).toEqual({ claude: 77 })
+  expect(ordered.tasks.get('a')).toBeUndefined()
+})
+
+it.each([true, false])('分工改判归属后，重算同一份回复和派活日志跟着原话走，上一件已总结 %s', async closed => {
+  const dir = await home(), lead = join(dir, '主会话'), worker = join(dir, '派活')
+  const base = now - 10_000, reader = new GroupLogUsage()
+  await writeFile(lead, claude('回答', base + 4500, 80))
+  await writeFile(worker, codex(base + 4600, 250, 250))
+  const run = { id: '派活', startedAt: base + 4000 }
+  const logs = [
+    { ...await log('claude', lead, base), agent: 'claude' as const, session: '群' },
+    { ...await log('codex', worker, base), ...run, agent: 'codex' as const, session: '群' },
+  ]
+  for (const planned of [false, true]) {
+    const messages = [
+      { id: 'a', at: base, from: 'me', kind: 'say', text: '查甲', owner: 'a' },
+      { id: 'p', at: base + 1000, from: 'claude', kind: 'plan', text: '', goal: '甲', origin: 'a' },
+      ...(closed ? [{ id: 's', at: base + 2000, from: 'claude', kind: 'summary', text: '好了', origin: 'a' } as const] : []),
+      { id: 'b', at: base + 4200, from: 'me', kind: 'say', text: '再查', owner: closed ? 'b' : 'a' },
+      ...(planned ? [{ id: 'q', at: base + 5000, from: 'claude', kind: 'plan', text: '', goal: closed ? '甲' : '乙', origin: 'b' } as const] : []),
+    ] as const
+    const parts = taskParts(messages)
+    const usage = reader.read({ key: '项目', now, logs, sessions: ['群'], parts,
+      turns: [{ session: '群', origin: 'b', at: base + 4200 }], owners: taskOwners(messages, parts, [run], { 派活: 'b' }) })
+    expect([...usage.tasks]).toEqual([[planned === closed ? 'a' : 'b', { claude: 80, codex: 250 }]])
+  }
+})
+
+it('转派按活的编号归属，回复按实际轮次归属，重读仍按原始起止时间截取', async () => {
+  const dir = await home(), lead = join(dir, '主会话'), worker = join(dir, '转派')
+  const base = now - 10_000
+  await writeFile(lead, claude('新回复', base + 3200, 120) + claude('晚写入', base + 3199, 80))
+  await writeFile(worker, codex(base + 3999, 100, 100) + codex(base + 4100, 350, 250) + codex(base + 6000, 390, 40))
+  const logs = [
+    { ...await log('claude', lead, base), agent: 'claude' as const, session: '群' },
+    { ...await log('codex', worker, base), agent: 'codex' as const, session: '群', id: '接手', startedAt: base + 4000, endedAt: base + 5000 },
+  ]
+  for (const reader of [new GroupLogUsage(), new GroupLogUsage()]) {
+    const usage = reader.read({
+      key: '项目', now, sessions: ['群'], logs,
+      parts: [{ id: '甲', startedAt: base }, { id: '乙', startedAt: base + 3000 }],
+      turns: [{ session: '群', origin: '甲原话', at: base }, { session: '群', origin: '乙原话', at: base + 3200 }],
+      owners: { 甲原话: '甲', 乙原话: '乙', 接手: '甲' },
+    })
+    expect(usage.tasks.get('甲')).toEqual({ claude: 80, codex: 250 })
+    expect(usage.tasks.get('乙')).toEqual({ claude: 120 })
+    expect(usage.today).toEqual({ claude: 200, codex: 250 })
+  }
+})
+
+it('后台帮手的日志一直算派它的那件事；又被叫去干别的，从那时起算新的；没记下是谁派的按时间', async () => {
+  const dir = await home(), paths = ['主会话', '帮手', '没记下的帮手'].map(name => join(dir, name)), base = now - 10_000
+  await writeFile(paths[0]!, claude('主', base + 3500, 20))
+  await writeFile(paths[1]!, claude('记下之前', base + 3100, 10) + claude('还是甲的', base + 3500, 100) + claude('乙叫去的', base + 5500, 1000))
+  await writeFile(paths[2]!, claude('按时间', base + 3500, 10_000))
+  const logs = await Promise.all(paths.map(async (path, i) => ({ ...await log('claude', path, base), agent: 'claude' as const, session: '群', ...(i && { helper: '帮手' + i }) })))
+  const usage = new GroupLogUsage().read({ key: '项目', now, sessions: ['群'], logs,
+    parts: [{ id: '甲', startedAt: base }, { id: '乙', startedAt: base + 3000 }],
+    turns: [{ session: '群', origin: '甲原话', at: base }, { session: '群', origin: '乙原话', at: base + 3000 },
+      { session: '帮手1', origin: '甲原话', at: base + 3200 }, { session: '帮手1', origin: '乙原话', at: base + 5000 }],
+    owners: { 甲原话: '甲', 乙原话: '乙' } })
+  expect(usage.tasks.get('甲')).toEqual({ claude: 110 })
+  expect(usage.tasks.get('乙')).toEqual({ claude: 11_020 })
+})
+
+it('旧版派的帮手没有记录，换新版后又被乙叫起来：以前的用量还算甲，叫起来以后的才算乙', async () => {
+  const dir = await home(), paths = ['主会话', '帮手'].map(name => join(dir, name)), base = now - 600_000, woken = now - 10_000
+  await writeFile(paths[0]!, claude('主', base + 1000, 20))
+  await writeFile(paths[1]!, claude('以前', base + 2000, 300_000) + claude('又被叫起来', woken + 500, 7))
+  const logs = await Promise.all(paths.map(async (path, i) => ({ ...await log('claude', path, base), agent: 'claude' as const, session: '群', ...(i && { helper: '帮手' }) })))
+  const usage = new GroupLogUsage().read({ key: '项目', now, sessions: ['群'], logs,
+    parts: [{ id: '甲', startedAt: base }, { id: '乙', startedAt: woken - 1000 }],
+    turns: [{ session: '群', origin: '甲原话', at: base }, { session: '群', origin: '乙原话', at: woken - 1000 }, { session: '帮手', origin: '乙原话', at: woken }],
+    owners: { 甲原话: '甲', 乙原话: '乙' } })
+  expect([usage.tasks.get('甲'), usage.tasks.get('乙')]).toEqual([{ claude: 300_020 }, { claude: 7 }])
+})
+
+it('验收归属：核对和普通轮次并存，同毫秒开工的两件事只有甲计入核对用量且只算一次', async () => {
+  const dir = await home(), lead = join(dir, '主会话'), worker = join(dir, '核对')
+  const base = now - 10_000, reader = new GroupLogUsage()
+  await writeFile(lead, claude('回答乙', base + 3000, 80))
+  await writeFile(worker, codex(base + 4500, 250, 250))
+  const check = { ...await log('codex', worker, base), agent: 'codex' as const, id: '核对甲', checkRun: '核对甲',
+    taskAt: base, startedAt: base + 4000, session: '核对会话' }
+  const logs = [{ ...await log('claude', lead, base), agent: 'claude' as const, session: '群' }, check, { ...check }]
+  const parts = taskParts([
+    { id: 'a', from: 'me', kind: 'say', text: '甲', at: base },
+    { id: 'b', from: 'me', kind: 'say', text: '乙', at: base, task: 'new' },
+  ])
+  for (let i = 0; i < 2; i++) {
+    const usage = reader.read({ key: '项目', now, sessions: ['群'], parts, logs,
+      owners: { 核对甲: 'a', 乙原话: 'b' }, turns: [{ session: '群', origin: '乙原话', at: base }] })
+    expect(usage.tasks.get('a')).toEqual({ codex: 250 })
+    expect(usage.tasks.get('b')).toEqual({ claude: 80 })
+    expect(usage.today).toEqual({ claude: 80, codex: 250 })
+  }
+})
+
+it('有一份日志打不开就算没读成，不把它当成没用过；已经不在了的不算出错，别的照样往下读', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'usage-locked-'))
+  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  const now = Date.now(), line = (id: string, tokens: number) => JSON.stringify({ type: 'assistant', timestamp: new Date(now - 1000).toISOString(), message: { id, usage: { input_tokens: tokens } } }) + '\n'
+  const files = ['甲', '乙', '丙'].map(name => join(home, name + '.jsonl'))
+  for (const [i, file] of files.entries()) await writeFile(file, line('第' + i, 10 ** i))
+  const logs = await Promise.all(files.map(async path => { const { dev, ino } = await stat(path, { bigint: true }); return { agent: 'claude' as const, path, dev: String(dev), ino: String(ino) } }))
+  const reader = new GroupLogUsage(), read = () => reader.read({ key: 'g', now, sessions: [], parts: [{ id: '事', startedAt: 0 }], logs }).today
+  expect(read()).toEqual({ claude: 111 })
+  await chmod(files[0]!, 0)
+  await appendFile(files[2]!, line('又一句', 1000))
+  expect(read).toThrow('EACCES')
+  await chmod(files[0]!, 0o600)
+  expect(read()).toEqual({ claude: 1111 })
+  await rm(files[1]!)
+  expect(read()).toEqual({ claude: 1101 })
 })
