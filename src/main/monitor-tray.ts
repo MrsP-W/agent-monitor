@@ -6,8 +6,10 @@ import {
   addFailedSession, attentionLimit, attentionRecord, physicalIdentity, attentionSources, limitFailedSessions, nativeLabels, sessionSource, shortSessionId,
   type FailedSessions, type NativeKind, type OpenSession, type SessionAttentionReport, type SessionCompletionReport, type SessionFocus,
 } from '../shared/native-decision.ts'
-import { quotaAlertKey, usageStale, type UsageReport } from '../shared/usage-alerts.ts'
+import { quotaAlertKeys, usageStale, type UsageReport } from '../shared/usage-alerts.ts'
 import { usageNotification } from './usage-alerts.ts'
+import { showNotice } from './notice.ts'
+import type { Waiting } from './reminders.ts'
 import type { CodexBarProblem } from './codexbar-recovery.ts'
 import { sessionDecisionExpired, sessionDecisionLifetime } from '../shared/chat-decision.ts'
 import type { BoardItem } from '../shared/dispatch.ts'
@@ -119,7 +121,7 @@ async function probeHome<T>(read: (checkAccess: () => void) => Promise<T>): Prom
 }
 
 export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeEvent) => boolean, tray: () => MonitorTray | undefined,
-  rootsChanged: (revoked: readonly string[], added?: readonly string[]) => void, onAntigravityDisabled?: () => void) {
+  rootsChanged: (revoked: readonly string[], added?: readonly string[]) => void, onSwitch?: (key: MonitorSwitch, on: boolean) => void) {
   const path = join(app.getPath('userData'), 'monitor-settings.json')
   const optionsPath = join(app.getPath('userData'), 'monitor-options.json')
   const rootsPath = join(app.getPath('userData'), 'monitor-codex-homes.json')
@@ -423,7 +425,7 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
     const next = disabled.filter(item => item !== key)
     if (!value) next.push(key)
     saveSettings(next)
-    if (key === 'antigravity' && !value) onAntigravityDisabled?.()
+    onSwitch?.(key, value)
     tray()?.applySettings(disabled, options)
     return snapshot()
   })
@@ -604,7 +606,8 @@ export class MonitorTray {
   private signature = '[]'
   private pending: readonly Pick<AutoloopCard, 'id' | 'title'>[] = []
   private groupAsks: { key: string; label: string }[] = []
-  private get asks() { return this.disabled.includes('claude') ? [] : this.groupAsks }
+  private cases: { key: string; label: string }[] = []
+  private get asks() { return this.disabled.includes('claude') ? [] : [...this.groupAsks, ...this.cases] }
   private readonly reportedQuotas = new Map<string, { resetsAt: number | undefined; reportedAt: number }>()
   private usageWasFresh = false
   private staleReportAt: number | undefined
@@ -806,9 +809,7 @@ export class MonitorTray {
       this.lastCompletedAt.set(item.sessionId, item.at)
       if (!wanted) continue
       const title = item.project ? `${names[item.source]} · ${item.project}` : names[item.source]
-      const notice = new Notification({ title, body: '做完了' })
-      notice.on('click', () => this.focus({ sessionId: item.sessionId, whole: true }))
-      notice.show()
+      showNotice({ title, body: '做完了' }, () => this.focus({ sessionId: item.sessionId, whole: true }))
     }
     return pending ? 'pending' : 'sent'
   }
@@ -824,9 +825,7 @@ export class MonitorTray {
     const options = first.nativeKind
       ? { title: source + '在' + nativeLabels[first.nativeKind], body: first.question || '打开原会话处理' }
       : { title, body }
-    const notice = new Notification(options)
-    notice.on('click', () => issues.length === 1 ? this.openIssue(first, settled) : this.open())
-    notice.show()
+    showNotice(options, () => issues.length === 1 ? this.openIssue(first, settled) : this.open())
   }
   reportUsageAlerts(items: UsageReport): true | number {
     if (items === 'withdraw-stale') {
@@ -842,8 +841,8 @@ export class MonitorTray {
       if (item.kind === 'stale') continue
       if (usageStale(item.observedAt, now) || this.disabled.includes(item.agent) || (item.resetsAt !== undefined && item.resetsAt <= now)
         || (item.kind === 'short' && item.runsOutAt <= now)) continue
-      const key = quotaAlertKey(item)
-      const previous = this.reportedQuotas.get(key)
+      const keys = quotaAlertKeys(item)
+      const previous = this.reportedQuotas.get(keys[0])
       const duration = (item.window === '5h' ? 5 : 7 * 24) * 3_600_000
       if (item.resetsAt === undefined) {
         if (previous?.resetsAt !== undefined && item.observedAt <= previous.resetsAt) continue
@@ -859,10 +858,8 @@ export class MonitorTray {
           continue
         }
       }
-      this.reportedQuotas.set(key, { resetsAt: item.resetsAt, reportedAt: now })
-      const notice = new Notification(usageNotification(item, now, names))
-      notice.on('click', this.open)
-      notice.show()
+      for (const key of keys) this.reportedQuotas.set(key, { resetsAt: item.resetsAt, reportedAt: now })
+      showNotice(usageNotification(item, now, names), this.open)
     }
     return Number.isFinite(recheckAt) ? recheckAt : true
   }
@@ -875,9 +872,7 @@ export class MonitorTray {
         'open-failed': 'CodexBar 无法自动打开，额度数据停了。请手动打开 CodexBar。',
         unrecovered: 'CodexBar 没在更新额度，自动重新打开也没恢复。请看一下 CodexBar。',
       }[problem] }
-    const notice = new Notification(message)
-    notice.on('click', this.open)
-    notice.show()
+    showNotice(message, this.open)
     return true
   }
   private openCard(id: number): void {
@@ -921,17 +916,20 @@ export class MonitorTray {
     this.groupAsks = next
     this.render()
   }
+  /** 立项里等他动手的，和提醒是同几条，字用提醒的标题；key 点了去那份立项书。 */
+  setCases(cases: readonly Pick<Waiting, 'key' | 'title'>[]): void {
+    const next = cases.map(({ key, title }) => ({ key, label: truncate(title, 40) }))
+    if (JSON.stringify(next) === JSON.stringify(this.cases)) return
+    this.cases = next
+    this.render()
+  }
   /**
    * Announce cards that appeared after startup, once each. Follows the "等你确认时提醒" switch.
    * @param cards - cards not seen before.
    */
   announce(cards: readonly Pick<AutoloopCard, 'id' | 'title'>[]): void {
     if (!cards.length || this.muted || !Notification.isSupported()) return
-    for (const card of cards) {
-      const notice = new Notification({ title: '等你决定', body: card.title })
-      notice.on('click', () => this.openCard(card.id))
-      notice.show()
-    }
+    for (const card of cards) showNotice({ title: '等你决定', body: card.title }, () => this.openCard(card.id))
   }
   changeHomes(roots: readonly string[], disabled: readonly MonitorSwitch[], added: readonly string[] = []) {
     this.homesAwaitingScan = this.homesAwaitingScan.filter(path => !roots.includes(path))

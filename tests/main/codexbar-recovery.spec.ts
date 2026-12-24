@@ -120,7 +120,7 @@ it('重开后三分钟内读到新鲜额度就取消提醒，下次断更可再�
 
 it.each([true, false])('SQLite 晚 200ms 返回，按快照是否在满三分钟前读完（%s）判定恢复', async beforeDeadline => {
   const home = await mkdtemp(join(tmpdir(), 'codexbar-read-time-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   let now = Date.now()
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
   onTestFinished(() => clock.mockRestore())
@@ -172,7 +172,7 @@ it.each([true, false])('SQLite 晚 200ms 返回，按快照是否在满三分钟
 
 it.each(['空条目', '无有效额度', 'ENOENT'])('重开后快照持续为%s，满三分钟提醒一次', async outcome => {
   const home = await mkdtemp(join(tmpdir(), 'codexbar-empty-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   let now = Date.now()
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
   onTestFinished(() => clock.mockRestore())
@@ -216,7 +216,7 @@ it.each([
   [Object.assign(new Error('打开超时'), { killed: true }), 'CodexBar 无法自动打开，额度数据停了。请手动打开 CodexBar。'],
 ] as const)('恢复失败与原断更提醒共用名额，新鲜快照后按实际失败原因通知：%s', async (error, body) => {
   const home = await mkdtemp(join(tmpdir(), 'codexbar-recovery-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home)
   onTestFinished(() => host.dispose())
   let now = Date.now()
@@ -386,7 +386,7 @@ it('宿主没有 getuid 时仍按进程名检查', async () => {
 
 it('助手全关时跳过检查，检查期间关掉最后一个助手或退出也不会再打开', async () => {
   const home = await mkdtemp(join(tmpdir(), 'codexbar-settings-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home)
   const settings = host.bridge.settings!
   try {
@@ -412,7 +412,7 @@ it('助手全关时跳过检查，检查期间关掉最后一个助手或退出�
 
 it('静音期间新增目录切到本地日志断更，取消静音并采样后不再按旧上报通知', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'codexbar-log-source-')))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home)
   onTestFinished(() => host.dispose())
   const at = Date.now() - 40 * minute

@@ -2,6 +2,7 @@ import { addFailedSession, attentionSources, type DiscoveryHealth, limitFailedSe
 import { hashContent } from '../shared/chat-decision.ts'
 import { revokedCodexSession } from '../shared/codex-records.ts'
 import { maxGroupFileBytes, type GroupAttach } from '../shared/dispatch.ts'
+import { projectActions, type ProjectBridge } from '../shared/project.ts'
 import { maxStreams } from '../shared/log-slice.ts'
 import { ipcRenderer, webUtils } from 'electron'
 import type { AddExplainProjectResult, LocalMonitorSettings, MonitorProductApi } from './ipc.ts'
@@ -17,6 +18,8 @@ type Channels = Record<'generationAttention' | 'generationFocus' | 'generationFi
   dispatch?: string
   voice: { listen: string; hearing: string }
   committeeChanged: string
+  groupChanged: string
+  projectChanged: string
 }
 
 /**
@@ -54,7 +57,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
   const openSession = channels.openSession
   const chat = channels.chat
   const autoloop = channels.autoloop
-  const { dispatch, voice, committeeChanged } = channels
+  const { dispatch, voice, committeeChanged, groupChanged, projectChanged } = channels
   async function attach(file: File, send: (input: unknown) => Promise<GroupAttach>) {
     if (!file || typeof file !== 'object' || typeof file.name !== 'string' || typeof file.size !== 'number' || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size) || file.size < 0) return 'failed' as const
     if (file.size > maxGroupFileBytes) return 'too-big' as const
@@ -140,14 +143,28 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
           return () => { ipcRenderer.off(channels.generationChanged, handle) }
         },
       },
+      project: {
+        // 参数和返回照 ProjectBridge 原样过，方法和动作的对应只写在 projectActions 一处。
+        ...Object.fromEntries(Object.entries(projectActions).map(([method, action]) => [method, (...args: unknown[]) => ipcRenderer.invoke(dispatch, action, ...args)])) as unknown as Omit<ProjectBridge, 'onChange'>,
+        onChange(listener) {
+          const handle = () => listener()
+          ipcRenderer.on(projectChanged, handle)
+          return () => { ipcRenderer.off(projectChanged, handle) }
+        },
+      },
       groups: () => ipcRenderer.invoke(dispatch, 'groups'),
+      onGroupChanged(listener) {
+        const handle = (_event: Electron.IpcRendererEvent, key: string) => listener(key)
+        ipcRenderer.on(groupChanged, handle)
+        return () => { ipcRenderer.off(groupChanged, handle) }
+      },
       board: () => ipcRenderer.invoke(dispatch, 'board'),
       decisions: () => ipcRenderer.invoke(dispatch, 'decisions'),
       recap: day => day === undefined ? ipcRenderer.invoke(dispatch, 'recap') : ipcRenderer.invoke(dispatch, 'recap', day),
       effect: days => ipcRenderer.invoke(dispatch, 'effect', days),
       judge: (key, task, criterion, verdict) => ipcRenderer.invoke(dispatch, 'judge', key, task, criterion, verdict),
       chat: (key, upto) => upto === undefined ? ipcRenderer.invoke(dispatch, 'chat', key) : ipcRenderer.invoke(dispatch, 'chat', key, upto),
-      say: (key, text, ask, files, look, named) => named === undefined ? ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look) : ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look, named),
+      say: (key, text, ask, files, look, named, task, id) => id !== undefined ? ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look, named, task, id) : task !== undefined ? ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look, named, task) : named === undefined ? ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look) : ipcRenderer.invoke(dispatch, 'say', key, text, ask, files, look, named),
       attach: (key, file) => attach(file, input => ipcRenderer.invoke(dispatch, 'attach', key, input)),
       preview: id => ipcRenderer.invoke(dispatch, 'preview', id),
       openResult: (key, message, index) => ipcRenderer.invoke(dispatch, 'open-result', key, message, index),
@@ -167,9 +184,9 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       pauseRule: (key, id, paused) => ipcRenderer.invoke(dispatch, 'pause-rule', key, id, paused),
       removeRule: (key, id) => ipcRenderer.invoke(dispatch, 'remove-rule', key, id),
       runRule: (key, id) => ipcRenderer.invoke(dispatch, 'run-rule', key, id),
-      openThing: (key, text, files, look) => ipcRenderer.invoke(dispatch, 'open-thing', key, text, files, look),
-      mergeThing: (key, stamp, text, secrets) => ipcRenderer.invoke(dispatch, 'merge-thing', key, stamp, text, secrets),
-      dropThing: key => ipcRenderer.invoke(dispatch, 'drop-thing', key),
+      openThing: (key, text, files, look, named, id) => id !== undefined ? ipcRenderer.invoke(dispatch, 'open-thing', key, text, files, look, named, id) : named === undefined ? ipcRenderer.invoke(dispatch, 'open-thing', key, text, files, look) : ipcRenderer.invoke(dispatch, 'open-thing', key, text, files, look, named),
+      mergeThing: (key, stamp, text, secrets, agreed) => agreed === undefined ? ipcRenderer.invoke(dispatch, 'merge-thing', key, stamp, text, secrets) : ipcRenderer.invoke(dispatch, 'merge-thing', key, stamp, text, secrets, agreed),
+      dropThing: (key, agreed) => agreed === undefined ? ipcRenderer.invoke(dispatch, 'drop-thing', key) : ipcRenderer.invoke(dispatch, 'drop-thing', key, agreed),
       changes: key => ipcRenderer.invoke(dispatch, 'changes', key),
       changeText: (key, place, path, commit) => ipcRenderer.invoke(dispatch, 'change-text', key, place, path, commit),
       commitChanges: (key, place, paths, stamp, text) => ipcRenderer.invoke(dispatch, 'commit-changes', key, place, paths, stamp, text),

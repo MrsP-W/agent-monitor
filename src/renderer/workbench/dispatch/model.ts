@@ -1,4 +1,4 @@
-import type { MonitorAgent, MonitorSession } from '../monitor/model.ts'
+import { mainSessionCounts, type MonitorAgent, type MonitorSession } from '../monitor/model.ts'
 
 /** 一家助手里最要紧的那条等待或出错：共几条、是哪个会话、从什么时候起。标题和时间取自同一条。 */
 export interface DispatchNotice {
@@ -6,6 +6,8 @@ export interface DispatchNotice {
   /** 会话的稳定编号，同一个会话每次算出来都一样。 */
   readonly sessionId: string
   readonly title: string
+  /** 有同名会话时，它什么时候开始。和名字分开放：放不下时只截名字。 */
+  readonly started?: string
   /** 毫秒时间戳；日志没记时间时为 null，界面不写几点和多久。 */
   readonly since: number | null
 }
@@ -16,15 +18,15 @@ export type DispatchWait = DispatchNotice & { readonly label: string }
 /** 调度中心的一道波形对应的一家助手。 */
 export interface DispatchSource {
   readonly agent: MonitorAgent
-  /** 两位编号，和事件标签、用量卡片一致。 */
-  readonly no: string
   readonly name: string
-  /** 这一家已知的会话总数。 */
+  /** 这一家的会话数，不含子任务，和顶部的数一致。 */
   readonly count: number
   /** 正在运行的数量，含没关联到会话的进程。波形起伏按它画。 */
   readonly active: number
   /** 其中没关联到会话的进程数。它们不在会话总数里，读数要分开写。 */
   readonly loose: number
+  /** 最近一次有记录的时刻，没有为 null。待命时写出来。 */
+  readonly last: number | null
   readonly waiting?: DispatchWait
   readonly error?: DispatchNotice
 }
@@ -44,9 +46,12 @@ export interface DispatchModel {
   /** 没关联到会话的中台请求：不属于任何一家，只在“全部”视图里算。 */
   readonly unlinked?: Omit<DispatchWait, 'sessionId'>
   readonly events: readonly DispatchEvent[]
-  /** 最近一小时的记录总数，可能多于 events。 */
+  /** 近 30 分钟的记录总数，可能多于 events。 */
   readonly eventCount: number
+  /** 会话总数，不含子任务。 */
   readonly sessions: number
+  /** 子代理的会话数。 */
+  readonly subtasks: number
   readonly active: number
   /** 当前选中的会话属于第几家，没有为 -1。 */
   readonly focused: number
@@ -63,13 +68,19 @@ export interface DispatchInput {
   readonly names: Readonly<Record<MonitorAgent, string>>
   /** 全部已启用来源的会话，用来数每家的总数、维护“已见”基线。 */
   readonly catalog: readonly MonitorSession[]
+  /** catalog 里每家有几个会话，不含子代理。清单没变时用上次数好的；不传就现数。 */
+  readonly counts?: Readonly<Record<MonitorAgent, number>>
   /** 当前筛选下显示的会话，等待、出错和尖峰只看这些。 */
   readonly sessions: readonly MonitorSession[]
   /** 会话显示用的标题，要已经脱敏。不传时用日志里的标题。 */
   readonly title?: (session: MonitorSession) => string
+  /** 有几个同名会话时，各自什么时候开始。名字太长只截名字，不截它。 */
+  readonly started?: (session: MonitorSession) => string | undefined
   readonly running: Readonly<Record<MonitorAgent, number>>
   /** 每家没关联到会话的运行进程数。 */
   readonly loose?: Readonly<Partial<Record<MonitorAgent, number>>>
+  /** 每家最近一次有记录的时刻。 */
+  readonly last?: Readonly<Partial<Record<MonitorAgent, number>>>
   readonly active: number
   readonly errored: readonly { readonly session: MonitorSession; readonly since: number | null }[]
   /** 每条等待带自己的类型文案；没关联会话的带自己的标题。 */
@@ -103,16 +114,6 @@ function earliest<T>(items: readonly T[], since: (item: T) => number | null): T 
   return first
 }
 
-const VERBS = { read: '读取', command: '执行', write: '写入', edit: '编辑' } as const
-
-/** 一步执行记录写成“动作 对象”。命令原文不进画面；日志没记文件名时标签本身就是“读取文件”，不再重复动作。 */
-export function stepText(action: string, name: string): string {
-  const verb = VERBS[action as keyof typeof VERBS] ?? '记录'
-  if (action === 'command') return `${verb} 命令`
-  const target = name.replace(/\s+/gu, ' ').trim()
-  return target.startsWith(verb) ? target : `${verb} ${target}`.trim()
-}
-
 /**
  * 从“需要关注”的同一份清单里取出当前出错的会话：只要错误项，正在运行的不算，每个会话取最近一条。
  * 错误没有可靠时间时 since 为 null。
@@ -132,26 +133,30 @@ export function erroredSessions<S extends { readonly id: string }>(
 
 /** 把会话、运行清单、卡点和最近记录整理成调度中心要画的数据。 */
 export function dispatchModel(input: DispatchInput): DispatchModel {
-  const shown = new Set(input.sessions.map(session => session.id))
-  const title = (session: MonitorSession) => shortTitle(input.title ? input.title(session) : session.title)
-  const sources = input.order.map((agent, index): DispatchSource => {
+  const shown = new Set(input.sessions.map(session => session.id)), counts = input.counts ?? mainSessionCounts(input.catalog)
+  const name = (session: MonitorSession) => {
+    const started = input.started?.(session)
+    return { title: shortTitle(input.title ? input.title(session) : session.title), ...(started && { started }) }
+  }
+  const sources = input.order.map((agent): DispatchSource => {
     const waits = input.waiting.flatMap(point => point.session && point.session.agent === agent && shown.has(point.session.id) ? [{ ...point, session: point.session }] : [])
     const wait = earliest(waits, point => point.at)
     const errors = input.errored.filter(item => item.session.agent === agent && shown.has(item.session.id))
     const error = earliest(errors, item => item.since)
     return {
-      agent, no: String(index + 1).padStart(2, '0'), name: input.names[agent],
-      count: input.catalog.reduce((n, session) => n + (session.agent === agent ? 1 : 0), 0), active: input.running[agent],
+      agent, name: input.names[agent],
+      count: counts[agent], active: input.running[agent], last: input.last?.[agent] ?? null,
       loose: Math.min(input.running[agent], input.loose?.[agent] ?? 0),
-      ...(wait && { waiting: { count: waits.length, sessionId: wait.session.id, title: title(wait.session), since: wait.at, label: wait.label } }),
-      ...(error && { error: { count: errors.length, sessionId: error.session.id, title: title(error.session), since: error.since } }),
+      ...(wait && { waiting: { count: waits.length, sessionId: wait.session.id, ...name(wait.session), since: wait.at, label: wait.label } }),
+      ...(error && { error: { count: errors.length, sessionId: error.session.id, ...name(error.session), since: error.since } }),
     }
   })
   const orphans = input.unlinked ? input.waiting.filter(point => !point.session) : []
   const orphan = earliest(orphans, point => point.at)
   const live = new Map<string, readonly [number, number, boolean]>()
   for (const session of input.catalog) live.set(session.id, [input.order.indexOf(session.agent), session.liveActivityCount ?? 0, shown.has(session.id)])
-  return { sources, events: input.events, eventCount: input.eventCount, sessions: input.catalog.length, active: input.active,
+  const sessions = input.order.reduce((n, agent) => n + counts[agent], 0)
+  return { sources, events: input.events, eventCount: input.eventCount, sessions, subtasks: input.catalog.length - sessions, active: input.active,
     ...(orphan && { unlinked: { count: orphans.length, title: shortTitle(orphan.title ?? ''), since: orphan.at, label: orphan.label } }),
     focused: input.focused ? input.order.indexOf(input.focused) : -1, scope: input.scope ?? '',
     fresh: input.fresh ?? input.events.map(event => ({ ...event, shown: true })), live }
@@ -159,7 +164,7 @@ export function dispatchModel(input: DispatchInput): DispatchModel {
 
 /** 画出来的内容：两份数据画面一样时签名相同，用来跳过重复重画。记录的文字后补全了也算变。 */
 export function dispatchSignature(model: DispatchModel): string {
-  return JSON.stringify([model.sources, model.unlinked ?? 0, model.events.map(event => [event.key, event.text]), model.eventCount, model.sessions, model.active, model.focused])
+  return JSON.stringify([model.sources, model.unlinked ?? 0, model.events.map(event => [event.key, event.text]), model.eventCount, model.sessions, model.subtasks, model.active, model.focused])
 }
 
 /** 只用来认新记录的部分：输出计数和刚发生的记录。画面不直接画它，减少动态效果时不看。 */

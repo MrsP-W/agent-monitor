@@ -1,5 +1,6 @@
 import { askOutcomes, type GroupMessage } from '../shared/dispatch.ts'
-import { groupTasks, taskClosed, taskParts } from '../shared/group-tasks.ts'
+import { groupTasks, taskDone, taskParts } from '../shared/group-tasks.ts'
+import { openingSentence } from '../shared/sentence.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 
 const MAX_LENGTH = 3000
@@ -18,12 +19,11 @@ const clip = (text: string, room: number, suffix = '…') => {
 /** 照原文取第一句（到首个换行或句末问号/句号），不删改原字符，太长截到上限。 */
 function rawFirstSentence(text: string, limit = 200): string {
   const line = text.split(/\r?\n|\r/u).find(part => part.trim())?.trim() ?? ''
-  const picked = /^.+?[。！？?!]/u.exec(line)?.[0] ?? line
-  return clip(picked, limit)
+  return clip(openingSentence(line, /[。！？?!]/gu), limit)
 }
 
 /** 按重要程度和新旧分配篇幅，最后按交接顺序排回去。 */
-export function handoff(history: readonly GroupMessage[], { historyPath, dir }: { historyPath?: string; dir: string }): string {
+export function handoff(history: readonly GroupMessage[], { historyPath, dir, task }: { historyPath?: string; dir: string; task?: string }): string {
   const permits = new Set(history.filter(m => m.permit).map(m => m.id))
   const messages = history.filter(m => !m.permit && !(m.answer && permits.has(m.answer)))
   const intro = !historyPath ? '以前同意过的事不等于这次也同意。' : '这是同一个群，换了一段新对话。以前同意过的事不等于这次也同意，要拍板的动作照样先问。是接着做上一件时，【分工】的目标照抄上一件的目标。'
@@ -45,9 +45,10 @@ export function handoff(history: readonly GroupMessage[], { historyPath, dir }: 
   }
   const parts = taskParts(messages)
   const { open: waiting, replies } = askOutcomes(messages)
-  const closed = (part: (typeof parts)[number]) => taskClosed(part, waiting)
-  const current = parts.at(-1)
+  const closed = (part: (typeof parts)[number]) => taskDone(part, waiting)
+  const current = task === 'new' ? undefined : (task !== undefined ? parts.find(part => part.id === task) : undefined) ?? parts.at(-1)
   const currentIds = new Set(current?.messages.map(m => m.id))
+  const taskById = new Map(groupTasks(messages, [], false, parts.length).map(item => [item.id, item]))
   const asks = new Map(messages.filter(m => m.kind === 'ask').map(m => [m.id, m]))
   const decisions: { text: string; inCurrent: boolean }[] = []
   for (const [id, reply] of replies) {
@@ -66,6 +67,15 @@ export function handoff(history: readonly GroupMessage[], { historyPath, dir }: 
     const summary = part.messages.findLast(m => m.from === 'claude' && ['summary', 'report', 'say'].includes(m.kind))
     if (summary) add(1, '已做完：' + part.goal + '：' + firstSentence(summary.text))
   }
+  // 群里可能同时推进几件事，交接时把没展开的其他未完事也列出来，避免换新对话后漏掉。
+  const otherOpen = parts.filter(part => part !== current && !closed(part))
+  if (otherOpen.length) {
+    add(11, current ? '其他还没做完的事：' : '还没做完的事：')
+    for (const part of otherOpen) {
+      const { state, blocked } = taskById.get(part.id) ?? {}
+      add(11, '- ' + part.goal + (state === 'stopped' ? '（总指挥自己点了停下，不是出错，没做完，已经改的文件留着）' : blocked ? '（卡在：' + rawFirstSentence(blocked.text, 80) + '）' : ''))
+    }
+  }
   if (current) {
     add(10, (closed(current) ? '刚做完' : '现在') + '这件事的目标：' + current.goal)
     const me = current.messages.filter(m => m.from === 'me')
@@ -79,8 +89,9 @@ export function handoff(history: readonly GroupMessage[], { historyPath, dir }: 
     for (const m of current.messages) {
       if (['report', 'summary', 'failed', 'stopped'].includes(m.kind) || (m.from === 'claude' && m.kind === 'say')) add(3, m.from + '：' + m.text)
     }
-    const blocked = groupTasks(messages, [], false, 1)[0]?.blocked
-    if (blocked) add(6, '卡在：' + blocked.text)
+    const { state, blocked } = taskById.get(current.id) ?? {}
+    if (state === 'stopped') add(6, '总指挥自己点了停下，不是出错，没做完，已经改的文件留着：' + blocked!.text)
+    else if (blocked) add(6, '卡在：' + blocked.text)
     for (const m of current.messages) for (const r of m.results ?? []) add(4, '成果：' + r.name + ' | ' + r.target)
   }
   const footer = clip(end, MAX_LENGTH - length(intro) - 1)
@@ -89,7 +100,11 @@ export function handoff(history: readonly GroupMessage[], { historyPath, dir }: 
   const meLines = lines.filter(line => line.me)
   const target = lines.find(line => line.priority === 10)
   const targetBudget = target ? Math.min(length(target.text) + 1, 200) : 0
-  const meBudget = Math.max(0, room - targetBudget)
+  // 其他未完事也要留得下目标，长话和背景只能分剩下的篇幅。
+  const others = lines.filter(line => line.priority === 11)
+  const cap = Math.floor((room - targetBudget - (meLines.length ? ME_MIN + 1 : 0)) / Math.max(1, others.length)) - 1
+  for (const line of others) line.text = clip(line.text, cap)
+  const meBudget = Math.max(0, room - targetBudget - others.reduce((sum, line) => sum + length(line.text) + 1, 0))
   let reserved = 0
   if (meLines.length && meBudget > 0) {
     const ideal = meLines.reduce((sum, line) => sum + Math.min(length(line.text), ME_MIN) + 1, 0)

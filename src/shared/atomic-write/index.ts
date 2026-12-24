@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { HarnessError } from '../error/index.ts'
@@ -47,6 +47,11 @@ export interface WriteFileAtomicOptions {
    * default — pass `0o700` when the tree holds user-private data.
    */
   dirMode?: number
+  /**
+   * Resolve only after the content and the rename have reached the disk, so a
+   * power loss cannot bring back the previous file or leave an empty one.
+   */
+  flush?: boolean
 }
 
 /**
@@ -60,7 +65,8 @@ export interface WriteFileAtomicOptions {
  * one filesystem. Windows replacement retries transient `EACCES`, `EBUSY`,
  * and `EPERM` failures for a bounded interval while the complete temp file
  * remains the rename source. On any remaining failure the temp file is
- * removed and the failure rethrown. Crash durability (fsync) is out of scope.
+ * removed and the failure rethrown. Crash durability is opt-in through
+ * `options.flush`.
  * @param filename - final path receiving the content.
  * @param content - complete next file content.
  * @param options - permission bits for the replacement inode.
@@ -70,15 +76,19 @@ export async function writeFileAtomic(filename: string, content: string | Uint8A
     recursive: true,
     ...options.dirMode === undefined ? {} : { mode: options.dirMode },
   })
-  // TODO(settings-atomic-durability): Use a replacement that fsyncs the file
-  // and parent directory and preserves owner-only permissions on Windows.
+  // TODO(settings-atomic-durability): Use a replacement that preserves
+  // owner-only permissions on Windows.
   const temp = `${filename}.${randomBytes(6).toString('hex')}.tmp`
   try {
-    await writeFile(temp, content, { mode: options.mode, flag: 'wx' })
+    await writeFile(temp, content, { mode: options.mode, flag: 'wx', ...options.flush && { flush: true } })
     await renameAtomicTemp(temp, filename)
   } catch (error) {
     await rm(temp, { force: true })
     throw error
+  }
+  if (options.flush) {
+    const parent = await open(dirname(filename), 'r')
+    try { await parent.sync() } finally { await parent.close() }
   }
 }
 

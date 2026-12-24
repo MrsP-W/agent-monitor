@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { botModels, projectRole, clashes, committeeAgents as agents, maxBots, nameProblem, steadyDays, type Bot, type BotKind, type CommitteeAgent, type CommitteeQuestion, type Proposal } from '../shared/committee.ts'
+import { agentNames, modelText, botModels, projectRole, clashes, committeeAgents as agents, maxBots, nameProblem, steadyDays, type Bot, type BotKind, type CommitteeAgent, type CommitteeQuestion, type Proposal } from '../shared/committee.ts'
 import type { RoleId, RolesSnapshot } from '../shared/dispatch.ts'
 import { roleDefaults } from './roles.ts'
 
@@ -88,8 +88,9 @@ function defaultBot(kind: BotKind, settings: RolesSnapshot, avoid?: CommitteeAge
   return { kind, name, duty, agent, model: known?.id ?? chosen.model, effort, write }
 }
 
-function staff(value: unknown, settings: RolesSnapshot) {
-  const assigned = new Set<BotKind>()
+/** 按交回的岗位配人。old 是上一版的岗位；off 是设置里关掉的几家，清单为空却没关掉的是没取到。换过人就在 notes 里说明原因。 */
+function staff(value: unknown, settings: RolesSnapshot, old: Bot[] | undefined, off: readonly CommitteeAgent[]) {
+  const assigned = new Set<BotKind>(), wanted = new Map<BotKind, CommitteeAgent>(), reasons = new Map<BotKind, string>()
   const bots = list(value, 'bots', 1, maxBots).map((item): Bot => {
     const row = object(item, '岗位'), kind = row.kind as BotKind
     check(typeof kind === 'string' && Object.hasOwn(templates, kind) && !assigned.has(kind), '岗位无效或重复')
@@ -98,8 +99,19 @@ function staff(value: unknown, settings: RolesSnapshot) {
     const model = projectRole({ kind, agent }) ? line(row.model, 'model', 80) : ''
     check(typeof row.effort === 'string' && row.effort.length <= 16, 'effort 无效')
     const result = { ...defaultBot(kind, settings), name: line(row.name, '岗位名称', 24), duty: line(row.duty, '职责') }
-    const known = botModels(settings.models, kind, agent).find(m => m.id === model)
-    if (!known || (kind === 'lead' && agent !== 'claude')) return result
+    const known = botModels(settings.models, kind, agent).find(m => m.id === model), before = old?.find(bot => bot.kind === kind)
+    wanted.set(kind, agent)
+    if (kind === 'lead' && agent !== 'claude') {
+      reasons.set(kind, '总负责固定由 Claude Code 承担')
+      return result
+    }
+    if (!known) {
+      const unread = !settings.models[agent].length && !off.includes(agent)
+      // 清单一时没取到，不代表这个岗位不能用：上一版就是这样定的，照旧。
+      if (unread && before?.agent === agent && before.model === model) return { ...result, agent, model, effort: before.effort }
+      reasons.set(kind, off.includes(agent) ? ` ${agentNames[agent]} 已在设置中关闭` : unread ? `没取到 ${agentNames[agent]} 的模型清单` : '原来的模型已不在清单里')
+      return result
+    }
     const effort = known.efforts.includes(row.effort) ? row.effort : known.efforts[0] ?? ''
     return { ...result, agent, model: known.id, effort }
   })
@@ -108,9 +120,19 @@ function staff(value: unknown, settings: RolesSnapshot) {
   if (review && clashes(bots)) {
     const { agent, model, effort } = defaultBot('review', settings, review.agent)
     Object.assign(review, { agent, model, effort })
+    if (!reasons.has('review')) reasons.set('review', '功能开发和审查不能由同一家承担')
+  }
+  const notes: string[] = []
+  for (const bot of old ? bots : []) {
+    const before = old!.find(b => b.kind === bot.kind), reason = reasons.get(bot.kind), asked = wanted.get(bot.kind)!
+    if (!before || before.agent !== bot.agent || before.model !== bot.model || before.effort !== bot.effort) bot.changed = true
+    if (!before || !reason) continue
+    if (before.agent !== bot.agent) notes.push(`${bot.name}由 ${agentNames[before.agent]} 换成 ${agentNames[bot.agent]}，因为${reason}。`)
+    else if (before.agent !== asked) notes.push(`${bot.name}没有换成 ${agentNames[asked]}，因为${reason}。`)
+    else if (before.model !== bot.model) notes.push(`${bot.name}的模型由 ${modelText(settings.models, before)} 换成 ${modelText(settings.models, bot)}，因为${reason}。`)
   }
   const spares = (Object.keys(templates) as BotKind[]).filter(kind => !assigned.has(kind)).map(kind => defaultBot(kind, settings))
-  return { bots, spares }
+  return { bots, spares, notes }
 }
 
 export function changeBot({ bots, spares }: Proposal, kind: unknown, change: unknown, settings: RolesSnapshot) {
@@ -173,7 +195,7 @@ function disputes(value: unknown, reports: Reports, cost: number, milestones: Pr
   return found
 }
 
-export function proposal(value: unknown, settings: RolesSnapshot, reports: Reports, old?: Proposal): Proposal {
+export function proposal(value: unknown, settings: RolesSnapshot, reports: Reports, old?: Proposal, off: readonly CommitteeAgent[] = []): Proposal {
   const row = object(value, '立项书'), title = line(row.title, '项目名', 40)
   check(!nameProblem(title), '项目名限二十字，只用文字和数字，不能带日期')
   const cost = amount(row.cost, 'cost', 1_000_000)
@@ -195,11 +217,12 @@ export function proposal(value: unknown, settings: RolesSnapshot, reports: Repor
     const risk = object(entry, '风险')
     return { text: line(risk.text, '风险说明'), plan: line(risk.plan, '应对措施') }
   })
+  const { bots, spares, notes } = staff(row.bots, settings, old?.bots, off)
   return { title, version: (old?.version ?? 0) + 1, verdict: verdict(row.verdict), reason: line(row.reason, 'reason'),
     cost, risk: line(row.risk, 'risk'), goal: line(row.goal, 'goal'), done,
     skip: lines(row.skip, 'skip', 0), deliver: lines(row.deliver, 'deliver'), risks, milestones,
     days: { smooth, steady: steadyDays(smooth, waits), ...(old && old.days.smooth !== smooth && { changed: true }) },
-    disputes: disputes(row.disputes, reports, cost, milestones, old), ...staff(row.bots, settings),
+    disputes: disputes(row.disputes, reports, cost, milestones, old), bots, spares,
     opinions: agents.flatMap(agent => reports[agent] ? [{ agent, text: reports[agent].opinion }] : []),
-    absent: agents.filter(agent => !reports[agent]), changes: old ? lines(row.changes, 'changes') : [] }
+    absent: agents.filter(agent => !reports[agent]), changes: old ? [...lines(row.changes, 'changes'), ...notes] : [] }
 }

@@ -9,6 +9,7 @@ import { quotaCardStale, quotaSlots, usageAlertReport, usageStatus, type QuotaWi
 import { agentKey, dispatchSources } from './MonitorSettings.tsx'
 import type { WorkbenchShellProps, WorkbenchText } from './WorkbenchShell.tsx'
 import type { ApiCredit, ApiCreditProvider, ApiCreditState } from '../../shared/api-credits.ts'
+import { isEscape } from './monitor/keys.ts'
 import css from './WorkbenchShell.module.css'
 
 const MINUTE = 60_000
@@ -250,7 +251,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
   }, [])
   useEffect(() => {
     if (!open) return
-    const key = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') { setOpen(false); toggle.current?.focus() } }
+    const key = (event: globalThis.KeyboardEvent) => { if (isEscape(event)) { setOpen(false); toggle.current?.focus() } }
     const click = (event: globalThis.MouseEvent) => { if (root.current && event.target instanceof Node && !root.current.contains(event.target)) setOpen(false) }
     document.addEventListener('keydown', key); document.addEventListener('mousedown', click)
     return () => { document.removeEventListener('keydown', key); document.removeEventListener('mousedown', click) }
@@ -285,7 +286,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
     const rows = slots.map((slot) => {
       const window = windowName(slot.window)
       if (slot.state !== 'live') {
-        const note = t(slot.state === 'missing' ? 'monitor.usageNotProvided' : 'monitor.usageExpired')
+        const note = t(slot.state !== 'missing' ? 'monitor.usageExpired' : pending ? 'monitor.usageReading' : 'monitor.usageNotProvided')
         const spoken = t('monitor.usageCardMissing', { window, state: note })
         return { slot, window, note, spoken: () => spoken }
       }
@@ -302,7 +303,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
     const recorded = history.days.filter(value => value !== null)
     const unitCount = (value: number) => history.unit === 'tokens' ? t('monitor.usageTokens', { n: tokenCount(value, locale) }) : price(value, 'USD', locale)
     const since = history.since && `${Number(history.since.slice(5, 7))}/${Number(history.since.slice(8))}`
-    const period = !recorded.length ? t('monitor.usageNoDaily')
+    const period = !recorded.length ? t(pending ? 'monitor.usageReading' : 'monitor.usageNoDaily')
       : since ? t(history.unit === 'cost' ? 'monitor.usageSinceCost' : 'monitor.usageSince', { date: since })
         : t(history.unit === 'cost' ? 'monitor.usageThirtyDaysCost' : 'monitor.usageThirtyDays')
     const todayText = amount(today)
@@ -313,7 +314,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
       recorded.length > 0 && t('monitor.usageBarsSummary', { days: recorded.length, peak: unitCount(Math.max(...recorded)) }),
       t('monitor.usageCardRunning', { n: running[agent] })].filter(Boolean).join('，')
     const label = (at: number) => [name, ...rows.map(row => [row.slot.group, row.spoken(at)].filter(Boolean).join(' ')), details].filter(Boolean).join('，')
-    return { agent, name, no: `0${dispatchSources.indexOf(agent) + 1}`, slots, rows, credits, creditsNote, history, period, todayText, lowest, stale, staleNote, total, estimate, failed, label }
+    return { agent, name, slots, rows, credits, creditsNote, history, period, todayText, lowest, stale, staleNote, total, estimate, failed, label }
   })
   // Today's total covers every provider, shown or not. A provider without today's tokens or cost makes it a subtotal.
   const counted = sources.filter(source => source.today.tokens !== undefined || source.today.costUSD !== undefined)
@@ -334,9 +335,10 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
     <div className={css.usageMinis}>
       {cards.map((card) => {
         const label = card.lowest ? t('monitor.usageMini', { name: card.name, n: Math.round(card.lowest.left) }) : t('monitor.usageMiniNone', { name: card.name })
+        const full = card.lowest && card.stale ? t('monitor.usageMiniStale', { label }) : label
         return <span key={card.agent} className={css.usageMini} role="img" data-agent={card.agent} data-level={card.lowest?.level} data-stale={card.stale ? '' : undefined}
-          aria-label={card.lowest && card.stale ? t('monitor.usageMiniStale', { label }) : label}>
-          <b>{card.no}</b><span>{card.lowest ? `${Math.round(card.lowest.left)}%` : '—'}</span>
+          aria-label={full} title={full}>
+          <b>{card.name.slice(0, 2)}</b><span>{card.lowest ? `${Math.round(card.lowest.left)}%` : '—'}</span>
         </span>
       })}
     </div>
@@ -356,7 +358,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
         {!installOnly && cards.map(card => <UsageCardButton key={card.agent} type="button" className={css.usageCard} data-agent={card.agent} data-stale={card.stale ? '' : undefined}
           aria-pressed={filter === card.agent} label={card.label} now={now} onClick={() => onFilter(filter === card.agent ? 'all' : card.agent)}>
           <span className={css.usageCardHead}>
-            <span className={css.usageTag}>{`${card.no} — ${card.name}`}</span>
+            <span className={css.usageTag}><i className={css.agentMark} aria-hidden="true" />{card.name}</span>
             <span className={css.usageRun} data-on={running[card.agent] > 0 ? '' : undefined}>{t('monitor.summary.running', { n: running[card.agent] })}</span>
           </span>
           {card.rows.map(({ slot, window, note, warning, remaining }) => <Fragment key={slot.key}>
@@ -368,7 +370,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
                   <i style={{ width: `${slot.left}%` }} />
                   {slot.timeLeft !== undefined && <QuotaMarker quota={slot.quota} now={now} title={t('monitor.usageMarker')} />}
                 </span>
-                <span className={css.usageQuotaValue}>{remaining}%</span>
+                <span className={css.usageQuotaValue}>{t('monitor.usageLeft', { n: remaining })}</span>
               </>}
               {note && <span className={css.usageQuotaNote}>{slot.state === 'live' && slot.quota.resetsAt !== undefined
                 ? <MinuteText now={now} format={at => t('monitor.usageResetIn', { time: span(slot.quota.resetsAt! - at, t) })} /> : note}</span>}
@@ -395,7 +397,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
       </div>}
       {!installOnly && <div className={css.usageFoot}>
         <div><span>{t(missing.length ? 'monitor.usageSubtotal' : 'monitor.usageTodayTotal')}</span><b>{todayTotal || '—'}</b></div>
-        {missing.length > 0 && <p data-usage-missing="">{t('monitor.usageMissing', { names: missing.map(source => source.name).join('、') })}</p>}
+        {missing.length > 0 && !pending && <p data-usage-missing="">{t('monitor.usageMissing', { names: missing.map(source => source.name).join('、') })}</p>}
         <div>
           <span className={css.usageSignal} data-state={pending ? undefined : updatedAt === undefined || allStale ? 'off' : 'on'}>
             {t(missingApp || source === 'logs' ? 'monitor.usageSourceLogs' : 'monitor.usageSource')}</span>

@@ -6,7 +6,7 @@
   --note: color-mix(in srgb, var(--amber) 12%, var(--raised)); --note-edge: color-mix(in srgb, var(--amber) 55%, transparent);
 }
 .hSide { display: inline-flex; flex: none; align-items: center; gap: 10px; margin-left: auto; }
-.hAt { color: var(--s-dim); font: 11.5px/18px var(--mono); white-space: nowrap; }
+.hAt { color: var(--s-dim); font: 12px/18px var(--mono); white-space: nowrap; }
 .changes .hBtn { height: 24px; padding: 0 9px; }
 .fill { display: flex; flex: 1; min-height: 0; padding: 24px 20px; }
 .hintAct { display: flex; justify-content: center; margin-top: 6px; }
@@ -22,12 +22,12 @@
 .pHead { display: flex; align-items: center; gap: 8px; min-height: 26px; font: 600 13px/18px var(--mono); white-space: nowrap; }
 .pHead svg { width: 14px; height: 14px; }
 .pHead span { min-width: 0; overflow: hidden; color: var(--s-dim); font-weight: 400; text-overflow: ellipsis; }
-.sub { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding-bottom: 4px; border-bottom: 1px dashed var(--s-rule); color: var(--s-dim); font: 600 11.5px/18px var(--mono); letter-spacing: .08em; }
+.sub { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding-bottom: 4px; border-bottom: 1px dashed var(--s-rule); color: var(--s-dim); font: 600 12px/18px var(--mono); letter-spacing: .08em; }
 .sub b { font-weight: 400; letter-spacing: 0; }
 .all { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; padding-right: 8px; font-weight: 400; letter-spacing: 0; cursor: pointer; }
 .changes input[type='checkbox'] { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--s-ink); cursor: pointer; }
 .changes input[type='checkbox']:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
-.none, .more, .secretWhy { padding: 6px 8px 2px 0; color: var(--s-dim); font-size: 12.5px; line-height: 19px; text-wrap: pretty; }
+.none, .more, .secretWhy { padding: 6px 8px 2px 0; color: var(--s-dim); font-size: 13px; line-height: 19px; text-wrap: pretty; }
 .more { color: var(--ink); }
 .secretWhy { padding-left: 9px; margin-top: 6px; padding-block: 0; border-left: 2px solid var(--amber); }
 
@@ -40,19 +40,19 @@
 .changes .fRow { display: grid; grid-template-columns: 34px minmax(0, 1fr) max-content; gap: 0 8px; align-items: center; width: 100%; min-height: 36px; padding: 3px 8px 3px 6px; border: 0; border-left: 2px solid transparent; background: transparent; text-align: start; }
 .changes .fRow:focus-visible { outline-offset: -2px; }
 .changes .fRow[aria-current] { border-left-color: var(--s-ink); background: color-mix(in srgb, var(--s-ink) 8%, transparent); }
-.fKind { display: inline-block; flex: none; width: 34px; border: 1px solid var(--s-rule); color: var(--s-dim); font: 600 10.5px/16px var(--mono); text-align: center; white-space: nowrap; }
+.fKind { display: inline-block; flex: none; width: 34px; border: 1px solid var(--s-rule); color: var(--s-dim); font: 600 12px/16px var(--mono); text-align: center; white-space: nowrap; }
 .fKind[data-kind='added'] { border-color: var(--add-ink); color: var(--add-ink); }
 .fKind[data-kind='deleted'] { border-color: var(--del-ink); background: var(--del-ink); color: var(--s-bg); }
 .fKind[data-kind='renamed'] { border-style: dashed; border-color: var(--s-ink); color: var(--s-ink); }
 .fName { display: grid; min-width: 0; }
 .fName b { overflow: hidden; font-size: 13px; line-height: 18px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.fName small { overflow: hidden; color: var(--s-dim); font: 11px/15px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.fName small { overflow: hidden; color: var(--s-dim); font: 12px/16px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .fName small:empty { display: none; }
 .fSide { display: inline-flex; align-items: center; gap: 6px; }
-.fNum { display: inline-flex; flex: none; gap: 6px; font: 11.5px/18px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fNum { display: inline-flex; flex: none; gap: 6px; font: 12px/18px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fNum [data-s='add'] { color: var(--add-ink); }
 .fNum [data-s='del'] { color: var(--del-ink); }
-.fSecret { flex: none; padding: 0 5px; border: 1px dashed var(--s-run); color: var(--s-run); font: 600 10.5px/16px var(--mono); white-space: nowrap; }
+.fSecret { flex: none; padding: 0 5px; border: 1px dashed var(--s-run); color: var(--s-run); font: 600 12px/16px var(--mono); white-space: nowrap; }
 
 /* 一次提交：一行标题，点开是它的文件。 */
 .commits > li + li { border-top: 1px solid var(--edge); }
@@ -61,8 +61,8 @@
 .cmt svg { width: 10px; height: 10px; color: var(--s-dim); }
 li[data-open] > .cmt svg { transform: rotate(90deg); }
 .cmt strong { min-width: 0; overflow: hidden; font-size: 13px; line-height: 18px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.cmt time { color: var(--s-dim); font-size: 11px; }
-.cmt small { grid-column: 2 / 4; color: var(--s-dim); font: 11px/15px var(--mono); }
+.cmt time { color: var(--s-dim); font-size: 12px; }
+.cmt small { grid-column: 2 / 4; color: var(--s-dim); font: 12px/16px var(--mono); }
 
 /* 提交框：文件多时贴在清单底边，不用滚到最后才找得到。 */
 .commit { position: sticky; bottom: 0; z-index: 1; display: grid; gap: 6px; margin-top: 6px; padding: 8px 0 10px; border-top: 1px solid var(--s-rule); background: var(--raised); }
@@ -72,10 +72,11 @@ li[data-open] > .cmt svg { transform: rotate(90deg); }
 .cWhy { flex: 1 1 120px; min-width: 0; color: var(--s-dim); font-size: 12px; line-height: 18px; }
 .cWhy[data-s='wait'] { color: var(--s-run); }
 .cWhy[data-s='bad'] { color: var(--s-err); }
-.cOut { display: grid; gap: 6px; padding: 6px 10px 8px; border: 1px solid var(--s-err); border-left-width: 3px; background: color-mix(in srgb, var(--s-err) 6%, var(--raised)); font-size: 12.5px; line-height: 19px; }
+.cOut { display: grid; gap: 6px; padding: 6px 10px 8px; border: 1px solid var(--s-err); border-left-width: 3px; background: color-mix(in srgb, var(--s-err) 6%, var(--raised)); font-size: 13px; line-height: 19px; }
+.cOut[data-s='calm'] { border-color: var(--s-rule); background: var(--raised); }
 .cOut[data-s='ok'] { border-color: var(--add-ink); background: var(--add); }
-.cOut:is([data-s='changed'], [data-s='busy']) { border-color: var(--note-edge); border-left-color: var(--amber); background: var(--note); }
-.cOut pre { max-height: 132px; margin: 0; padding: 6px 8px; border: 1px dashed var(--s-rule); background: var(--raised); color: var(--ink); font: 11.5px/17px var(--mono); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cOut:is([data-s='changed'], [data-s='busy'], [data-s='locked']) { border-color: var(--note-edge); border-left-color: var(--amber); background: var(--note); }
+.cOut pre { max-height: 132px; margin: 0; padding: 6px 8px; border: 1px dashed var(--s-rule); background: var(--raised); color: var(--ink); font: 12px/17px var(--mono); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* 右边：一个文件 */
 .fHead { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 20px 0 16px; padding: 9px 0 8px; border-bottom: 1px dashed var(--s-rule); }
@@ -83,7 +84,7 @@ li[data-open] > .cmt svg { transform: rotate(90deg); }
 .fTitle { display: grid; flex: 1 1 220px; gap: 1px; min-width: 0; }
 .fTitle h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 14px; line-height: 20px; font-weight: 600; }
 .fTitle h3 > span:not(.fKind, .fNum) { min-width: 0; overflow-wrap: anywhere; }
-.fTitle p { color: var(--s-dim); font: 11.5px/17px var(--mono); overflow-wrap: anywhere; }
+.fTitle p { color: var(--s-dim); font: 12px/17px var(--mono); overflow-wrap: anywhere; }
 .fBody { flex: 1; min-height: 0; padding-bottom: 20px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .fBody:focus { outline: none; }
 .state { max-width: 440px; margin: 36px auto; padding: 0 20px; color: var(--muted); font-size: 14px; line-height: 22px; text-align: center; text-wrap: balance; }
@@ -102,8 +103,8 @@ li[data-open] > .cmt svg { transform: rotate(90deg); }
 .ln[data-kind='removed'] { background: var(--del); }
 .ln[data-kind='removed'] .lnPick b { color: var(--del-ink); }
 .ln[data-noted] { box-shadow: inset 3px 0 0 var(--amber); }
-.gap { display: flex; align-items: center; gap: 8px; margin: 6px 0; padding: 1px 16px 1px 14px; border-block: 1px dashed var(--s-rule); color: var(--s-dim); font: 11px/18px var(--mono); }
-.cut { margin: 12px 16px 0; padding: 6px 10px; border: 1px dashed var(--s-run); color: var(--s-run); font: 12.5px/19px -apple-system, 'PingFang SC', sans-serif; }
+.gap { display: flex; align-items: center; gap: 8px; margin: 6px 0; padding: 1px 16px 1px 14px; border-block: 1px dashed var(--s-rule); color: var(--s-dim); font: 12px/18px var(--mono); }
+.cut { margin: 12px 16px 0; padding: 6px 10px; border: 1px dashed var(--s-run); color: var(--s-run); font: 13px/19px -apple-system, 'PingFang SC', sans-serif; }
 
 /* 意见：和群里的提醒同一种琥珀色浅底、左边一道竖线。 */
 .under { padding: 4px 16px 6px calc(12ch + 22px); }
@@ -111,35 +112,37 @@ li[data-open] > .cmt svg { transform: rotate(90deg); }
 .loose .under { padding: 0; }
 /* 写到一半、原来那一行已经变了的意见：标明，并留着原来那一行给他对照。 */
 .dStale { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin-bottom: 4px; color: var(--s-run); font-size: 12px; line-height: 18px; }
-.dStale code { min-width: 0; overflow: hidden; color: var(--s-dim); font: 11.5px/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.dStale code { min-width: 0; overflow: hidden; color: var(--s-dim); font: 12px/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .note, .editor { border: 1px solid var(--note-edge); border-left: 3px solid var(--amber); background: var(--note); color: var(--ink); font: 13px/20px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif; }
 .note { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 2px 10px; align-items: start; padding: 5px 10px 6px; }
 .note p { overflow-wrap: anywhere; white-space: pre-wrap; }
-.nTag { color: var(--s-dim); font: 600 11px/20px var(--mono); white-space: nowrap; }
+.nTag { color: var(--s-dim); font: 600 12px/20px var(--mono); white-space: nowrap; }
 .note[data-stale] .nTag { padding: 0 5px; border: 1px dashed var(--s-run); color: var(--s-run); line-height: 16px; margin-top: 2px; }
-.nQuote { display: block; overflow: hidden; color: var(--s-dim); font: 11.5px/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.nQuote { display: block; overflow: hidden; color: var(--s-dim); font: 12px/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .nAct { display: inline-flex; gap: 10px; }
 .editor { display: grid; gap: 6px; padding: 7px 8px 8px; }
 .changes .editor textarea { display: block; width: 100%; min-height: 46px; max-height: 160px; padding: 3px 6px; border: 1px solid var(--s-ink); border-radius: 0; background: var(--ws); color: var(--ink); font: inherit; resize: vertical; }
 .editor textarea::placeholder { color: var(--s-dim); }
 .editor > div { display: flex; gap: 8px; }
+.editor .lost { color: var(--s-err); font-size: 13px; line-height: 18px; }
 
 /* 底下：攒了几条意见，和发回去的按钮。 */
 .pile { flex: none; max-height: 34%; margin: 0 20px; padding: 4px 0; border-top: 1px solid var(--s-ink); overflow-y: auto; overscroll-behavior: contain; }
 .pile li { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 0 12px; align-items: start; padding: 5px 0; border-bottom: 1px solid var(--edge); font-size: 13px; line-height: 20px; }
 .pile li:last-child { border-bottom: 0; }
-.changes .pWhere { display: flex; flex-wrap: wrap; grid-column: 1; align-items: center; gap: 2px 8px; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--s-dim); font: 11.5px/18px var(--mono); text-align: start; }
+.changes .pWhere { display: flex; flex-wrap: wrap; grid-column: 1; align-items: center; gap: 2px 8px; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--s-dim); font: 12px/18px var(--mono); text-align: start; }
 .pWhere b { min-width: 0; overflow: hidden; color: var(--ink); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .pile p { grid-column: 1; overflow-wrap: anywhere; white-space: pre-wrap; }
 .pile li > :last-child { grid-column: 2; grid-row: 1 / 3; }
 .sendAlert[data-s='wait'] { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--s-run); }
 .commit[data-bare] { position: static; border-top: 0; padding-top: 0; }
 .state > button { margin-left: 8px; }
-.sendAlert { flex: none; margin: 0 20px 6px; color: var(--s-err); font-size: 12.5px; line-height: 18px; }
+.sendAlert { flex: none; margin: 0 20px 6px; color: var(--s-err); font-size: 13px; line-height: 18px; }
 .changes .auto { color: var(--s-dim); }
 .pile + .sendAlert { margin-top: 6px; }
+.sendAlert[data-narrow] { display: none; }
 .foot { display: flex; flex: none; align-items: center; gap: 10px; margin: 0 20px; padding: 10px 0 14px; border-top: 1px solid var(--s-ink); }
-.fHint { min-width: 0; color: var(--s-dim); font-size: 12.5px; line-height: 18px; }
+.fHint { min-width: 0; color: var(--s-dim); font-size: 13px; line-height: 18px; }
 .changes .send { height: 30px; margin-left: auto; }
 
 :global([data-dsh-workbench][data-theme='night']) .changes { --add: color-mix(in srgb, var(--add-ink) 16%, var(--raised)); --del: color-mix(in srgb, var(--del-ink) 18%, var(--raised)); --note: color-mix(in srgb, var(--amber) 14%, var(--raised)); --note-edge: color-mix(in srgb, var(--amber) 45%, transparent); }
@@ -153,6 +156,7 @@ li[data-open] > .cmt svg { transform: rotate(90deg); }
   .body[data-view='list'] .file, .body[data-view='file'] .list { display: none; }
   .list { padding-right: 8px; border-right: 0; }
   .changes .toList { display: inline-flex; }
+  .sendAlert[data-narrow] { display: flex; }
   .fHead { margin-left: 20px; }
   .under { padding-left: 16px; }
   .changes .lnPick { gap: 0 6px; padding: 0 4px; }
@@ -172,5 +176,7 @@ li[data-open] > .cmt svg { transform: rotate(90deg); }
 
 /* 另开的事：清单标题是事名，长了省略；合回结果里涉及的文件一行一个。 */
 .pHead .pThing { color: inherit; font-weight: 600; }
-.mPaths { display: grid; gap: 1px; max-height: 132px; margin: 0; padding: 6px 8px; border: 1px dashed var(--s-rule); background: var(--raised); color: var(--ink); font: 11.5px/17px var(--mono); list-style: none; overflow: auto; overflow-wrap: anywhere; }
+.mPaths { display: grid; gap: 1px; max-height: 132px; margin: 0; padding: 6px 8px; border: 1px dashed var(--s-rule); background: var(--raised); color: var(--ink); font: 12px/17px var(--mono); list-style: none; overflow: auto; overflow-wrap: anywhere; }
 .mPaths li[data-more] { color: var(--s-dim); }
+/* 意见发给哪件事。 */
+.whom { flex: none; margin: 6px 20px 0; color: var(--s-dim); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }

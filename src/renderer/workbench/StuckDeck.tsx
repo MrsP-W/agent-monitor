@@ -22,8 +22,8 @@ import css from './WorkbenchShell.module.css'
 export function SourceLabel({ session, t, nameOnly, cwd, title }: { title?: string | undefined; cwd?: string | undefined; session?: MonitorSession | undefined; t: WorkbenchText; nameOnly?: boolean }) {
   const project = cwd?.split(/[/\\]/u).filter(Boolean).at(-1)
   return <span className={css.sourceLabel} data-agent={session?.agent}><b>{session ? t(agentKey(session.agent)) : '自动化中台'}</b>
-    {project && !nameOnly && <span>· {project}</span>}
-    {title && title !== project && <span data-title="" title={title}>· {title}</span>}</span>
+    {project && !nameOnly && <span>{project}</span>}
+    {title && title !== project && <span data-title="" title={title}>{title}</span>}</span>
 }
 
 type Delivery = { logVersion?: string; requestId: string; phase: ChatTask['phase']; error?: ChatError; delivered?: true; retryable?: true; final?: true }

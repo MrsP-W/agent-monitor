@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import { appendFileSync } from 'node:fs'
 import { EventEmitter } from 'node:events'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -117,7 +117,10 @@ it('同群逐题计入等你决定，与中台、原生卡和关注项共存；�
   expect(native.title).toBe('等你决定 · 2 · 关注 1')
 })
 
-it('启动时窗口未打开调度也有未答题，菜单显示项目和首句，单击显示窗口并切到对应的群', async () => {
+it('启动时窗口未打开调度也有未答题，提醒一次，菜单显示项目和首句，单击显示窗口并切到对应的群', async () => {
+  // 晚上十点到早上八点不弹，几点跑都当成白天。
+  const clock = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(12)
+  onTestFinished(() => clock.mockRestore())
   const home = await realpath(await mkdtemp(join(tmpdir(), 'tray-groups-')))
   const key = 'dir:' + home, store = join(home, 'groups')
   await mkdir(store)
@@ -134,12 +137,52 @@ it('启动时窗口未打开调度也有未答题，菜单显示项目和首句�
     host.window.hide()
     await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1'))
     expect((host.menu.mock.lastCall![0] as MenuItem[]).map(item => item.label)).toContain('商城：确定上线吗？')
-    expect(host.notify).not.toHaveBeenCalled()
+    // 云端的 Linux 上复制不了，会另弹一条没备份成，这里只看项目的。
+    await vi.waitFor(() => expect(host.notify.mock.calls.filter(([item]) => item.title !== 'Agent 监控台')).toEqual([[{ title: '商城：等你拍板', body: '确定上线吗？' }]]))
     host.tray.emit('click')
     expect(host.window.isVisible()).toBe(true)
     expect(host.window.focus).toHaveBeenCalled()
     expect((await host.bridge.dispatch!.groups())!.focus?.key).toBe(key)
-  } finally { host.dispose(); await rm(home, { recursive: true, force: true }) }
+  } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
+})
+
+it('立项等他定的也算进菜单栏，和提醒是同几条，点了去那份立项书；关掉 Claude Code 不算', () => {
+  const show = vi.fn(), focus = vi.fn(), tray = new MonitorTray('/synthetic.png', show, vi.fn(), vi.fn(), vi.fn(), undefined, undefined, focus), native = mock.instances[0]!
+  const cases = [{ key: 'committee:1', title: '「整理资料」的立项书写好了，等你看' }, { key: 'committee:2', title: '「记账本」没建成，停在半路' }]
+  tray.setGroupAsks([{ project: 'cg-1', projectName: '网店', text: '要发版吗？' }])
+  tray.setCases(cases)
+  expect(native.title).toBe('等你决定 · 3')
+  native.handlers.click!()
+  expect(native.menu!.map(item => item.label)).toEqual(expect.arrayContaining(['网店：要发版吗？', '「整理资料」的立项书写好了，等你看', '「记账本」没建成，停在半路']))
+  native.menu!.find(item => item.label?.startsWith('「记账本」'))!.click!()
+  expect(focus).toHaveBeenCalledExactlyOnceWith('committee:2')
+  tray.applySettings(['claude'])
+  expect(native.title).toBe('')
+  tray.applySettings([])
+  tray.setGroupAsks([])
+  tray.setCases(cases.slice(0, 1))
+  expect(native.title).toBe('等你决定 · 1')
+  native.handlers.click!()
+  expect(focus).toHaveBeenLastCalledWith('committee:1')
+  tray.setCases([])
+  expect(native.title).toBe('')
+})
+
+it('打开监控台时就有等他答的立项：菜单栏数一件，点了切到那份；不要了就不再算', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tray-cases-'))), id = randomUUID(), dir = join(home, 'committee', id)
+  for (const path of [dir, join(home, 'bin'), join(home, 'agent-tools/runs')]) await mkdir(path, { recursive: true })
+  await writeFile(join(home, 'bin/codex-worker'), '')
+  await writeFile(join(dir, 'case.json'), JSON.stringify({ id, idea: '整理一下我的资料。\n越快越好', at: Date.now(), stage: 'asking', questions: [{ id: randomUUID(), text: '给谁用？', options: ['自己', '同事'] }], answers: [], missing: [], seats: [], replies: {}, picks: {}, reports: {}, files: [] }))
+  const host = await standaloneFixture(home)
+  try {
+    host.window.hide()
+    await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1'))
+    expect((host.menu.mock.lastCall![0] as MenuItem[]).map(item => item.label)).toContain('「整理一下我的资料」有 1 个问题要你答')
+    host.tray.emit('click')
+    expect((await host.bridge.dispatch!.groups())!.focus?.key).toBe('committee:' + id)
+    expect(await host.bridge.dispatch!.committee!.drop(id)).toBe(true)
+    await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith(''))
+  } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('同批新卡各有一条通知，点击时带回对应卡号', () => {
@@ -260,7 +303,7 @@ it('exposes complete file revisions, usage and change-only tray IPC through the 
       expect(focused).toHaveBeenLastCalledWith(replacement)
       stop()
     } finally { host.dispose() }
-  } finally { await rm(home, { recursive: true, force: true }) }
+  } finally { await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('filters cached menu items while muted approvals remain in the scan list', async () => {
@@ -303,7 +346,7 @@ it('filters cached menu items while muted approvals remain in the scan list', as
       expect(focus).toHaveBeenCalledWith(ask)
       stop()
     } finally { host.dispose() }
-  } finally { await rm(home, { recursive: true, force: true }) }
+  } finally { await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it.each([
@@ -338,7 +381,7 @@ it.each([
     try {
       expect(await next.bridge.settings!.get()).toEqual({ version: '12.34.56', explain: defaultExplain, extraCodexHomes: [], disabled: ['approval', 'claude'], options: defaultOptions })
     } finally { next.dispose() }
-  } finally { await rm(home, { recursive: true, force: true }) }
+  } finally { await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('keeps defaults and the warning when the settings path cannot be read or backed up', async () => {
@@ -356,7 +399,7 @@ it('keeps defaults and the warning when the settings path cannot be read or back
       host.window.close()
       expect(host.window.hidden).toBe(true)
     } finally { host.dispose() }
-  } finally { await rm(home, { recursive: true, force: true }) }
+  } finally { await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('restores close-to-quit before the renderer loads and accepts only main-frame boolean switches', async () => {
@@ -387,7 +430,7 @@ it('restores close-to-quit before the renderer loads and accepts only main-frame
       expect(hide).not.toHaveBeenCalled()
       expect(next.quit).toHaveBeenCalledOnce()
     } finally { next.dispose() }
-  } finally { await rm(home, { recursive: true, force: true }) }
+  } finally { await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('posts a new log failure to the tray through normal polling after the window is hidden', async () => {
@@ -416,7 +459,7 @@ it('posts a new log failure to the tray through normal polling after the window 
       expect(host.title).toHaveBeenLastCalledWith('1')
       expect(host.window.hidden).toBe(true)
     } finally { stop(); vi.useRealTimers(); vi.unstubAllGlobals(); host.dispose() }
-  } finally { await rm(home, { recursive: true, force: true }) }
+  } finally { await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('rechecks active streams and pending-approval logs on the next poll with a silent live watch', async () => {
@@ -446,7 +489,7 @@ it('rechecks active streams and pending-approval logs on the next poll with a si
       }
       expect(after.find(file => file.path === paths[3])).toEqual(before.find(file => file.path === paths[3]))
     } finally { host.dispose() }
-  } finally { vi.useRealTimers(); await rm(home, { recursive: true, force: true }) }
+  } finally { vi.useRealTimers(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('keeps replayed approvals, errors and replies silent while an active rollout catches up', async () => {
@@ -522,7 +565,7 @@ it('opens only HTTP(S) destinations requested by the local main frame', async ()
       expect(await host.invoke('monitor:open-external', href)).toBe(true)
       expect(host.openExternal).toHaveBeenLastCalledWith(href)
     }
-  } finally { host.dispose(); await rm(home, { recursive: true, force: true }) }
+  } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('pushes native window focus, minimize, hide and restore through preload even when document.hidden is false', async () => {
@@ -559,7 +602,7 @@ it('pushes native window focus, minimize, hide and restore through preload even 
     pageDocument.hidden = true
     pageDocument.dispatchEvent(new Event('visibilitychange'))
     expect(pageDocument.documentElement.dataset.foreground).toBe('false')
-  } finally { host.dispose(); await rm(home, { recursive: true, force: true }) }
+  } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('窗口失焦后主进程每十秒唤醒一次，重新聚焦后取消待执行的后台采样', async () => {
@@ -585,7 +628,7 @@ it('窗口失焦后主进程每十秒唤醒一次，重新聚焦后取消待执�
     vi.advanceTimersByTime(10_000)
     expect(wake).toHaveBeenCalledTimes(1)
     stop()
-  } finally { host.dispose(); vi.useRealTimers(); await rm(home, { recursive: true, force: true }) }
+  } finally { host.dispose(); vi.useRealTimers(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('副屏失焦仍可见，最小化、隐藏、锁屏、休眠或页面隐藏时暂停', async () => {
@@ -637,7 +680,7 @@ it('副屏失焦仍可见，最小化、隐藏、锁屏、休眠或页面隐藏�
     pageDocument.hidden = true
     pageDocument.dispatchEvent(new Event('visibilitychange'))
     check(false)
-  } finally { host.dispose(); await rm(home, { recursive: true, force: true }) }
+  } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('窗口仍是当前窗口时锁屏或休眠，外层动效也停；解锁、唤醒后恢复', async () => {
@@ -660,7 +703,7 @@ it('窗口仍是当前窗口时锁屏或休眠，外层动效也停；解锁、�
       expect(foreground()).toBe('true')
       expect(pageDocument.documentElement.dataset.visible).toBe('true')
     }
-  } finally { host.dispose(); await rm(home, { recursive: true, force: true }) }
+  } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('仅授权手动选择的额外目录，重启后保留选择和撤权结果', async () => {
@@ -699,12 +742,12 @@ it('仅授权手动选择的额外目录，重启后保留选择和撤权结果'
     expect((await host.bridge.settings!.get()).disabled).toEqual(['approval', 'error'])
     expect((await host.bridge.settings!.get()).extraCodexHomes).toEqual([custom])
     expect((await host.bridge.files()).map(file => file.path).sort()).toEqual([log(primary), log(custom)].sort())
-  } finally { host.dispose(); await rm(home, { recursive: true, force: true }) }
+  } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('窗口创建后只补写核验通过的授权，缺少卷标识且设备号已变的旧目录保留重选提示', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'monitor-grant-upgrade-')))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const roots = ['旧目录', '已换设备号', '可核对卷'].map(name => join(home, name))
   for (const root of roots) await mkdir(join(root, 'sessions'), { recursive: true })
   const [first, second, third] = roots.map(pinCodexHome)
@@ -777,7 +820,7 @@ it('requires reselection when a selected sessions directory or its home changes 
     await symlink(join(root, 'previous'), sessions)
     expect(await host.bridge.read(log, 0, 20)).toBeNull()
     expect(await host.bridge.files()).toEqual([])
-  } finally { host.dispose(); await rm(home, { recursive: true, force: true }) }
+  } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('purges the window and tray when the last Codex home is removed while the primary is absent', async () => {
@@ -804,7 +847,7 @@ it('purges the window and tray when the last Codex home is removed while the pri
     await vi.waitFor(() => expect(snapshot.health?.codex?.status).toBe('missing'))
     expect(snapshot.sessions).toEqual([])
     expect(await host.bridge.read(log, 0, 1)).toBeNull()
-  } finally { stop(); host.dispose(); vi.unstubAllGlobals(); await rm(home, { recursive: true, force: true }) }
+  } finally { stop(); host.dispose(); vi.unstubAllGlobals(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('migrates a combined settings file without granting unverified paths and allows picker confirmation', async () => {
@@ -823,7 +866,7 @@ it('migrates a combined settings file without granting unverified paths and allo
     host.chooseRoot.mockResolvedValue({ canceled: false, filePaths: [worker] })
     expect((await host.bridge.settings!.addCodexHome()).invalidCodexHomes).toBeUndefined()
     expect(await host.bridge.files()).toHaveLength(1)
-  } finally { host.dispose(); await rm(home, { recursive: true, force: true }) }
+  } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('同批原生通知各自跳回来源，失败时定位原卡，静音保留计数', async () => {
@@ -981,7 +1024,7 @@ it('opens the monitor when a Codex question is answered during the notification 
     expect(show).toHaveBeenCalledOnce()
     expect(focus).not.toHaveBeenCalled()
     expect(external).not.toHaveBeenCalled()
-  } finally { monitor.close(); await rm(home, { recursive: true, force: true }) }
+  } finally { monitor.close(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 async function reviewHost(watch?: Parameters<typeof standaloneFixture>[1]) {
@@ -994,7 +1037,7 @@ async function reviewHost(watch?: Parameters<typeof standaloneFixture>[1]) {
     await writeFile(path, '{}\n')
   }
   const host = await standaloneFixture(home, watch ?? (() => { throw new Error('测试使用轮询') }))
-  onTestFinished(async () => { host.dispose(); await rm(home, { recursive: true, force: true }) })
+  onTestFinished(async () => { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
   host.chooseRoot.mockResolvedValueOnce({ canceled: false, filePaths: [extra] })
   expect((await host.bridge.settings!.addCodexHome()).extraCodexHomes).toContain(extra)
   const card = (path: string, id = 'a') => {
@@ -1404,9 +1447,26 @@ it('额度通知按分组、窗口、重置时间和原因去重，点击打开�
   expect(open).toHaveBeenCalledOnce()
 })
 
+it.each([
+  { agent: 'codex' }, { agent: 'claude' }, { agent: 'antigravity', group: 'Gemini' }, { agent: 'antigravity', group: 'Claude/GPT' }, { agent: 'antigravity' },
+] as const)('先快用完、后用完各提醒一次，直接用完只提醒一次，读数回升不再报：%o', who => {
+  for (const resetsAt of [Date.now() + 3_600_000, undefined]) for (const window of ['5h', 'week'] as const) {
+    const cell = { ...who, window, kind: 'low', observedAt: Date.now(), ...(resetsAt && { resetsAt }) } as const
+    const low = { ...cell, exhausted: false, left: 8 }, out = { ...cell, exhausted: true, left: 0 }, back = { ...cell, exhausted: false, left: 0 }
+    const titles = (...batches: (typeof low | typeof out)[]) => {
+      mock.notifications.length = 0
+      const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn())
+      for (const item of batches) tray.reportUsageAlerts([item])
+      return mock.notifications.map(notice => notice.title.replace(/^.*(?=额度)/u, ''))
+    }
+    expect(titles(low, low, out, out, back, low)).toEqual(['额度只剩 8%', '额度已用完'])
+    expect(titles(out, out, back, out)).toEqual(['额度已用完'])
+  }
+})
+
 it('额度 IPC 只发变更，整批校验，遵守来源和静音开关，断更要等新鲜数据恢复才再报', async () => {
   const home = await mkdtemp(join(tmpdir(), 'monitor-usage-alerts-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home)
   onTestFinished(() => host.dispose())
   const report = host.bridge.reportUsageAlerts
@@ -1476,7 +1536,7 @@ it('额度 IPC 只发变更，整批校验，遵守来源和静音开关，断�
 
 it('缺少重置时间的低额提醒经 IPC 去重，正文省略时间，提前用完必须带重置时间', async () => {
   const home = await mkdtemp(join(tmpdir(), 'monitor-usage-no-reset-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home)
   onTestFinished(() => host.dispose())
   const low = { observedAt: Date.now(), kind: 'low', exhausted: false, agent: 'codex', window: '5h', left: 8 } as const
@@ -1599,7 +1659,7 @@ it('额度重置时间只比上次通知晚超过半小时才重报，原重置�
 
 it('设置写入成功后重报相同额度，重新打开提醒或来源时只补一次', async () => {
   const home = await mkdtemp(join(tmpdir(), 'usage-settings-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home)
   onTestFinished(() => host.dispose())
   const settings = host.bridge.settings!
@@ -1639,7 +1699,7 @@ it('设置写入成功后重报相同额度，重新打开提醒或来源时只�
 
 it('IPC 投递跳过途中到期的额度和预测，同批有效提醒照发', async () => {
   const home = await mkdtemp(join(tmpdir(), 'usage-delivery-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home)
   onTestFinished(() => host.dispose())
   const now = Date.now()
@@ -1653,7 +1713,7 @@ it('IPC 投递跳过途中到期的额度和预测，同批有效提醒照发', 
 
 it('额度 IPC 可接收五组两个窗口各两种提醒的完整批次', async () => {
   const home = await mkdtemp(join(tmpdir(), 'usage-full-batch-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home)
   onTestFinished(() => host.dispose())
   const now = Date.now()
@@ -1704,7 +1764,7 @@ it('Codex 跳读后仍无会话头，窗口和托盘都收到选择题', async (
 
 it.each([['5h', 5], ['week', 168]] as const)('无重置时间的 %s 低额提醒穿过相同批次缓存，每超过一个窗口再发一次', async (window, hours) => {
   const home = await mkdtemp(join(tmpdir(), 'usage-window-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home)
   onTestFinished(() => host.dispose())
   const clock = vi.spyOn(Date, 'now')
@@ -1863,7 +1923,7 @@ it.each(['缺少会话头', '中段仍在追加'] as const)('首轮已有的选�
 
 it('低额读数丢失重置时间时，只提醒原重置时刻之后采集的新读数', async () => {
   const home = await mkdtemp(join(tmpdir(), 'usage-reset-lost-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home)
   onTestFinished(() => host.dispose())
   const start = Date.now(), resetsAt = start + 60_000
@@ -2410,7 +2470,7 @@ it('窗口已销毁时日志事件跳过 Electron 可见性查询', async () => 
     expect(() => change('change', 'demo/a.jsonl')).not.toThrow()
     vi.advanceTimersByTime(1500)
     expect(visible).not.toHaveBeenCalled()
-  } finally { host.dispose(); vi.useRealTimers(); await rm(home, { recursive: true, force: true }) }
+  } finally { host.dispose(); vi.useRealTimers(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
 })
 
 it('分片读完后后台换代，旧上报不会占用新题卡号，其他会话同轮正常提醒', async () => {
@@ -2876,7 +2936,7 @@ it('首扫之后旧卡补算读错时，同会话没有字节位置的新错误�
 
 it('额度提醒与等你确认开关互不影响，老用户迁移后保持独立且旧设置文件仍兼容旧版', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-quota-migration-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   // 老用户之前关闭了 approval，尚未生成 monitor-options.json。
   await writeFile(join(home, 'monitor-settings.json'), JSON.stringify(['approval']))
   const host = await standaloneFixture(home)
@@ -2935,7 +2995,7 @@ it('额度提醒与等你确认开关互不影响，老用户迁移后保持独�
 
 it('monitor-options.json 损坏时回退默认值并计入 settingsFileDamaged，保存前备份原文件', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-damaged-options-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const optionsPath = join(home, 'monitor-options.json')
   await writeFile(optionsPath, '{"quota":"bad"}')
   const host = await standaloneFixture(home)
@@ -2958,7 +3018,7 @@ it('monitor-options.json 损坏时回退默认值并计入 settingsFileDamaged�
 
 it('setOption 严格校验参数，openAtLogin 按系统返回值映射且读取出错回退 off', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-set-option-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const host = await standaloneFixture(home, undefined, undefined, { loginItem: { status: 'requires-approval' } })
   try {
     const invokeSettings = host.handlers.get('monitor:settings')!
@@ -3116,7 +3176,7 @@ it('开机自动启动且菜单栏可用时不弹主窗口，首扫和后台轮�
   vi.useFakeTimers()
   onTestFinished(() => vi.useRealTimers())
   const home = await mkdtemp(join(tmpdir(), 'dsh-login-launch-'))
-  onTestFinished(() => rm(home, { recursive: true, force: true }))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const file = join(home, '.claude/projects/demo/one.jsonl')
   await mkdir(join(file, '..'), { recursive: true })
   await writeFile(file, '{}\n')

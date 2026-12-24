@@ -3,6 +3,7 @@ import fs, { mkdir, readFile, stat, symlink, utimes, writeFile } from 'node:fs/p
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { command } from '../command.ts'
 import { ReadOnlyProcess } from '../../src/main/committee-run.ts'
 import * as changes from '../../src/main/changes.ts'
 import * as automations from '../../src/main/automations.ts'
@@ -18,6 +19,8 @@ const end = { type: 'result', subtype: 'success' }
 const hook = (id: string, tool_name = 'Edit', command = '') => ({ type: 'control_request', request_id: id,
   request: { subtype: 'hook_callback', input: { hook_event_name: 'PreToolUse', tool_name, tool_input: { command }, agent_id: '子' } } })
 const key = 'cg-1'
+/** 发话时自带的编号要是标准格式，别的不收。 */
+const sayId = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0')
 afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports() })
 
 function git(at: { dir: string; home: string }, ...args: string[]) {
@@ -43,7 +46,7 @@ it('每轮只让亲手写的话改删，归并后不丢标准和动手记录；�
   expect(first.from).toBe('付款成功')
   book.edit('a', edits(['加：能退款', '改 1：不付', '删 2']), false)
   expect(book.get('a').items.map(i => i.text)).toEqual(['能付款', '能取消', '能退款'])
-  book.edit('a', edits(['改 1：能付款', '删 2', '改 3：收到退款']), true)
+  book.edit('a', edits(['改 1：能付款 → 能付款', '删 2：能取消', '改 3：能退款 → 收到退款']), true)
   expect(book.get('a').items).toEqual([first, expect.objectContaining({ text: '收到退款', state: 'open' })])
   book.edit('b', edits(['能看订单']), false)
   book.get('b').doer.push('codex')
@@ -78,15 +81,17 @@ it('先处理已收到的标准，子助手写和派写同一件事只拦一次�
   expect(tasks.map(t => t.acceptance?.doer)).toEqual([['claude'], ['codex', 'claude']])
 })
 
-it('第一件事直接用当前阶段，不能自行删改，亲口改后保留原文', async () => {
+it('立项项目的第一件事不带阶段标准；另有要求照常列，亲口改后保留立项书原文', async () => {
   const at = await setup(), groups = at.open()
   const options = (groups as any).options
-  options.forGroup = () => ({ step: 1, proposal: { done: [], milestones: [{}, { title: '试用', pass: ['看到首页', '能下单'] }] } })
-  await groups.say(key, events('【标准】\n- 删 1\n- 改 2：不用下单', '【分工】目标：试用', end), undefined, [], false, '', '首项')
-  await until(async () => expect((await groups.chat(key))!.tasks[0]?.goal).toBe('试用'))
-  expect((await groups.chat(key))!.tasks[0]?.acceptance?.items.map(i => [i.text, i.from])).toEqual([['看到首页', '试用'], ['能下单', '试用']])
-  await groups.say(key, events('【标准】\n- 改 2：能撤单', end))
-  await until(async () => expect((await groups.chat(key))!.messages.at(-1)).toMatchObject({ accept: '首项', text: expect.stringContaining('立项书原文「能下单」') }))
+  options.forGroup = () => ({ step: 0, proposal: { done: [{ text: '能下单' }], milestones: [{ title: '试用', pass: ['看到首页'] }] } })
+  await groups.say(key, events('【汇报】好了', end), undefined, [], false, '', sayId(1))
+  await until(async () => expect((await groups.chat(key))!.messages.at(-1)!.text).toBe('好了'))
+  expect((await groups.chat(key))!.tasks[0]?.acceptance).toBeUndefined()
+  await groups.say(key, events('【标准】\n- 能下单（立项书 1）', end), undefined, [], false, '', undefined, sayId(1))
+  await until(async () => expect((await groups.chat(key))!.tasks[0]?.acceptance?.items).toMatchObject([{ text: '能下单', from: '能下单' }]))
+  await groups.say(key, events('【标准】\n- 改 1：能下单 → 能撤单', end), undefined, [], false, undefined, undefined, sayId(1))
+  await until(async () => expect((await groups.chat(key))!.messages.at(-1)).toMatchObject({ text: expect.stringContaining('立项书原文「能下单」') }))
 })
 
 it('文件证据只收项目内的普通文件和有效行号，拒绝密钥、父目录和链接', async () => {
@@ -120,7 +125,7 @@ it('动手的、关掉的、没有额度的跳过，虚假引用不给通过，�
   const { home, run, task, disabled, quotas } = await project()
   task.doer = ['claude']
   await mkdir(join(home, 'bin'))
-  await writeFile(join(home, 'bin/codex-worker'), '#!/bin/sh\necho 额度用完 >> "$HOME/调用"\nexit 75\n', { mode: 0o700 })
+  command(join(home, 'bin/codex-worker'), '#!/bin/sh\necho 额度用完 >> "$HOME/调用"\nexit 75\n')
   await writeFile(join(home, 'bin/agy-ask'), `#!/bin/sh
 test -n "$AGY_SKIP_FAMILIES" || exit 1
 echo 核对 >> "$HOME/调用"
@@ -160,7 +165,7 @@ it('中断恢复，用户可以改判，结论不被重复核对覆盖，改文�
   await run('改代码', again)
   expect(now.items[0]).toMatchObject({ state: 'unsure', why: expect.stringContaining('你看过之后又改了') })
   await again.judge('a', id, 'met', now.stamp!, 456)
-  again.edit('a', edits(['改 1：显示价格']), true)
+  again.edit('a', edits(['改 1：显示金额 → 显示价格']), true)
   await run('改文字', again)
   expect(now.items[0]).toMatchObject({ state: 'unsure', why: expect.stringContaining('你看过之后又改了') })
 })
@@ -168,7 +173,7 @@ it('中断恢复，用户可以改判，结论不被重复核对覆盖，改文�
 it('只认最后一轮本工作树真实跑过的检查，之后又改的不算，主群不重跑', async () => {
   const { dir, home, task, run, book } = await project()
   task.doer = ['claude', 'codex', 'antigravity']
-  book.edit('a', edits(['改 1：测试通过']), true)
+  book.edit('a', edits(['改 1：显示金额 → 测试通过']), true)
   const id = 'codex-worker/1', record = join(home, 'agent-tools/runs', id)
   task.write = { id, dir, startedAt: 1 }
   await mkdir(record, { recursive: true })
@@ -188,16 +193,16 @@ it('只认最后一轮本工作树真实跑过的检查，之后又改的不算�
 it('群里收尾后只问一回，关掉的助手不收资料；核对结果点回原任务，可改判并在重开后保留', async () => {
   const at = await project(), groups = at.open()
   await mkdir(join(at.home, 'bin'))
-  await writeFile(join(at.home, 'bin/codex-worker'), '#!/bin/sh\necho 不能调用 > "$HOME/关掉的助手"\n', { mode: 0o700 })
+  command(join(at.home, 'bin/codex-worker'), '#!/bin/sh\necho 不能调用 > "$HOME/关掉的助手"\n')
   at.disabled.push('codex')
-  await writeFile(join(at.home, 'bin/agy-ask'), `#!/usr/bin/env node
+  command(join(at.home, 'bin/agy-ask'), `#!/usr/bin/env node
 const fs = require('node:fs'), home = process.env.HOME
 const ids = [...process.argv.at(-1).matchAll(/"id":"([a-f0-9-]+)"/g)].map(m => m[1])
 fs.writeFileSync(home + '/分工', process.env.AGENT_ROLES_FILE)
 fs.appendFileSync(home + '/核对', '问')
 fs.writeFileSync(home + '/answer.md', JSON.stringify({ items: ids.map(id => ({ id, state: 'met', text: '金额已显示。', proof: { path: '页面', start: 1, end: 1 } })) }))
 console.log('记录目录：' + home)
-`, { mode: 0o700 })
+`)
   await groups.say(key, events('【标准】\n- 金额可见\n- 金额正确', hook('写'), '【汇报】好了', end))
   const current = async () => (await groups.chat(key))!.tasks[0]!
   await until(async () => expect((await current()).acceptance?.checkedAt).toBeDefined())
@@ -246,7 +251,7 @@ it('后台通知不沿用刚才那句话的改删权限', async () => {
   const at = await setup(), groups = at.open()
   const notice = { type: 'control_request', request_id: '通知',
     request: { subtype: 'hook_callback', input: { hook_event_name: 'UserPromptSubmit', prompt: '<task-notification>交回' } } }
-  await groups.say(key, events('【标准】\n- 原文\n- 保留', '【标准】\n- 改 1：亲口改', notice,
+  await groups.say(key, events('【标准】\n- 原文\n- 保留', '【标准】\n- 改 1：原文 → 亲口改', notice,
     '【标准】\n- 改 1：自己改\n- 删 2\n- 加：补充', hook('写'), '【汇报】好了', end))
   await until(async () => expect((await groups.chat(key))!.tasks[0]?.acceptance?.items.map(i => i.text)).toEqual(['亲口改', '保留', '补充']))
 })
@@ -276,8 +281,10 @@ echo '${JSON.stringify({ result: JSON.stringify({ items: [{ id: task.items[0]!.i
 it('点停下会中止核对，不把中止当成没法核对', async () => {
   const at = await project(), groups = at.open()
   await mkdir(join(at.home, 'bin'))
-  await writeFile(join(at.home, 'bin/codex-worker'), '#!/bin/sh\necho 核对 > "$HOME/正在核对"\nsleep 30\n', { mode: 0o700 })
+  command(join(at.home, 'bin/codex-worker'), '#!/bin/sh\necho 核对 > "$HOME/正在核对"\nsleep 30\n')
   await groups.say(key, events('【标准】\n- 显示金额', hook('写'), '【汇报】好了', end))
+  // 假的 Claude 和假的 Codex 第一次运行都要等系统扫描，分两步等，不合用一个时限。
+  await until(async () => expect((await groups.chat(key))!.tasks[0]?.acceptance?.items[0]?.state).toBe('checking'))
   await until(async () => expect(await readFile(join(at.home, '正在核对'), 'utf8')).toContain('核对'))
   expect((await groups.chat(key))!.tasks[0]?.acceptance?.items[0]?.state).toBe('checking')
   await groups.halt(key)
@@ -292,7 +299,7 @@ it('只读核对的用量归到这件事，下一件不重复记', async () => {
   options.usage = async request => usage.read(request)
   const checker = await at.available()
   checker.binary.path = join(at.home, '核对用量')
-  await writeFile(checker.binary.path, `#!/usr/bin/env node
+  command(checker.binary.path, `#!/usr/bin/env node
 let data = ''
 process.stdin.on('data', chunk => data += chunk)
 process.stdin.on('end', () => {
@@ -300,13 +307,32 @@ process.stdin.on('end', () => {
   const result = JSON.stringify({ items: [{ id, state: 'unsure', text: '缺少依据。' }] })
   console.log(JSON.stringify({ result, usage: { input_tokens: 5, output_tokens: 2 } }))
 })
-`, { mode: 0o700 })
+`)
   at.available.mockResolvedValueOnce(await at.available()).mockResolvedValueOnce(checker)
   await groups.say(key, events('【标准】\n- 显示金额', hook('派写', 'Bash', 'codex-worker . 改'), '【汇报】好了', end))
   await until(async () => expect((await groups.chat(key))!.tasks[0]?.tokens).toEqual({ claude: 7 }))
   await groups.say(key, events('【汇报】回答另一个问题', end))
   await until(async () => expect((await groups.chat(key))!.tasks.map(t => t.tokens)).toEqual([undefined, { claude: 7 }]))
   expect((await groups.chat(key))!.today).toEqual({ claude: 7 })
+})
+
+it('核对完重新统计时，先留着原来的用量，不短暂变空', async () => {
+  const at = await project(), groups = at.open()
+  const options = (groups as any).options as GroupsOptions, reading = vi.fn()
+  let hold = false
+  options.usage = async request => {
+    if (hold) { reading(); await new Promise(() => {}) }
+    const tasks = new Map(request.parts.map(part => [part.id, { claude: 5 }]))
+    return { sources: new Map(), tasks, today: { claude: 5 }, last: new Map(), lastAt: Date.now() }
+  }
+  vi.spyOn(TaskCheck.prototype, 'run').mockResolvedValue('逐条核对完了')
+  await groups.say(key, events('【标准】\n- 显示金额', hook('派写', 'Bash', 'codex-worker . 改'), end))
+  await until(async () => expect((await groups.chat(key))!.tasks[0]?.tokens).toEqual({ claude: 5 }))
+  hold = true
+  await groups.say(key, events('【汇报】好了', end))
+  await until(async () => expect((await groups.chat(key))!.messages.some(m => m.text === '逐条核对完了')).toBe(true))
+  await until(async () => { await groups.chat(key); expect(reading).toHaveBeenCalled() })
+  expect((await groups.chat(key))!.tasks.at(-1)?.tokens).toEqual({ claude: 5 })
 })
 
 it('同样内容改时间、暂存和提交不影响核对，真正修改或删除才变', async () => {
@@ -333,7 +359,7 @@ it('每次可列五条，追加和归并超过五条重开仍在，拒绝改删�
   expect.soft(book.edit('a', edits(['改 1：改名', '删 2']), false)).toMatch(/亲口|亲自/u)
   expect.soft(book.edit('a', edits(['删 99']), true)).toMatch(/编号|第 99/u)
   book.edit('c', edits(['唯一']), true)
-  expect.soft(book.edit('c', edits(['删 1']), true)).toContain('一条')
+  expect.soft(book.edit('c', edits(['删 1：' + book.get('c').items[0]!.text]), true)).toContain('一条')
   await book.save()
   expect((await AcceptanceBook.load(path)).get('a').items.map(i => i.text)).toEqual(['显示金额', ...'甲乙丙丁戊己'])
 })
@@ -344,6 +370,9 @@ it('带引号、前缀和多段命令都认派写，拿不准只记动手，真�
     expect.soft(writer('Bash', { command })).toBe('codex')
   expect.soft(writer('Bash', { command: 'git status && cat 说明' })).toBeUndefined()
   expect.soft(writer('Bash', { command: 'env X=1 codex-worker --read . 看 2>&1' })).toBeUndefined()
+  expect.soft(writer('Bash', { command: 'time env -i X=1 codex-worker . 改' })).toBe('codex')
+  // 只查装在哪儿，不是派活。
+  expect.soft(writers('Bash', { command: 'command -v codex-worker' })).not.toContain('codex')
   expect.soft(writer('Bash', { command: 'nohup "/有 空格/agy-worker" . 改 >/dev/null 2>&1 &' })).toBe('antigravity')
   expect.soft(writer('Bash', { command: 'git diff --output=改动' })).toBe('claude')
   const at = await setup(), groups = at.open()
@@ -431,16 +460,11 @@ it('核对只按 Gemini 组判断 Antigravity 额度', async () => {
   expect(ask.mock.calls.map(call => call[2])).toEqual(['antigravity'])
 })
 
-it('立项标准写入失败也不把已送达的话报成失败', async () => {
-  const at = await setup(), groups = at.open()
-  ;(groups as any).options.forGroup = () => ({ step: 0, proposal: { done: [], milestones: [{ title: '试用', pass: ['看到首页'] }] } })
-  vi.spyOn(AcceptanceBook.prototype, 'save').mockRejectedValueOnce(new Error('不能保存'))
-  expect(await groups.say(key, events('【汇报】好了', end), undefined, [], false, '', '首项')).toBe('ok')
-  expect((await groups.chat(key))!.messages.filter(m => m.id === '首项')).toHaveLength(1)
-})
-
 it('进度和只看不中止核对，发新活不等旧进程退完，退出受现有时限约束', async () => {
   const at = await setup(), groups = at.open(Date.now, undefined, 80)
+  // 先等假的 Claude 跑起来，第一次运行的系统扫描不算进下面的时限。
+  await groups.say(key, events('【汇报】在', end))
+  await until(async () => expect((await at.said(groups)).at(-1)![2]).toBe('在'))
   const wait = Promise.withResolvers<void>(), stop = vi.fn(async () => {})
   ;(groups as any).checks.set(key, { check: { stop }, done: wait.promise })
   const timeout = new Promise(resolve => setTimeout(() => resolve('超时'), 1800))
@@ -466,9 +490,9 @@ it('新的一件收尾后补核对中断的上一件；旧事能按当前内容�
     ] }))
   await groups.say(key, events('【标准】\n- 显示金额', hook('写'), '【汇报】好了', end))
   await until(async () => { await groups.chat(key); expect(ask).toHaveBeenCalledOnce() })
-  const next = groups.say(key, events('【汇报】另一件完成', end))
-  wait.resolve('中止')
-  await next
+  // 新的一件收下以后才停正在做的核对，停了那边才有回音。
+  vi.spyOn(ReadOnlyProcess.prototype, 'stop').mockImplementation(async () => wait.resolve('中止'))
+  await groups.say(key, events('【汇报】另一件完成', end))
   await until(async () => expect((await groups.chat(key))!.tasks[1]?.acceptance?.checkedAt).toBeDefined())
   const old = (await groups.chat(key))!.tasks[1]!
   expect(ask).toHaveBeenCalledTimes(2)
@@ -508,6 +532,72 @@ it.runIf(process.platform === 'darwin')('重跑时原副本也有新文件，保
   expect(ask).toHaveBeenCalledOnce()
 })
 
+it('没人能核对和回答对不上的，下次收尾重新核对；看不出和三家都动过手的不重来', async () => {
+  const at = await project(), ask = vi.spyOn(ReadOnlyProcess.prototype, 'run')
+  const out = (...agents: string[]) => at.quotas.mockResolvedValue(agents.map(agent => ({ agent, state: 'out', left: 0, window: 'week' })) as never)
+  at.task.doer = ['claude']
+  out('codex', 'antigravity')
+  await at.run('一')
+  expect(at.task.items[0]).toMatchObject({ state: 'unsure', why: '没动过手的助手目前都不可用或额度已用完。' })
+  expect(ask).not.toHaveBeenCalled()
+  out()
+  ask.mockResolvedValue('错')
+  // 旧记录没有这个标记，按那两句固定的理由认出来。
+  for (const why of ['你看过之后又改了。核对的回答没能和标准一一对应。', '没动过手的助手目前都不可用或额度已用完。']) {
+    at.task.items = [{ id: at.task.items[0]!.id, text: '显示金额', state: 'unsure', why }]
+    await at.book.save()
+    ask.mockClear()
+    await at.run('旧记录', await AcceptanceBook.load(at.path))
+    expect(ask).toHaveBeenCalledTimes(2)
+  }
+  const again = await AcceptanceBook.load(at.path), item = () => again.get('a').items[0]!
+  expect(item()).toMatchObject({ state: 'unsure', why: '核对的回答没能和标准一一对应。' })
+  // 核对的进程没起来也一样。
+  ask.mockClear().mockRejectedValue(new Error('没起来'))
+  await at.run('三', again)
+  expect(ask).toHaveBeenCalledTimes(2)
+  expect(item().state).toBe('unsure')
+  ask.mockClear().mockResolvedValue(answer(at).replace('"met"', '"unsure"'))
+  await at.run('四', again)
+  expect(ask).toHaveBeenCalledOnce()
+  expect(item()).toMatchObject({ state: 'unsure' })
+  await at.run('五', again)
+  expect(ask).toHaveBeenCalledOnce()
+  again.get('a').doer = ['claude', 'codex', 'antigravity']
+  again.get('a').stamp = '又改动'
+  await at.run('六', again)
+  expect(item()).toMatchObject({ why: '三家都动过手，没有其他助手能独立核对。' })
+  expect(item()).not.toHaveProperty('retry')
+})
+
+it('给旧事的一条下结论，不把其余条目当成按现在的内容核对过', async () => {
+  let shift = 0
+  const at = await project(), groups = at.open(() => Date.now() + shift)
+  const state: Record<string, string> = { 好看: 'unsure' }
+  const ask = vi.spyOn(ReadOnlyProcess.prototype, 'run').mockImplementation(async (_, __, ___, prompt) => JSON.stringify({
+    items: [...prompt.matchAll(/"id":"([a-f0-9-]{36})","text":"([^"]*)"/gu)].map(([, id, text]) => ({ id, state: state[text!] ?? 'met', text: '页面上是这样。', proof: { path: '页面', start: 1, end: 1 } })) }))
+  const old = async () => (await groups.chat(key))!.tasks.find(task => task.id === sayId(1))!.acceptance!
+  const states = async () => (await old()).items.map(item => item.state)
+  await groups.say(key, events('【标准】\n- 有金额\n- 好看', hook('写'), '【汇报】好了', end), undefined, [], false, undefined, sayId(1))
+  await until(async () => expect(await states()).toEqual(['met', 'unsure']))
+  await groups.say(key, events('【汇报】另一件完成', end), undefined, [], false, undefined, sayId(2), 'new')
+  await until(async () => expect((await groups.chat(key))!.tasks.find(task => task.id === sayId(2))?.state).toBe('done'))
+  await writeFile(join(at.dir, '页面'), '没有了')
+  state.有金额 = 'unmet'
+  const calls = ask.mock.calls.length
+  expect(await groups.judge(key, sayId(1), (await old()).items[1]!.id, 'met')).toBe(true)
+  const said = (await groups.chat(key))!.messages.at(-1)!.text
+  expect.soft(said).toBe('「好看」你看过后确认做到了。其余标准还是之前核对的结果。')
+  shift += 31_000
+  await groups.say(key, events('【总结】看过了', end), undefined, [], false, undefined, sayId(3), sayId(1))
+  await until(async () => expect(await states()).toEqual(['unmet', 'met']))
+  expect(ask).toHaveBeenCalledTimes(calls + 1)
+  expect((await old()).items[1]).toMatchObject({ proof: [{ kind: 'seen' }] })
+  // 按同一份内容下的结论不会反复引出核对。
+  for (let i = 0; i < 3; i++) { shift += 31_000; await groups.chat(key); await new Promise(done => setTimeout(done, 50)) }
+  expect(ask).toHaveBeenCalledTimes(calls + 1)
+})
+
 it('查看、测试、提交和派活正文不记 Claude，写进项目才提醒', async () => {
   const body = '"$(cat <<\'EOF\'\n请核对 "金额" > 0\nEOF\n)"'
   for (const command of ['find . -name "*.ts"', "sed -n '1,5p' 文件", "awk '{print $1}' 文件", 'sort 文件', 'jq . 文件',
@@ -515,7 +605,7 @@ it('查看、测试、提交和派活正文不记 Claude，写进项目才提醒
     'agent-quota', 'echo ok > /tmp/out', 'codex-worker --read . ' + body + ' > /tmp/结果 2>&1']) {
     expect.soft(writers('Bash', { command }), command).toEqual([])
   }
-  expect.soft(writers('Bash', { command: 'codex-worker . ' + body + ' >>/tmp/out 2>&1' })).toEqual(['codex'])
+  for (const tool of ['Bash', 'Monitor']) expect.soft(writers(tool, { command: 'codex-worker . ' + body + ' >>/tmp/out 2>&1' }), tool).toEqual(['codex'])
   for (const command of ['find . -delete', 'find . -exec 改 {} \\;', "awk '{print > \"结果\"}' 文件"]) {
     expect.soft(writer('Bash', { command })).toBe('claude')
   }
@@ -531,6 +621,103 @@ it('只问不改的问答收尾后不留待核对标准', async () => {
   await groups.say(key, events('【标准】\n- 解释金额', hook('查', 'Bash', 'find . -name 页面'), '【汇报】回答了', end))
   await until(async () => expect((await groups.chat(key))!.tasks[0]?.state).toBe('done'))
   expect((await groups.chat(key))!.tasks[0]?.acceptance).toBeUndefined()
+})
+
+it('改删标准要带编号和原文，对不上就不动，原文里有箭头也认得', async () => {
+  const book = await AcceptanceBook.load(join((await setup()).home, '标准'))
+  book.edit('a', edits(['有金额', '从草稿 → 发布', '能退款']), false)
+  const texts = () => book.get('a').items.map(item => item.text)
+  for (const line of ['删 1', '改 1：新的', '改 1', '删 1：能退款', '改 1：能退款 → 能换货', '改 1：有金额 → ', '改 1：有金额和税 → 新的', '删 1：有金额和税']) {
+    expect.soft(book.edit('a', edits([line]), true), line).toBe('第 1 条是「有金额」，写的原文对不上，原标准没动。')
+  }
+  expect(book.edit('a', edits(['改 1：有金额 → ' + '长'.repeat(61)]), true)).toContain('超过 60 字')
+  expect(texts()).toEqual(['有金额', '从草稿 → 发布', '能退款'])
+  expect(book.edit('a', edits(['改 2：从草稿 → 发布 → 能发布', '删 3：能退款']), true)).toBe('做到什么算完：「从草稿 → 发布」改成「能发布」，删去「能退款」。')
+  expect(texts()).toEqual(['有金额', '能发布'])
+})
+
+it('以前存下的多行、带加粗、结尾是空格的标准，照原文也能改和删；对不上仍不动', async () => {
+  const path = join((await setup()).home, '标准')
+  const texts = ['改登录页\n按钮放大\n字体换掉', '把 **标题** 改粗', '结尾是空格 ', '能退款']
+  await writeFile(path, JSON.stringify({ a: { items: texts.map((text, i) => ({ id: '第' + i, text, state: 'open' })), doer: [], original: {}, seen: {}, costs: [] } }))
+  for (const [copied, left] of [
+    [['删 1：改登录页 按钮放大 字体换掉', '删 2：把 标题 改粗', '删 3：结尾是空格'], ['能退款']],
+    [['改 1：改登录页  按钮放大 字体换掉 → 能登录', '改 2：把 **标题** 改粗 → 标题醒目', '改 3：结尾是空格 → 没有空格'], ['能登录', '标题醒目', '没有空格', '能退款']],
+    [['删 1：改登录页', '删 2：把标题改粗', '改 3：结尾 → 没有空格'], ['改登录页 按钮放大 字体换掉', '把 标题 改粗', '结尾是空格', '能退款']],
+  ] as const) {
+    const book = await AcceptanceBook.load(path)
+    book.edit('a', edits([...copied]), true)
+    expect(book.get('a').items.map(item => item.text)).toEqual(left)
+  }
+})
+
+it('接着做一件已有标准的事，把带编号的现有标准一起交给 Claude；新的一件和只看不带', async () => {
+  const at = await project(), groups = at.open()
+  await groups.say(key, events('【标准】\n- 有金额\n- 能退款', hook('写'), end), undefined, [], false, undefined, sayId(1))
+  await until(async () => expect((await groups.chat(key))!.tasks[0]?.acceptance?.items).toHaveLength(2))
+  await groups.say(key, events('【汇报】另说一件', end), undefined, [], false, undefined, sayId(2), 'new')
+  await groups.say(key, events('【汇报】看看', end), undefined, [], true, undefined, sayId(3), sayId(1))
+  await groups.say(key, events('【汇报】第二条不要了', '【标准】\n- 删 2：能退款', end), undefined, [], false, undefined, sayId(4), sayId(1))
+  await until(async () => expect((await groups.chat(key))!.tasks.find(task => task.id === sayId(1))!.acceptance!.items.map(item => item.text)).toEqual(['有金额']))
+  const texts = await at.texts()
+  expect(texts.filter(text => text.includes('1. 有金额')).map(text => /另说一件|看看|第二条不要了/u.exec(text)?.[0])).toEqual(['第二条不要了'])
+  expect(texts.find(text => text.includes('第二条不要了'))).toContain('现有标准，要改要删时照抄编号和原文：\n1. 有金额\n2. 能退款\n')
+})
+
+const rewriting = ['npx eslint . --fix', 'eslint --fix-type problem --fix src', 'npm run lint -- --fix', 'npm run lint:fix', 'npm run test:fix', 'yarn test:format',
+  'npm test -- -u', 'npx vitest run -u', 'pnpm test --update', 'jest --updateSnapshot', 'pnpm test:update-snapshots', 'node --test --test-update-snapshots',
+  'pytest --snapshot-update', 'pytest --inline-snapshot=fix', 'pytest --inline-snapshot=create', 'pytest --inline-snapshot=trim', 'pytest --inline-snapshot=report,update', 'pytest --inline-snapshot fix', 'pytest --force-regen', 'npx vitest -u=true', 'npx vitest run -u=all', 'go test ./... -update', 'go test ./... -update-golden',
+  'npm run test:u', 'npm run test:snap', 'pnpm test:snapshots:update', 'npm run test:snapshot:u', 'npm run test:snapshots-write', 'npm run test:snapshotUpdate', 'npm run test:snapshot -- -u', 'npm run lint:write', 'npm run lint -- --write', 'npm run lint -- --apply',
+  'UPDATE_SNAPSHOTS=1 npm test', 'env UPDATE_SNAPSHOT=true npm test', 'CI=1 UPDATE_GOLDEN=1 go test ./...', 'UPDATE_EXPECT=1 cargo test', 'INSTA_UPDATE=always cargo test', 'SNAPSHOT_UPDATE=1 pytest',
+  'UPDATE_SNAPS=true go test ./...', 'TRYBUILD=overwrite cargo test', 'SNAPSHOT=update npm test', 'cargo test -- --bless', 'BLESS=1 cargo test',
+  'npm run lint:autofix', 'npm run test:overwrite', 'npm run test:accept', 'npm run test:record', 'pnpm test:bless', 'npm run test:approve', 'npm run test:regen', 'pnpm test:regenerate', 'APPROVE=1 npm test', 'REGENERATE=1 npm test',
+  'time UPDATE_SNAPSHOTS=1 npm test', 'env -i UPDATE_SNAPSHOTS=1 npm test', 'env -u CI UPDATE_SNAPSHOTS=1 npm test', 'time -p npm run lint:fix', '! UPDATE_SNAPSHOTS=1 npm test',
+  '{ UPDATE_SNAPSHOTS=1 npm test; }', 'command -p env UPDATE_SNAPSHOTS=1 npm test', 'timeout -k 5 60 env UPDATE_SNAPSHOTS=1 npm test', 'nohup npx eslint . --fix',
+  'caffeinate -i npm test -- -u', 'nice -n 5 npm run lint:fix', 'exec npx eslint . --fix', 'sudo -u 谁 UPDATE_SNAPSHOTS=1 npm test']
+it('带自动修复或更新快照的检查算动过手，也不当成只跑检查的依据', () => {
+  for (const command of rewriting) {
+    expect.soft(writers('Bash', { command }), command).toEqual(['claude'])
+    expect.soft(outcome(command, '# pass 5\n# fail 0'), command).toBeUndefined()
+  }
+  for (const command of ['npx eslint . --fix-dry-run', 'npx eslint .', 'npm test -- --grep=update', 'npm run test:prefix', 'npx vitest run --update=false',
+    'npx vitest run -u=false', 'npm run test:unit', 'go test ./... -update=false', 'UPDATE_SNAPSHOTS=0 npm test', 'INSTA_UPDATE=no cargo test', 'NO_UPDATE_NOTIFIER=1 npm test', 'pytest --inline-snapshot=report',
+    'time npm test', 'env -i CI=1 npm test', 'env -u CI npm test', 'timeout 60 npm test', 'SNAPSHOT=check npm test', 'TRYBUILD=wip cargo test', 'npm run test:recorder', 'npm run test:acceptance', 'npm run test -- --bless=false',
+    'npm run test:snapshot', 'pnpm test:snapshots', 'pytest --inline-snapshot=short-report', 'pytest --inline-snapshot=disable', 'pytest --inline-snapshot report', 'npm run test:golden', 'npm run test:approved', 'npm run test:regenerated', 'APPROVE=0 npm test', 'REGENERATE=false npm test',
+    'caffeinate -t 60 npm test', 'nice -n 5 npm test', 'nice -5 npm test', 'exec npm test', 'sudo -nu 谁 npm test',
+    'sort -u 文件', 'rg -- --fix package.json', 'git push -u origin 分支', 'echo npm test -u']) {
+    expect.soft(writers('Bash', { command }), command).toEqual([])
+  }
+  for (const command of ['npx eslint . --fix-dry-run', 'npx vitest run --update=false', 'UPDATE_SNAPSHOTS=0 npm test', 'NO_UPDATE_NOTIFIER=1 npm test', 'npm run test:snapshot', 'pnpm test:snapshots', 'APPROVE=0 npm test']) expect(outcome(command), command).toBe(true)
+})
+
+it('套着别的命令派活，仍记成派给的那一家动手', () => {
+  for (const wrap of ['caffeinate', 'caffeinate -dis', 'caffeinate -i -t 3600', 'caffeinate -it 3600', 'caffeinate -w 123', 'nice', 'nice -n 5', 'nice -5', 'nice --adjustment 5', '/usr/bin/nice -n -5',
+    'exec', 'exec -a 名字', 'exec -cl', 'sudo', 'sudo -u 谁', 'sudo -nu 谁', 'sudo --user 谁 -g 组', 'sudo -E -- ', 'sudo -u 谁 A=1', 'nohup caffeinate -i nice -n 5', 'A=1 exec env B=2']) {
+    expect.soft(writers('Bash', { command: wrap + ' codex-worker . 改' }), wrap).toEqual(['codex'])
+    expect.soft(writers('Bash', { command: wrap + ' agy-worker . 改' }), wrap).toEqual(['antigravity'])
+    expect.soft(writers('Bash', { command: wrap + ' codex-worker --read . 看' }), wrap).toEqual([])
+  }
+  for (const command of ['sudo rm 文件', 'exec 改', 'caffeinate -t 60 改', 'nice -n 5 改', 'nice', 'sudo -v']) expect.soft(writers('Bash', { command }), command).toEqual(['claude'])
+  // 套了命令的检查，通过了不作证，写明没通过的才算；换了目录的都不算。
+  for (const wrap of ['caffeinate -t 60', 'nice -n 5', 'exec', 'sudo -u 谁']) {
+    expect.soft(outcome(wrap + ' npm test', '# pass 5\n# fail 0'), wrap).toBeUndefined()
+    expect.soft(outcome(wrap + ' npm test', '# pass 5\n# fail 2'), wrap).toBe(false)
+  }
+  for (const wrap of ['sudo -D /别处', 'sudo -nD /别处', 'sudo --chdir=/别处', 'sudo -R /别处']) expect.soft(outcome(wrap + ' npm test', '# pass 5\n# fail 2'), wrap).toBeUndefined()
+})
+
+it.each([['认得的写法', 'npx eslint . --fix', ['claude']], ['没认出来的写法', 'npm test', []]])('只靠命令改了文件，标准留着并照常核对 %s', async (_, command, doer) => {
+  const at = await project(), groups = at.open()
+  const ask = vi.spyOn(ReadOnlyProcess.prototype, 'run').mockImplementation(async (_host, _folder, _agent, prompt) =>
+    JSON.stringify({ items: [{ id: /"id":"([a-f0-9-]+)"/u.exec(prompt)![1], state: 'met', text: '写法统一了。', proof: { path: '页面', start: 1, end: 1 } }] }))
+  await groups.say(key, events('【标准】\n- 代码写法统一', hook('改', 'Bash', command)))
+  // 群里报出标准时，开工前的内容已经记好。
+  await until(async () => expect((await groups.chat(key))!.messages.some(m => m.text.includes('做到什么算完'))).toBe(true))
+  await until(async () => expect(await readFile(join(at.dir, '答复'), 'utf8')).toContain('改'))
+  await writeFile(join(at.dir, '页面'), '新写法')
+  ;(groups as any).live.get(key).child.stdout.emit('data', [{ type: 'assistant', message: { content: [{ type: 'text', text: '【汇报】好了' }] } }, end].map(row => JSON.stringify(row)).join('\n') + '\n')
+  await until(async () => expect((await groups.chat(key))!.tasks[0]?.acceptance).toMatchObject({ items: [{ state: 'met' }], doer }))
+  expect(ask).toHaveBeenCalledOnce()
 })
 
 it('副本重跑没通过不作证，派活正式检查没通过仍可证明没做到', async () => {
@@ -585,6 +772,44 @@ it('检查里真有凭据整条不用', async () => {
   await at.run('核对')
   expect(ask.mock.calls[0]![3]).not.toContain('通过但有')
   expect(at.task.items[0]?.state).toBe('unsure')
+})
+
+it.each(['新文件夹', '新文件夹还没提交过', '子模块'])('里面套着的另一个版本库（%s）改了内容也算改动，只提交不算；同一项目的内层工作树不算', async reason => {
+  const at = await project(), inner = { ...at, dir: join(at.dir, '工具') }
+  await mkdir(join(inner.dir, '深'), { recursive: true })
+  git(inner, 'init', '-q')
+  await writeFile(join(inner.dir, '深/代码'), '一')
+  if (reason !== '新文件夹还没提交过') { git(inner, 'add', '.'); git(inner, 'commit', '-qm', '工具') }
+  git(at, 'add', ...(reason === '子模块' ? ['页面', '工具'] : ['页面']))
+  git(at, 'commit', '-qm', '初稿')
+  const state = () => codeState(at.dir, at.home), first = await state()
+  expect((await state()).stamp).toBe(first.stamp)
+  await writeFile(join(inner.dir, '深/代码'), '二')
+  const changed = await state()
+  expect(changed.stamp).not.toBe(first.stamp)
+  expect(changed.paths).toContain('工具/深/代码')
+  expect(changed.last).toBeGreaterThanOrEqual((await stat(join(inner.dir, '深/代码'))).mtimeMs)
+  git(inner, 'add', '.')
+  git(inner, 'commit', '-qm', '改了工具')
+  const saved = await state()
+  expect(saved.stamp).toBe(changed.stamp)
+  expect(saved.paths).toContain('工具')
+  git(at, 'worktree', 'add', '-q', '--detach', '另一份')
+  await writeFile(join(at.dir, '另一份/页面'), '别的活')
+  expect((await state()).stamp).toBe(changed.stamp)
+})
+
+it('这件事只改了里面套着的版本库，做完也会核对', async () => {
+  const at = await project(), inner = { ...at, dir: join(at.dir, '工具') }
+  await mkdir(inner.dir)
+  git(inner, 'init', '-q')
+  await writeFile(join(inner.dir, '代码'), '一')
+  const start = await codeState(at.dir, at.home)
+  at.task.before = start.stamp
+  await writeFile(join(inner.dir, '代码'), '二')
+  await at.run('第一轮')
+  expect(at.task.stamp).not.toBe(undefined)
+  expect(at.task.items[0]!.state).not.toBe('open')
 })
 
 it('单个文件读不了时仍有稳定摘要，其他内容变化照常识别', async () => {
@@ -707,6 +932,21 @@ it('运行记录按调用配对，子助手最后一次失败覆盖先前通过�
   const [other, ask, done] = at.bash('另', 'pnpm typecheck', '类型正常')
   const item = await at.finish([...at.bash('先', 'npm test', '先前成功'), start, other, before, ask, result, done, '【汇报】测试通过了'])
   expect(item).toMatchObject({ state: 'unmet', proof: [{ by: 'monitor', raw: 'npm test\nExit code 1\n最后出错了' }] })
+})
+
+it('轮到乙时，甲的后台帮手写文件、跑检查：查的是甲的标准，结果也只作甲的依据', async () => {
+  const at = await observedProject(), book: AcceptanceBook = await (at.groups as any).book(key), [first] = book.tasks.keys()
+  const start = { type: 'system', subtype: 'task_started', task_id: '甲的帮手', tool_use_id: '派', task_type: 'local_agent' }
+  await at.groups.say(key, events({ type: 'assistant', message: { content: [{ type: 'tool_use', id: '派', name: 'Agent', input: {} }] } }, start,
+    { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: '甲的帮手' }] }, end))
+  const rows = [...at.bash('跑检查', 'npm test', '完成', false, '派'), hook('帮手写')]
+  for (const row of rows) if ('request' in row) Object.assign(row.request.input, { agent_id: '甲的帮手', tool_use_id: row.request_id === '帮手写' ? '写一处' : '跑检查' })
+  expect(await at.groups.say(key, events(...rows, '【汇报】乙在做', end), undefined, [], false, undefined, undefined, 'new')).toBe('ok')
+  await until(async () => expect((await at.said(at.groups)).at(-1)?.[2]).toBe('乙在做'))
+  const answers = await readFile(join(at.dir, '答复'), 'utf8')
+  expect(answers).toContain('帮手写')
+  expect(answers).not.toContain('还没列标准')
+  expect([...book.tasks].filter(([, task]) => task.observed?.length).map(([id]) => id)).toEqual([first])
 })
 
 it.each([

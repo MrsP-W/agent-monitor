@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, open, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -9,6 +9,7 @@ import { completeUtf8Length } from '../shared/log-slice.ts'
 import {
   isAgyReviewModel,
   outcomeResults,
+  type ContextUse,
   type DispatchDetail,
   type DispatchReason,
   type DispatchRun,
@@ -17,6 +18,7 @@ import {
   type DispatchStop,
   type OutcomeResult,
 } from '../shared/dispatch.ts'
+import { failureText } from '../shared/failure-text.ts'
 import type { EffectLog, GroupLog } from './log-usage.ts'
 import { uuid } from './chat-cli.ts'
 import { accountError } from './chat-output.ts'
@@ -42,6 +44,8 @@ const EFFECT_SCRIPTS = ['codex-worker', 'agy-worker', 'codex-review'] as const
 const WRITE_EFFECT_SCRIPTS = ['codex-worker', 'agy-worker'] as const
 const OUTCOME_RESULT_SET = new Set<string>(outcomeResults)
 const TRY_DIR_PATTERN = /^try-[1-9]\d*$/u
+/** agy-worker 因额度用完换模型、或没连上会话再试一次时，把那次的记录移进「模型名-次数」。 */
+const SWAP_DIR_PATTERN = /^(?:gemini|claude)-[a-z0-9.-]+-\d$/u
 const MAX_TRY_DIRS = 50
 const MAX_EFFECT_SCAN_DIRS = 2000
 const MAX_CHECKED_NO_OUTCOME = 20_000
@@ -95,8 +99,7 @@ const AUTO_STOP_TIME_LIMIT_PATTERN = /已自动停止[：:]\s*总时长超过|�
 const AUTO_STOP_STALLED_PATTERN = /已自动停止[：:].*没有任何进展/u
 const SANDBOX_ERROR_PATTERN =
   /sandbox[-_\s]*(?:denied|blocked|violation|reject|restrict|error|exec)|blocked by sandbox|denied by sandbox|operation not permitted|read-only file system|permission denied|not permitted|denied_actions|动作被拒绝|命中禁止名单|沙箱(?:拦截|拒绝|禁止)/iu
-const NETWORK_ERROR_PATTERN =
-  /(?:request|connect(?:ion)?|network|socket|tls|handshake|read|write|http|api|fetch|rpc|grpc|gateway)[^\n]{0,20}time(?:d)?\s*out|(?:error|err|fail(?:ed)?)[:\s]+timeout\b|\b(?:timed\s+out|etimedout|esockettimedout|deadline_exceeded|econnreset|econnrefused|enotfound|eai_again|ehostunreach|enetunreach|und_err_connect_timeout|und_err_headers_timeout|und_err_body_timeout)\b|fetch failed|network error|socket hang up|connection (?:reset|refused|closed|failed)|(?:网络|连接|请求)超时|网络错误/iu
+const networkErrors = [failureText('timeout'), failureText('offline')]
 
 export interface DispatchReasonInput {
   state: DispatchRun['state']
@@ -131,7 +134,7 @@ export function classifyDispatchReason({ state, exitCode, stderr = '' }: Dispatc
     if (account === 'quota') return accountError(lines.join('\n'))
     if (account) return account
     if (SANDBOX_ERROR_PATTERN.test(line)) return 'sandbox'
-    if (NETWORK_ERROR_PATTERN.test(line)) return 'network'
+    if (networkErrors.some(pattern => pattern.test(line))) return 'network'
   }
   return undefined
 }
@@ -150,8 +153,10 @@ export interface DispatchOptions {
   stopTimeoutMs?: number
   stopPollMs?: number
   sleep?: (ms: number) => Promise<void>
-  /** 「来源」里关掉的助手不读它的记录。 */
+  /** 设置里关掉的助手不读它的记录。 */
   disabled?: () => readonly string[]
+  /** 记下总指挥自己点停了哪些活的文件，一行一个编号；不给就只在这次运行里记得。 */
+  stopsFile?: string
   /** 成效扫描每阶段最多扫描的派活目录数，默认 2000。 */
   effectScanLimit?: number
 }
@@ -211,6 +216,8 @@ export interface EffectWriteRun {
   endedAt?: number
   exitCode?: number
   running: boolean
+  /** 总指挥自己点停的。 */
+  byMe?: true
   outcome?: ParsedOutcome
   logs: EffectLog[]
   /** 必要日志缺失、不可读或触到上限；有此标记时这件活不给用量。 */
@@ -247,14 +254,9 @@ export interface EffectRunsData {
   outcomeSince: number | null
 }
 
-/** 临时目录（/tmp、/private/tmp 下）不计入成效。 */
+/** 临时目录不计入成效：/tmp 和系统给每个用户的 /var/folders，连同它们在 /private 下的真实位置。 */
 export function isTempDir(dir: string): boolean {
-  if (!dir || !isAbsolute(dir)) return false
-  const normalized = resolve(dir)
-  return normalized === '/tmp'
-    || normalized.startsWith('/tmp/')
-    || normalized === '/private/tmp'
-    || normalized.startsWith('/private/tmp/')
+  return isAbsolute(dir) && /^(?:\/private)?\/(?:tmp|var\/folders)(?:\/|$)/u.test(resolve(dir))
 }
 
 interface ParsedDispatch {
@@ -273,6 +275,15 @@ interface ParsedExit {
   endedAt: number
 }
 
+/** 一件活的一轮。打回重做时脚本把上一轮的记录移进 try-1、try-2…，正在进行的这一轮留在记录目录里。 */
+interface RunRound {
+  dir: string
+  path: string
+  /** 从 0 起的先后次序，用来对上 clock 里的哪一段。 */
+  order: number
+  isRoot: boolean
+}
+
 interface RunDirEntry {
   id: string
   script: ScriptName
@@ -286,6 +297,9 @@ interface RunCandidate {
   exit: ParsedExit | null
   recovering: boolean
 }
+
+/** 步骤从哪条记录读。Antigravity 做的审查自己没有步骤，要读它内层那次提问的。 */
+type StepSource = Pick<RunCandidate, 'id' | 'runDir' | 'meta' | 'exit'> & { taskRaw: string }
 
 interface RawStep {
   at: number
@@ -838,6 +852,11 @@ export class Dispatch {
   private readonly sleep: (ms: number) => Promise<void>
   private readonly disabled: () => readonly string[]
   private readonly effectScanLimit: number
+  private readonly stopsFile: string | undefined
+  /** 总指挥自己点停的活。进程被谁结束的，派活记录里看不出来，只能在他点的时候记。 */
+  private stops: Promise<Set<string>> | undefined
+  /** 正在「都停下」的对话，和点下去的时间。 */
+  private readonly halts = new Map<string, number>()
 
   private readonly dispatchCache = new Map<string, FileCache<ParsedDispatch | null>>()
   private readonly exitCache = new Map<string, FileCache<ParsedExit | null>>()
@@ -847,6 +866,8 @@ export class Dispatch {
   private readonly eventIdCache = new Map<string, FileCache<string | null>>()
   private readonly effectEventIdCache = new Map<string, FileCache<{ thread: string | null; truncated: boolean }>>()
   private readonly nativePathCache = new Map<string, string>()
+  /** 干完了还是对不上自己那份记录的只读活，以后也对不上，不用每次再找一遍。 */
+  private readonly lostAsks = new Set<string>()
   private readonly rollouts = new Map<string, string | null>()
   private indexing: Promise<void> | undefined
   private readonly nativeLogCache = new Map<string, NativeLogState>()
@@ -866,6 +887,7 @@ export class Dispatch {
     this.stopPollMs = options.stopPollMs ?? 500
     this.sleep = options.sleep ?? (ms => delay(ms))
     this.disabled = options.disabled ?? (() => [])
+    this.stopsFile = options.stopsFile
     this.effectScanLimit = Math.max(1, options.effectScanLimit ?? MAX_EFFECT_SCAN_DIRS)
   }
 
@@ -1075,29 +1097,40 @@ export class Dispatch {
     return value
   }
 
-  /** 仅从 events.jsonl（含 try-N 子目录）轻量提取会话编号，用于历史追齐和排除时段初筛，不触发 rollout 索引。 */
-  private async readRunThreads(runDir: string, agent: 'codex' | 'antigravity'): Promise<{ thread: string; threads: string[] }> {
-    const entries = await readdir(runDir).catch(() => [])
-    const tryNames = entries
+  /** 按先后列出一件活每一轮的记录，最后一个是记录目录本身。用量、步骤和成效共用。swaps 是换模型前没做成的几次，只用来算用量和认会话，不算一轮。 */
+  private async rounds(runDir: string): Promise<{ rounds: RunRound[]; swaps: RunRound[]; incomplete: boolean }> {
+    const entries = await readdir(runDir).catch(() => null)
+    if (!entries) return { rounds: [], swaps: [], incomplete: true }
+    const names = entries
       .filter(name => TRY_DIR_PATTERN.test(name))
       .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)))
-      .slice(0, MAX_TRY_DIRS)
-
-    const sources: { dir: string; path: string; isRoot: boolean }[] = []
-    for (const name of tryNames) {
-      const tryDir = join(runDir, name)
-      const dirInfo = await lstat(tryDir).catch(() => null)
-      if (!dirInfo || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) continue
-      const realDir = await realpath(tryDir).catch(() => null)
-      if (!realDir || realDir !== tryDir || !isInsideRoot(realDir, runDir)) continue
-      sources.push({ dir: realDir, path: join(realDir, 'events.jsonl'), isRoot: false })
+    const swapped = entries.filter(name => SWAP_DIR_PATTERN.test(name)).sort()
+    let incomplete = names.length > MAX_TRY_DIRS || swapped.length > MAX_TRY_DIRS
+    const collect = async (list: string[]) => {
+      const found: RunRound[] = []
+      for (const [order, name] of list.slice(0, MAX_TRY_DIRS).entries()) {
+        const dir = join(runDir, name)
+        const info = await lstat(dir).catch(() => null)
+        if (!info?.isDirectory() || await realpath(dir).catch(() => null) !== dir) {
+          incomplete = true
+          continue
+        }
+        found.push({ dir, path: join(dir, 'events.jsonl'), order, isRoot: false })
+      }
+      return found
     }
-    sources.push({ dir: runDir, path: join(runDir, 'events.jsonl'), isRoot: true })
+    const swaps = await collect(swapped), rounds = await collect(names)
+    rounds.push({ dir: runDir, path: join(runDir, 'events.jsonl'), order: names.length, isRoot: true })
+    return { rounds, swaps, incomplete }
+  }
 
+  /** 仅从 events.jsonl（含前几轮和换模型前的子目录）轻量提取会话编号，用于历史追齐和排除时段初筛，不触发 rollout 索引。 */
+  private async readRunThreads(runDir: string, agent: 'codex' | 'antigravity'): Promise<{ thread: string; threads: string[] }> {
+    const { rounds, swaps } = await this.rounds(runDir)
     let rootThread = ''
     let fallbackThread = ''
     const threads = new Set<string>()
-    for (const source of sources) {
+    for (const source of [...swaps, ...rounds]) {
       const info = await lstat(source.path).catch(() => null)
       if (!info || info.isSymbolicLink() || !info.isFile()) continue
       const real = await realpath(source.path).catch(() => null)
@@ -1112,51 +1145,22 @@ export class Dispatch {
     return { thread: rootThread || fallbackThread, threads: [...threads] }
   }
 
-  /** 收集本次派活根目录和 try-1/、try-2/… 子目录中的会话编号与用量日志文件，拒绝符号链接并标记必要日志是否缺失或超限。 */
-  private async collectEffectLogs(
+  /** 收集本次派活每一轮的会话编号与用量日志文件，拒绝符号链接并标记必要日志是否缺失或超限。 */
+  private async collectLogs(
     runDir: string,
     agent: 'codex' | 'antigravity',
     endedAt: number | undefined,
     needLogs: boolean,
     rolloutScan?: { indexed: boolean },
   ): Promise<{ thread: string; threads: string[]; logs: EffectLog[]; incomplete: boolean }> {
-    let incomplete = false
-    let entries: string[]
-    try {
-      entries = await readdir(runDir)
-    } catch {
-      return { thread: '', threads: [], logs: [], incomplete: needLogs }
-    }
-    const allTryNames = entries
-      .filter(name => TRY_DIR_PATTERN.test(name))
-      .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)))
-    if (allTryNames.length > MAX_TRY_DIRS) incomplete = true
-    const tryNames = allTryNames.slice(0, MAX_TRY_DIRS)
-
-    const sources: { dir: string; path: string; isRoot: boolean }[] = []
-    for (const name of tryNames) {
-      const tryDir = join(runDir, name)
-      const dirInfo = await lstat(tryDir).catch(() => null)
-      if (!dirInfo || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
-        incomplete = true
-        continue
-      }
-      const realDir = await realpath(tryDir).catch(() => null)
-      if (!realDir || realDir !== tryDir || !isInsideRoot(realDir, runDir)) {
-        incomplete = true
-        continue
-      }
-      sources.push({ dir: realDir, path: join(realDir, 'events.jsonl'), isRoot: false })
-    }
-    sources.push({ dir: runDir, path: join(runDir, 'events.jsonl'), isRoot: true })
-
+    let { rounds, swaps, incomplete } = await this.rounds(runDir)
     let rootThread = ''
     let fallbackThread = ''
     const threads = new Set<string>()
     const logs: EffectLog[] = []
     const seenFiles = new Set<string>()
 
-    for (const source of sources) {
+    for (const source of [...swaps, ...rounds]) {
       let info
       try {
         info = await lstat(source.path, { bigint: true })
@@ -1314,17 +1318,41 @@ export class Dispatch {
     }
   }
 
-  private parentRunId(parent: string, runsReal: string): string | null {
-    if (!parent || !isAbsolute(parent) || parent.includes('\0')) return null
-    // parent 指向父记录目录下的尝试子目录（如 .../agy-ask-plan/<run>/codex），去掉末尾一层得到父记录目录。
-    const parentDir = dirname(parent.replace(/\/+$/u, ''))
+  private runIdOf(dir: string, runsReal: string): string | null {
     for (const base of [runsReal, this.runsDir]) {
-      const rel = relative(base, parentDir)
+      const rel = relative(base, dir)
       if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue
       const normalized = rel.split(sep).join('/')
       if (parseRunId(normalized)) return normalized
     }
     return null
+  }
+
+  /** 转派出去的活，parent 指向父记录目录下的尝试子目录（如 .../agy-ask-plan/<run>/codex），去掉末尾一层得到父记录目录。 */
+  private parentRunId(parent: string, runsReal: string): string | null {
+    if (!parent || !isAbsolute(parent) || parent.includes('\0')) return null
+    return this.runIdOf(dirname(parent.replace(/\/+$/u, '')), runsReal)
+  }
+
+  /** Antigravity 做的审查由 codex-review 在里面再调一次 agy-ask，parent 直接写审查的记录目录。返回那次审查的编号。 */
+  private outerReviewId(meta: ParsedDispatch, runsReal: string): string | null {
+    if (!meta.script.startsWith('agy-ask-') || !isAbsolute(meta.parent) || meta.parent.includes('\0')) return null
+    const id = this.runIdOf(meta.parent.replace(/\/+$/u, ''), runsReal)
+    return id?.startsWith('codex-review/') ? id : null
+  }
+
+  /** 看单次审查的细节时，找出它内层那次提问。内层随即开工，从审查开始那一刻往后找。 */
+  private async innerAsk(runsReal: string, id: string): Promise<StepSource | undefined> {
+    const from = basename(id).slice(0, 15)
+    const next = parseDay(`${from.slice(0, 4)}-${from.slice(4, 6)}-${from.slice(6, 8)}`)
+    if (!next) return
+    const until = dayStamp(new Date(next.end + 1))
+    const dirs = await this.scanRunDirs(runsReal, name => name.slice(0, 15) >= from && name.slice(0, 8) <= until,
+      KNOWN_SCRIPTS.filter(script => script.startsWith('agy-ask-')))
+    for (const entry of dirs.sort(compareRunDirOldest)) {
+      const item = await this.readCandidate(runsReal, entry, meta => this.outerReviewId(meta, runsReal) === id)
+      if (item) return { ...item, taskRaw: await this.readTaskText(item.runDir, item.meta.script, SMALL_FILE_BYTES) }
+    }
   }
 
   /** 停活前靠这里认人：必须是 bash 正在执行 ~/bin 里的那个脚本，启动时间也对得上。编辑器打开同名文件不算。 */
@@ -1334,6 +1362,35 @@ export class Dispatch {
     const command = /^(?:\S*\/)?bash (.+)$/su.exec(info.command)?.[1]
     const path = join(this.home, 'bin', name)
     return command === path || !!command?.startsWith(path + ' ')
+  }
+
+  private stopped() {
+    return this.stops ??= (this.stopsFile ? readFile(this.stopsFile, 'utf8').catch(() => '') : Promise.resolve('')).then(text => new Set(text.split('\n').filter(Boolean)))
+  }
+
+  /** 没存上也不能挡住停活，这次运行里照样记得。 */
+  private async rememberStop(id: string) {
+    (await this.stopped()).add(id)
+    if (!this.stopsFile) return
+    await mkdir(dirname(this.stopsFile), { recursive: true, mode: 0o700 }).then(() => appendFile(this.stopsFile!, id + '\n', { mode: 0o600 })).catch(() => {})
+  }
+
+  /** 是不是总指挥自己点停的。做完的、自动停下的（124）和额度用完的（75）照它本来的原因算。 */
+  private async stoppedByMe(id: string, session: string, exit: ParsedExit | null, script: ScriptName) {
+    if (exit && (exit.code === 124 || exit.code === 75 || this.exitState(script, exit.code) === 'done')) return false
+    if ((await this.stopped()).has(id)) return true
+    // 点「都停下」时 Claude 可能刚又派出一件，跟着它一起结束，没有单独停过。
+    const at = this.halts.get(session)
+    if (at === undefined || !exit || this.exitState(script, exit.code) !== 'stopped' || exit.endedAt < Math.floor(at / 1000) * 1000) return false
+    await this.rememberStop(id)
+    return true
+  }
+
+  /** 总指挥点了「都停下」：这些对话里从现在起被停掉的活都算他停的，用完调用返回的函数。 */
+  halting(sessions: Iterable<string>): () => void {
+    const list = [...sessions], at = this.now()
+    for (const session of list) this.halts.set(session, at)
+    return () => { for (const session of list) if (this.halts.get(session) === at) this.halts.delete(session) }
   }
 
   private exitState(script: ScriptName, code: number): DispatchRun['state'] {
@@ -1476,13 +1533,22 @@ export class Dispatch {
     return { path: best, root: candidates.root }
   }
 
-  /** 派活脚本每 5 秒记一次「时间 进度文件大小」，据此知道每一行是什么时候写的。 */
-  private async readClock(runDir: string): Promise<{ at: number; size: number }[]> {
-    const read = await readSafeFile(join(runDir, 'clock'), runDir, SMALL_FILE_BYTES)
-    return (read?.text ?? '').split('\n').flatMap(line => {
+  /**
+   * 派活脚本每 5 秒记一次「时间 进度文件大小」，据此知道每一行是什么时候写的。
+   * 打回重做后进度文件从头写，clock 仍接着往后记，大小一变小就是下一轮。按轮次分段返回；某一轮还没记过就没有那一段，不能拿上一轮的时间顶替。
+   */
+  private async readClock(runDir: string): Promise<{ at: number; size: number }[][]> {
+    const read = await readSafeFile(join(runDir, 'clock'), runDir, MAX_TEXT_BYTES)
+    const parts: { at: number; size: number }[][] = []
+    for (const line of (read?.text ?? '').split('\n')) {
       const match = /^(\d{1,12}) (\d{1,15})$/u.exec(line)
-      return match ? [{ at: Number(match[1]) * 1000, size: Number(match[2]) }] : []
-    })
+      if (!match) continue
+      const mark = { at: Number(match[1]) * 1000, size: Number(match[2]) }
+      const part = parts.at(-1)
+      if (part && mark.size >= part.at(-1)!.size) part.push(mark)
+      else parts.push([mark])
+    }
+    return parts
   }
 
   /** 续接可能跨天，只索引日期目录里的文件名，不读取其他会话的内容。 */
@@ -1521,44 +1587,41 @@ export class Dispatch {
   /** 群记录里的旧派活可能已不在快照中。按原编号核对目录和时间，不读取任务正文或报告。 */
   async usageLogs(ids: string[]): Promise<GroupLog[]> {
     const root = await this.resolvedRunsRoot()
-    if (!root) return []
-    const logs = await mapLimited(ids, IO_CONCURRENCY, async (id): Promise<GroupLog | undefined> => {
+    if (!root) {
+      // 一次都没派过，或派活脚本卸掉了，没有可算的；文件夹读不出来就不能当成没用过。
+      if (ids.length) await lstat(this.runsDir).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
+      return []
+    }
+    const runs = (await mapLimited(ids, IO_CONCURRENCY, async id => {
       const run = await this.resolveRunDir(root, id)
-      if (!run || scriptDisabled(run.script, this.disabled())) return
+      if (!run || scriptDisabled(run.script, this.disabled())) return []
       const meta = await this.readDispatch(run.dir, run.script)
-      if (!meta) return
+      if (!meta) return []
       const agent = agentFor(meta.script, meta.model)
-      if (this.disabled().includes(agent)) return
+      if (this.disabled().includes(agent)) return []
       const exit = await this.readExit(run.dir)
-      let path = join(run.dir, 'events.jsonl')
-      if (agent === 'codex') {
-        const head = await readSafeFile(path, run.dir, 4096)
-        if (!head) return
-        let thread: string | undefined
-        for (const line of head.text.split('\n')) {
-          let row
-          try { row = JSON.parse(line) } catch { continue }
-          if (row?.type === 'thread.started' && uuid(row.thread_id)) { thread = row.thread_id.toLowerCase(); break }
-        }
-        if (!thread) return
-        const log = await this.rollout(thread, exit?.endedAt)
-        if (!log || await realpath(log.path).catch(() => null) !== log.path) return
-        path = log.path
-      }
-      if (run.script.startsWith('agy-ask-')) {
-        if (!meta.session.startsWith(checkSession)) return
-        const body = extractTaskBody(meta.script, await this.readTaskText(run.dir, meta.script, SMALL_FILE_BYTES))
-        const log = this.matchAgyAskTranscript(id, meta.startedAt, body, await this.loadBrainCandidates([{ id, meta }]))
-        if (!log) return
-        path = log.path
-      }
-      const info = await lstat(path, { bigint: true }).catch(() => null)
-      if (!info?.isFile()) return
-      return { agent, path, dev: String(info.dev), ino: String(info.ino), session: meta.session,
-        ...(meta.session.startsWith(checkSession) && { checkRun: id }),
+      const base = { id, agent, session: meta.session, ...(meta.session.startsWith(checkSession) && { checkRun: id }),
         startedAt: meta.startedAt, ...(exit && { endedAt: exit.endedAt }) }
+      return [{ id, run, meta, agent, exit, base, ask: run.script.startsWith('agy-ask-') }]
+    })).flat()
+    // 只读的活不写派活记录，要在 Antigravity 自己的对话记录里按开工时间和任务原文对。
+    const asks = runs.filter(({ id, ask }) => ask && !this.lostAsks.has(id)), candidates = asks.length ? await this.loadBrainCandidates(asks) : null
+    const logs = await mapLimited(runs, IO_CONCURRENCY, async ({ id, run, meta, agent, exit, base, ask }): Promise<GroupLog[]> => {
+      if (ask) {
+        if (this.lostAsks.has(id)) return []
+        const body = extractTaskBody(meta.script, await this.readTaskText(run.dir, meta.script, SMALL_FILE_BYTES))
+        const log = this.matchAgyAskTranscript(id, meta.startedAt, body, candidates)
+        const info = log && await lstat(log.path, { bigint: true }).catch(() => null)
+        if (info?.isFile()) return [{ ...base, path: log!.path, dev: String(info.dev), ino: String(info.ino) }]
+        if (exit && candidates?.entries.length) this.lostAsks.add(id)
+        return []
+      }
+      const { logs, incomplete } = await this.collectLogs(run.dir, agent, exit?.endedAt, true)
+      // 打回重做的几轮合成一份存，上一轮的记录移走后不会和先前存下的数重复相加。
+      const source = agent === 'antigravity' ? join(run.dir, 'events.jsonl') : undefined
+      return logs.map(({ path, dev, ino }) => ({ ...base, path, dev, ino, ...(source && { source, ...(incomplete && { partial: true as const }) }) }))
     })
-    return logs.filter(log => log !== undefined)
+    return logs.flat()
   }
 
   private async codexUsage(thread: string, startedAt: number, endedAt?: number) {
@@ -1580,10 +1643,10 @@ export class Dispatch {
   }
 
   /** 首页和详情会同时读同一份日志，共用一次读取，免得步骤重复。 */
-  private readSteps(logPath: string, allowedRoot: string, format: LogFormat) {
+  private readSteps(logPath: string, allowedRoot: string, format: LogFormat, order = 0) {
     const running = this.reading.get(logPath)
     if (running) return running
-    const started = this.readNewSteps(logPath, allowedRoot, format).finally(() => this.reading.delete(logPath))
+    const started = this.readNewSteps(logPath, allowedRoot, format, order).finally(() => this.reading.delete(logPath))
     this.reading.set(logPath, started)
     return started
   }
@@ -1593,6 +1656,7 @@ export class Dispatch {
     logPath: string,
     allowedRoot: string,
     format: LogFormat,
+    order: number,
   ): Promise<NativeLogState | undefined> {
     let handle
     try {
@@ -1631,10 +1695,10 @@ export class Dispatch {
 
       // 事件过大截尾时，另读开头的会话编号。
       if (format === 'codex' && skipLeadingPartial) {
-        const thread = await this.readThreadId(allowedRoot)
+        const thread = await this.readThreadId(dirname(logPath))
         if (thread) state.thread = thread
       }
-      const clock = format === 'codex' ? await this.readClock(allowedRoot) : []
+      const clock = format === 'codex' ? (await this.readClock(allowedRoot))[order] ?? [] : []
       const consumeLine = (lineBuf: Buffer, end: number) => {
         if (!lineBuf.length) return
         if (countCompactions) return parseUsage(lineBuf, format, state)
@@ -1701,6 +1765,68 @@ export class Dispatch {
     }
   }
 
+  /** 模型已经写完回报、脚本正在验收或审查。看把关文件是不是比进度文件新，打回重做后进度文件会重新变成最新的。 */
+  private async gatePhase(runDir: string): Promise<DispatchRun['gate']> {
+    const [events, review, ...checks] = await Promise.all(['events.jsonl', 'review.log', 'gate.msg', 'gate.log'].map(async name => {
+      const info = await lstat(join(runDir, name), { bigint: true }).catch(() => null)
+      return info?.isFile() ? info.mtimeNs : undefined
+    }))
+    if (events === undefined) return undefined
+    if (review !== undefined && review > events) return 'review'
+    return checks.some(at => at !== undefined && at > events) ? 'check' : undefined
+  }
+
+  /** 新一轮还没记过时间时，看它的进度文件什么时候建的；文件也还没建，就看上一轮什么时候移走的。 */
+  private async reopenedAt(rounds: readonly RunRound[]) {
+    for (const path of [rounds.at(-1)!.path, rounds.at(-2)!.dir]) {
+      const info = await lstat(path).catch(() => null)
+      if (info) return Math.floor(info.mtimeMs)
+    }
+  }
+
+  /** 读一条记录的全部步骤和上下文用量。打回重做过的，前几轮的步骤也在内。 */
+  private async readRunSteps(
+    { id, runDir, meta, exit, taskRaw }: StepSource,
+    running: boolean,
+    brainCandidates: { root: string; entries: { path: string; header: BrainHeader }[] } | null,
+  ): Promise<{ steps: RawStep[]; usage?: Pick<ContextUse, 'used' | 'compactions'> | undefined; resumedAt?: number | undefined }> {
+    if (meta.script.startsWith('agy-ask-')) {
+      const log = this.matchAgyAskTranscript(id, meta.startedAt, extractTaskBody(meta.script, taskRaw), brainCandidates)
+      return { steps: log ? (await this.readSteps(log.path, log.root, 'antigravity'))?.steps ?? [] : [] }
+    }
+    const { rounds } = await this.rounds(runDir)
+    // 打回后刚开始的一轮还没有步骤，动静从它重新开工算起。
+    const parts = running && rounds.length > 1 ? await this.readClock(runDir) : []
+    const resumedAt = parts.length >= rounds.length ? parts.at(-1)![0]!.at : running && rounds.length > 1 ? await this.reopenedAt(rounds) : undefined
+    if (agentFor(meta.script, meta.model) === 'codex') {
+      const logs: NativeLogState[] = []
+      let current: RawStep | null | undefined
+      for (const round of rounds) {
+        const log = await this.readSteps(round.path, runDir, 'codex', round.order)
+        if (!log) continue
+        logs.push(log)
+        if (!running || !round.isRoot) continue
+        if (log.current === undefined) log.current = await this.runningCommand(runDir)
+        current = log.current
+      }
+      const thread = logs.findLast(log => log.thread)?.thread
+      return { resumedAt, steps: [...logs.flatMap(log => log.steps), ...(current ? [current] : [])],
+        usage: thread ? await this.codexUsage(thread, meta.startedAt, exit?.endedAt) : undefined }
+    }
+    if (meta.script !== 'agy-worker') return { steps: [] }
+    // 几轮续接的是同一段会话，步骤都在它的原始日志里；用量取最近一轮的，压缩次数逐轮相加。
+    let used: number | undefined, thread: string | undefined, compactions = 0
+    for (const round of rounds) {
+      const events = await this.readSteps(round.path, runDir, 'agy-events')
+      used = events?.used ?? used
+      thread = events?.thread ?? thread
+      compactions += events?.checkpoints ?? 0
+    }
+    const log = thread ? await this.findAgyWorkerTranscript(thread) : null
+    return { resumedAt, steps: log ? (await this.readSteps(log.path, log.root, 'antigravity'))?.steps ?? [] : [],
+      ...(used !== undefined && { usage: { used, ...(compactions && { compactions }) } }) }
+  }
+
   private projectSteps(rawSteps: readonly RawStep[], startedAt: number, until: number, limit: number): { steps: DispatchStep[]; files: number; lastStepAt: number } {
     const filtered = rawSteps
       .filter(step => step.at >= startedAt && step.at <= until)
@@ -1729,6 +1855,7 @@ export class Dispatch {
     taskRaw: string,
     brainCandidates: { root: string; entries: { path: string; header: BrainHeader }[] } | null,
     stepLimit: number,
+    inner?: StepSource,
   ): Promise<DispatchRun> {
     let state: DispatchRun['state']
     let endedAt: number | undefined
@@ -1738,49 +1865,36 @@ export class Dispatch {
     } else {
       state = this.isProcessAliveForRun(processMap.get(meta.pid), meta) ? 'running' : 'lost'
     }
+    const byMe = state !== 'running' && state !== 'done' && await this.stoppedByMe(id, meta.session, exit, meta.script)
+    // 他点停时脚本可能来不及写结束记录，或收尾时按出错退出，都是他停的。
+    if (byMe) state = 'stopped'
 
     const stderrTail = state === 'failed' && exit && exit.code !== 75 ? await this.readStderrTail(runDir) : ''
     const reason = classifyDispatchReason({ state, exitCode: exit?.code, stderr: stderrTail })
 
-    let nativeLog: { path: string; root: string } | null = null
-    let usage: DispatchRun['context']
     const agent = agentFor(meta.script, meta.model)
-    const format: 'codex' | 'antigravity' = agent
-    if (format === 'codex') {
-      nativeLog = { path: join(runDir, 'events.jsonl'), root: runDir }
-    } else if (meta.script === 'agy-worker') {
-      const events = await this.readSteps(join(runDir, 'events.jsonl'), runDir, 'agy-events')
-      if (events?.used !== undefined) usage = { used: events.used, ...(events.checkpoints && { compactions: events.checkpoints }) }
-      if (events?.thread) nativeLog = await this.findAgyWorkerTranscript(events.thread)
-    } else if (meta.script.startsWith('agy-ask-')) {
-      const body = extractTaskBody(meta.script, taskRaw)
-      nativeLog = this.matchAgyAskTranscript(id, meta.startedAt, body, brainCandidates)
-    }
-
-    const log = nativeLog ? await this.readSteps(nativeLog.path, nativeLog.root, format) : undefined
-    if (format === 'codex' && log?.thread) usage = await this.codexUsage(log.thread, meta.startedAt, endedAt)
-    const logged = log?.steps ?? []
-    const running = state === 'running' && format === 'codex'
-    if (running && log && log.current === undefined) log.current = await this.runningCommand(runDir)
-    const current = running && log?.current
-    const rawSteps = current ? [...logged, current] : logged
+    const source = inner ?? { id, runDir, meta, exit, taskRaw }
+    const { steps: rawSteps, usage, resumedAt } = await this.readRunSteps(source, state === 'running', brainCandidates)
+    const gate = state === 'running' && (WRITE_EFFECT_SCRIPTS as readonly string[]).includes(meta.script) ? await this.gatePhase(runDir) : undefined
     // 同一个 Antigravity 会话可以续接几次，只取这一次派出到结束之间的步骤。
-    const until = endedAt === undefined || format === 'codex' ? Infinity : endedAt + PID_START_GRACE_MS
+    const until = endedAt === undefined || agent === 'codex' ? Infinity : endedAt + PID_START_GRACE_MS
     const { steps, files, lastStepAt } = this.projectSteps(rawSteps, meta.startedAt, until, stepLimit)
-    const lastAt = Math.max(meta.startedAt, endedAt ?? 0, lastStepAt)
+    const lastAt = Math.max(meta.startedAt, endedAt ?? 0, resumedAt ?? 0, lastStepAt)
 
     return {
       id,
       agent,
       role: roleFor(meta.script, taskRaw),
       model: meta.model,
-      ...(usage && { context: { ...usage, ...(meta.limit !== undefined && { limit: meta.limit }) } }),
+      ...(usage && { context: { ...usage, ...(source.meta.limit !== undefined && { limit: source.meta.limit }) } }),
       title: extractTitle(meta.script, meta.dir, taskRaw),
       dir: meta.dir,
       session: meta.session,
       state,
+      ...(gate && { gate }),
       ...(exit && { exitCode: exit.code }),
       ...(reason !== undefined && { reason }),
+      ...(byMe && { byMe }),
       startedAt: meta.startedAt,
       ...(endedAt !== undefined && { endedAt }),
       lastAt,
@@ -1835,23 +1949,31 @@ export class Dispatch {
     select?: (items: RunCandidate[]) => RunCandidate[],
   ): Promise<{ runs: DispatchRun[]; transfers: Map<string, string> }> {
     const transfers = new Map<string, string>()
+    // 审查的内层提问不另列一件，步骤算在那次审查里。
+    const inner = new Map<string, RunCandidate>()
+    const reviews = new Set(visible.filter(item => item.meta.script === 'codex-review').map(item => item.id))
     for (const item of visible) {
       const parentId = this.parentRunId(item.meta.parent, runsReal)
       if (parentId) transfers.set(parentId, item.id)
+      const review = this.outerReviewId(item.meta, runsReal)
+      if (review && reviews.has(review)) inner.set(review, item)
     }
+    const hidden = new Set([...transfers.keys(), ...[...inner.values()].map(item => item.id)])
 
     const newest = (a: RunCandidate, b: RunCandidate) => b.meta.startedAt - a.meta.startedAt || b.id.localeCompare(a.id)
-    const deduped = visible.filter(item => !transfers.has(item.id))
+    const deduped = visible.filter(item => !hidden.has(item.id))
     const kept = (select ? select(deduped) : deduped).sort(newest)
 
-    const askRuns = kept.filter(item => item.meta.script.startsWith('agy-ask-'))
+    const askRuns = kept.map(item => inner.get(item.id) ?? item).filter(item => item.meta.script.startsWith('agy-ask-'))
     const brainCandidates = askRuns.length
       ? await this.loadBrainCandidates(askRuns)
       : null
 
     const runs = await mapLimited(kept, IO_CONCURRENCY, async item => {
       const taskRaw = await this.readTaskText(item.runDir, item.meta.script, SMALL_FILE_BYTES)
-      return this.buildRun(item.id, item.runDir, item.meta, item.exit, processMap, taskRaw, brainCandidates, SNAPSHOT_STEPS)
+      const ask = inner.get(item.id)
+      return this.buildRun(item.id, item.runDir, item.meta, item.exit, processMap, taskRaw, brainCandidates, SNAPSHOT_STEPS,
+        ask && { ...ask, taskRaw: await this.readTaskText(ask.runDir, ask.meta.script, SMALL_FILE_BYTES) })
     })
 
     return { runs, transfers }
@@ -1881,6 +2003,7 @@ export class Dispatch {
     const candidates = scanned.filter((item): item is RunCandidate => item !== null)
     const activePids = candidates.filter(c => !c.exit).map(c => c.meta.pid)
     const processMap = activePids.length ? await this.inspectProcesses(activePids) : new Map<number, DispatchProcessInfo>()
+    await this.rereadExitedCandidates(candidates, processMap)
 
     const running = (item: RunCandidate) => !item.exit && this.isProcessAliveForRun(processMap.get(item.meta.pid), item.meta)
     const visible = candidates.filter(c => c.exit || c.recovering || c.meta.startedAt >= cutoff || running(c))
@@ -1919,6 +2042,7 @@ export class Dispatch {
     const candidates = scanned.filter((item): item is RunCandidate => item !== null)
     const activePids = candidates.filter(c => !c.exit).map(c => c.meta.pid)
     const processMap = activePids.length ? await this.inspectProcesses(activePids) : new Map<number, DispatchProcessInfo>()
+    await this.rereadExitedCandidates(candidates, processMap)
 
     const running = (item: RunCandidate) => !item.exit && this.isProcessAliveForRun(processMap.get(item.meta.pid), item.meta)
     const visible = candidates.filter(c => c.exit || c.meta.startedAt >= start || running(c))
@@ -1947,57 +2071,48 @@ export class Dispatch {
     }
   }
 
-  /** 检查单个写代码派活目录是否有有效 outcome.json（排除临时目录、只读派活、软链与正在跑的活）。 */
-  private async inspectOutcomeEntry(runsReal: string, entry: RunDirEntry, now: number, scope?: OutcomeScope): Promise<number | null> {
+  /** 检查单个写代码派活目录是否有有效 outcome.json（排除临时目录、只读派活和软链）。还在跑的可能之后才写出来，返回 'running'。 */
+  private async inspectOutcomeEntry(runsReal: string, entry: RunDirEntry, now: number, scope?: OutcomeScope): Promise<number | 'running' | null> {
     if (!await this.verifyRunDir(runsReal, entry.runDir)) return null
-    const outcome = await this.readOutcome(entry.runDir)
-    if (!outcome) {
-      const exit = await this.readExit(entry.runDir)
-      if (exit) this.markCheckedNoOutcome(entry.id)
+    const meta = await this.readDispatch(entry.runDir, entry.script)
+    // 脚本先写 outcome.json 再写 exit，所以先看 exit，免得读完结果它才结束，被当成没有结果。
+    const item = { runDir: entry.runDir, meta, exit: await this.readExit(entry.runDir) }
+    const skip = () => {
+      if (item.exit) this.markCheckedNoOutcome(entry.id)
       return null
     }
-    const [meta, exit] = await Promise.all([
-      this.readDispatch(entry.runDir, entry.script),
-      this.readExit(entry.runDir),
-    ])
-    if (!meta) {
-      if (exit) this.markCheckedNoOutcome(entry.id)
-      return null
-    }
+    if (item.exit && !await this.readOutcome(entry.runDir) || !meta) return skip()
     if (meta.startedAt > now) return null
-    if (isTempDir(meta.dir)) {
-      if (exit) this.markCheckedNoOutcome(entry.id)
-      return null
-    }
+    if (isTempDir(meta.dir)) return skip()
     if (entry.script === 'codex-worker') {
       const taskRaw = await this.readTaskText(entry.runDir, entry.script, SMALL_FILE_BYTES)
-      if (roleFor(entry.script, taskRaw) !== 'write') {
-        if (exit) this.markCheckedNoOutcome(entry.id)
-        return null
-      }
-    }
-    if (!exit) {
-      const procMap = await this.inspectProcesses([meta.pid])
-      if (this.isProcessAliveForRun(procMap.get(meta.pid), meta)) return null
+      if (roleFor(entry.script, taskRaw) !== 'write') return skip()
     }
     if (scope && !await scope.includes(meta)) {
       this.markCheckedNoOutcome(scope.signature + entry.id)
       return null
     }
-    return meta.startedAt
+    if (!item.exit) {
+      const processMap = await this.inspectProcesses([meta.pid])
+      if (this.isProcessAliveForRun(processMap.get(meta.pid), meta)) return 'running'
+      await this.rereadExitedCandidates([{ ...item, meta }], processMap)
+    }
+    return await this.readOutcome(entry.runDir) ? meta.startedAt : null
   }
 
-  /** 按记录目录名从旧到新找历史上第一条有效 outcome.json 的派活时间，遵守并发与目录数上限。 */
-  private async findEarliestOutcome(runsReal: string, dirs: readonly RunDirEntry[], now: number, scope?: OutcomeScope): Promise<number | null> {
+  /** 按记录目录名从旧到新找历史上第一条有效 outcome.json 的派活时间，遵守并发与目录数上限。更早的活还在跑时日期可能再提前，settled 为假。 */
+  private async findEarliestOutcome(runsReal: string, dirs: readonly RunDirEntry[], now: number, scope?: OutcomeScope): Promise<{ at: number; settled: boolean } | null> {
     const pending = dirs
       .filter(entry => !this.checkedNoOutcomeDirs.has(entry.id) && !(scope && this.checkedNoOutcomeDirs.has(scope.signature + entry.id)))
       .sort(compareRunDirOldest)
       .slice(0, this.effectScanLimit)
+    let settled = true
     for (let i = 0; i < pending.length; i += IO_CONCURRENCY) {
       const batch = pending.slice(i, i + IO_CONCURRENCY)
       const results = await Promise.all(batch.map(entry => this.inspectOutcomeEntry(runsReal, entry, now, scope)))
-      for (const startedAt of results) {
-        if (startedAt !== null) return startedAt
+      for (const found of results) {
+        if (found === 'running') settled = false
+        else if (found !== null) return { at: found, settled }
       }
     }
     return null
@@ -2093,8 +2208,9 @@ export class Dispatch {
     ): Promise<{ run: EffectWriteRun; threads: string[] }> => {
       const running = !item.exit && this.isProcessAliveForRun(procMap.get(item.meta.pid), item.meta)
       const agent = agentFor(item.meta.script)
-      const { thread, threads, logs, incomplete } = await this.collectEffectLogs(item.runDir, agent, item.exit?.endedAt, !running, rolloutScan)
+      const { thread, threads, logs, incomplete } = await this.collectLogs(item.runDir, agent, item.exit?.endedAt, !running, rolloutScan)
       const outcome = running ? null : await this.readOutcome(item.runDir)
+      const byMe = !running && await this.stoppedByMe(item.id, item.meta.session, item.exit, item.meta.script)
       return {
         run: {
           id: item.id,
@@ -2107,6 +2223,7 @@ export class Dispatch {
           startedAt: item.meta.startedAt,
           ...(item.exit && { endedAt: item.exit.endedAt, exitCode: item.exit.code }),
           running,
+          ...(byMe && { byMe }),
           ...(outcome && { outcome }),
           logs,
           ...(incomplete && { logsIncomplete: true as const }),
@@ -2135,7 +2252,7 @@ export class Dispatch {
     if (neededThreads.size || neededLogThreads.size) {
       const pushExcluded = async (item: { runDir: string; meta: ParsedDispatch; exit: ParsedExit | null }, thread: string) => {
         const agent = agentFor(item.meta.script)
-        const { logs } = await this.collectEffectLogs(item.runDir, agent, item.exit?.endedAt, true, rolloutScan)
+        const { logs } = await this.collectLogs(item.runDir, agent, item.exit?.endedAt, true, rolloutScan)
         if (!logs.length) return
         excluded.push({
           agent,
@@ -2146,72 +2263,49 @@ export class Dispatch {
         })
       }
 
-      if (preWindowWrites.length) {
-        await mapLimited(preWindowWrites, IO_CONCURRENCY, async item => {
-          const agent = agentFor(item.meta.script)
-          const info = await this.readRunThreads(item.runDir, agent)
-          if (info.thread && neededThreads.has(`${agent}:${info.thread}`)) {
-            const built = await toWriteRun(item, processMap)
-            writes.push(built.run)
-            for (const t of built.threads) neededLogThreads.add(`${agent}:${t}`)
-          } else if (info.threads.some(t => neededLogThreads.has(`${agent}:${t}`))) {
-            await pushExcluded(item, info.thread)
-          }
-        })
-      }
-
       const neededAgents = new Set<'codex' | 'antigravity'>()
-      for (const key of [...neededThreads, ...neededLogThreads]) {
-        const agent = key.startsWith('codex:') ? 'codex' : 'antigravity'
-        neededAgents.add(agent)
-      }
-      const backfillTargets = limitedBackfill.filter(entry => neededAgents.has(agentFor(entry.script)))
-      if (backfillTargets.length) {
-        const matchedRaw = await mapLimited(backfillTargets, IO_CONCURRENCY, async entry => {
-          if (!await this.verifyRunDir(runsReal, entry.runDir)) return null
-          const agent = agentFor(entry.script)
-          const info = await this.readRunThreads(entry.runDir, agent)
-          const matchesChain = Boolean(info.thread) && neededThreads.has(`${agent}:${info.thread}`)
-          const matchesLog = info.threads.some(t => neededLogThreads.has(`${agent}:${t}`))
-          if (!matchesChain && !matchesLog) return null
+      for (const key of [...neededThreads, ...neededLogThreads]) neededAgents.add(key.startsWith('codex:') ? 'codex' : 'antigravity')
+      const withThreads = async <T extends { runDir: string }>(item: T, agent: 'codex' | 'antigravity') => ({ item, agent, info: await this.readRunThreads(item.runDir, agent) })
+      const inChain = ({ agent, info }: { agent: string; info: { thread: string } }) => Boolean(info.thread) && neededThreads.has(`${agent}:${info.thread}`)
+      const sharesLog = ({ agent, info }: { agent: string; info: { threads: string[] } }) => info.threads.some(thread => neededLogThreads.has(`${agent}:${thread}`))
+      const loadBackfill = async (list: { item: RunDirEntry; agent: 'codex' | 'antigravity'; info: { thread: string; threads: string[] } }[]) => {
+        const loaded = (await mapLimited(list, IO_CONCURRENCY, async ({ item: entry, agent, info }) => {
           const meta = await this.readDispatch(entry.runDir, entry.script)
-          if (!meta || meta.startedAt > now) return null
+          if (!meta || meta.startedAt > now) return []
           const [exit, taskRaw] = await Promise.all([
             this.readExit(entry.runDir),
             this.readTaskText(entry.runDir, entry.script, SMALL_FILE_BYTES),
           ])
-          return { id: entry.id, runDir: entry.runDir, meta, exit, taskRaw, info }
-        })
-        const matched = matchedRaw.filter((item): item is NonNullable<typeof item> => item !== null)
-        const backfillPids = matched.filter(item => !item.exit).map(item => item.meta.pid)
-        const backfillProcessMap = backfillPids.length
-          ? await this.inspectProcesses(backfillPids)
-          : new Map<number, DispatchProcessInfo>()
-        await this.rereadExitedCandidates(matched, backfillProcessMap)
-
-        await mapLimited(matched, IO_CONCURRENCY, async item => {
-          const agent = agentFor(item.meta.script)
-          const validWrite = !isTempDir(item.meta.dir) && roleFor(item.meta.script, item.taskRaw) === 'write'
-          if (validWrite && item.info.thread && neededThreads.has(`${agent}:${item.info.thread}`)) {
-            const built = await toWriteRun(item, backfillProcessMap)
-            writes.push(built.run)
-            for (const t of built.threads) neededLogThreads.add(`${agent}:${t}`)
-          } else if (item.info.threads.some(t => neededLogThreads.has(`${agent}:${t}`))) {
-            await pushExcluded(item, item.info.thread)
-          }
-        })
+          const validWrite = !isTempDir(meta.dir) && roleFor(meta.script, taskRaw) === 'write'
+          return [{ item: { id: entry.id, runDir: entry.runDir, meta, exit, taskRaw, validWrite }, agent, info }]
+        })).flat()
+        const pids = loaded.filter(({ item }) => !item.exit).map(({ item }) => item.meta.pid)
+        const processes = pids.length ? await this.inspectProcesses(pids) : new Map<number, DispatchProcessInfo>()
+        await this.rereadExitedCandidates(loaded.map(({ item }) => item), processes)
+        return { loaded, processes }
       }
 
-      const excludedTargets = windowExcluded.filter(item => neededAgents.has(agentFor(item.meta.script)))
-      if (excludedTargets.length) {
-        await mapLimited(excludedTargets, IO_CONCURRENCY, async item => {
-          const agent = agentFor(item.meta.script)
-          const info = await this.readRunThreads(item.runDir, agent)
-          if (info.threads.some(t => neededLogThreads.has(`${agent}:${t}`))) {
-            await pushExcluded(item, info.thread)
-          }
-        })
+      // 先收齐整件活的各次派活和用过的全部会话，再统一判断哪些别的活要隔开；边收边判断会漏掉后来才知道的会话。
+      const preWindow = await mapLimited(preWindowWrites, IO_CONCURRENCY, item => withThreads(item, agentFor(item.meta.script)))
+      const backfill = (await mapLimited(limitedBackfill.filter(entry => neededAgents.has(agentFor(entry.script))), IO_CONCURRENCY, async entry =>
+        await this.verifyRunDir(runsReal, entry.runDir) ? [await withThreads(entry, agentFor(entry.script))] : [])).flat()
+      const chained = await loadBackfill(backfill.filter(inChain))
+      const older = [
+        ...preWindow.filter(inChain).map(({ item }) => ({ item, processes: processMap })),
+        ...chained.loaded.filter(({ item }) => item.validWrite).map(({ item }) => ({ item, processes: chained.processes })),
+      ]
+      for (const { run, threads } of await mapLimited(older, IO_CONCURRENCY, ({ item, processes }) => toWriteRun(item, processes))) {
+        writes.push(run)
+        for (const thread of threads) neededLogThreads.add(`${run.agent}:${thread}`)
       }
+
+      const others = [
+        ...preWindow.filter(entry => !inChain(entry)),
+        ...chained.loaded.filter(({ item }) => !item.validWrite),
+        ...(await loadBackfill(backfill.filter(entry => !inChain(entry) && sharesLog(entry)))).loaded,
+        ...await mapLimited(windowExcluded.filter(item => neededAgents.has(agentFor(item.meta.script))), IO_CONCURRENCY, item => withThreads(item, agentFor(item.meta.script))),
+      ].filter(sharesLog)
+      await mapLimited(others, IO_CONCURRENCY, ({ item, info }) => pushExcluded(item, info.thread))
     }
 
     let outcomeSince: number | null = null
@@ -2221,10 +2315,8 @@ export class Dispatch {
         outcomeSince = cached
       } else {
         const found = await this.findEarliestOutcome(runsReal, allWriteDirs, now, scope)
-        if (found !== null) {
-          this.earliestOutcomeCache.set(outcomeCacheKey, found)
-          outcomeSince = found
-        }
+        if (found?.settled) this.earliestOutcomeCache.set(outcomeCacheKey, found.at)
+        outcomeSince = found?.at ?? null
       }
     }
 
@@ -2271,16 +2363,19 @@ export class Dispatch {
     if (!resolved || scriptDisabled(resolved.script, this.disabled())) return null
     const meta = await this.readDispatch(resolved.dir, resolved.script)
     if (!meta || meta.session.startsWith(checkSession) || this.disabled().includes(agentFor(meta.script, meta.model))) return null
-    const exit = await this.readExit(resolved.dir)
-    const processMap = exit
+    const item = { runDir: resolved.dir, meta, exit: await this.readExit(resolved.dir) }
+    const processMap = item.exit
       ? new Map<number, DispatchProcessInfo>()
       : await this.inspectProcesses([meta.pid])
+    await this.rereadExitedCandidates([item], processMap)
+    const inner = resolved.script === 'codex-review' && agentFor(meta.script, meta.model) === 'antigravity' ? await this.innerAsk(runsReal, id) : undefined
+    const ask = inner ?? (resolved.script.startsWith('agy-ask-') ? { id, meta } : undefined)
     const [task, report, brainCandidates] = await Promise.all([
       this.readTaskText(resolved.dir, resolved.script, MAX_TEXT_BYTES),
       this.readReportText(resolved.dir, resolved.script, MAX_TEXT_BYTES),
-      resolved.script.startsWith('agy-ask-') ? this.loadBrainCandidates([{ id, meta }]) : Promise.resolve(null),
+      ask ? this.loadBrainCandidates([ask]) : Promise.resolve(null),
     ])
-    const run = await this.buildRun(id, resolved.dir, meta, exit, processMap, task, brainCandidates, DETAIL_STEPS)
+    const run = await this.buildRun(id, resolved.dir, meta, item.exit, processMap, task, brainCandidates, DETAIL_STEPS, inner)
     // 派活脚本自己加的规矩不给人看，只留 Claude 写的那一段。
     return { run, task: extractTaskBody(meta.script, task) || task, report }
   }
@@ -2300,12 +2395,17 @@ export class Dispatch {
     if (!initialMap) return 'failed'
     if (!this.isProcessAliveForRun(initialMap.get(meta.pid), meta)) return 'ended'
 
+    const stops = await this.stopped(), known = stops.has(id)
     try {
+      // 先记下再停：停的那一刻别处可能正在读这件活。
+      stops.add(id)
       // 只给脚本进程发 SIGTERM，由脚本自己的陷阱停掉子进程树；绝不发 SIGKILL 或给进程组发信号。
       this.killProcess(meta.pid, 'SIGTERM')
     } catch (error) {
+      if (!known) stops.delete(id)
       return (error as NodeJS.ErrnoException)?.code === 'ESRCH' ? 'ended' : 'failed'
     }
+    if (!known) await this.rememberStop(id)
 
     const deadline = this.now() + this.stopTimeoutMs
     for (;;) {

@@ -41,7 +41,9 @@ export function firstRun(time: string, now: number): number | undefined {
 export type StoppedAs = 'merged' | 'dropped' | 'halted' | 'open' | undefined
 export const stoppedAs = (result: AutoResult, thing: GroupThing | undefined): StoppedAs =>
   result.state !== 'stopped' || !thing ? undefined : thing.state === 'merged' || thing.state === 'dropped' ? thing.state : thing.state === 'open' ? thing.auto !== undefined ? 'halted' : 'open' : undefined
-export const resultTagText = (result: AutoResult, t: Text, as?: StoppedAs) => as ? t(`dispatch.auto.tag.stopped.${as}`) : t(`dispatch.auto.tag.${result.state}`)
+/** 动过手才停下的：没动手的一次不留副本。上一件没收尾的，带的是上一件。 */
+const halfway = ({ state, thing, why }: AutoResult) => state === 'skipped' && thing !== undefined && why !== 'active'
+export const resultTagText = (result: AutoResult, t: Text, as?: StoppedAs) => as ? t(`dispatch.auto.tag.stopped.${as}`) : t(`dispatch.auto.tag.${halfway(result) ? 'half' : result.state}`)
 /** 要他本人动手的结果：「去看」做成醒目按钮。 */
 export const resultUrgent = (state: AutoResult['state']) => state === 'waiting' || state === 'review' || state === 'stuck'
 
@@ -56,10 +58,15 @@ export const resultLive = (result: AutoResult | undefined) => result?.state === 
 export function resultText(result: AutoResult, t: Text, as?: StoppedAs): string {
   const fixes = result.fixes ?? 0
   if (as) return t(`dispatch.auto.result.stopped.${as}`)
+  // 到线了没开工也记成 quota，靠后台写的这句分开：没动手的以「被用量上限挡住」开头，以前记下的写「用量到线」，动过手的前面多一句停在半路；检查没过、没额度去修时，这里带的是检查输出，照旧不写出来。
+  const line = result.text?.split('\n', 1)[0] ?? '', capped = /^(?:用量到线|(?:做到一半停下了，改了的还在副本里。)?被用量上限挡住)/u.test(line)
+  if (halfway(result)) return t('dispatch.auto.result.half') + (capped ? t('dispatch.auto.result.half.limit') : result.why === 'quota' || result.why === 'unread' ? t(`dispatch.auto.result.half.${result.why}`) : '')
   switch (result.state) {
     case 'working': return fixes > 0 ? t('dispatch.auto.result.fixing', { n: fixes, max: maxFixes }) : t('dispatch.auto.result.working')
     case 'stuck': return t('dispatch.auto.result.stuck', { n: fixes > 0 ? fixes : maxFixes })
-    case 'skipped': return result.why === 'full' ? t('dispatch.auto.result.skipped.full', { n: maxThings }) : result.why ? t(`dispatch.auto.result.skipped.${result.why}`) : t('dispatch.auto.result.skipped')
+    // 以前记下的可能是系统报的英文原文，不写出来。
+    case 'failed': return /\p{Script=Han}/u.test(line) && !/Error:/u.test(line) ? line : t('dispatch.auto.result.failed')
+    case 'skipped': return capped ? line : result.why === 'full' ? t('dispatch.auto.result.skipped.full', { n: maxThings }) : result.why ? t(`dispatch.auto.result.skipped.${result.why}`) : t('dispatch.auto.result.skipped')
     default: return t(`dispatch.auto.result.${result.state}`)
   }
 }

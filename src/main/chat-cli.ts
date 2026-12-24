@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { ChatAgent, ChatAgentState, ChatBlockReason } from '../shared/chat.ts'
-import { loginUsername, probeLoginShell, proxyKeys } from './login-shell-environment.ts'
+import { loginUsername, probeLoginShell, proxyKeys, terminalVariables } from './login-shell-environment.ts'
 import { resolveCodexHome } from './generation-monitor.ts'
 
 export const uuid = (value: unknown): value is string => typeof value === 'string' &&
@@ -79,6 +79,15 @@ export class ChatCli {
     }
     if (agent === 'codex' && root !== join(this.home, '.codex')) env.CODEX_HOME = root
     return env
+  }
+
+  /**
+   * 上线、退回的步骤用：登录终端里的全部变量，托管平台的登录信息多半放在这里。
+   * GIT_ 开头的会让干净副本里的 git 指到别处，去掉。取不到为空，不拿平常那几项凑数：少了变量照样跑，会传错地方。
+   */
+  async terminalEnvironment(): Promise<NodeJS.ProcessEnv | undefined> {
+    const all = await terminalVariables(this.home, this.source)
+    return all && Object.fromEntries(Object.entries(all).filter(([key]) => !key.startsWith('GIT_')))
   }
 
   private async directories(path: string) {

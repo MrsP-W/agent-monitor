@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { acceptCount, acceptOrder, type Acceptance, type Criterion, type Proof } from '../../shared/acceptance.ts'
 import { IconCheckOutlineMedium, IconChevronRightOutlineMedium, IconClockOutlineMedium, IconCloseOutlineMedium, IconQuestionOutlineMedium } from '../primitives/icons/index.tsx'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
@@ -7,11 +7,11 @@ import css from './DispatchAcceptance.module.css'
 
 /**
  * 「做到什么算完」：开工前列出标准，做完逐条写明做到没有、凭什么。
- * 这里的几块都只靠传进来的数据和回调工作，样式也自己带齐，放进任务卡、侧栏或别的页面都行。
+ * 这里的几块都只靠传进来的数据和回调工作，样式也自己带齐。
  */
 
 type State = Criterion['state']
-function StateMark({ state, t }: { state: State; t: WorkbenchText }) {
+export function StateMark({ state, t }: { state: State; t: WorkbenchText }) {
   return <span className={css.state} data-s={state}>
     {state === 'met' ? <IconCheckOutlineMedium size={12} /> : state === 'unmet' ? <IconCloseOutlineMedium size={12} /> : state === 'unsure' ? <IconQuestionOutlineMedium size={12} /> : state === 'checking' ? <IconClockOutlineMedium size={12} /> : <i aria-hidden="true" />}
     {t(`dispatch.accept.state.${state}`)}</span>
@@ -34,13 +34,13 @@ export interface DispatchAcceptanceProps {
   acceptance: Acceptance; t: WorkbenchText
   /** 取截图：给 Proof.image，得到能放进图片的地址；取不到是 null。 */
   loadImage: (image: string) => Promise<string | null>
-  /** 把一句话放进输入框，不发出去；焦点也交给输入框。 */
-  onQuote: (text: string) => void
+  /** 把一句话放进输入框，不发出去；焦点也交给输入框。这件事已经不能再说话时不带，「改标准」「让他们改」不出现。 */
+  onQuote?: ((text: string) => void) | undefined
   /** 总指挥给一条没法核对的标准下结论；不带时那两个按钮不出现。 */
   onJudge?: ((criterion: string, verdict: 'met' | 'unmet') => Promise<boolean>) | undefined
   /** 还能改标准（这件事没收尾）时才给「改标准」。 */
   editable?: boolean
-  /** 标题旁不写进度：外面（任务卡的标题行）已经写了的时候用。 */
+  /** 标题旁不写进度：外面收起的那一行已经写了的时候用。 */
   bare?: boolean
 }
 
@@ -50,9 +50,10 @@ export function DispatchAcceptance({ acceptance, t, loadImage, onQuote, onJudge,
   /** 点了「做到了」那一条会换位置、按钮也没了：结果回来后把焦点放回那一条。 */
   const [judged, setJudged] = useState<string>()
   const [busy, setBusy] = useState<string>()
+  const edit = useEdit(acceptance.items, t, editable ? onQuote : undefined)
   useEffect(() => {
     if (judged === undefined) return
-    list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(judged)}"]`)?.focus({ preventScroll: false })
+    [...list.current?.querySelectorAll<HTMLElement>('[data-id]') ?? []].find(node => node.dataset.id === judged)?.focus({ preventScroll: false })
     setJudged(undefined)
   }, [judged, acceptance])
   const judge = (item: Criterion, verdict: 'met' | 'unmet') => {
@@ -62,20 +63,33 @@ export function DispatchAcceptance({ acceptance, t, loadImage, onQuote, onJudge,
       setBusy(undefined)
       if (!ok) return
       if (verdict === 'met') setJudged(item.id)
-      else onQuote(t('dispatch.accept.wrongText', { text: item.text }))
+      else onQuote?.(t('dispatch.accept.wrongText', { text: item.text }))
     })
   }
   return <section className={`${css.vars} ${css.accept}`} aria-labelledby={title}>
-    <div className={css.head}><h3 id={title}>{t('dispatch.accept.title')}</h3>{!bare && <AcceptanceSum acceptance={acceptance} t={t} bare />}
-      {editable && <button type="button" className={css.btn} data-quiet="" onClick={() => onQuote(t('dispatch.accept.editText'))}>{t('dispatch.accept.edit')}</button>}</div>
-    <ul ref={list} className={css.list}>{acceptOrder(acceptance.items).map(item => <Item key={item.id} item={item} t={t} loadImage={loadImage} busy={busy !== undefined}
-      onJudge={onJudge && (verdict => judge(item, verdict))} onFix={() => { if (item.state === 'unmet') onQuote(t('dispatch.accept.fixText', { text: item.text, why: item.why })) }} />)}</ul>
+    <div className={css.head}><h4 id={title}>{t('dispatch.accept.title')}</h4>{!bare && <AcceptanceSum acceptance={acceptance} t={t} bare />}
+      {edit.button}</div>
+    <ul ref={list} className={css.list}>{acceptOrder(acceptance.items).map(item => <Item key={item.id} item={item} t={t} loadImage={loadImage} busy={busy !== undefined} edits={edit.of(item)}
+      onJudge={onJudge && (verdict => judge(item, verdict))} onFix={onQuote && (() => { if (item.state === 'unmet') onQuote(t('dispatch.accept.fixText', { text: item.text, why: item.why })) })} />)}</ul>
   </section>
 }
 
+/** 「改标准」：点了以后每条后面给「改」「删」，把原文带进输入框，不用数是第几条；只剩一条时不能删。 */
+function useEdit(items: readonly Criterion[], t: WorkbenchText, onQuote: ((text: string) => void) | undefined) {
+  const [editing, setEditing] = useState(false), shown = editing && onQuote
+  return {
+    button: onQuote && <span className={css.edit}>
+      {shown && <button type="button" className={css.btn} data-quiet="" onClick={() => onQuote(t('dispatch.accept.addText'))}>{t('dispatch.accept.add')}</button>}
+      <button type="button" className={css.btn} data-quiet="" onClick={() => setEditing(!editing)}>{t(editing ? 'dispatch.accept.editDone' : 'dispatch.accept.edit')}</button></span>,
+    of: ({ text }: Criterion) => shown && <span className={css.acts}>
+      <button type="button" className={css.btn} data-quiet="" aria-label={t('dispatch.accept.editOneLabel', { text })} onClick={() => onQuote(t('dispatch.accept.editOneText', { text }))}>{t('dispatch.accept.editOne')}</button>
+      {items.length > 1 && <button type="button" className={css.btn} data-quiet="" aria-label={t('dispatch.accept.dropOneLabel', { text })} onClick={() => onQuote(t('dispatch.accept.dropOneText', { text }))}>{t('dispatch.accept.dropOne')}</button>}</span>,
+  }
+}
+
 /** 一条标准：状态、标准本身，下面是差在哪、证据和要他点的按钮。 */
-function Item({ item, t, loadImage, busy, onJudge, onFix }: { item: Criterion; t: WorkbenchText; loadImage: DispatchAcceptanceProps['loadImage']; busy: boolean
-  onJudge: ((verdict: 'met' | 'unmet') => void) | undefined; onFix: () => void }) {
+function Item({ item, t, loadImage, busy, edits, onJudge, onFix }: { item: Criterion; t: WorkbenchText; loadImage: DispatchAcceptanceProps['loadImage']; busy: boolean; edits: ReactNode
+  onJudge: ((verdict: 'met' | 'unmet') => void) | undefined; onFix: (() => void) | undefined }) {
   const from = useMore(t('dispatch.accept.from'))
   return <li className={css.item} data-id={item.id} data-s={item.state} tabIndex={-1}>
     <StateMark state={item.state} t={t} />
@@ -87,7 +101,8 @@ function Item({ item, t, loadImage, busy, onJudge, onFix }: { item: Criterion; t
       {item.state === 'unsure' && onJudge && <p className={css.acts}>
         <button type="button" className={css.btn} data-solid="" disabled={busy} onClick={() => onJudge('met')}>{t('dispatch.accept.seen')}</button>
         <button type="button" className={css.btn} disabled={busy} onClick={() => onJudge('unmet')}>{t('dispatch.accept.wrong')}</button></p>}
-      {item.state === 'unmet' && <p className={css.acts}><button type="button" className={css.btn} onClick={onFix}>{t('dispatch.accept.fix')}</button></p>}
+      {item.state === 'unmet' && onFix && <p className={css.acts}><button type="button" className={css.btn} onClick={onFix}>{t('dispatch.accept.fix')}</button></p>}
+      {edits}
     </div>
   </li>
 }
@@ -103,7 +118,7 @@ function useMore(label: string) {
 }
 
 /** 一条证据：一句话说明了什么、谁核对的；截图给缩略图，其余的原始内容点开才看。 */
-function ProofView({ proof, t, loadImage }: { proof: Proof; t: WorkbenchText; loadImage: DispatchAcceptanceProps['loadImage'] }) {
+export function ProofView({ proof, t, loadImage }: { proof: Proof; t: WorkbenchText; loadImage: DispatchAcceptanceProps['loadImage'] }) {
   const by = proof.by === 'monitor' || proof.by === 'me' ? t(`dispatch.accept.by.${proof.by}`) : t('dispatch.accept.by.agent', { agent: t(agentKeys[proof.by]) })
   const raw = useMore(t('dispatch.accept.raw')), has = proof.kind === 'test' || proof.kind === 'file' || proof.kind === 'reply'
   return <div className={css.proof}>
@@ -133,14 +148,14 @@ function Shot({ image, text, t, loadImage }: { image: string; text: string; t: W
 }
 
 /** 分工消息下面：这件事做到什么算完，照原来的先后列出来。 */
-export function AcceptancePlan({ acceptance, t, onEdit }: { acceptance: Acceptance; t: WorkbenchText
-  /** 还能改标准时才带。 */
-  onEdit?: (() => void) | undefined }) {
-  const title = useId()
+export function AcceptancePlan({ acceptance, t, onQuote }: { acceptance: Acceptance; t: WorkbenchText
+  /** 把一句话放进输入框；还能改标准时才带。 */
+  onQuote?: ((text: string) => void) | undefined }) {
+  const title = useId(), edit = useEdit(acceptance.items, t, onQuote)
   return <section className={`${css.vars} ${css.plan}`} aria-labelledby={title}>
-    <h3 id={title}>{t('dispatch.accept.title')}</h3>
-    <ol>{acceptance.items.map(item => <li key={item.id}>{item.text}</li>)}</ol>
-    {onEdit && <button type="button" className={css.btn} data-quiet="" onClick={onEdit}>{t('dispatch.accept.edit')}</button>}
+    <h4 id={title}>{t('dispatch.accept.title')}</h4>
+    <ol>{acceptance.items.map(item => <li key={item.id}><span>{item.text}</span>{edit.of(item)}</li>)}</ol>
+    {edit.button}
   </section>
 }
 

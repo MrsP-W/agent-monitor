@@ -1,5 +1,5 @@
 # 每个合并请求最后汇总出一个固定名字的检查结果 check；只改文档时只跑几秒钟的发布与隐私守卫；
-# 改到其他文件时，Linux 上跑类型检查和测试，macOS 上只打包（打包里自带安全测试和成品检查），不重复跑测试。
+# 改到其他文件时，Linux 上跑类型检查和测试；macOS 上打包（打包里自带安全测试和成品检查），另开一组只跑 Linux 上会跳过的测试。
 name: Monitor checks
 on: [pull_request]
 # 只需要读代码；合并请求里的脚本拿不到写权限。
@@ -61,21 +61,36 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: node --test tests/release-test.cjs
-      # 只能在 macOS 上验证的原生卷标识测试。
-      - run: pnpm exec vitest run tests/main/codex-home-grant.spec.ts
-      - run: pnpm exec vitest run tests/main/monitor-tray.spec.ts -t "窗口创建后只补写核验通过的授权"
       - run: pnpm exec install-electron
       - run: pnpm build
 
-  # 汇总成一个固定名字的结果：Linux 必须通过，macOS 打包要么通过、要么因为只改文档而跳过。
+  # 上线的步骤、合回前的检查、另开一件事的副本、备份要用 macOS 自带的程序，Linux 上会跳过，在这里跑。
+  # 测试里写了系统条件（darwin）的文件都算，新加的不用来这里登记。
+  mac:
+    needs: linux
+    if: needs.linux.outputs.code == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: corepack enable && pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm exec vitest run --maxWorkers=3 $(grep -l darwin tests/main/*.spec.ts)
+      # 这条在 Linux 上也跑，认的是本机磁盘的编号，在 macOS 上再核一遍。
+      - run: pnpm exec vitest run tests/main/monitor-tray.spec.ts -t "窗口创建后只补写核验通过的授权"
+
+  # 汇总成一个固定名字的结果：Linux 必须通过，macOS 的两组要么通过、要么因为只改文档而跳过。
   check:
-    needs: [linux, build]
+    needs: [linux, build, mac]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - env:
           LINUX: ${{ needs.linux.result }}
           BUILD: ${{ needs.build.result }}
+          MAC: ${{ needs.mac.result }}
         run: |
-          echo "Linux：$LINUX，macOS 打包：$BUILD"
-          [[ "$LINUX" == success && ( "$BUILD" == success || "$BUILD" == skipped ) ]]
+          echo "Linux：$LINUX，macOS 打包：$BUILD，macOS 测试：$MAC"
+          [[ "$LINUX" == success && ( "$BUILD" == success || "$BUILD" == skipped ) && ( "$MAC" == success || "$MAC" == skipped ) ]]

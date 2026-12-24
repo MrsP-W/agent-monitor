@@ -2,28 +2,55 @@ import { randomUUID } from 'node:crypto'
 import { access, constants, copyFile, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { invalidReview, projectRole, buildProblems, buildSteps, canGoWithout, clashes, projectBots, agentNames, effortNames, type Bot, committeeAgents as agents, modelText, nameProblem, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
+import { invalidReview, projectRole, buildProblems, buildSteps, canGoWithout, clashes, committeeFocus, projectBots, agentNames, effortNames, type Bot, committeeAgents as agents, modelText, nameProblem, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
 import { contextLimits, defaultContextLimit, maxGroupFiles, maxGroupText, type RolesSnapshot } from '../shared/dispatch.ts'
+import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import { uuid } from './chat-cli.ts'
-import { BuildError, buildStep, ownsFolder, type ProjectGroups } from './committee-build.ts'
+import { BuildError, buildStep, firstMessage, ownsFolder, type ProjectGroups } from './committee-build.ts'
 import { DraftFiles, privateFile } from './committee-files.ts'
+import type { Waiting } from './reminders.ts'
+import { recordWrites } from './write-gate.ts'
 import { assessment, changeBot, proposal, questions, record, stageCriteria, validText, type Reports } from './committee-proposal.ts'
 import { carbon, evaluate, Exhausted, MeetingProcess, prepare, sources, synthesis } from './committee-run.ts'
 import { SHUTDOWN_WAIT_MS, type GroupsOptions, type GroupAttachInput } from './groups.ts'
-import type { Roles } from './roles.ts'
+import type { Broken } from './project-store.ts'
+import { roleDefaults, type Roles } from './roles.ts'
 
-interface Options extends Pick<GroupsOptions, 'home' | 'store' | 'cli' | 'disabled' | 'quotas' | 'shutdownMs'> {
+interface Options extends Pick<GroupsOptions, 'home' | 'store' | 'cli' | 'disabled' | 'shutdownMs'> {
+  quotas: NonNullable<GroupsOptions['quotas']>
   groups: ProjectGroups
   roles: Pick<Roles, 'read' | 'supported'>
   folders: () => Promise<string[]>
   now?: () => number
   changed: () => void
-  notify: (id: string, kind: 'approval' | 'error' | 'done', title: string, body: string) => void
+  /** 出错了、已开工。等他定的在 waiting() 里，由提醒名单统一弹；listed 是出错的这一件名单里也有。 */
+  notify: (id: string, kind: 'error' | 'done', title: string, body: string, listed?: boolean) => void
 }
 
-interface Saved extends Omit<CommitteeCase, 'merger'> {
-  /** 从登记项目群或下达任务退回时，允许同一立项接着使用原目录。 */
-  returnedDir?: string
+/** 通过那一刻的一条标准。state 是核对的结论，不因为他放行而改写；took 是他点的：看过做到了，或先这样记着。 */
+export interface PassedLine { text: string; state: 'met' | 'unmet' | 'unsure'; by?: Agent | 'monitor'; took?: 'seen' | 'noted' }
+/** 开工以后走到哪一步。只由他在页面上点的往下推，群里谁说了什么都不算。 */
+export interface StageProgress {
+  version: 1
+  /** 按先后，第几项就是第几阶段。digest 空着的是他说「以前做完了」的，没有核对过。 */
+  passed: { step: number; at: number; digest: string; lines: PassedLine[] }[]
+  /** 阶段下标 → 首条消息的编号。存盘时就定下，重复点、重启后再点都不会下达两遍。 */
+  started: Record<string, string>
+  /** 要先问他现在做到第几阶段：old 是升级前就开工的，restored 是刚从备份恢复的。 */
+  confirm?: 'old' | 'restored'
+  /** 他选过、还没点「开始」，能重选；值是 confirm 原来的值。选「都做完了」的，结项以前都能重选。 */
+  repick?: 'old' | 'restored'
+  /** 他选之前的样子，重选时从这里取：选错一次不能把核对过、先记着的几条弄丢。不能重选了就删掉。 */
+  before?: Pick<StageProgress, 'passed' | 'started'>
+  final?: { at: number; digest: string; lines: PassedLine[] }
+  closedAt?: number
+}
+
+type Approved = NonNullable<CommitteeCase['approved']> & { progress?: StageProgress }
+interface Saved extends Omit<CommitteeCase, 'merger' | 'approved'> {
+  approved?: Approved
+  /** 建到一半退回过的目录，换过名字的都记着，同一立项可以接着用；用之前会核对文件夹里的立项标记。 */
+  returnedDirs?: string[]
   replies: Record<string, string>
   files: string[]
   reports: Reports
@@ -37,8 +64,22 @@ interface Saved extends Omit<CommitteeCase, 'merger'> {
 
 const merger = (item: Saved) => item.substitute ? 'codex' : 'claude'
 function visible(saved: Saved): CommitteeCase {
-  const { returnedDir, replies, files, reports, substitute, revision, lastAttempt, trusted, ...item } = saved
-  return structuredClone({ ...item, merger: merger(saved) })
+  const { returnedDirs, replies, files, reports, substitute, revision, lastAttempt, trusted, approved, ...item } = saved
+  // 走到哪一步另有一份给界面的快照，这里不带存盘用的细节。
+  const { progress, ...kept } = approved ?? {}
+  return structuredClone({ ...item, ...(approved && { approved: kept as Approved }), merger: merger(saved) })
+}
+
+function validProgress(value: unknown, total: number): value is StageProgress {
+  const reason = (it: unknown) => it === undefined || it === 'old' || it === 'restored'
+  const mark = (it: unknown): it is Record<string, unknown> => record(it) && Number.isFinite(it.at) && typeof it.digest === 'string' && Array.isArray(it.lines) &&
+    it.lines.every(line => record(line) && typeof line.text === 'string' && ['met', 'unmet', 'unsure'].includes(line.state as string) &&
+      (line.by === undefined || line.by === 'monitor' || agents.some(agent => agent === line.by)) && (line.took === undefined || line.took === 'seen' || line.took === 'noted'))
+  const steps = (it: unknown) => record(it) && Array.isArray(it.passed) && it.passed.length <= total &&
+    it.passed.every((pass, step) => mark(pass) && pass.step === step) && record(it.started) &&
+    Object.entries(it.started).every(([step, id]) => /^\d+$/u.test(step) && Number(step) < total && typeof id === 'string' && id !== '')
+  return record(value) && value.version === 1 && steps(value) && (value.before === undefined || steps(value.before)) &&
+    reason(value.confirm) && reason(value.repick) && (value.final === undefined || mark(value.final)) && (value.closedAt === undefined || Number.isFinite(value.closedAt))
 }
 
 function shortage(item: Saved, missing: Agent[]) {
@@ -92,26 +133,61 @@ function restored(item: Saved, id: string) {
       !p.milestones.every(m => uuid(m.id) && Number.isInteger(m.day)) ||
       ![p.milestones, p.bots, p.spares, p.done, p.skip, p.deliver, p.disputes, p.opinions, p.absent, p.changes, p.risks].every(Array.isArray)) return false
     for (const milestone of p.milestones) stageCriteria(milestone.pass)
+    // 进度看不懂就当没有：先问他现在做到第几阶段，不能因此让整个项目从页面上消失。
+    if (item.approved && !validProgress(item.approved.progress, p.milestones.length)) delete item.approved.progress
   }
   return true
 }
 
-function members(settings: RolesSnapshot) {
-  const codex = settings.roles.find(role => role.id === 'codex-read')!.model
+/** 备份看一份立项记录是不是好的，id 是它所在文件夹的名字。只有阶段进度看不懂的，页面照常能用，在这里算坏的：取回它，进度还是没有。 */
+export function validCase(value: unknown, id: string) {
+  if (!record(value)) return false
+  const item = value as unknown as Saved, had = record(item.approved) && item.approved.progress !== undefined
+  try { return restored(item, id) && (!had || item.approved!.progress !== undefined) } catch { return false }
+}
+
+function members(settings: RolesSnapshot | null) {
+  const codex = (settings?.roles.find(role => role.id === 'codex-read') ?? roleDefaults['codex-read']).model
   return agents.map(agent => {
     const id = agent === 'claude' ? 'fable' : agent === 'codex' ? codex : 'gemini-4-carbon'
-    const model = settings.models[agent].find(m => m.id === id)?.name ?? (agent === 'antigravity' ? carbon : id)
+    const model = settings?.models[agent].find(m => m.id === id)?.name ?? (agent === 'antigravity' ? carbon : id)
     return { agent, model }
   })
 }
 
+/** 批准时就记好：第一阶段的首条消息是哪一条。 */
+const begun = (id: string, approved: Approved): StageProgress => ({ version: 1, passed: [], started: { 0: firstMessage(id, approved.at) } })
+
+const unreadable = (id: string, what: string, effect: string): Broken => ({ state: 'broken', id: `committee/${id}/case.json`, what, effect })
+
 const minute = 60_000, retryUnknown = 30 * minute
 const running = (item: Saved) => !item.paused && (item.stage === 'preparing' || item.stage === 'meeting')
 const editable = (item: Saved) => !item.revising && (item.stage === 'ready' || item.stage === 'shelved')
-const titles = { asking: '有问题需要确认', short: '参会额度已用完，请选择是否等待', ready: '立项书已整理好', failed: '立项评估未完成' }
+/** 提醒和菜单栏里说是哪一份。名字太长，后面要他做什么就被截掉了。 */
+const called = (item: Saved) => `「${firstSentence(item.approved?.name ?? item.proposal?.title ?? item.idea, 20).replace(/[。！？；!?;.]+$/u, '')}」`
+const unrevised = (item: Saved) => ({ title: called(item) + '的立项书没改成', body: '还是上一版，你写的修改意见留着。可以点「提出修改」再交一次，或者就按这一版批准。' })
+
+/** 他不动手就没法往下走的，要他做什么。正在评估、正在修改、正在建、等额度自己恢复的，都不算；搁置的是他自己放下的，也不算。 */
+function waitsFor(item: Saved): { round: string; title: string; body: string } | undefined {
+  const { stage, build, questions, missing = [], proposal } = item, name = called(item)
+  if (item.revising) return
+  if (item.paused) return { round: 'paused:' + stage, title: name + '的评估停在半路',
+    body: `${item.trouble ? '这次没评估成' : '上次退出监控台时停下了'}，做完的都留着。点「${stage === 'preparing' ? '继续' : '继续评估'}」接着做。` }
+  if (build?.broken) return { round: `broken:${build.done}:${build.broken}`, title: name + '没建成，停在半路', body: '打开看看停在哪一步，处理好以后点「继续创建」。' }
+  if (stage === 'asking') return { round: 'asking:' + questions[0]?.id, title: `${name}有 ${questions.length} 个问题要你答`, body: '答完就开始评估，没选的由委员会决定。' }
+  if (stage === 'short') return { round: 'short:' + missing.join('+'), title: name + '要你选：等不等额度恢复',
+    body: `${missing.map(agent => agentNames[agent]).join('、')} 的额度用完了。点「等待恢复」${canGoWithout({ ...item, merger: merger(item) }) ? '，或者点「先由两家评估」' : '，恢复了会自己接着做'}。` }
+  if (stage !== 'ready') return
+  if (item.reviseFailed) return { round: `ready:${proposal!.version}:failed`, ...unrevised(item) }
+  return { round: 'ready:' + proposal!.version, title: name + '的立项书写好了，等你看', body: '看过以后，可以批准、提出修改，或者先搁置。' }
+}
 
 export class Committee {
   private readonly items = new Map<string, Saved>()
+  /** 整份读不出来的，记的是文件夹的名字。 */
+  private readonly unread = new Set<string>()
+  /** 别的都好、只有阶段进度看不懂的。值是原来那份已经另存好了没有。 */
+  private readonly unclear = new Map<string, boolean>()
   private readonly jobs = new Map<string, MeetingProcess>()
   private readonly builds = new Set<Promise<void>>()
   private readonly stopBuilds = new AbortController()
@@ -131,10 +207,20 @@ export class Committee {
   get count() { return this.pending + this.jobs.size + this.builds.size }
   private dir(item: Saved) { return join(this.options.store, item.id) }
   private work(item: Saved) { return join(this.dir(item), 'work') }
-  private save(item: Saved) { return writeFileAtomic(join(this.dir(item), 'case.json'), JSON.stringify(item), privateFile) }
+  /** flush 是真的写进磁盘才算存好。 */
+  private async save(item: Saved, flush = false) {
+    const path = join(this.dir(item), 'case.json')
+    // 看不懂的进度只在原来那份里：没另存成就不能写，免得把它盖掉。
+    if (this.unclear.get(item.id) === false) {
+      await recordWrites.write(() => copyFile(path, `${path}.broken-${Date.now()}`, constants.COPYFILE_EXCL))
+      this.unclear.set(item.id, true)
+    }
+    await this.write(path, JSON.stringify(item), flush)
+  }
+  private write(path: string, text: string, flush = false) { return recordWrites.write(() => writeFileAtomic(path, text, { ...privateFile, flush })) }
 
   private record(item: Saved, name: string, text: string) {
-    return writeFileAtomic(join(this.dir(item), name + '-' + randomUUID() + '.txt'), text, privateFile)
+    return this.write(join(this.dir(item), name + '-' + randomUUID() + '.txt'), text)
   }
 
   /** 群登记后即可查询。阶段从零开始，返回副本以免调用方改动已批准的内容。 */
@@ -145,17 +231,148 @@ export class Committee {
     return undefined
   }
 
+  /** 已开工项目的阶段，给看结果和往下推用。升级前开工的没有 progress。 */
+  stageOf(key: string) {
+    for (const { id, stage, approved, proposal, picks } of this.items.values()) {
+      if (stage === 'started' && proposal && approved?.key === key) return structuredClone({ id, approved, proposal, picks })
+    }
+    return undefined
+  }
+
+  /** 还在开会、修改立项书或建项目的，写给他看的名字。恢复备份以前要先停下。 */
+  working() {
+    return [...this.items.values()].flatMap(item => running(item) || item.revising || item.stage === 'building' && !item.build!.broken
+      ? [item.approved?.name ?? item.proposal?.title ?? firstSentence(item.idea, 20)] : [])
+  }
+  /** 等他动手的那几份。提醒、菜单栏、左栏都只认这一份名单。同一轮的编号每次一样，换一轮才变。 */
+  waiting(): Waiting[] {
+    return [...this.items.values()].flatMap(item => {
+      const waits = waitsFor(item)
+      return waits ? [{ id: `case:${item.id}:${waits.round}`, key: committeeFocus + item.id, title: waits.title, body: waits.body }] : []
+    })
+  }
+  /** 已开工的项目各是哪个群。 */
+  projectKeys() {
+    return [...this.items.values()].flatMap(({ stage, approved, proposal }) => stage === 'started' && proposal && approved?.key ? [approved.key] : [])
+  }
+
+  /** 这个项目的立项记录里读不出来的。整份坏了就不知道是哪个项目的，靠项目文件夹里的立项标记认。 */
+  async broken(key: string): Promise<Broken[]> {
+    await this.initialize()
+    const item = [...this.items.values()].find(({ approved }) => approved?.key === key), dir = key.replace(/^dir:/u, '')
+    if (item) return this.unclear.has(item.id) && !item.approved!.progress ? [unreadable(item.id, '阶段进度', '要你先说现在做到第几阶段，以前通过的和先记着的几条看不到了。')] : []
+    for (const id of this.unread) if (await ownsFolder(dir, id)) return [unreadable(id, '立项书', '看不到各阶段，也不能往下走。')]
+    return []
+  }
+  /** 整份读不出来，又认不出是哪个项目的。 */
+  async lost(): Promise<Broken[]> {
+    await this.initialize()
+    if (!this.unread.size) return []
+    const folders = await this.options.folders(), found: Broken[] = []
+    for (const id of this.unread) {
+      if (!(await Promise.all(folders.map(dir => ownsFolder(dir, id)))).includes(true)) found.push(unreadable(id, '立项书', '认不出是哪个项目的，在这里看不到它。'))
+    }
+    return found
+  }
+
+  /** 照 setProjectBot 的写法存盘再通知界面，不走 publish()：那里会再发一次「已开工」。没存上时原来的进度不变。真的写进磁盘才算数，断电以后不会再下达一遍。 */
+  private move(id: string, update: (approved: Approved, total: number) => boolean) {
+    return this.serial(async () => {
+      const current = this.items.get(id)
+      if (current?.stage !== 'started' || !current.proposal) return false
+      const item = structuredClone(current)
+      if (!update(item.approved!, current.proposal.milestones.length)) return false
+      await this.save(item, true)
+      this.items.set(id, item)
+      this.options.changed()
+      return true
+    }, false)
+  }
+
+  /** 通过第 step 阶段：记下结论、往下走一步、定好下一阶段首条消息的编号，一次存盘。 */
+  pass(id: string, step: number, digest: string, lines: PassedLine[]) {
+    return this.move(id, (approved, total) => {
+      const { progress } = approved
+      if (!progress || progress.confirm || progress.closedAt !== undefined || progress.passed.length !== step || step >= total) return false
+      progress.passed.push({ step, at: this.now(), digest, lines })
+      delete progress.repick
+      delete progress.before
+      // step 不能超过最后一个：5.46.0 遇到越界，群顶部那一条会整条消失。
+      if (step + 1 < total) {
+        approved.step = step + 1
+        progress.started[step + 1] = randomUUID()
+      }
+      return true
+    })
+  }
+
+  /** 开始现在这一阶段，返回首条消息的编号；编号定过就沿用。点过以后不能再重选阶段。 */
+  async startStage(id: string) {
+    let first: string | undefined
+    const saved = await this.move(id, ({ progress }, total) => {
+      const step = progress?.passed.length ?? total
+      if (!progress || progress.confirm || step >= total) return false
+      first = progress.started[step] ??= randomUUID()
+      delete progress.repick
+      delete progress.before
+      return true
+    })
+    return saved ? first : undefined
+  }
+
+  /** 他说现在做到第 step 阶段，等于阶段总数就是都做完了。只记下，不开工。going 是正在做的就是这一阶段、那件事还在：沿用原来的编号。 */
+  setStep(id: string, step: unknown, going = false) {
+    return this.move(id, (approved, total) => {
+      const reason = approved.progress ? approved.progress.confirm : 'old'
+      if (!reason || typeof step !== 'number' || !Number.isInteger(step) || step < 0 || step > total) return false
+      // 备份里核对过、通过了的照旧留着，先记着的那几条不能丢；其余写明没核对过。
+      const { passed, started } = approved.progress?.before ?? approved.progress ?? { passed: [], started: {} }, at = this.now(), last = Math.min(step, total - 1)
+      approved.progress = { version: 1, started: going && started[last] ? { [last]: started[last] } : {}, passed: Array.from({ length: step }, (_, index) => passed[index] ?? { step: index, at, digest: '', lines: [] }),
+        repick: reason, before: { passed, started } }
+      approved.step = last
+      return true
+    })
+  }
+
+  repick(id: string) {
+    return this.move(id, ({ progress }) => {
+      if (!progress?.repick) return false
+      progress.confirm = progress.repick
+      delete progress.repick
+      return true
+    })
+  }
+
+  close(id: string, digest: string, lines: PassedLine[]) {
+    return this.move(id, ({ progress }, total) => {
+      if (!progress || progress.confirm || progress.closedAt !== undefined || progress.passed.length !== total) return false
+      const at = this.now()
+      progress.final = { at, digest, lines }
+      progress.closedAt = at
+      delete progress.repick
+      delete progress.before
+      return true
+    })
+  }
+
   initialize() { return this.loaded ??= this.load() }
   private async load() {
     const entries = await readdir(this.options.store, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
       if (!entry.isDirectory() || !uuid(entry.name)) continue
       try {
-        const item: Saved = JSON.parse(await readFile(join(this.options.store, entry.name, 'case.json'), 'utf8'))
-        if (!restored(item, entry.name)) continue
+        // 6.0 以前只记最后退回的一个。
+        const { returnedDir, ...item }: Saved & { returnedDir?: string } = JSON.parse(await readFile(join(this.options.store, entry.name, 'case.json'), 'utf8'))
+        if (returnedDir) item.returnedDirs = [returnedDir]
+        const written = item.approved?.progress !== undefined
+        if (!restored(item, entry.name)) { this.unread.add(entry.name); continue }
+        if (written && !item.approved?.progress) this.unclear.set(item.id, false)
         if (interrupted(item)) await this.save(item)
         this.items.set(item.id, item)
-      } catch { /* 一份损坏的记录应留在原处，其他立项仍可继续。 */ }
+      } catch (error) {
+        // 一份损坏的记录应留在原处，其他立项仍可继续。只有文件夹、没有记录的，是新建时没建完，不算坏。
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.unread.add(entry.name)
+      }
     }
     this.schedule()
   }
@@ -179,15 +396,18 @@ export class Committee {
     return Object.fromEntries(agents.map(agent => [agent, this.off(agent) ? [] : settings.models[agent]])) as RolesSnapshot['models']
   }
 
-  private async supported() {
-    // 至少两家才开得成会，Claude 还要建项目。
-    if (this.closed || this.off('claude') || (this.off('codex') && this.off('antigravity')) || !await this.options.roles.supported()) return false
+  /** 能不能叫人评估、建项目。看已有的立项不受它限制。 */
+  private async supported() { return !this.closed && !this.off('claude') && !await this.blocked() }
+  private async blocked(): Promise<CommitteeSnapshot['blocked']> {
+    // 至少两家才开得成会。
+    if (this.off('codex') && this.off('antigravity')) return 'agents'
+    if (!await this.options.roles.supported()) return 'tools'
     for (const file of ['codex-worker', 'agy-ask']) {
       const path = join(this.options.home, 'bin', file)
-      if (!await stat(path).then(s => s.isFile(), () => false)) return false
-      if (!await access(path, constants.X_OK).then(() => true, () => false)) return false
+      if (!await stat(path).then(s => s.isFile(), () => false)) return 'tools'
+      if (!await access(path, constants.X_OK).then(() => true, () => false)) return 'tools'
     }
-    return true
+    return undefined
   }
 
   private async location() {
@@ -211,7 +431,7 @@ export class Committee {
   }
 
   private rejoining(item: Saved, dir: string) {
-    return item.returnedDir === dir && ownsFolder(dir, item.id)
+    return !item.approved && !!item.returnedDirs?.includes(dir) && ownsFolder(dir, item.id)
   }
 
   private async taken({ home, folders }: { home: string; folders: string[] }, name: string) {
@@ -227,7 +447,7 @@ export class Committee {
   }
 
   private async quotas() {
-    try { return await this.options.quotas?.() ?? [] } catch { return [] }
+    try { return await this.options.quotas() } catch { return [] }
   }
 
   /** 模型清单和额度过期后要联网取几秒。先用上次的，取到不同的再通知页面，免得选一下、写完了都要等。 */
@@ -251,14 +471,19 @@ export class Committee {
   }
 
   async read(): Promise<CommitteeSnapshot | null> {
-    if (!await this.supported()) return null
+    if (this.closed || this.off('claude')) return null
     await this.initialize()
+    let blocked = await this.blocked()
+    if (blocked && !this.items.size) return null
     const [[settings, out], { home }] = await Promise.all([this.context(), this.location()])
-    if (!settings) return null
-    const items = [...this.items.values()].reverse().sort((a, b) => b.at - a.at)
-    return { home, busy: this.full(), models: this.models(settings), cases: items.map(visible), members: members(settings).map(member => {
-      const backAt = out.find(q => q.agent === member.agent)?.resetsAt
-      return { ...member, ...(backAt !== undefined && { backAt }), ...(this.off(member.agent) && { off: true as const }) }
+    if (!settings) {
+      if (!this.items.size) return null
+      blocked ??= 'tools'
+    }
+    const items = [...this.items.values()].reverse().sort((a, b) => b.at - a.at), lost = (await this.lost()).length
+    return { home, busy: this.full(), ...(blocked && { blocked }), ...(lost && { lost }), models: settings ? this.models(settings) : { claude: [], codex: [], antigravity: [] }, cases: items.map(visible), waiting: this.waiting().map(({ key }) => key.slice(committeeFocus.length)), members: members(settings).map(member => {
+      const used = out.find(q => q.agent === member.agent), backAt = used?.resetsAt
+      return { ...member, ...(used && { out: true as const }), ...(backAt !== undefined && { backAt }), ...(this.off(member.agent) && { off: true as const }) }
     }) }
   }
 
@@ -309,10 +534,11 @@ export class Committee {
       void step.finally(() => this.builds.delete(step))
     }
     if (item.stage === 'started') this.options.notify(item.approved!.key!, 'done', '「' + item.approved!.name + '」已开工', '已下达第一阶段的样稿任务。')
-    const event = item.trouble && !before?.trouble || item.reviseFailed && !before?.reviseFailed ? 'failed'
-      : item.stage === 'ready' && item.proposal?.version !== before?.proposal?.version ? 'ready'
-      : (item.stage === 'asking' || item.stage === 'short') && item.stage !== before?.stage ? item.stage : undefined
-    if (event) this.options.notify(item.id, event === 'failed' ? 'error' : 'approval', titles[event], item.idea.slice(0, 160))
+    if (item.trouble && !before?.trouble || item.reviseFailed && !before?.reviseFailed) {
+      // 名单里没有的只有一种：搁置着让改，没改成。
+      const waits = waitsFor(item), { title, body } = waits ?? unrevised(item)
+      this.options.notify(item.id, 'error', title, body, waits !== undefined)
+    }
   }
 
   attach(source: GroupAttachInput) {
@@ -336,13 +562,13 @@ export class Committee {
           const { file, path } = draft!
           const target = join(this.work(item), file.id)
           await mkdir(target, { mode: 0o700 })
-          await copyFile(path, join(target, file.name))
+          await recordWrites.write(() => copyFile(path, join(target, file.name)))
           item.files.push(join(file.id, file.name))
         }
         await this.describe(item)
         await this.publish(item)
       } catch (error) {
-        await rm(this.dir(item), { recursive: true, force: true })
+        await recordWrites.write(() => rm(this.dir(item), { recursive: true, force: true }))
         throw error
       }
       for (const draft of drafts) await this.drafts.discard(draft!.file.id).catch(() => false)
@@ -352,7 +578,7 @@ export class Committee {
 
   private describe(item: Saved) {
     const data = { 想法: item.idea, 附件: item.files, 问题: item.questions, 回答: item.replies }
-    return writeFileAtomic(join(this.work(item), '说明.md'), sources(data), privateFile)
+    return this.write(join(this.work(item), '说明.md'), sources(data))
   }
 
   private async enter(item: Saved, settings: RolesSnapshot, without = false) {
@@ -379,7 +605,7 @@ export class Committee {
 
   meet(id: unknown, replies: unknown) {
     return this.change(id, async item => {
-      if (item.stage !== 'asking' || this.full() || !record(replies) || Object.keys(replies).length > 3) return false
+      if (item.stage !== 'asking' || this.full() || !record(replies) || Object.keys(replies).length > 3 || !await this.supported()) return false
       for (const [key, answer] of Object.entries(replies)) {
         if (!uuid(key) || !item.questions.some(q => q.id === key) || !validText(answer, 200)) return false
         item.replies[key] = answer
@@ -400,7 +626,7 @@ export class Committee {
         item.lastAttempt = this.now()
         return true
       }
-      if (how !== 'without' || this.full() || !canGoWithout({ ...item, merger: merger(item) })) return false
+      if (how !== 'without' || this.full() || !canGoWithout({ ...item, merger: merger(item) }) || !await this.supported()) return false
       delete item.lastAttempt
       delete item.trusted
       const settings = await this.options.roles.read()
@@ -450,7 +676,7 @@ export class Committee {
 
   carryOn(id: unknown) {
     return this.change(id, async item => {
-      if (!item.paused || this.full() || (item.stage !== 'preparing' && item.stage !== 'meeting')) return false
+      if (!item.paused || this.full() || (item.stage !== 'preparing' && item.stage !== 'meeting') || !await this.supported()) return false
       delete item.paused
       delete item.trouble
       if (item.stage === 'meeting') {
@@ -509,8 +735,8 @@ export class Committee {
   }
 
   revise(id: unknown, text: unknown) {
-    return this.change(id, item => {
-      if (!editable(item) || !validText(text, 500)) return false
+    return this.change(id, async item => {
+      if (!editable(item) || !validText(text, 500) || !await this.supported()) return false
       item.revising = true
       item.revision = text
       delete item.reviseFailed
@@ -535,9 +761,9 @@ export class Committee {
       // 前面几步要等，等的时候也可能刚关掉一家。
       if (!settings || p.bots.some(bot => this.off(bot.agent))) return false
       for (const bot of p.bots) bot.modelName = modelText(settings.models, bot)
-      delete item.returnedDir
       item.approved = { at: this.now(), name, dir, step: 0 }
-      item.build = { done: rejoining ? buildSteps.indexOf('rules') : 0 }
+      item.approved.progress = begun(item.id, item.approved)
+      item.build = { done: 0 }
       item.stage = 'building'
       return true
     })
@@ -554,11 +780,10 @@ export class Committee {
   back(id: unknown) {
     return this.change(id, async item => {
       if (item.stage !== 'building' || !item.build?.broken) return false
+      const { dir } = item.approved!
+      item.returnedDirs = [...new Set([...item.returnedDirs ?? [], dir])]
       // 登记可能已写入，随后保存创建进度才失败。
-      if (item.build.done >= buildSteps.indexOf('group')) {
-        item.returnedDir = item.approved!.dir
-        await this.options.groups.returnProject(item.returnedDir)
-      }
+      if (item.build.done >= buildSteps.indexOf('group')) await this.options.groups.returnProject(dir)
       delete item.approved
       delete item.build
       for (const bot of item.proposal!.bots) delete bot.modelName
@@ -575,7 +800,11 @@ export class Committee {
     await this.serial(async () => {
       try {
         if (failure) throw failure.error
-        if (++item.build!.done === buildSteps.length) item.stage = 'started'
+        if (++item.build!.done === buildSteps.length) {
+          item.stage = 'started'
+          // 升级前批准、升级后才建完的，也从第一阶段记起。
+          item.approved!.progress ??= begun(item.id, item.approved!)
+        }
         await this.publish(item, current)
       } catch (error) {
         let detail = String(error)
@@ -608,7 +837,7 @@ export class Committee {
       if (!item || !['preparing', 'asking', 'short', 'waiting', 'meeting'].includes(item.stage)) return false
       await this.jobs.get(item.id)?.stop()
       this.jobs.delete(item.id)
-      await rm(this.dir(item), { recursive: true, force: true })
+      await recordWrites.write(() => rm(this.dir(item), { recursive: true, force: true }))
       this.items.delete(item.id)
       this.schedule()
       this.options.changed()
@@ -617,7 +846,7 @@ export class Committee {
   }
 
   private archive(item: Saved) {
-    return writeFileAtomic(join(this.dir(item), 'proposal-' + item.proposal!.version + '.json'), JSON.stringify(item.proposal), privateFile)
+    return this.write(join(this.dir(item), 'proposal-' + item.proposal!.version + '.json'), JSON.stringify(item.proposal))
   }
 
   private async run(start: Saved, job: MeetingProcess) {
@@ -659,7 +888,7 @@ export class Committee {
           try {
             const result = await ask(agent, agent, evaluate, assessment)
             await update(async item => {
-              await writeFileAtomic(join(this.dir(item), agent + '.json'), JSON.stringify(result), privateFile)
+              await this.write(join(this.dir(item), agent + '.json'), JSON.stringify(result))
               item.reports[agent] = result
               item.seats.find(s => s.agent === agent)!.state = 'done'
             })
@@ -685,7 +914,7 @@ export class Committee {
       if (!item || this.jobs.get(id) !== job || !(item.merging || item.revising)) return
       speaker = this.off('codex') ? 'claude' : merger(item)
       const write = (agent: Agent) => ask(agent, item.revising ? 'revision' : 'merge', synthesis(item, item.reports, item.revision),
-        value => proposal(value, { ...settings, models: this.models(settings) }, item.reports, item.proposal))
+        value => proposal(value, { ...settings, models: this.models(settings) }, item.reports, item.proposal, agents.filter(agent => this.off(agent))))
       const next = await write(speaker).catch(error => {
         if (item.revising && speaker === 'claude' && error instanceof Exhausted && !this.off('codex')) return write('codex')
         throw error

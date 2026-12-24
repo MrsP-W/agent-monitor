@@ -8,5 +8,13 @@
     "committee-carry-on", "committee-drop", "committee-pick", "committee-set-bot", "committee-set-project-bot", "committee-revise", "committee-shelve",
     "committee-check-name", "committee-approve", "committee-resume"
   ],
-  "events": ["autoloop-changed", "autoloop-focus", "changed", "chat-changed", "committee-changed", "focus", "foreground", "fullscreen", "hearing", "visible"]
+  "projectActions": [
+    "project-read", "project-review", "project-recheck", "project-review-line", "project-pass", "project-close",
+    "project-start", "project-set-step", "project-repick", "project-look-open", "project-commands-agree", "project-check-stop",
+    "project-release-plan", "project-release", "project-release-stop", "project-release-look", "project-release-mark", "project-site-open",
+    "project-site", "project-watch-now", "project-investigate", "project-limits", "project-limit-more", "project-backups",
+    "project-backup-now", "project-restore", "project-restored-seen", "project-drafts", "project-draft-save", "project-letter-clear",
+    "project-notes", "project-note-save"
+  ],
+  "events": ["autoloop-changed", "autoloop-focus", "changed", "chat-changed", "committee-changed", "focus", "foreground", "fullscreen", "group-changed", "hearing", "project-changed", "visible"]
 }

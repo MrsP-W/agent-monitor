@@ -1,4 +1,5 @@
 import type { AgentQuota, GroupMessage } from '../shared/dispatch.ts'
+import { failureText } from '../shared/failure-text.ts'
 import { classify } from './chat-output.ts'
 
 export const names = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
@@ -34,22 +35,43 @@ export function warnings(messages: GroupMessage[], quotas: AgentQuota[]) {
   })
 }
 
+/** 没点名派活的话最多为新读数等多久；上一份超过这么久就不拿来顶替。 */
+const QUOTA_WAIT_MS = 100, QUOTA_KEEP_MS = 5 * 60_000
+
 /** 同一个账号供所有项目群使用。没有重置时间时，等下一次成功再清掉。 */
 export class GroupQuota {
   private next = 0
-  private readings: AgentQuota[] = []
+  private checking: Promise<AgentQuota[]> = Promise.resolve([])
+  private last: { at: number; readings: AgentQuota[] } | undefined
   private exhausted: number | undefined
   constructor(private readonly read: (() => Promise<AgentQuota[]>) | undefined, private readonly now: () => number) {}
 
   async current() {
-    try { return await this.read?.() ?? [] } catch { return [] }
+    const at = this.now()
+    try {
+      const readings = await this.read?.() ?? []
+      // 先问的可能后到，不能拿旧的盖掉新的。
+      if (!this.last || at >= this.last.at) this.last = { at, readings }
+      return readings
+    } catch { return [] }
   }
 
-  async check() {
-    if (this.now() < this.next) return this.readings
+  /** 只用来写开头那行提示时：新读数没马上回来就用五分钟内的上一份，没有上一份就等。决定派不派的不能用这个。 */
+  async soon(reading: Promise<AgentQuota[]>) {
+    const now = this.now(), { last } = this
+    if (!last || now - last.at > QUOTA_KEEP_MS) return reading
+    let timer: NodeJS.Timeout | undefined
+    const kept = new Promise<AgentQuota[]>(resolve => {
+      timer = setTimeout(() => resolve(last.readings.filter(q => q.resetsAt === undefined || q.resetsAt > now)), QUOTA_WAIT_MS)
+    })
+    return Promise.race([reading, kept]).finally(() => clearTimeout(timer))
+  }
+
+  /** 一分钟最多读一次；还没读完时再来问的，等同一次。 */
+  check() {
+    if (this.now() < this.next) return this.checking
     this.next = this.now() + 60_000
-    this.readings = await this.current()
-    return this.readings
+    return this.checking = this.current()
   }
 
   rejected(info: { status?: string; resetsAt?: number }) {
@@ -64,6 +86,7 @@ export class GroupQuota {
   get out() { return this.exhausted !== undefined && this.exhausted > this.now() }
 }
 
+const offline = [failureText('offline'), failureText('timeout')]
 export function failure(detail: string): string {
   const reason = classify(detail)
   if (reason === 'quota') {
@@ -71,6 +94,7 @@ export function failure(detail: string): string {
     return (at ? `Claude Code 的额度用完了，${at}重置，到时再说一句就接着干。` : 'Claude Code 的额度用完了。等额度重置后再说一句就接着干。') + urgent
   }
   if (reason === 'signed-out') return 'Claude Code 还没登录。先登录好，回来再说一句就接着干。' + urgent
+  if (offline.some(phrase => phrase.test(detail))) return 'Claude Code 连不上网，已经改的文件留着。看看网络或代理，好了再说一句就接着干。'
   return 'Claude Code 出错停下了，已经改的文件留着。再说一句就接着干。'
 }
 

@@ -9,7 +9,7 @@ import { standaloneFixture } from './monitor-standalone-fixture.ts'
 
 async function fixtureHome() {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'monitor-install-')))
-  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  onTestFinished(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   return root
 }
 

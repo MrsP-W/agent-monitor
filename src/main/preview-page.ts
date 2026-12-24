@@ -90,7 +90,8 @@ export function installPreviewPage() {
   })
   function intercept(event: Event) {
     const key = event instanceof KeyboardEvent && event.key
-    if (key === 'Escape' && event.type === 'keydown') tell({ preview: 'tell', type: 'escape' })
+    // 输入法选词时的 Esc 只是取消候选。
+    if (event instanceof KeyboardEvent && key === 'Escape' && event.type === 'keydown' && !event.isComposing && event.keyCode !== 229) tell({ preview: 'tell', type: 'escape' })
     if (!picking || (key && !['Enter', ' ', 'Escape'].includes(key))) return
     event.stopImmediatePropagation()
     event.preventDefault()

@@ -16,10 +16,20 @@ The interface is currently available in Simplified Chinese only.
 - Optional notification when a task finishes, and optional launch at login straight to the menu bar. Both are off by default.
 - When you come back after a while, lists the sessions that started waiting for you, failed or finished while you were away. Click one to open it.
 - "项目用量" (Usage by project) shows today's and the last 7 days' token usage by project and session.
-- Dispatch (调度) shows projects approved by the Project Committee (项目成立委员会) and tasks opened from them. Older projects stay in Claude. Their files and chats are preserved, and scheduled work stays on hold.
+- Project Committee (项目成立委员会): describe an idea and all three assistants assess it separately. You get one proposal covering whether to build it, how long it takes, monthly cost and stages. Work starts only after you approve it.
+- Each task in a project has its own card showing progress, decisions waiting for you and results. Several tasks can run at once, each in its own copy of the project.
+- Review every changed line, or run the project and leave comments directly on the page. Changes reach your folder only when you click "合回项目" (Merge back). If the project has an automated check, the merged result must pass it first.
+- Assistants list what counts as done before they start, and another assistant that did not do the work checks each item. In committee projects, each stage waits for your approval before the next one starts.
+- Releases and rollbacks show you a checklist first and run only after you agree. Agent Monitor then confirms which version is live, and can check every 10 minutes that the site still opens.
+- Scheduled tasks (自动开工) do a job every day, or run a check and fix it when it fails. They only change a copy, and you decide what to merge.
+- Set daily and per-task usage limits; when one is reached, Agent Monitor stops and asks you. Project records are backed up daily, and you can go back to any of the last 14 days.
+- Decision log, daily recap and results pages show what was decided and how much each assistant got done.
+- Dispatch (调度) shows projects approved by the Project Committee and tasks opened from them. Older projects stay in Claude. Their files and chats are preserved, and scheduled work stays on hold.
 - Change assignments in a project's 岗位分工 panel. The next job uses the new models. For work you assign directly in Claude, use 默认分工 under Settings (设置).
 - Quick replies: on a question at the end of a Codex or Claude Code reply, clicking "继续" (Continue) or an option sends it immediately. This uses that assistant's quota and lets it edit files in the project.
 - Optional "帮我解读" (Explain): when you click it, asks OpenAI to explain a pending question or recent activity. Off by default.
+
+![A project group: the current stage on top, one block per task below](docs/images/group.png)
 
 ![Session list in the dark theme](docs/images/sessions.png)
 
@@ -55,6 +65,7 @@ Session logs are read on your Mac and are not uploaded by Agent Monitor.
 - Ideas and attachments you submit to the project committee are given to Claude Code, Codex, and Antigravity for separate assessments. A copy is kept in Agent Monitor's settings folder and deleted if you cancel the proposal. Approved proposal records are retained indefinitely.
 - Preview runs a project only after you click to start it, using the project's own start command, just as if you ran it in Terminal. The project's pages may make their own network requests. Screenshots attached to your comments are stored with the group's other attachments.
 - Agent Monitor checks Antigravity quotas with `agy`, runs assistant commands to check sign-in and session status, and may restart CodexBar when quota data is stale. These tools may make their own network requests. Quick replies run through Codex or Claude Code. If you configure agent-autoloop, it is polled on your Mac only.
+- Site checks are off until you turn them on for a project. Agent Monitor then requests the one address you entered every 10 minutes, only to see whether it opens. While checks are on, it also looks right away when the app opens, when your Mac wakes, and when you change the address or turn checks on, and looks again one minute after a failure. It also requests that address when you ask it to look again or when it confirms a release. It does not follow redirects, load anything else on the page, or send cookies or sign-in details, and it disconnects once the response headers arrive. Nothing is checked while your Mac is asleep or the app is closed.
 - "帮我解读" sends data to OpenAI only after you enable it, allow the project and click the button. For a question, it sends the question and option text after filtering; commands or file paths written in that text may still be sent after redaction. For recent activity, it sends action types, counts and order, idle minutes, and failure and retry flags, without files, commands, paths or session titles. Nothing is sent when the app detects keys, personal data, internal addresses or words you have marked as sensitive.
 - You can use your own OpenAI API key or the one configured in Harness. A key you enter is stored unencrypted at `~/Library/Application Support/Agent 监控台 v5/openai-key`, readable only by your user account (`0600`).
 
@@ -76,7 +87,7 @@ pnpm build
 pnpm install-app
 ```
 
-`pnpm build` writes the app to `out/<version>/Agent 监控台.app`. `pnpm install-app` installs and opens it, keeping up to three previous versions in `/Applications/.agent-monitor-backups/`. If it cannot confirm that the new version started, it restores the previous one. Behind a proxy, run `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`.
+`pnpm build` writes the app to `out/<version>/Agent 监控台.app`. `pnpm install-app` installs and opens it, keeping up to three previous versions in `/Applications/.agent-monitor-backups/`. If it cannot confirm that the new version started, it restores the previous one. `pnpm install-app --rollback` reinstalls the most recent backup. Behind a proxy, run `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`.
 
 ## Add another assistant
 

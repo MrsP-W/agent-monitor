@@ -701,8 +701,9 @@ it('shows the running tool step above the newest entry, then execution without a
   const shown = line()
   expect(line()?.querySelector('[data-agent]')).toBeNull()
   expect(line()?.querySelector('time')).toBeNull()
-  expect(view.log.firstElementChild).toBe(line())
-  expect(line()?.nextElementSibling?.getAttribute('data-stream-id')).toBe('a#a-3')
+  // 几条运行提示排在同一条里，这一条是对话区的第一样东西。
+  expect(view.log.firstElementChild).toBe(line()?.parentElement)
+  expect(view.log.firstElementChild?.nextElementSibling?.getAttribute('data-stream-id')).toBe('a#a-3')
   expect(view.container.querySelector('[data-monitor-region="events"] [data-event-state="running"]')?.textContent).toBe(zh['monitor.lane.running'])
   show({ status: 'running', openTurnStart: 1, steps: [...earlier, step('two', 215, 'done'), step('three', 220, 'running')] })
   expect(line()?.textContent).toBe('正在执行 · 第 3 步')

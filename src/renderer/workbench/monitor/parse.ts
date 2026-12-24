@@ -9,9 +9,10 @@ import { safeToolText } from './tool-text.ts'
 import { classifyUserText } from '../vendor/agent-timeline/claude.mjs'
 import { decisionMessage, decisionUpdate, parseAutoloopAsks } from './autoloop-messages.ts'
 import { acceptsCodexHeader, codexSurface, codexHeaderMetadata, CodexMessageOccurrences } from './codex-conversation.ts'
-import { isInternal, questionReplyEnvelope } from './prompt-tags.ts'
-import { claudeUserBlock, explicitTitleText, humanText } from './fold.ts'
+import { hiddenCodexPrompt, isInternal, questionReplyEnvelope } from './prompt-tags.ts'
+import { claudeUserBlock, explicitTitleText, humanText, visibleUserText, withoutAttachmentHeader } from './fold.ts'
 import { equalFields } from './equal.ts'
+import { describeFailure, type FailureEvidence } from './failure.ts'
 import { logLineBytes } from './tail.ts'
 import type {
   MonitorAction,
@@ -134,6 +135,8 @@ export interface LogDraft {
 
 const FRESH_FILE_MS = 20_000
 const STEP_CAP = 80
+/** 命令说明最多留多少字，一行放得下。 */
+const STEP_NOTE_MAX = 80
 const READ_BINS = new Set(['cat', 'head', 'tail', 'bat', 'less', 'sed'])
 
 /**
@@ -225,11 +228,8 @@ function openTurn(draft: LogDraft) {
   delete draft.completion
 }
 
-function failTurn(draft: LogDraft, at: number, offset: number, diagnostic: string, position = offset) {
-  const label = /timed?[_ -]?out|timeout|超时/iu.test(diagnostic) ? '会话超时'
-    // 只认明确说额度用完的写法；报错里出现 quota.ts、/api/quota 这类字样不算。
-    : /resource_exhausted|out of credits|insufficient[\s_-]*(?:credits?|quota)|hit your (?:[\w-]+ )?limit|quota[\s_-]*(?:reached|exceeded|exhausted)|(?:usage|rate)[_ -]?limit|too many requests|(?<![\w/.-])429(?![\w/-])|额度/iu.test(diagnostic) ? '额度不足'
-    : /auth|login|logged in|signed in|登录/iu.test(diagnostic) ? '需要登录' : '会话错误'
+function failTurn(draft: LogDraft, at: number, offset: number, evidence: FailureEvidence, position = offset) {
+  const { label, raw } = describeFailure(evidence)
   const id = recordId(draft.identity, offset, 'error')
   draft.decision = undefined
   draft.decisionPosition = position
@@ -237,7 +237,7 @@ function failTurn(draft: LogDraft, at: number, offset: number, diagnostic: strin
   draft.terminal = true
   draft.completion = null
   draft.status = 'error'
-  pushStep(draft, { id, at, action: 'command', label, status: 'error' })
+  pushStep(draft, { id, at, action: 'command', label, status: 'error', ...(raw && { note: `${label}：${raw}` }) })
   draft.failure = { id: 'failure:' + id, kind: 'error', at, stepId: id, label, timeRecorded: draft.currentTimeRecorded,
     ...(draft.sources.record && { sourceCwd: draft.sources.record }) }
 }
@@ -257,7 +257,7 @@ function completeTurn(draft: LogDraft, at: number, normal = true) {
 
 function sameActivity(previous: MonitorStep | undefined, step: MonitorStep): boolean {
   return previous?.status === step.status && previous.action === step.action && previous.label === step.label &&
-    previous.callId === step.callId && previous.labelIsPlaceholder === step.labelIsPlaceholder && previous.command === step.command
+    previous.callId === step.callId && previous.labelIsPlaceholder === step.labelIsPlaceholder && previous.command === step.command && previous.note === step.note
 }
 
 function rememberPriorStep(draft: LogDraft, id: string, previous: MonitorStep | undefined): void {
@@ -399,11 +399,17 @@ function isContextDump(text: string): boolean {
 /** How many characters of a conversation name the monitor shows. */
 export const CONVERSATION_TITLE_MAX = 24
 
+/** 本机的完整路径，第一组是最后一段。只认系统里真有的开头，“手机/桌面/平板”和标签里的斜杠不算。 */
+const FULL_PATH = /(?<![\w./~-])(?:~|\/(?:Users|home|root|private|tmp|var|opt|etc|usr|Applications|Volumes|Library))(?:\/[^\s/<>，。；：、（）()「」'"`]+)*\/([^\s/<>，。；：、（）()「」'"`]+)\/?/gu
+
 /**
  * 取标题的第一句话，最多显示 {@link CONVERSATION_TITLE_MAX} 个字符。
  */
 export function abbreviateConversation(text: string): string {
-  const flat = text.replace(/\s+/gu, ' ').trim()
+  // 先去掉密钥再截短，截到一半的网址密码就认不出来了。
+  const safe = safeToolText(text.slice(0, 4000))
+  // 完整路径只留最后一段：标题只有二十来个字，路径会把真正要说的事全挤掉。
+  const flat = safe.replace(FULL_PATH, '$1').replace(/\s+/gu, ' ').trim()
   if (flat === '') return ''
   const end = flat.search(/[。！？；]/u)
   const clause = end > 0 ? flat.slice(0, end) : flat
@@ -496,7 +502,8 @@ function addTool(
   if (action === 'command') {
     const command = commandText(args.command) || textOf(args.cmd) || textOf(args.Command)
     const classified = classifyCommand(command === '' ? name : command)
-    pushStep(draft, { id, at, ...(callId && {callId}), action: classified.action, label: classified.label, ...(command && { command }), status }, call)
+    const note = textOf(args.description).replace(/\s+/gu, ' ').trim().slice(0, STEP_NOTE_MAX)
+    pushStep(draft, { id, at, ...(callId && {callId}), action: classified.action, label: classified.label, ...(command && { command }), ...(note && { note }), status }, call)
     return
   }
   const target = fileToolTarget(action, args)
@@ -635,7 +642,9 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
   if (kind === 'turn.failed' || kind === 'turn_failed' || kind === 'error' || kind === 'turn_timeout'
     || (ended && (exitFailed || !!payload.error || ['error', 'failed', 'timeout', 'timed_out'].includes(status)
       || /timeout|timed.out/iu.test(textOf(payload.reason))))) {
-    failTurn(draft, at, offset, JSON.stringify(payload))
+    // 最后一段回复也在这条记录里，它不是报错，不拿来判断原因。
+    failTurn(draft, at, offset, { codes: [kind, status, payload.code, payload.codex_error_info, payload.codexErrorInfo],
+      errors: [payload.error, payload.message, payload.reason] })
     return
   }
   if (kind === 'task_complete' || kind === 'turn_complete' || kind === 'turn.completed') {
@@ -682,7 +691,7 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
       id: step?.id ?? `${draft.id}:${sequence}`, at: previousTime?.at ?? at, ...(callId && {callId}),
       atRecorded: previousTime?.atRecorded ?? draft.currentTimeRecorded,
       action: classified.action, label: classified.label, ...(rawCommand && { command: rawCommand }),
-      ...(step?.labelIsPlaceholder && { labelIsPlaceholder: true }),
+      ...(step?.labelIsPlaceholder && { labelIsPlaceholder: true }), ...(step?.note && { note: step.note }),
       status: failed || keepError ? 'error' : 'done',
     })
     return
@@ -825,7 +834,8 @@ function applyAntigravity(draft: LogDraft, value: Record<string, unknown>, at: n
   if (turnFailed || typeName === 'ERROR' ||
     (modelReply && status === 'error' && (!hasTools || value.error || blockText(value.content)))) {
     if (turnFailed || (!hasTools && !failedQuestion)) closeAntigravityQuestions(draft, indexed ? position : undefined)
-    failTurn(draft, at, offset, [typeName, blockText(value.error), blockText(value.content)].join(' '), position)
+    const said = blockText(value.content)
+    failTurn(draft, at, offset, { codes: [typeName], errors: [value.error, modelReply ? '' : said], ...(modelReply && { reply: said }) }, position)
     return
   }
   if ((hasTools || status === 'running') && !draft.failure) openTurn(draft)
@@ -891,8 +901,47 @@ function claudeMessageKey(row: Record<string, unknown>, message: Record<string, 
   return JSON.stringify([message.id ?? row.uuid ?? row.timestamp, message.content])
 }
 
+export type Speaker = 'user' | 'assistant'
+
+/** 最后一句提问或回复从哪个字节开始，没有时是 -1。记在来源表里，跟着它从概要交给对话，对话不用把前文再读一遍。 */
+export function saidAt(sources: SourceDirectories, role: Speaker | 'turn') {
+  return sources.origin('said:' + role, -1).offset
+}
+
+function markSaid(sources: SourceDirectories, role: Speaker | 'turn', offset: number) {
+  const said = sources.origin('said:' + role, -1)
+  said.offset = Math.max(said.offset, offset)
+}
+
+function markClaudeSaid(sources: SourceDirectories, value: Record<string, unknown>, offset: number) {
+  if (value.isMeta || (value.type !== 'user' && value.type !== 'assistant')) return
+  const content = record(value.message)?.content
+  const texts = typeof content === 'string' ? [content] : Array.isArray(content)
+    ? content.flatMap(block => block?.type === 'text' && typeof block.text === 'string' ? [block.text as string] : []) : []
+  if (value.type === 'assistant') {
+    if (texts.some(text => text.trim() && !isInternal(text))) markSaid(sources, 'assistant', offset)
+    return
+  }
+  if (claudeUserDispatch(value) !== undefined) markSaid(sources, 'turn', offset)
+  if (!value.isCompactSummary && texts.some(text => {
+    const part = claudeUserBlock(text, value.turnOrigin, record(value.origin)?.kind)
+    return part && !part.notification
+  })) markSaid(sources, 'user', offset)
+}
+
+/** @param origin - 同一句话分几种写法各记一次时，第一份的位置。 */
+export function markCodexSaid(sources: SourceDirectories, value: Record<string, unknown>, origin: number) {
+  if (!['message', 'user_message', 'agent_message', 'item_completed'].includes(textOf(record(value.payload)?.type))) return
+  // 带提示前缀的提问只在对话里认，用空的记录单独认这一条。
+  const said = new CodexMessageOccurrences().observe(value, 0, origin, 'conversation')
+  if (!said) return
+  if (said.role === 'assistant' ? !isInternal(said.text)
+    : visibleUserText(withoutAttachmentHeader(said.text), hiddenCodexPrompt, 'codex') !== undefined) markSaid(sources, said.role as Speaker, origin)
+}
+
 /** 概要、历史扫描和对话用相同的消息与调用编号核实来源。 */
 export function observeClaudeSource(sources: SourceDirectories, value: Record<string, unknown>, offset: number) {
+  markClaudeSaid(sources, value, offset)
   sources.observe(value.cwd)
   const message = record(value.message)
   const id = textOf(message?.id) || textOf(value.uuid)
@@ -1031,7 +1080,7 @@ function applyClaude(draft: LogDraft, value: Record<string, unknown>, at: number
     delete draft.failure
   }
   if (failedResult || (kind === 'assistant' && (value.isApiErrorMessage === true || !!textOf(value.error)))) {
-    failTurn(draft, at, offset, [value.error, value.subtype, value.result, blockText(content), blockText(value.errors)].join(' '))
+    failTurn(draft, at, offset, { codes: [value.subtype], errors: [value.error, blockText(content), value.errors], reply: textOf(value.result) })
     return
   }
   if (kind === 'assistant' && draft.failure) {
@@ -1095,7 +1144,7 @@ function parseJson(line: string): unknown {
  */
 export function createDraft(source: LogSource): LogDraft {
   const agent: MonitorAgent = source.product === 'codex' ? 'codex' : source.product === 'claude' ? 'claude' : 'antigravity'
-  const claudeParent = source.product === 'claude' ? /[/\\]([0-9a-f-]{36})[/\\]subagents[/\\]agent-[^/\\]+\.jsonl$/iu.exec(source.path)?.[1]?.toLowerCase() : undefined
+  const claudeParent = source.product === 'claude' ? /[/\\]([0-9a-f-]{36})[/\\]subagents[/\\](?:workflows[/\\][^/\\]+[/\\])?agent-[^/\\]+\.jsonl$/iu.exec(source.path)?.[1]?.toLowerCase() : undefined
   const surface: MonitorSurface = claudeParent !== undefined ? 'subagent' : source.product === 'antigravity-cli' ? 'cli' : source.product === 'antigravity' ? 'app' : source.product === 'claude' ? 'cli' : 'desktop'
   const sources = new SourceDirectories()
   return {
@@ -1235,6 +1284,7 @@ export function ingestCodexHistoryLine(draft: LogDraft, line: string, offset: nu
   }
   const sequence = draft.nextSequence++
   const match = draft.codexReplies?.observe(value, sequence, offset, 'history')
+  markCodexSaid(draft.sources, value, match?.origin ?? offset)
   if (draft.codexReplies?.displayCwd !== undefined) draft.cwd = draft.codexReplies.displayCwd
   applyCodexUserTurn(draft, value, offset, match)
   if (value.type === 'response_item' && payload.type === 'message' && payload.role === 'user'
@@ -1244,6 +1294,7 @@ export function ingestCodexHistoryLine(draft: LogDraft, line: string, offset: nu
 function recordAssistantReply(draft: LogDraft, value: Record<string, unknown>, sequence: number, offset: number): void {
   if (draft.codexReplies) {
     const match = draft.codexReplies.observe(value, sequence, offset)
+    markCodexSaid(draft.sources, value, match?.origin ?? offset)
     if (draft.codexReplies.displayCwd !== undefined) draft.cwd = draft.codexReplies.displayCwd
     applyCodexUserTurn(draft, value, offset, match)
     if (match?.accepted && !isInternal(match.text)) recordDecision(draft, match.origin, {
@@ -1312,6 +1363,8 @@ export function ingestRecord(draft: LogDraft, line: string, now: number, offset:
         draft.usageTokens = total; draft.usageAt = eventTime
       }
       const limits = record(payload.rate_limits)
+      // 单独计量的另一种额度不是主额度；旧记录不写是哪一种。
+      const main = !limits?.limit_id || limits.limit_id === 'codex'
       const windows = [record(limits?.primary), record(limits?.secondary)].flatMap((window) => {
         const used = window?.used_percent
         if (typeof used !== 'number' || !Number.isFinite(used) || used < 0 || used > 100) return []
@@ -1321,7 +1374,7 @@ export function ingestRecord(draft: LogDraft, line: string, now: number, offset:
           ...(typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0 ? { windowMinutes: minutes } : {}),
           ...(typeof reset === 'number' && Number.isFinite(reset) && reset > 0 ? { resetsAt: reset * 1000 } : {}) }]
       })
-      if (windows.length) {
+      if (main && windows.length) {
         const previousAt = quotaSampleTime(draft.quota)
         if (previousAt === undefined || eventTime >= previousAt) draft.quota = windows
       }

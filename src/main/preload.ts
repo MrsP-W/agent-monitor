@@ -49,6 +49,8 @@ function installMonitor() {
       autoloop: { state: 'monitor:autoloop', answer: 'monitor:autoloop-answer', changed: 'monitor:autoloop-changed', focus: 'monitor:autoloop-focus' },
       dispatch: 'monitor:dispatch',
       committeeChanged: 'monitor:committee-changed',
+      groupChanged: 'monitor:group-changed',
+      projectChanged: 'monitor:project-changed',
       voice: { listen: 'monitor:listen', hearing: 'monitor:hearing' },
       generationFiles: 'monitor:files', generationRead: 'monitor:read', generationUsage: 'monitor:usage',
       generationUsageAlerts: 'monitor:usage-alerts', generationProcesses: 'monitor:processes', generationChanged: 'monitor:changed',

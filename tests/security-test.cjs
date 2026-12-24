@@ -43,12 +43,15 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
     isDestroyed() { return false }
     isVisible() { return false }
   }
-  const opened = []
+  const opened = [], switches = []
   const extraHome = path.join(root, 'custom-codex-home')
   const electron = {
     dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [extraHome] }) },
+    // 没人让它去看网站时，一次都不许问。
+    net: { isOnline: () => true, request: () => forbidden('巡检') },
     shell: { async openExternal(href) { if (href.endsWith('/fail')) throw new Error('unavailable'); opened.push(href) } },
     app: { getApplicationInfoForProtocol: async () => ({ path: path.join(root, 'Installed Harness.app') }),
+      commandLine: { appendSwitch: (...given) => switches.push(given) }, relaunch() {},
       setName() {}, setPath() {}, getPath: () => root, getVersion: () => require('./package.json').version, requestSingleInstanceLock: () => true,
       getLoginItemSettings: () => ({ openAtLogin: false, wasOpenedAtLogin: false, status: 'not-registered' }), setLoginItemSettings() {},
       on(name, listener) { if (name === 'before-quit') t.after(listener) }, whenReady: () => Promise.resolve(), quit() {} },
@@ -144,7 +147,7 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
     require: load, module: { exports: {} }, exports: {}, __dirname: path.dirname(bundled),
     process: { argv: [], env: environment, pid: process.pid, platform: process.platform,
       getuid: process.getuid, cwd: () => root, versions: process.versions, emitWarning() {} },
-    Headers, URL, URLSearchParams, crypto: globalThis.crypto, TextEncoder, TextDecoder, AbortController, structuredClone, Buffer, console, setTimeout, clearTimeout,
+    Headers, URL, URLSearchParams, crypto: globalThis.crypto, TextEncoder, TextDecoder, AbortController, structuredClone, Buffer, console, setTimeout, clearTimeout, setInterval, clearInterval,
     fetch: () => forbidden('fetch'), WebSocket: class { constructor() { forbidden('WebSocket') } },
   }
   const extraDay = path.join(extraHome, 'sessions/2026/12/06')
@@ -164,7 +167,9 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
 
   const valid = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
   assert.equal(handlers.size, require('./monitor-ipc.json').requests.length)
-  assert.equal(require('./monitor-ipc.json').events.length, 10)
+  assert.equal(require('./monitor-ipc.json').events.length, 12)
+  // 不关这两样，被巡检的网站能让监控台去访问别的地址，拦请求那里还看不到。
+  assert.deepEqual(switches, [['disable-features', 'Reporting,NetworkErrorLogging'], ['disable-quic']])
   const listen = handlers.get('monitor:listen')
   for (const action of ['start', 'stop']) {
     assert.equal(await listen({ ...valid, sender: {} }, action), 'failed')
@@ -212,6 +217,18 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
   assert.equal(await dispatch(valid, 'say', 'dir:/nowhere', 'hi', 123), 'failed')
   assert.equal(await dispatch(valid, 'say', 'dir:/nowhere', 'hi', 'ask', 'extra'), 'failed')
   assert.equal(await dispatch(valid, 'halt', 123), false)
+  assert.equal(await dispatch(valid, 'say', 'dir:/nowhere', 'hi', undefined, [], false, undefined, undefined, randomUUID()), 'failed')
+  assert.equal(await dispatch(valid, 'say', 'dir:/nowhere', 'hi', undefined, [], false, undefined, undefined, '../escape'), 'failed')
+  assert.equal((await dispatch(valid, 'open-thing', 'dir:/nowhere', 'hi', [], false, undefined, '../escape')).state, 'failed')
+  const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+  for (const action of require('./monitor-ipc.json').projectActions) {
+    const refused = plain(await dispatch(valid, action, 'dir:/nowhere', {}, {}, {}, {}, {}, {}, {}))
+    assert.ok([null, false, undefined].includes(refused) || Array.isArray(refused) || refused.state !== 'ok', action)
+  }
+  assert.equal(await dispatch(valid, 'project-read', 'dir:/nowhere'), null)
+  assert.equal(await dispatch(valid, 'project-read', '../escape'), null)
+  assert.equal(await dispatch(valid, 'project-unknown', 'dir:/nowhere'), null)
+  assert.equal((await dispatch(valid, 'project-site', 'dir:/nowhere', 'https://example.test/', true)).state, 'failed')
   const external = handlers.get('monitor:open-external')
   for (const href of ['http://example.test/', 'https://example.test/']) assert.equal(await external(valid, href), true)
   for (const href of ['file:///fixture', 'javascript:void(0)', 'custom:sample', 'claude://code/continue?session=local_fake', 'codex://threads/fake', 'invalid', null, 'https://example.test/fail']) {
@@ -275,6 +292,8 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
     assert.equal(await dispatch(invalid, 'chat', 'dir:/nowhere'), null)
     assert.equal(await dispatch(invalid, 'say', 'dir:/nowhere', 'hi'), 'failed')
     assert.equal(await dispatch(invalid, 'halt', 'dir:/nowhere'), false)
+    assert.equal(await dispatch(invalid, 'project-read', 'dir:/nowhere'), null)
+    assert.equal((await dispatch(invalid, 'project-site', 'dir:/nowhere', 'https://example.test/', true)).state, 'failed')
     for (const name of ['read', 'save', 'key']) {
       const result = await handlers.get('monitor:model-' + name)(invalid, {})
       assert.equal(result.ok, false)

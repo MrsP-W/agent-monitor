@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { ActivitySlot } from '../../src/renderer/workbench/dispatch/ActivityChart.tsx'
 import { DispatchWave } from '../../src/renderer/workbench/dispatch/DispatchWave.tsx'
-import { activeAt, createWaveMemo, drawWave, paintScroll, waveLayout, waveLevel, waveMoving, waveScene, waveWindow } from '../../src/renderer/workbench/dispatch/draw.ts'
+import { activeAt, createWaveMemo, drawWave, paintScroll, waveLevel, waveMoving, waveRows, waveScene, waveSpan, waveWindow } from '../../src/renderer/workbench/dispatch/draw.ts'
 import { createWaveLayers } from '../../src/renderer/workbench/dispatch/layers.ts'
 import { createWaveLoop, FRAME_MS, waveTimers } from '../../src/renderer/workbench/dispatch/loop.ts'
-import { dispatchActivity, dispatchModel, dispatchSignature, erroredSessions, stepText, type DispatchEvent, type DispatchInput, type DispatchModel } from '../../src/renderer/workbench/dispatch/model.ts'
+import { dispatchActivity, dispatchModel, dispatchSignature, erroredSessions, type DispatchEvent, type DispatchInput, type DispatchModel } from '../../src/renderer/workbench/dispatch/model.ts'
 import type { MonitorSession } from '../../src/renderer/workbench/monitor/model.ts'
 
 const T0 = 1_800_000_000_000
 const order = ['codex', 'antigravity', 'claude'] as const
 const names = { codex: 'Codex', antigravity: 'Antigravity', claude: 'Claude Code' }
+const palette = { bg: '#000', ink: '#fff', amber: '#fa0', amberFill: '#fb0', amberInk: '#210', red: '#f00', agents: ['#00c', '#c0c', '#c60'], gain: 1 }
 const session = (id: string, agent: MonitorSession['agent'], more: Partial<MonitorSession> = {}): MonitorSession =>
   ({ id, agent, surface: 'cli', status: 'done', title: id + ' 的会话', cwd: '', startedAt: 1, prompt: '', files: [], steps: [], ...more })
 const event = (key: string, source: number, at: number, text = '编辑 a.ts'): DispatchEvent => ({ key, source, at, text, status: 'done' })
@@ -21,6 +23,12 @@ function model(more: Partial<DispatchInput> = {}): DispatchModel {
     errored: [], waiting: [], events: [], eventCount: 0, ...more })
 }
 const running = (codex: number, more: Partial<DispatchInput> = {}) => model({ running: { codex, antigravity: 0, claude: 0 }, active: codex, ...more })
+const busy = () => running(2, {
+  running: { codex: 2, antigravity: 1, claude: 2 }, active: 5,
+  waiting: [{ session: session('k', 'claude'), at: T0 - 192_000, label: '等你批准' }],
+  errored: [{ session: session('a', 'antigravity'), since: T0 - 480_000 }],
+  events: [event('e', 0, T0 - 60_000)], eventCount: 1,
+})
 
 /** 画布替身：记下填色、写字和每一帧开头的清底色。 */
 function fakeCanvas() {
@@ -41,7 +49,7 @@ function fakeCanvas() {
 }
 
 /** 装上面板：画布、显示帧、时钟、尺寸和“减少动态效果”都换成可控的替身。 */
-function mountWave(first: DispatchModel, { reduced = false, night = false } = {}) {
+function mountWave(first: DispatchModel, { reduced = false, night = false, detailed = false, activity = [] as readonly ActivitySlot[] } = {}) {
   const context = fakeCanvas()
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D)
   let now = T0, id = 0, at = 0
@@ -75,7 +83,7 @@ function mountWave(first: DispatchModel, { reduced = false, night = false } = {}
     observe() { crossings.add(on => this.cb([{ isIntersecting: on } as IntersectionObserverEntry], this as unknown as IntersectionObserver)) } disconnect() {} unobserve() {} })
   let pageState = 'visible'
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => pageState as DocumentVisibilityState)
-  let props = { model: first, night, visible: true, foreground: true, ready: true }
+  let props = { model: first, night, visible: true, foreground: true, ready: true, detailed, activity }
   const view = render(<DispatchWave {...props} />)
   const host = view.container.querySelector<HTMLElement>('[data-dispatch-wave]')!
   return {
@@ -261,7 +269,7 @@ it('卸下后撤销排队的帧', () => {
   expect(wave.frames.size).toBe(0)
 })
 
-it('等批准画成琥珀色标注并一直在动，出错画成红色标注；下方数据格写明是哪一家哪个会话', () => {
+it('等批准画成琥珀色标注并一直在动，出错画成红色标注；下面的汇总行写明是哪一家哪个会话', () => {
   const wave = mountWave(model({
     waiting: [{ session: session('k', 'claude', { title: '绘制月球地图' }), at: T0 - 192_000, label: '等你批准' }],
     errored: [{ session: session('a', 'antigravity', { title: '整理星星图册 #01' }), since: T0 - 480_000 }],
@@ -269,13 +277,14 @@ it('等批准画成琥珀色标注并一直在动，出错画成红色标注；�
   // 没有会话在跑，但有人在等：标记要闪，所以继续出帧。
   expect(wave.host.dataset.moving).toBe('true')
   const texts = wave.context.texts
-  expect(texts.find(({ text }) => text.startsWith('等你批准 · 绘制月球地图 · 03:12'))).toBeTruthy()
-  expect(texts.find(({ text }) => text.startsWith('出错 · 整理星星图册 #01 · 08:00 前'))?.color).toBe('rgb(247, 246, 242)')
+  expect(texts.find(({ text }) => text === '等你批准 · 绘制月球地图 · 3 分 12 秒')).toBeTruthy()
+  expect(texts.find(({ text }) => text === '出错 · 整理星星图册 #01 · 8 分钟前')?.color).toBe('rgb(247, 246, 242)')
   expect(wave.context.fills).toContain('rgb(189, 45, 25)')
   expect(wave.context.fills).toContain('rgb(255, 177, 53)')
-  const cells = wave.host.textContent!
-  expect(cells).toContain('Claude Code绘制月球地图')
-  expect(cells).toContain('Antigravity整理星星图册 #01')
+  const foot = (kind: string) => wave.host.querySelector(`[data-kind="${kind}"][data-on]`)!.textContent
+  expect(foot('wait')).toMatch(/^等你 1Claude Code · 绘制月球地图 · \d\d:\d\d 起 · 等你批准$/u)
+  // 活动图里的「出错」数的是步骤，这里数的是出错后停下的会话，两处的字要分得开。
+  expect(foot('error')).toMatch(/^出错停下 1Antigravity · 整理星星图册 #01 · \d\d:\d\d 起$/u)
   expect(JSON.parse(wave.host.dataset.dispatch!).sources).toEqual([
     { count: 1, active: 0, waiting: 0, errors: 0 }, { count: 1, active: 0, waiting: 0, errors: 1 }, { count: 1, active: 0, waiting: 1, errors: 0 }])
 })
@@ -287,7 +296,7 @@ it('整理数据：每家的会话数和运行数、等待和出错归到各自�
     errored: [{ session: c1, since: 500 }, { session: a1, since: 100 }],
     waiting: [{ session: k1, at: 900, label: '等你回答' }, { session: k2, at: 300, label: '等你批准' }, { session: a1, at: 1, label: '等你批准' }, { at: 5, label: '等你决定' }],
     events: [event('e', 2, 10)], eventCount: 7, focused: 'claude' })
-  expect(built.sources.map(s => [s.no, s.name, s.count, s.active])).toEqual([['01', 'Codex', 2, 2], ['02', 'Antigravity', 1, 1], ['03', 'Claude Code', 2, 0]])
+  expect(built.sources.map(s => [s.name, s.count, s.active])).toEqual([['Codex', 2, 2], ['Antigravity', 1, 1], ['Claude Code', 2, 0]])
   expect(built.sources[2]!.waiting).toEqual({ count: 2, sessionId: 'k2', title: 'k2 的会话', since: 300, label: '等你批准' })
   expect(built.sources[0]!.error).toMatchObject({ count: 1, sessionId: 'c1', since: 500 })
   expect(built.sources[0]!.error!.title).toBe('修复 清单 增量同步，这个标题特别…')
@@ -313,21 +322,22 @@ it('波形跟着数据走：没人在跑接近一条直线，在跑的越多起�
   expect(swing(4)).toBeGreaterThan(swing(1))
   expect(swing(0, [5])).toBeGreaterThan(0.5)
   expect(Math.abs(waveLevel(0, 0, 4.9, [5]))).toBeLessThan(0.05)
-  const { seconds } = waveLayout(600, 266, 3)
-  expect(waveMoving(model(), [], T0, seconds)).toBe(false)
-  expect(waveMoving(running(1), [], T0, seconds)).toBe(true)
-  expect(waveMoving(model(), [{ at: T0 - 1000, source: 0 }], T0, seconds)).toBe(true)
+  const { seconds } = waveSpan(600)
+  const moving = (m: DispatchModel, spikes: { at: number; source: number }[] = []) => waveMoving({ model: m, spikes, now: T0 }, seconds)
+  expect(moving(model())).toBe(false)
+  expect(moving(running(1))).toBe(true)
+  expect(moving(model(), [{ at: T0 - 1000, source: 0 }])).toBe(true)
   // 尖峰的起点到了左边缘，尖峰本身和余影还有一截没滚出去：这时不能停。
-  expect(waveMoving(model(), [{ at: T0 - seconds * 1000 - 1000, source: 0 }], T0, seconds)).toBe(true)
+  expect(moving(model(), [{ at: T0 - seconds * 1000 - 1000, source: 0 }])).toBe(true)
   expect(waveWindow(seconds)).toBeGreaterThanOrEqual((seconds + 0.6 + 3 * 0.16) * 1000)
-  expect(waveMoving(model(), [{ at: T0 - waveWindow(seconds) - 1, source: 0 }], T0, seconds)).toBe(false)
+  expect(moving(model(), [{ at: T0 - waveWindow(seconds) - 1, source: 0 }])).toBe(false)
 })
 
 it.each([[600, 266], [300, 180], [1400, 800], [40, 30]])('%i×%i 的画布上都画得出来，字不写到画布外面的左侧', (width, height) => {
   const context = fakeCanvas(), xs: number[] = []
   context.fillText = function (this: typeof context, text: string, x?: number) { this.texts.push({ text, color: this.fillStyle }); xs.push(x ?? 0) } as typeof context.fillText
   drawWave(context as unknown as CanvasRenderingContext2D, { width, height, now: T0, epoch: T0 - 5000, still: false,
-    palette: { bg: '#000', ink: '#fff', amber: '#fa0', amberFill: '#fb0', amberInk: '#210', red: '#f00', gain: 1 },
+    palette,
     model: running(3, { waiting: [{ session: session('c', 'codex'), at: null, label: '等你回答' }], events: [event('e', 0, T0)], eventCount: 1 }),
     spikes: [{ at: T0 - 2000, source: 0, text: '编辑 a.ts' }] })
   expect(context.clears[0]).toBe('#000')
@@ -401,13 +411,48 @@ it('等待的类型、标题和起始时间取自同一条卡点：最早的是�
   const built = model({ sessions: [k1, k2], waiting: [{ session: k2, at: 900, label: '等你批准' }, { session: k1, at: 300, label: '等你选择' }] })
   expect(built.sources[2]!.waiting).toEqual({ count: 2, sessionId: 'k1', title: '先问的', since: 300, label: '等你选择' })
   const one = mountWave(model({ sessions: [k1], waiting: [{ session: k1, at: T0 - 65_000, label: '等你确认计划' }] }))
-  expect(one.context.texts.some(({ text }) => text === '等你确认计划 · 先问的 · 01:05')).toBe(true)
+  expect(one.context.texts.some(({ text }) => text === '等你确认计划 · 先问的 · 1 分 05 秒')).toBe(true)
   expect(one.host.querySelector('[data-kind="wait"]')!.textContent).toMatch(/\d\d:\d\d 起 · 等你确认计划$/u)
   one.unmount(); cleanup()
   // 多条时类型可能不同，画布只写“等你”和条数。
   const many = mountWave(model({ sessions: [k1, k2], waiting: [{ session: k2, at: T0 - 5000, label: '等你批准' }, { session: k1, at: T0 - 65_000, label: '等你选择' }] }))
-  expect(many.context.texts.some(({ text }) => text === '等你 · 2 个 · 01:05')).toBe(true)
+  expect(many.context.texts.some(({ text }) => text === '等你 · 2 个 · 1 分 05 秒')).toBe(true)
   expect(many.context.texts.some(({ text }) => text.includes('等你批准'))).toBe(false)
+})
+
+it('等待和出错的标注不盖住左边的名字：放不下先截标题，再放不下就不写标题，时长一直留着', () => {
+  const k1 = session('k1', 'claude', { title: '订单列表离线时也要能打开' })
+  const context = { ...fakeCanvas(), measureText: (text: string) => ({ width: [...text].reduce((sum, char) => sum + (char.charCodeAt(0) > 255 ? 12 : 7), 0) }) } as unknown as CanvasRenderingContext2D
+  const frame = { height: 260, now: T0, epoch: T0 - 60_000, spikes: [], still: false, palette, model: model({ sessions: [k1], waiting: [{ session: k1, at: T0 - 727_000, label: '等你选择' }], errors: [] }) }
+  const written = [1400, 640, 540, 500].map(width => {
+    const scene = waveScene(context, { ...frame, width } as unknown as WaveFrame), text = scene.rows[2]!.waitText!
+    expect(context.measureText(text).width + 8 + 14).toBeLessThanOrEqual(Math.max(scene.layout.xr - scene.layout.xl, 0))
+    return text
+  })
+  expect(written).toEqual(['等你选择 · 订单列表离线时也要能打开 · 12 分 07 秒', '等你选择 · 订单列表离线时也要能打开 · 12 分 07 秒', '等你选择 · 订单列表离线时… · 12 分 07 秒', '等你选择'])
+})
+
+it('同名会话的标注先截名字，开始时间写全；实在放不下就整段不写时间，不留半截', () => {
+  const title = '把首页的按钮放大再把字体换掉顺便改一下颜色', error = session('e', 'codex', { title }), wait = session('w', 'claude', { title })
+  const context = { ...fakeCanvas(), measureText: (text: string) => ({ width: [...text].reduce((sum, char) => sum + (char.charCodeAt(0) > 255 ? 12 : 6.8), 0) }) } as unknown as CanvasRenderingContext2D
+  const built = model({ sessions: [error, wait], started: item => item === error ? '09:05:07 开始' : '昨天 09:05 开始',
+    errored: [{ session: error, since: T0 - 180_000 }], waiting: [{ session: wait, at: T0 - 65_000, label: '等你批准' }] })
+  const tags = (width: number) => {
+    const scene = waveScene(context, { width, height: 260, now: T0, epoch: T0 - 60_000, spikes: [], still: false, palette, model: built } as unknown as WaveFrame)
+    for (const text of [scene.rows[0]!.errorText!, scene.rows[2]!.waitText!]) expect(context.measureText(text).width).toBeLessThanOrEqual(scene.layout.xr - scene.layout.xl - 26)
+    return [scene.rows[0]!.errorText!, scene.rows[2]!.waitText!]
+  }
+  const full = '把首页的按钮放大再把字体换掉顺便改…'
+  expect([440, 560, 640, 1400].map(tags)).toEqual([
+    ['出错 · 把首页… · 09:05:07 开始 · 3 分钟前', '等你批准 · 把首页的按钮放大再… · 1 分 05 秒'],
+    ['出错 · 把首页的… · 09:05:07 开始 · 3 分钟前', '等你批准 · 把首页的按钮放大再… · 1 分 05 秒'],
+    ['出错 · 把首页的按钮放大再把… · 09:05:07 开始 · 3 分钟前', '等你批准 · 把首页的按钮… · 昨天 09:05 开始 · 1 分 05 秒'],
+    [`出错 · ${full} · 09:05:07 开始 · 3 分钟前`, `等你批准 · ${full} · 昨天 09:05 开始 · 1 分 05 秒`],
+  ])
+  // 从宽到窄每一档都不留半截时间。
+  for (let width = 700; width >= 300; width -= 5) for (const text of tags(width)) {
+    if (/\d\d:|昨|开/u.test(text)) expect.soft(text, String(width)).toMatch(/ · (?:09:05:07|昨天 09:05) 开始 · /u)
+  }
 })
 
 it('没关联到会话的中台请求在“全部”视图里计入“等你”，标成来源未确定；筛选到某一家时不算', () => {
@@ -419,10 +464,10 @@ it('没关联到会话的中台请求在“全部”视图里计入“等你”�
   const wave = mountWave(built)
   const cell = wave.host.querySelector('[data-kind="wait"]')!
   expect(cell.hasAttribute('data-on')).toBe(true)
-  expect(cell.querySelector('h4 b')!.textContent).toBe('1')
+  expect(cell.querySelector('b')!.textContent).toBe('1')
   expect(cell.textContent).toContain('来源未确定')
   expect(cell.textContent).toContain('要不要发读书周报')
-  expect(wave.context.texts.some(({ text }) => text === '来源未确定 · 等你决定 · 00:30')).toBe(true)
+  expect(wave.context.texts.some(({ text }) => text === '来源未确定 · 等你决定 · 30 秒')).toBe(true)
   expect(wave.host.querySelector('canvas')!.getAttribute('aria-label')).toContain('等你 1')
 })
 
@@ -436,60 +481,135 @@ it('出错和“需要关注”用同一份清单：只认错误项，运行中�
   expect(errored.map(item => [item.session.id, item.since])).toEqual([['s1', 900], ['s4', null], ['s5', null]])
   const wave = mountWave(model({ sessions: [s4], errored: [{ session: s4, since: null }] }))
   const cell = wave.host.querySelector('[data-kind="error"]')!
-  expect(cell.querySelector('h4 b')!.textContent).toBe('1')
-  expect(cell.textContent).not.toContain('停下')
+  expect(cell.querySelector('b')!.textContent).toBe('1')
+  expect(cell.textContent).not.toMatch(/\d\d:\d\d/u)
   expect(cell.textContent).not.toMatch(/\d\d:\d\d/u)
   expect(wave.context.texts.some(({ text }) => text === '出错 · s4 的会话')).toBe(true)
   expect(wave.context.texts.some(({ text }) => text.includes('前'))).toBe(false)
 })
 
-it('数据格在几家同时等待或出错时先写等得最久的那条，没记时间的排最后', () => {
+it('汇总行在几家同时等待或出错时先写等得最久的那条，没记时间的排最后', () => {
   const c = session('c', 'codex', { title: '刚开始等' }), k = session('k', 'claude', { title: '等了一小时' }), a = session('a', 'antigravity', { title: '没记时间' })
   const wave = mountWave(model({
     waiting: [{ session: c, at: T0 - 2000, label: '等你批准' }, { session: k, at: T0 - 3_600_000, label: '等你批准' }, { session: a, at: null, label: '等你回答' }],
     errored: [{ session: c, since: null }, { session: a, since: T0 - 1000 }, { session: k, since: T0 - 500 }],
   }))
   const wait = wave.host.querySelector('[data-kind="wait"]')!, error = wave.host.querySelector('[data-kind="error"]')!
-  expect(wait.querySelector('h4 b')!.textContent).toBe('3')
-  expect(wait.textContent).toContain('Claude Code等了一小时')
+  expect(wait.querySelector('b')!.textContent).toBe('3')
+  expect(wait.textContent).toContain('Claude Code · 等了一小时')
   expect(wait.textContent).not.toContain('刚开始等')
-  expect(error.textContent).toContain('Antigravity没记时间')
+  expect(error.textContent).toContain('Antigravity · 没记时间')
 })
 
 it('没关联到会话的运行进程和会话数分开写，不出现 1/0', () => {
   const wave = mountWave(dispatchModel({ order, names, catalog: [], sessions: [], running: { codex: 1, antigravity: 0, claude: 0 }, loose: { codex: 1 }, active: 1,
     errored: [], waiting: [], events: [], eventCount: 0 }))
-  const cell = wave.host.querySelector('[data-dispatch-sources]')!
-  expect(cell.querySelector('h4 b')!.textContent).toBe('0 / 0')
-  expect(cell.querySelector('p')!.textContent).toBe('Codex 0/0 +1 未关联')
-  expect(wave.host.textContent).not.toContain('1/0')
+  expect(wave.host.querySelector('[data-dispatch-sources]')!.textContent).toBe('运行中 0另有 1 个进程没关联到会话')
   const texts = wave.context.texts.map(({ text }) => text)
-  expect(texts).toContain('00')
-  expect(texts).toContain('/0 +1未关联')
-  expect(texts.some(text => /1 ?\/ ?0/u.test(text))).toBe(false)
+  expect(texts).toContain('0')
+  expect(texts).toContain('+1 未关联')
+  expect(texts.some(text => /1 ?\/ ?0/u.test(text)) || /1 ?\/ ?0/u.test(wave.host.textContent!)).toBe(false)
   // 进程在跑，波形照样起伏。
   expect(wave.host.dataset.moving).toBe('true')
   expect(wave.host.querySelector('canvas')!.getAttribute('aria-label')).toContain('另有 1 个进程没关联到会话')
 })
 
-it('最近记录的时间写成 时:分:秒', () => {
-  const at = new Date(2026, 11, 9, 14, 3, 5).getTime()
-  const wave = mountWave(model({ events: [event('e', 0, at)], eventCount: 1 }))
-  expect(wave.host.querySelector('.cells, [class*="cells"]')!.lastElementChild!.textContent).toContain('14:03:05 Codex')
+it('放大查看时列出最近记录，时间写成 时:分:秒；平时不列', () => {
+  const at = new Date(2026, 11, 9, 14, 3, 5).getTime(), events = { events: [event('e', 0, at)], eventCount: 1 }
+  const big = mountWave(model(events), { detailed: true })
+  expect(big.host.querySelector('[aria-label="最近记录"] li')!.textContent).toBe('14:03:05 Codex 编辑 a.ts')
+  big.unmount()
+  expect(mountWave(model(events)).host.querySelector('[aria-label="最近记录"]')).toBeNull()
 })
 
-it('会话标题用宿主给的脱敏显示名；步骤文字不重复动作；文字后补全了画面跟着变', () => {
+it('没在干活的一道收成一窄条，地方让给在干活的；都闲着就平分', () => {
+  const [codex, antigravity, claude] = waveRows(400, [true, false, false]).rows
+  expect(codex!.tall).toBe(46)
+  expect(antigravity!.tall).toBe(claude!.tall)
+  expect(antigravity!.tall).toBeGreaterThan(3 * codex!.tall)
+  expect(new Set(waveRows(400, [true, true, true]).rows.map(row => row.tall)).size).toBe(1)
+  // 收窄的那一道写“待命”和上次有动静的时刻；忙着的写运行数。
+  const last = new Date(T0); last.setHours(9, 6, 0, 0)
+  const wave = mountWave(running(2, { last: { claude: last.getTime() } }))
+  const texts = wave.context.texts.map(({ text }) => text)
+  expect(texts).toEqual(expect.arrayContaining(['2', '运行中', '待命', '上次 09:06']))
+  // 刚才还在跑的，等那一段滚出画面才收窄。
+  const scene = (at: number, still = false) => waveScene(fakeCanvas() as unknown as CanvasRenderingContext2D, { width: 600, height: 266, now: at, epoch: T0, still, palette, model: model(), spikes: [], runs: [[{ at: 0, active: 1 }, { at: T0, active: 0 }], [], []] })
+  expect(scene(T0 + 1000).rows.map(row => row.quiet)).toEqual([false, true, true])
+  expect(scene(T0 + 60_000).rows.map(row => row.quiet)).toEqual([true, true, true])
+  // 停着的画面不会再变，等不到它滚出去，直接按现在分。
+  expect(scene(T0 + 1000, true).rows.map(row => row.quiet)).toEqual([true, true, true])
+})
+
+it('最窄的画面里名字也写在波形上：待命那行让开名字，写得下多少写多少', () => {
+  const last = new Date(T0); last.setHours(9, 6, 0, 0)
+  const draw = (width: number) => {
+    const context = fakeCanvas(), placed: { text: string; from: number; to: number }[] = []
+    context.fillText = function (this: typeof context, text: string, x = 0) {
+      const wide = text.length * 6, from = this.textAlign === 'right' ? x - wide : x
+      placed.push({ text, from, to: from + wide })
+    } as typeof context.fillText
+    drawWave(context as unknown as CanvasRenderingContext2D, { width, height: 200, now: T0, epoch: T0 - 5000, still: false, palette, model: running(1, { last: { antigravity: last.getTime() } }), spikes: [] })
+    const name = placed.find(({ text }) => text === 'Antigravity · 0')!, idle = placed.filter(({ text }) => /^(?:待命|上次)/u.test(text) && !text.includes('Codex'))
+    return { name, idle }
+  }
+  const wide = draw(300), narrow = draw(200), least = draw(150)
+  expect(wide.idle.map(({ text }) => text)).toContain('待命 · 上次 09:06')
+  expect(narrow.idle.map(({ text }) => text)).toContain('上次 09:06')
+  for (const { name, idle } of [wide, narrow, least]) for (const { from } of idle) expect(from).toBeGreaterThan(name.to)
+  // 小旗滚到名字底下就不写字，不会从名字后面露出半截；没滚到的照常写。
+  const flags = (age: number) => {
+    const context = fakeCanvas()
+    drawWave(context as unknown as CanvasRenderingContext2D, { width: 235, height: 200, now: T0, epoch: T0 - 9000, still: false, palette, model: running(1), spikes: [{ at: T0 - age, source: 0, text: '跑测试' }] })
+    return context.texts.some(({ text }) => text === '跑测试')
+  }
+  expect([flags(2000), flags(5500)]).toEqual([true, false])
+})
+
+it('波形矮的时候不写小旗的字，免得和上面的时刻叠在一起', () => {
+  const written = (height: number) => {
+    const context = fakeCanvas()
+    drawWave(context as unknown as CanvasRenderingContext2D, { width: 440, height, now: T0, epoch: T0 - 9000, still: false, palette, model: running(1), spikes: [{ at: T0 - 5000, source: 0, text: '跑测试' }] })
+    return context.texts.some(({ text }) => text === '跑测试')
+  }
+  expect([written(130), written(266)]).toEqual([false, true])
+})
+
+it('三家的波形各用各的颜色，写字一律用墨色', () => {
+  const context = fakeCanvas(), strokes: string[] = []
+  context.stroke = function (this: typeof context) { strokes.push(this.strokeStyle) }
+  drawWave(context as unknown as CanvasRenderingContext2D, { width: 600, height: 266, now: T0, epoch: T0 - 5000, still: false, palette, model: busy(), spikes: [{ at: T0 - 2000, source: 0, text: '编辑 a.ts' }] })
+  for (const color of palette.agents) expect(strokes).toContain(color)
+  expect(context.texts.filter(({ color }) => palette.agents.includes(color))).toEqual([])
+})
+
+it('近 30 分钟的活动按家分色、写总数；鼠标移到哪一格就换成那一格的数，移开换回来', () => {
+  const start = new Date(2026, 11, 9, 14, 0, 0).getTime()
+  const activity = Array.from({ length: 60 }, (_, i): ActivitySlot => ({ at: start + i * 30_000, counts: i === 10 ? [2, 0, 5] : i === 59 ? [1, 0, 0] : [0, 0, 0], errors: i === 10 ? 1 : 0 }))
+  const wave = mountWave(running(1), { activity }), chart = wave.host.querySelector('section[aria-label^="近 30 分钟的活动"]')!
+  expect(chart.getAttribute('aria-label')).toBe('近 30 分钟的活动：Codex 3 步，Antigravity 0 步，Claude Code 5 步，出错 1 次')
+  const head = () => [...chart.querySelector('header')!.children].map(item => item.textContent)
+  expect(head()).toEqual(['近 30 分钟的步数', 'Codex 3', 'Antigravity 0', 'Claude Code 5', '出错 1'])
+  const bars = chart.querySelector<HTMLElement>('header + div')!
+  expect([...bars.children[10]!.children].map(bar => [bar.getAttribute('data-agent'), (bar as HTMLElement).style.height])).toEqual([['codex', `${2 / 7 * 100}%`], ['claude', `${5 / 7 * 100}%`]])
+  expect(bars.children[10]!.hasAttribute('data-error')).toBe(true)
+  bars.getBoundingClientRect = () => ({ left: 0, width: 600 }) as DOMRect
+  // jsdom 没有 PointerEvent，用鼠标事件带上坐标。
+  fireEvent(bars, new MouseEvent('pointermove', { bubbles: true, clientX: 105 }))
+  expect(head()).toEqual(['14:05:00 起半分钟', 'Codex 2', 'Antigravity 0', 'Claude Code 5', '出错 1'])
+  fireEvent(bars, new MouseEvent('pointerout', { bubbles: true, relatedTarget: document.body }))
+  expect(head()[0]).toBe('近 30 分钟的步数')
+  expect(chart.querySelector('footer')!.textContent).toBe('14:0014:1014:20现在')
+  // 只有一两步时不拉到顶。
+  expect((bars.children[59]!.firstElementChild as HTMLElement).style.height).toBe(`${1 / 7 * 100}%`)
+})
+
+it('会话标题用宿主给的脱敏显示名；文字后补全了画面跟着变', () => {
   const built = model({ sessions: [session('c', 'codex', { title: 'rollout-1.jsonl' })], title: () => '  修复 清单  ', errored: [{ session: session('c', 'codex'), since: 5 }] })
   expect(built.sources[0]!.error!.title).toBe('修复 清单')
-  expect(stepText('read', '读取文件')).toBe('读取文件')
-  expect(stepText('edit', '编辑文件')).toBe('编辑文件')
-  expect(stepText('write', '写入文件')).toBe('写入文件')
-  expect(stepText('read', 'a.ts')).toBe('读取 a.ts')
-  expect(stepText('command', 'rm -rf secret')).toBe('执行 命令')
-  expect(stepText('other', '想了一下')).toBe('记录 想了一下')
   const before = model({ events: [event('e', 0, T0, '读取文件')], eventCount: 1 }), after = model({ events: [event('e', 0, T0, '读取 a.ts')], eventCount: 1 })
   expect(dispatchSignature(before)).not.toBe(dispatchSignature(after))
-  const wave = mountWave(before)
+  const wave = mountWave(before, { detailed: true })
   wave.set({ model: after })
   expect(wave.host.textContent).toContain('读取 a.ts')
   wave.context.texts.length = 0
@@ -501,14 +621,14 @@ it('波形按时刻画历史：会话结束后刚才那一段还留着起伏并�
   const runs = [{ at: 0, active: 0 }, { at: 1000, active: 2 }, { at: 5000, active: 0 }]
   expect([500, 1000, 4999, 5000, 9000].map(at => activeAt(runs, at, 7))).toEqual([0, 2, 2, 0, 0])
   expect(activeAt(undefined, 500, 7)).toBe(7)
-  const { seconds } = waveLayout(600, 266, 3)
-  expect(waveMoving(model(), [], 6000, seconds, [runs])).toBe(true)
-  expect(waveMoving(model(), [], 5000 + waveWindow(seconds) + 1, seconds, [runs])).toBe(false)
+  const { seconds } = waveSpan(600)
+  expect(waveMoving({ model: model(), spikes: [], now: 6000, runs: [runs] }, seconds)).toBe(true)
+  expect(waveMoving({ model: model(), spikes: [], now: 5000 + waveWindow(seconds) + 1, runs: [runs] }, seconds)).toBe(false)
   // 画出来：同一帧里，结束前的那一段有起伏，结束后的是平的。
   const ys: number[][] = []
   const context = fakeCanvas()
   Object.assign(context, { beginPath() { ys.push([]) }, lineTo(_x: number, y: number) { ys.at(-1)!.push(y) } })
-  const frame = { width: 600, height: 266, epoch: 0, still: false, palette: { bg: '#000', ink: '#fff', amber: '#fa0', amberFill: '#fb0', amberInk: '#210', red: '#f00', gain: 1 }, model: model(), spikes: [] }
+  const frame = { width: 600, height: 266, epoch: 0, still: false, palette, model: model(), spikes: [] }
   const swing = (lists: number[][]) => Math.max(...lists.filter(list => list.length > 100).map(list => Math.max(...list) - Math.min(...list)))
   drawWave(context as unknown as CanvasRenderingContext2D, { ...frame, now: 8000, runs: [[{ at: 0, active: 2 }, { at: 5000, active: 0 }], [], []] })
   expect(swing(ys)).toBeGreaterThan(8)
@@ -606,8 +726,8 @@ it('减少动态效果时不认新记录：输出一直在涨也不重画；静�
   const name = (still: boolean) => {
     const context = fakeCanvas()
     drawWave(context as unknown as CanvasRenderingContext2D, { width: 600, height: 266, now: T0, epoch: T0 - 5000, still, model: model(), spikes: [{ at: T0 - 50, source: 0 }],
-      palette: { bg: '#000', ink: '#fff', amber: '#fa0', amberFill: '#fb0', amberInk: '#210', red: '#f00', gain: 1 } })
-    return context.texts.find(({ text }) => text === '01 Codex')!.color
+      palette })
+    return context.texts.find(({ text }) => text === 'Codex')!.color
   }
   expect(name(false)).toBe('#000')
   expect(name(true)).toBe('#fff')
@@ -636,13 +756,6 @@ it('一分钟内超过 512 条记录也不会把还新鲜的记录挤出“已�
 
 // —— 以下守着耗电：每帧做的事不能悄悄变多 ——
 
-const busy = () => running(2, {
-  running: { codex: 2, antigravity: 1, claude: 2 }, active: 5,
-  waiting: [{ session: session('k', 'claude'), at: T0 - 192_000, label: '等你批准' }],
-  errored: [{ session: session('a', 'antigravity'), since: T0 - 480_000 }],
-  events: [event('e', 0, T0 - 60_000)], eventCount: 1,
-})
-
 it('连续播放时每帧的画布调用有上限：文字和量字宽不每帧重来，不动的部分整块贴', () => {
   const wave = mountWave(busy())
   wave.run(1000)
@@ -656,18 +769,17 @@ it('连续播放时每帧的画布调用有上限：文字和量字宽不每帧�
   // 底层和顶层各贴一次。
   expect(c.images / frames).toBe(2)
   // 波形折线的点数只跟波形区的宽度有关：主波形 2 像素一点，3 道余影 4 像素一点，阴影最密 2 像素一条。
-  const { xl, xr } = waveLayout(600, 266, 3), width = xr - xl
+  const { xl, xr } = waveSpan(600), width = xr - xl
   expect(c.lines / frames, '每帧的折线点数超了：取样间隔按像素定，不要随数据量增长').toBeLessThanOrEqual(3 * (width / 2 + width / 4 * 3 + width / 2) + 220)
   // 作为对照：不缓存的画法每帧写的字是它的好几倍。
   const direct = fakeCanvas()
   drawWave(direct as unknown as CanvasRenderingContext2D, { width: 600, height: 266, now: T0, epoch: T0 - 5000, still: false, model: busy(), spikes: [],
-    palette: { bg: '#000', ink: '#fff', amber: '#fa0', amberFill: '#fb0', amberInk: '#210', red: '#f00', gain: 1 } })
+    palette })
   expect(direct.texts.length).toBeGreaterThan(3 * c.texts.length / frames)
 })
 
 it('算过的波形值接着用：相邻两帧只新算刚滚进来的那几个点，尖峰或运行数变了才整段重算', () => {
   const c = fakeCanvas() as unknown as CanvasRenderingContext2D
-  const palette = { bg: '#000', ink: '#fff', amber: '#fa0', amberFill: '#fb0', amberInk: '#210', red: '#f00', gain: 1 }
   const base = { width: 600, height: 266, epoch: T0 - 60_000, still: false, model: busy(), spikes: [] as { at: number; source: number }[], palette }
   const memo = createWaveMemo()
   const size = () => memo.rows.reduce((n, row) => n + row.size, 0)
@@ -703,7 +815,7 @@ it('没有离屏画布时退回直接画，画面照出', () => {
   }) as typeof document.createElement)
   const context = fakeCanvas(), layers = createWaveLayers()
   layers(context as unknown as CanvasRenderingContext2D, { width: 600, height: 266, now: T0, epoch: T0 - 5000, still: false, model: busy(), spikes: [], ratio: 2, revision: 1,
-    palette: { bg: '#000', ink: '#fff', amber: '#fa0', amberFill: '#fb0', amberInk: '#210', red: '#f00', gain: 1 } })
+    palette })
   expect(context.clears).toEqual(['#000'])
   expect(context.images).toBe(0)
   expect(context.texts.some(({ text }) => text.startsWith('等你批准'))).toBe(true)
@@ -713,9 +825,8 @@ it('底层和顶层只在内容变了、过了一秒、闪烁翻面或名字反�
   const context = fakeCanvas(), c = context as unknown as CanvasRenderingContext2D
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(c)
   const layers = createWaveLayers()
-  const palette = { bg: '#000', ink: '#fff', amber: '#fa0', amberFill: '#fb0', amberInk: '#210', red: '#f00', gain: 1 }
   const frame = { width: 600, height: 266, epoch: T0 - 5000, still: false, model: busy(), spikes: [], ratio: 2, revision: 1, palette }
-  const names = () => context.texts.filter(({ text }) => text === '01 Codex').length
+  const names = () => context.texts.filter(({ text }) => text === 'Codex').length
   // T0 是整 400 毫秒的倍数：这三帧在同一秒、同一个闪烁相位里。
   layers(c, { ...frame, now: T0 }); layers(c, { ...frame, now: T0 + 50 }); layers(c, { ...frame, now: T0 + 350 })
   expect(names()).toBe(1)
@@ -735,7 +846,6 @@ it('底层和顶层只在内容变了、过了一秒、闪烁翻面或名字反�
 
 it('波形记忆的键把每个尖峰的时刻和来源、每个运行数变化点逐项写出来：同一毫秒换了来源、时刻和运行数此消彼长都算变了', () => {
   const c = fakeCanvas() as unknown as CanvasRenderingContext2D
-  const palette = { bg: '#000', ink: '#fff', amber: '#fa0', amberFill: '#fb0', amberInk: '#210', red: '#f00', gain: 1 }
   const base = { width: 600, height: 266, epoch: T0 - 60_000, now: T0, still: false, model: busy(), palette }
   const memo = createWaveMemo()
   const keyOf = (more: { spikes?: { at: number; source: number }[]; runs?: { at: number; active: number }[][] }) => { waveScene(c, { ...base, spikes: [], ...more }, memo); return memo.key }
@@ -757,11 +867,10 @@ it('波形记忆的键把每个尖峰的时刻和来源、每个运行数变化�
 
 it('宽屏上波形记忆也只是每滚过一屏清一次：记着的不超过两屏多一点，不是每帧把整张表翻一遍', () => {
   const c = fakeCanvas() as unknown as CanvasRenderingContext2D
-  const palette = { bg: '#000', ink: '#fff', amber: '#fa0', amberFill: '#fb0', amberInk: '#210', red: '#f00', gain: 1 }
   const base = { width: 2800, height: 266, epoch: T0 - 600_000, still: false, model: busy(), spikes: [], palette }
   const memo = createWaveMemo()
   paintScroll(c, waveScene(c, { ...base, now: T0 }, memo))
-  const screen = Math.max(...memo.rows.map(row => row.size)), { seconds } = waveLayout(2800, 266, 3)
+  const screen = Math.max(...memo.rows.map(row => row.size)), { seconds } = waveSpan(2800)
   expect(screen, '前提：这么宽的画面一屏的取样点超过原先写死的 3000 门槛').toBeGreaterThan(3000)
   let sweeps = 0, swept = memo.swept, most = 0, frames = 0
   // 清理按时刻触发，帧间隔放大到 200 毫秒覆盖的仍是同样 5 分钟，计算量只有四分之一，慢机器上也不超时。
@@ -778,7 +887,6 @@ it('宽屏上波形记忆也只是每滚过一屏清一次：记着的不超过�
 it('等待、出错和“来源未确定”的时长一进位就重画：它们按各自的起点进位，和时钟的整秒不在同一刻', () => {
   const context = fakeCanvas(), c = context as unknown as CanvasRenderingContext2D
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(c)
-  const palette = { bg: '#000', ink: '#fff', amber: '#fa0', amberFill: '#fb0', amberInk: '#210', red: '#f00', gain: 1 }
   // 三个起点都不在整秒上：等待在 T0+300 进位，出错在 T0+500，来源未确定在 T0+700。
   const model = running(2, {
     waiting: [{ session: session('k', 'claude'), at: T0 - 191_700, label: '等你批准' }, { at: T0 - 59_300, label: '等你批准' }],
@@ -793,7 +901,7 @@ it('等待、出错和“来源未确定”的时长一进位就重画：它们�
   const before = all()
   expect(before.every(Boolean), '前提：三处时长都画出来了 ' + JSON.stringify(before)).toBe(true)
   // 名字画在底层：它写了几遍，底层就重画了几遍（滚动层的时间标每帧都写，不算）。
-  const drawn = () => context.texts.filter(({ text }) => text === '01 Codex').length
+  const drawn = () => context.texts.filter(({ text }) => text === 'Codex').length
   let count = drawn()
   layers(c, { ...frame, now: T0 + 290 })
   expect(drawn(), '字没变不重画').toBe(count)

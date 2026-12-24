@@ -1,6 +1,7 @@
 import { foregroundSnapshot, subscribeForeground } from './foreground.ts'
 import { sessionDecisionLifetime } from '../../shared/chat-decision.ts'
 import { attentionLimit } from '../../shared/native-decision.ts'
+import { openingSentence } from '../../shared/sentence.ts'
 import { safeToolText } from './monitor/tool-text.ts'
 import { logRunning, runningActivity } from './monitor/running.ts'
 import './activity.ts'
@@ -33,7 +34,7 @@ function traySummary(text: string | undefined, firstSentence: boolean): string |
     ? safe.split(/\r?\n|\r/u).map(part => part.replace(/\p{Cc}/gu, ' ').trim()).find(Boolean) ?? ''
     : safe.replace(/\p{Cc}/gu, ' ').trim()
   if (!line) return undefined
-  const picked = firstSentence ? (/^.+?(?:[。！？?!]|\.(?=\s|$))/u.exec(line)?.[0] ?? line) : line
+  const picked = firstSentence ? openingSentence(line, /[。！？?!]|\.(?=\s|$)/gu) : line
   const clean = picked.replace(/\p{Cc}/gu, ' ').replace(/\s+/gu, ' ').trim()
   return clean ? Array.from(clean).slice(0, 60).join('').trim() || undefined : undefined
 }

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type UIEvent } from 'react'
-import type { BoardItem, DayRecap, Decision, DecisionsSnapshot, DispatchBridge, EffectDays, EffectSnapshot, GroupSpeaker, RecapDone, RecapTodo, ThingRef } from '../../shared/dispatch.ts'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode, type UIEvent } from 'react'
+import type { BoardItem, DayRecap, Decision, DecisionsSnapshot, DispatchBridge, EffectDays, EffectJob, EffectSnapshot, GroupSpeaker, RecapDone, RecapTodo, ThingRef } from '../../shared/dispatch.ts'
 import { IconChevronLeftOutlineMedium, IconChevronRightOutlineMedium, IconSearchOutlineMedium } from '../primitives/icons/index.tsx'
 import { Ava, DISPATCH_REFRESH_MS, Markdown, Results, Tag, usePolled } from './DispatchParts.tsx'
 import { useForeground } from './foreground.ts'
@@ -7,6 +7,7 @@ import type { WorkbenchText } from './WorkbenchShell.tsx'
 import { boardModes, dayKey, dayTitle, decisionDays, decisionProjects, doneGroups, filterDecisions, longQuestion, todoGroups, whenText, type BoardMode, type TodoRow } from './monitor/days-view.ts'
 import { agentKeys, askKey, clockText, firstSentence, projectLabel, targetKey, type NativeAsk } from './monitor/dispatch-view.ts'
 import type { MonitorSession } from './monitor/model.ts'
+import { sourcesNow, watchSources } from './monitor/sources.ts'
 import css from './DispatchPage.module.css'
 
 /** 「全部项目」看板的每日小结和决定记录两个视图，加上四个视图共用的标签页和记忆；成效在 DispatchEffect。 */
@@ -22,14 +23,15 @@ const TODAY = 'today'
 type Agent = Exclude<GroupSpeaker, 'me'>
 /** 点一条要去的地方：派活看细节，群消息跳到群里那条。text 是细节栏先用的标题。 */
 /** 点开一条去哪：带 thing 的去那件事的对话，不带的去群聊。 */
-export type DaysTarget = Pick<BoardItem, 'project' | 'source'> & { thing?: ThingRef | undefined; from: Agent; text: string }
+export type DaysTarget = Pick<BoardItem, 'project' | 'source'> & { thing?: ThingRef | undefined; from: Agent; text: string; job?: Pick<EffectJob, 'runs' | 'durationMs'> }
 
 /**
+ * 小结和成效连着设置里开着哪几家助手一起记（monitor/sources.ts），开关变了不显示之前的。
  * 换页再回来还停在原处：看板停在哪个视图、小结看的是哪天（没有就是今天）、看过的每一天的小结（今天记在 today 下）、
  * 决定记录的搜索词和筛的项目、上次读到的决定记录、
  * 成效看的天数和两种天数各自上次读到的。
  */
-export const daysMemory: { mode: BoardMode; day?: string | undefined; recaps: Map<string, DayRecap>; /** 每次取小结记一号，各天只留最后问的那次。 */ turn: number; kept: Map<string, number>; query: string; project?: string | undefined; decisions?: DecisionsSnapshot | null | undefined; effectDays: EffectDays; effects: Map<EffectDays, { turn: number; snapshot: EffectSnapshot }> } = { mode: 'now', recaps: new Map(), turn: 0, kept: new Map(), query: '', effectDays: 7, effects: new Map() }
+export const daysMemory: { mode: BoardMode; day?: string | undefined; recaps: Map<string, DayRecap>; /** 每次取小结记一号，各天只留最后问的那次。 */ turn: number; kept: Map<string, number>; query: string; project?: string | undefined; decisions?: DecisionsSnapshot | null | undefined; effectDays: EffectDays; effects: Map<string, { turn: number; snapshot: EffectSnapshot }> } = { mode: 'now', recaps: new Map(), turn: 0, kept: new Map(), query: '', effectDays: 7, effects: new Map() }
 /** 测试之间清掉记住的看法。 */
 export function resetDaysMemory() { daysMemory.mode = 'now'; daysMemory.day = undefined; daysMemory.recaps = new Map(); daysMemory.kept = new Map(); daysMemory.query = ''; daysMemory.project = undefined; daysMemory.decisions = undefined; daysMemory.effectDays = 7; daysMemory.effects = new Map() }
 
@@ -76,7 +78,7 @@ export function DayRecapView({ bridge, t, now, natives, answered, hasGroup, grou
 }) {
   /** 要看的那天；没有就是今天。 */
   const [want, setWant] = useState(daysMemory.day)
-  const key = want ?? TODAY
+  const key = want ?? TODAY, sources = useSyncExternalStore(watchSources, sourcesNow), slot = `${sources}\n${key}`
   const [status, setStatus] = useState<{ key: string; state: 'ok' | 'failed'; turn: number }>()
   const [again, setAgain] = useState(0)
   const foreground = useForeground()
@@ -87,7 +89,7 @@ export function DayRecapView({ bridge, t, now, natives, answered, hasGroup, grou
       const turn = ++daysMemory.turn
       void (want === undefined ? bridge.recap() : bridge.recap(want)).catch(() => null).then(next => {
         // 已经翻到别的日子才回来的：记下来，下次翻到时先用，不动正在看的那天。
-        if (next && turn > (daysMemory.kept.get(key) ?? 0)) { daysMemory.kept.set(key, turn); daysMemory.recaps.set(key, next) }
+        if (next && turn > (daysMemory.kept.get(slot) ?? 0)) { daysMemory.kept.set(slot, turn); daysMemory.recaps.set(slot, next) }
         if (!live || turn <= shown) return
         shown = turn
         setStatus({ key, state: next ? 'ok' : 'failed', turn })
@@ -97,9 +99,9 @@ export function DayRecapView({ bridge, t, now, natives, answered, hasGroup, grou
     if (want !== undefined) return () => { live = false }
     const timer = setInterval(load, DISPATCH_REFRESH_MS)
     return () => { live = false; clearInterval(timer) }
-  }, [bridge, want, key, foreground, again])
+  }, [bridge, want, key, slot, foreground, again])
 
-  const current = daysMemory.recaps.get(key)
+  const current = daysMemory.recaps.get(slot)
   /** 最近一次显示出来的那天，新的没到时先留着；失败后清掉，重试时不冒出另一天的内容。 */
   const last = useRef<{ key: string; recap: DayRecap }>()
   const state = current ? 'ok' : status?.key === key ? status.state : 'loading'

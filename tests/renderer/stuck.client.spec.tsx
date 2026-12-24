@@ -545,7 +545,7 @@ it.each(['/demo/制作台', ''])('Antigravity 从记录取工作目录，只在�
   const shell = await mount(fakeChat().bridge, { running: 0, sessions: [s], conversations: { [s.id]: view(s.id, message('a', '已整理', now)) } })
   const footer = shell.getByRole('log').querySelector('article > header')!
   expect(footer.querySelector('b')?.textContent).toBe('Antigravity')
-  expect(footer.querySelector('span > span:not([data-title])')?.textContent ?? '').toBe(cwd ? '· 制作台' : '')
+  expect(footer.querySelector('span > span:not([data-title])')?.textContent ?? '').toBe(cwd ? '制作台' : '')
   expect(footer.textContent).not.toContain('项目未知')
 })
 

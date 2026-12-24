@@ -28,7 +28,7 @@ export function DispatchProjectRoles({ name, bots, models, off, t, onChange, onB
   const change: ChangeBot = (kind, choice) => typeof choice === 'string' ? Promise.resolve(false) : onChange(kind, choice).catch(() => false)
   return <section className={css.chat} data-project-roles="" aria-label={t('dispatch.projectRoles.label', { name })}>
     <header className={css.cHead}>
-      <button ref={back} type="button" className={css.back} data-always="" aria-label={t('dispatch.thing.toMain')} onClick={onBack}><IconChevronLeftOutlineMedium size={14} /></button>
+      <button ref={back} type="button" className={css.back} data-always="" aria-label={t('dispatch.projectRoles.back')} onClick={onBack}><IconChevronLeftOutlineMedium size={14} /></button>
       <h2>{t('dispatch.committee.bots')}</h2><span className={css.cDir}>{name}</span>
     </header>
     <div className={css.roles}>

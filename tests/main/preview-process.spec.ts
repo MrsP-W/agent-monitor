@@ -17,6 +17,7 @@ vi.mock('../../src/main/preview-web.ts', () => ({ findPage: vi.fn(), groupListen
 
 let home: string, dir: string, previews: Previews
 const openPath = vi.fn(async () => '')
+const showItemInFolder = vi.fn()
 const frames: { url: string }[] = []
 const resize = vi.fn(() => ({ toPNG: () => Buffer.from('小图') }))
 const capturePage = vi.fn(async () => ({ isEmpty: () => false, toPNG() {
@@ -32,7 +33,7 @@ beforeEach(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'preview-jobs-')))
   dir = join(home, '项目')
   await mkdir(dir)
-  previews = new Previews({ home, imageFromPng: () => ({ resize } as any), store: join(home, '进程'), openPath,
+  previews = new Previews({ home, imageFromPng: () => ({ resize } as any), store: join(home, '进程'), openPath, showItemInFolder,
     directory: async key => key === '未知' ? null : dir,
     environment: async () => ({ HOME: home, PATH: home + ':' + dirname(process.execPath) + ':/usr/bin:/bin' }),
     window: () => ({ isDestroyed: () => false, getContentSize: () => [1000, 500],
@@ -74,6 +75,16 @@ it('一次性脚本保留输出，按序号打开结果，文件被替换后不�
   await writeFile(join(dir, 'result.txt'), '已替换')
   expect(await previews.openFile('群', 0)).toBe(false)
   expect(await previews.openFile('群', -1)).toBe(false)
+})
+it('脚本生成的可执行文件、脚本和安装包只在访达里指出来，文档和图片照常打开', async () => {
+  const run = ['安装.command', '处理.py', '处理.sh', '安装包.pkg', '镜像.dmg', '没有后缀', '网址.webloc', '小程序.app', '打包.zip', '运行.log', '数据.json'], view = ['报告.PDF', '截图.png']
+  await project(`for (const name of ${JSON.stringify([...run, ...view])}) require('node:fs').writeFileSync(name, '#!/bin/sh', { mode: 0o755 })`, 'run')
+  await previews.start('群')
+  await state({ state: 'idle', output: { files: expect.arrayContaining([...run, ...view]) } })
+  const files = (await previews.read('群'))!.output!.files
+  for (const name of [...run, ...view]) expect(await previews.openFile('群', files.indexOf(name)), name).toBe(true)
+  expect(openPath.mock.calls).toEqual(view.map(name => [join(dir, name)]))
+  expect(showItemInFolder.mock.calls).toEqual(run.map(name => [join(dir, name)]))
 })
 it('重复启动只有一个进程，停止后进程组和允许访问的地址同时消失', async () => {
   await project("require('node:fs').appendFileSync('started',String(process.pid)+'\\n'); setInterval(()=>{},1000)")

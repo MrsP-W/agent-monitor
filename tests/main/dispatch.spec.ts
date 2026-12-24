@@ -1,10 +1,15 @@
-import { appendFile, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatOutput, classify } from '../../src/main/chat-output.ts'
-import { classifyCommand, classifyDispatchReason, Dispatch, type DispatchProcessInfo } from '../../src/main/dispatch.ts'
+import { classifyCommand, classifyDispatchReason, Dispatch, isTempDir, type DispatchProcessInfo } from '../../src/main/dispatch.ts'
+import { failure, GroupQuota } from '../../src/main/group-quota.ts'
 import { Groups } from '../../src/main/groups.ts'
+import { GroupLogUsage } from '../../src/main/log-usage.ts'
+import { describeFailure } from '../../src/renderer/workbench/monitor/failure.ts'
+import { runNow, stalledMinutes, type DispatchText } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
+import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import { standaloneFixture } from './monitor-standalone-fixture.ts'
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -84,7 +89,7 @@ afterEach(async () => {
   vi.mocked(lstat).mockClear()
   vi.mocked(readdir).mockClear()
   while (tempRoots.length) {
-    await rm(tempRoots.pop()!, { recursive: true, force: true })
+    await rm(tempRoots.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })
 
@@ -532,6 +537,28 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect((await dispatch.state())!.runs[0]!.steps.map(step => step.text)).toEqual(['换了日志'])
   })
 
+  it('只读的活照自己的对话记录算用量，算给派它的那件事；干完还对不上的不再反复找；没派过是没有，读不开要报错', async () => {
+    const home = await makeTempHome(), ids = [521, 522].map(pid => `agy-ask-read/20251009-110000-${pid}`)
+    for (const [i, prompt] of ['查一下耗时', '没留下记录的'].entries()) await createRun(home, 'agy-ask-read', ids[i]!.split('/')[1]!, { pid: 521 + i }, { 'prompt.md': prompt, exit: `0 ${BASE_SEC + 20}` })
+    const row = (step_index: number, more: object) => JSON.stringify({ step_index, created_at: iso(BASE_MS + step_index * 1000), ...more })
+    await writeTranscript(home, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', [row(0, { type: 'USER_INPUT', content: '查一下耗时' }),
+      row(1, { type: 'PLANNER_RESPONSE', content: '写着 "usage"', input_tokens: 100, cache_read_tokens: 20, output_tokens: 3 }), row(4, { type: 'PLANNER_RESPONSE', input_tokens: 50, cache_read_tokens: 100, output_tokens: 7 })])
+    const other = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    await writeTranscript(home, other, [row(0, { type: 'USER_INPUT', content: '别的事' })])
+    const dispatch = new Dispatch({ home, now: () => BASE_MS + 30_000 }), logs = await dispatch.usageLogs(ids)
+    expect(logs.map(log => log.agent)).toEqual(['antigravity'])
+    const used = new GroupLogUsage().read({ key: 'g', now: BASE_MS + 30_000, sessions: ['sess-a'], logs, parts: [{ id: '事', startedAt: BASE_MS }] })
+    expect([used.today, used.tasks.get('事'), used.lastAt]).toEqual([{ antigravity: 280 }, { antigravity: 280 }, BASE_MS + 4000])
+    vi.mocked(lstat).mockClear()
+    expect(await dispatch.usageLogs(ids)).toEqual(logs)
+    expect(vi.mocked(lstat).mock.calls.some(([file]) => String(file).includes(other))).toBe(false)
+
+    const tools = join(home, 'agent-tools')
+    await chmod(tools, 0)
+    try { await expect(dispatch.usageLogs(ids)).rejects.toMatchObject({ code: 'EACCES' }) } finally { await chmod(tools, 0o755) }
+    expect(await new Dispatch({ home: await makeTempHome() }).usageLogs(ids)).toEqual([])
+  })
+
   it('同时派出两件一样的 agy-ask，各对各的日志', async () => {
     const home = await makeTempHome()
     const prompt = '【只读排查】说明。用中文。\n\n查同一个问题'
@@ -675,6 +702,43 @@ describe('Dispatch 派活记录与原生步骤', () => {
     expect(signals).toEqual([[801, 'SIGTERM'], [804, 'SIGTERM']])
   })
 
+  it('总指挥点停的记一笔，换个后台重开仍认得；别处结束的、超时和额度用完的不算', async () => {
+    const home = await makeTempHome(), stopsFile = join(home, 'app', 'stopped-runs')
+    const names = [901, 902, 903, 904, 905].map(pid => `20251009-15000${pid - 901}-${pid}`), id = (pid: number) => 'codex-worker/' + names[pid - 901]!
+    for (const pid of [901, 902, 903, 904, 905]) await createRun(home, 'codex-worker', names[pid - 901]!, { pid }, { 'task.md': '活' + pid })
+    const alive = new Set([901, 902, 903, 904, 905]), exits: Record<number, string | undefined> = { 901: '143', 902: '1', 904: '124', 905: '143' }
+    const end = async (pid: number) => { alive.delete(pid); if (exits[pid]) await writeFile(join(home, 'agent-tools/runs', id(pid), 'exit'), `${exits[pid]} ${BASE_SEC + 5}`) }
+    const pending: Promise<void>[] = []
+    const make = () => new Dispatch({ home, stopsFile, now: () => BASE_MS + 10_000, stopPollMs: 1, sleep: async () => { await Promise.all(pending) },
+      inspectProcesses: async pids => new Map(pids.filter(pid => alive.has(pid)).map(pid => [pid, { startedAt: BASE_MS, command: `/bin/bash ${home}/bin/codex-worker /w t` }])),
+      kill: pid => { pending.push(end(pid)) } })
+    const dispatch = make()
+    // 901 正常停；902 收尾时按出错退出；903 没来得及写结束记录；904 自动停下抢在前面；905 在别处被结束。
+    for (const pid of [901, 902, 903, 904]) await dispatch.stop(id(pid))
+    await end(905)
+    const seen = async (from: Dispatch) => Object.fromEntries((await from.state())!.runs.map(run => [run.title, [run.state, run.reason, run.byMe]]))
+    const expected = { 活901: ['stopped', 'stopped', true], 活902: ['stopped', 'stopped', true], 活903: ['stopped', 'stopped', true], 活904: ['failed', 'stalled', undefined], 活905: ['stopped', 'stopped', undefined] }
+    expect(await seen(dispatch)).toEqual(expected)
+    expect(await seen(make())).toEqual(expected)
+    expect((await readFile(stopsFile, 'utf8')).trim().split('\n').sort()).toEqual([901, 902, 903, 904].map(id).sort())
+    // 没有这一笔的旧记录，照现在的样子。
+    expect((await seen(new Dispatch({ home, now: () => BASE_MS + 10_000, inspectProcesses: async () => new Map() })))['活901']).toEqual(['stopped', 'stopped', undefined])
+  })
+
+  it('「都停下」时跟着一起结束的活也算他停的，别的对话和点之前就停了的不算', async () => {
+    const home = await makeTempHome(), stopsFile = join(home, 'stopped-runs')
+    await createRun(home, 'codex-worker', '20251009-160000-911', { session: '这段' }, { 'task.md': '跟着停', exit: `143 ${BASE_SEC + 10}` })
+    await createRun(home, 'codex-worker', '20251009-160001-912', { session: '别的' }, { 'task.md': '别的对话', exit: `143 ${BASE_SEC + 10}` })
+    await createRun(home, 'codex-worker', '20251009-160002-913', { session: '这段' }, { 'task.md': '早停了', exit: `143 ${BASE_SEC + 1}` })
+    await createRun(home, 'codex-worker', '20251009-160003-914', { session: '这段' }, { 'task.md': '真出错', exit: `1 ${BASE_SEC + 10}` })
+    const make = () => new Dispatch({ home, stopsFile, now: () => BASE_MS + 10_500, inspectProcesses: async () => new Map() })
+    const mine = async (from: Dispatch) => (await from.state())!.runs.filter(run => run.byMe).map(run => run.title)
+    const dispatch = make(), release = dispatch.halting(['这段'])
+    expect(await mine(dispatch)).toEqual(['跟着停'])
+    release()
+    expect(await mine(make())).toEqual(['跟着停'])
+  })
+
   it('派活和快捷回复只认明确的额度错误，登录错误优先', () => {
     const both = (stderr: string) => [classifyDispatchReason({ state: 'failed', exitCode: 1, stderr }), classify(stderr)]
     for (const text of ['Error: ENOENT open /project/quota.ts', 'Error: ENOENT open /project/429.ts', 'quota', 'rate limit', 'usage_limit', 'context limit reached', 'You have hit your context limit']) {
@@ -685,6 +749,57 @@ describe('Dispatch 派活记录与原生步骤', () => {
     }
     for (const text of ['RESOURCE_EXHAUSTED', 'quota exceeded', 'hit your 5-hour limit', 'out of credits', 'insufficient credit', 'too many requests', '429', 'usage_limit_reached', 'rate limit reached', '额度不足', '配额已用完']) {
       expect.soft(both(text), text).toEqual(['quota', 'quota'])
+    }
+  })
+
+  const usedUp = ["You've reached your usage limit", 'You have reached your specified API usage limits. You will regain access on 2026-12-24', "You've reached your weekly limit", "You've hit your Opus limit", "You're out of extra usage · resets 3pm", 'Claude usage limit reached. Your limit will reset at 3pm', '5-hour limit reached ∙ resets 3pm',
+    'You have reached the rate limit', 'The usage limit has been reached', 'Your account exceeded its usage limits', "This request would exceed your organization's rate limit", 'insufficient_quota',
+    'Request failed with status code 429', '{"status":429}', 'error 429', 'server returned 429', '额度已经用尽', '本周额度都用完了', '额度不足，请稍后再试',
+    'API Error: Request rejected (429) · slow down', 'Request failed (429)', 'got 429 from server', 'failed with 429', 'response status is 429', '状态码 429', '服务器返回 429', '错误码：429', '429 error', 'Retrying after 429',
+    '系统将停止运行：额度已用完', '系统即将停止运行：额度用完', '任务将转给别家 额度已用完', '预计 3 小时后恢复 额度已用完',
+    'You exceeded your current quota, please check your plan and billing details', 'You have exhausted your capacity on this model. Your quota will reset after 3h2m', 'Your quota has been exhausted', 'You have reached your quota',
+    'Credit balance is too low', "You've used up your usage limit", "You've used all of your weekly limit", '已达到使用上限', '已达到额度上限', '额度已达上限', '已用完本周额度', "You've used 100% of your weekly limit", 'usage limit reached 100%', '100% of your weekly limit reached']
+  const notUsedUp = ["You've used 90% of your weekly limit", "You've almost reached your usage limit", "You have nearly hit your weekly limit", "You're about to hit your limit", "You haven't reached your usage limit",
+    'Approaching your 5-hour limit', 'Approaching usage limit · resets at 3pm', '90% of usage limit reached', '90% of your weekly limit reached', 'usage limit reached 80%', 'usage limit almost reached', 'quota reached 85%',
+    'Usage remaining: 10%', 'Your 5-hour limit is 95% used', 'You are running out of credits', 'if you hit your limit, wait for the reset', 'You will exceed your weekly usage limits soon', 'usage limit warning', 'rate_limit_warning',
+    '额度快用完了', '额度即将用完', '预计 15:00 额度用完', '额度不足 10%', '额度不足20%', '剩余额度 10%', '额度还剩 5%', '额度用完前会提醒', '快到额度上限',
+    "You've used 99% of your weekly limit", 'usage limit reached 99.5%', 'if your quota is exhausted, wait', "You haven't used up your quota", '即将把本周额度用完', '预计今晚额度用完', '如果额度已用完就换人', '如果已达到使用上限', '达到额度上限后会暂停', '未达到使用上限',
+    '已达到上下文上限', 'You have used up your context limit', 'You have reached your storage quota', 'Disk quota exceeded', '第 429 行有错', '共 429 个文件', '429 tests passed', 'src/a.ts:429:12 error', 'a.ts(429,12): error TS1005', 'took 429 ms', 'issue #429']
+  it.each(usedUp)('额度用完的说法，派活、快捷回复和群聊都认得：%s', async text => {
+    expect(classify(text)).toBe('quota')
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: text })).toBe('quota')
+    expect(failure('error_during_execution\n' + text)).toContain('Claude Code 的额度用完了')
+    const quota = new GroupQuota(undefined, () => Date.now())
+    quota.result('success\n' + text)
+    expect(quota.out).toBe(true)
+  })
+  it.each(notUsedUp)('只是快到上限或写着剩多少，不当成用完：%s', text => {
+    expect(classify(text)).toBeUndefined()
+    expect(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: text })).toBeUndefined()
+    expect(describeFailure({ errors: [text] }).label).toBe('会话错误')
+    expect(describeFailure({ reply: text }).label).toBe('会话错误')
+  })
+  it('十万字的长串也很快判断完', () => {
+    for (const text of [' ', 'a', '额度', '1 % ', 'code ', 'hit your ', "n't ", '429 ', '超时时间 ', 'error: ', '已用完', '即将', 'a.', 'connection to ', 'used up your ', 'exceeded your ', '100% of ', 'line 429 ', '401', '如果额度'].map(part => part.repeat(Math.ceil(100_000 / part.length)))) {
+      const start = performance.now()
+      classify(text)
+      classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: text })
+      expect.soft(performance.now() - start, text.slice(0, 10)).toBeLessThan(1000)
+    }
+  })
+  it('没登录和断网的几种说法，派活和快捷回复一样认得', () => {
+    for (const text of ['You are not logged into Antigravity.', 'You are signed out', 'Please run `codex login`', 'OAuth token has expired', 'invalid x-api-key', '没有登录', 'API Error: 401 {"type":"error"}', 'HTTP 401',
+      'Request rejected (401)', 'response status is 401', 'request failed: 401', '返回 401', '未登录账号', '账号未登录或已过期', '当前为未登录状态']) {
+      expect.soft(classify(text), text).toBe('signed-out')
+      expect.soft(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: text }), text).toBe('signed-out')
+    }
+    for (const text of ['Please run `docker login` first', '登录页样式编译失败', 'Unexpected token at line 401', 'Syntax error on line 429', '第 401 行有错', 'listening on port 401', '未登录的用户会看到空白页']) expect.soft(classify(text), text).toBeUndefined()
+    for (const text of ['connectTimeout: 3000', 'invalid request timeout setting', '共 401 个文件', 'cannot read src/fetch-timeout.ts']) expect.soft(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: text }), text).toBeUndefined()
+    for (const text of ['read tcp 10.0.0.1:443: i/o timeout', 'context deadline exceeded', 'UND_ERR_CONNECT_TIMEOUT', 'DEADLINE_EXCEEDED', 'ESOCKETTIMEDOUT', 'Error: timeout', '网络超时', 'connect ECONNREFUSED 127.0.0.1:443', 'getaddrinfo ENOTFOUND api.example.com',
+      'socket hang up', 'Connection closed', '网络错误，请重试', 'TLS handshake timeout',
+      'net/http: request canceled (Client.Timeout exceeded while awaiting headers)', 'http: Client.Timeout exceeded while awaiting headers', 'fetch timeout', 'http timeout after 30s', 'rpc timeout', 'grpc timeout', 'websocket timeout', 'ConnectTimeoutError', 'ReadTimeout',
+      'httpx.ConnectTimeout', 'http_timeout', 'request timeout 30000ms', 'network timeout at: https://example.com/a', 'connection to server timeout', 'connection to api.example.com:443 timeout', 'request timeout while connecting', 'connection time out']) {
+      expect.soft(classifyDispatchReason({ state: 'failed', exitCode: 1, stderr: text }), text).toBe('network')
     }
   })
 
@@ -849,8 +964,8 @@ describe('Dispatch 派活记录与原生步骤', () => {
     try {
       const bridge = host.bridge.dispatch!
       expect((await bridge.groups())!.groups).toEqual([{ key, name: 'picked-repo', dir: picked, waiting: false, busy: false }])
-      expect(await bridge.chat(key)).toEqual({ key, messages: [], runs: [], outside: [], tasks: [] })
-      expect(await bridge.chat(key, 'msg-1')).toEqual({ key, messages: [], runs: [], outside: [], tasks: [] })
+      expect(await bridge.chat(key)).toEqual({ key, messages: [], owners: {}, runs: [], outside: [], tasks: [] })
+      expect(await bridge.chat(key, 'msg-1')).toEqual({ key, messages: [], owners: {}, runs: [], outside: [], tasks: [] })
       expect((await bridge.board())!.items).toEqual([])
       expect((await bridge.decisions())!.items).toEqual([])
       expect((await bridge.recap())!).toMatchObject({ done: [], todo: [] })
@@ -1419,7 +1534,7 @@ describe('Dispatch 派活记录与原生步骤', () => {
       'outcome.json': JSON.stringify({ version: 1, result: 'passed', retries: 0 }),
     })
     const liveStarted = sec(2026, 2, 1, 9, 6)
-    await createRun(home, 'codex-worker', '20260201-090600-407', {
+    const liveDir = await createRun(home, 'codex-worker', '20260201-090600-407', {
       startedAt: liveStarted, pid: 407, dir: '/work/demo-app',
     }, {
       'task.md': '还在跑的活',
@@ -1481,11 +1596,17 @@ describe('Dispatch 派活记录与原生步骤', () => {
     const laterTouched = vi.mocked(lstat).mock.calls.some(call => String(call[0]).startsWith(laterOutsideReal))
     expect(laterTouched).toBe(false)
 
-    // 找到后记住，切换 30 天窗口或再次调用时都不再重复扫描旧目录。
+    // 更早那件还在跑时日期没有定下来，它带着结果做完后要提前。
+    await writeFile(join(liveDir, 'exit'), `0 ${sec(2026, 2, 1, 9, 30)}`)
+    expect((await dispatch.effectRuns(since7, now))!.outcomeSince).toBe(liveStarted * 1000)
+
+    // 定下来后记住，切换 30 天窗口或再次调用时都不再重复扫描旧目录。
+    const liveReal = await realpath(liveDir)
     vi.mocked(lstat).mockClear()
     vi.mocked(open).mockClear()
     const second = (await dispatch.effectRuns(since30, now))!
-    expect(second.outcomeSince).toBe(earliestAt)
+    expect(second.outcomeSince).toBe(liveStarted * 1000)
+    expect(vi.mocked(lstat).mock.calls.some(call => String(call[0]).startsWith(liveReal))).toBe(false)
     expect(vi.mocked(lstat).mock.calls.some(call => String(call[0]).startsWith(earliestReal))).toBe(false)
     expect(vi.mocked(lstat).mock.calls.some(call => String(call[0]).startsWith(badBrokenReal))).toBe(false)
     expect(vi.mocked(open).mock.calls.some(call => String(call[0]).startsWith(earliestReal))).toBe(false)
@@ -1696,7 +1817,7 @@ describe('Dispatch 派活记录与原生步骤', () => {
       now: () => now,
       disabled: () => disabled,
       projects: { read: async () => [{ key: 'dir:/work/demo-app', name: 'demo-app', chats: [{ dir: '/work/demo-app', hidden: false }] }] },
-      cli: { available: async () => ({ state: { agent: 'claude', available: true } }), root: async () => join(home, '.claude'), environment: () => ({}), refreshShellEnvironment: async () => ({}) },
+      cli: { discover: async () => undefined, available: async () => ({ state: { agent: 'claude', available: true } }), root: async () => join(home, '.claude'), environment: () => ({}), refreshShellEnvironment: async () => ({}) },
       roles: async () => ({ lead: { model: 'default', effort: '', context: 150_000 }, ui: { model: 'default', effort: '' } }),
       configurable: async () => true,
       notify: () => {},
@@ -1726,4 +1847,239 @@ it('核对专用的只读记录不列作新派活', async () => {
   const dispatch = new Dispatch({ home, now: () => BASE_MS })
   expect((await dispatch.state())?.runs).toEqual([])
   expect(await dispatch.detail('codex-worker/' + id)).toBeNull()
+})
+
+const alive = (home: string, pid: number, script: string, path = script) =>
+  async () => new Map([[pid, { startedAt: BASE_MS, command: `/bin/bash ${home}/bin/${path} /w x` }]])
+
+describe('打回重做', () => {
+  /** 与派活脚本一致：前几轮的进度文件归档进 try-N，clock 留在原处接着写。 */
+  async function rounds(home: string, pid: number, list: ReturnType<typeof codexEvents>[], files: Record<string, string> = {}) {
+    const dir = await createRun(home, 'codex-worker', `20251009-120000-${pid}`, {}, { 'task.md': '写代码', ...files })
+    for (const [i, item] of list.entries()) {
+      const target = i === list.length - 1 ? dir : join(dir, `try-${i + 1}`)
+      await mkdir(target, { recursive: true })
+      await writeFile(join(target, 'events.jsonl'), item['events.jsonl']!)
+      await appendFile(join(dir, 'clock'), item.clock!)
+    }
+    return dir
+  }
+  const round = (seconds: number, text: string, files: string[] = []) => codexEvents([
+    [BASE_MS + seconds * 1000, say(text)], ...files.map((path, i) => [BASE_MS + (seconds + i + 1) * 1000, edited([path])] as const),
+  ])
+
+  it.each([1, 2])('打回 %s 次后每一轮的步骤各按自己的时间算，正在做的不误报没动静', async times => {
+    const home = await makeTempHome()
+    await rounds(home, 701, [round(60, '第一轮' + '长'.repeat(500)), ...times === 2 ? [round(900, '第二轮' + '长'.repeat(80))] : [], round(1800, '刚做的')])
+    const now = BASE_MS + 1_805_000
+    const dispatch = new Dispatch({ home, now: () => now, inspectProcesses: alive(home, 701, 'codex-worker') })
+    const run = (await dispatch.state())!.runs[0]!
+    expect(run.steps.map(step => (step.at - BASE_MS) / 1000)).toEqual([60, ...times === 2 ? [900] : [], 1800])
+    expect(stalledMinutes(run, now)).toBeUndefined()
+    expect((await dispatch.detail(run.id))!.run.steps).toEqual(run.steps)
+  })
+
+  it('新一轮刚开工还没有步骤时，动静从重新开工算起；连时间都还没记时也不套用上一轮的', async () => {
+    const home = await makeTempHome(), now = BASE_MS + 1_805_000
+    const dir = await rounds(home, 702, [round(60, '第一轮' + '长'.repeat(500)), { 'events.jsonl': '{"type":"turn.started"}\n', clock: `${BASE_SEC + 1800} 24\n` }])
+    const read = async () => (await new Dispatch({ home, now: () => now, inspectProcesses: alive(home, 702, 'codex-worker') }).state())!.runs[0]!
+    expect((await read()).lastAt).toBe(BASE_MS + 1_800_000)
+    await writeFile(join(dir, 'events.jsonl'), JSON.stringify({ type: 'item.completed', item: say('刚说的') }) + '\n')
+    await utimes(join(dir, 'events.jsonl'), BASE_SEC + 1803, BASE_SEC + 1803)
+    await writeFile(join(dir, 'clock'), round(60, '第一轮' + '长'.repeat(500)).clock!)
+    expect((await read()).steps.at(-1)).toMatchObject({ text: '刚说的', at: BASE_MS + 1_803_000 })
+  })
+
+  it('改过的文件和步骤把每一轮都算上，同一个文件只算一次', async () => {
+    const home = await makeTempHome()
+    await rounds(home, 703, [round(60, '第一轮', ['/w/a', '/w/b', '/w/c']), round(600, '第二轮', ['/w/a'])], { exit: `0 ${BASE_SEC + 700}\n` })
+    const { run } = (await new Dispatch({ home, now: () => BASE_MS + 800_000 }).detail('codex-worker/20251009-120000-703'))!
+    expect(run.files).toBe(3)
+    expect(run.steps.map(step => step.text)).toEqual(['第一轮', 'a', 'b', 'c', '第二轮', 'a'].map(name => expect.stringContaining(name)))
+  })
+
+  it('Antigravity 的用量只增不减，先前存过旧数、上一轮刚移走、交界步骤两份日志都有时也不重复', async () => {
+    const home = await makeTempHome(), id = 'agy-worker/20251009-120000-704'
+    const dir = await createRun(home, 'agy-worker', '20251009-120000-704', {}, { 'task.md': '写代码' })
+    const path = join(dir, 'events.jsonl')
+    const step = (step_id: number, input_tokens: number) => JSON.stringify({ type: 'step_update', conversation_id: '33333333-3333-4333-8333-333333333333', step_id, usage: { input_tokens, output_tokens: 0 } }) + '\n'
+    const dispatch = new Dispatch({ home, now: () => BASE_MS + 60_000, inspectProcesses: async () => new Map() })
+    const usage = new GroupLogUsage()
+    const read = async () => usage.read({ key: 'g', now: BASE_MS + 60_000, sessions: ['sess-a'], logs: await dispatch.usageLogs([id]), parts: [{ id: '事', startedAt: BASE_MS }] })
+    await writeFile(path, step(1, 900_000) + step(2, 5000))
+    const before = await read()
+    expect(before.tasks.get('事')).toEqual({ antigravity: 905_000 })
+    await mkdir(join(dir, 'try-1'))
+    await rename(path, join(dir, 'try-1/events.jsonl'))
+    const moved = await read()
+    expect(moved.tasks.get('事')).toEqual({ antigravity: 905_000 })
+    // 存下的数按来源编号覆盖：移走前后是同一个编号，不会两份相加。
+    expect([...moved.sources.keys()]).toEqual([...before.sources.keys()])
+    await writeFile(path, step(2, 7000) + step(3, 10_000))
+    const after = await read()
+    expect(after.tasks.get('事')).toEqual({ antigravity: 917_000 })
+    expect([...after.sources.keys()]).toEqual([...before.sources.keys()])
+  })
+
+  it('Antigravity 因额度用完换模型重派，换之前那次的用量也算上，编号不变；动静和步骤的时间不受影响', async () => {
+    const home = await makeTempHome(), id = 'agy-worker/20251009-120000-706', now = BASE_MS + 60_000
+    const dir = await createRun(home, 'agy-worker', '20251009-120000-706', {}, { 'task.md': '写代码', clock: `${BASE_SEC + 10} 400\n${BASE_SEC + 50} 90\n` })
+    const path = join(dir, 'events.jsonl')
+    const step = (conversation_id: string, input_tokens: number) => JSON.stringify({ type: 'step_update', conversation_id, step_id: 1, usage: { input_tokens, output_tokens: 0 } }) + '\n'
+    const dispatch = new Dispatch({ home, now: () => now, inspectProcesses: alive(home, 706, 'agy-worker') })
+    const usage = new GroupLogUsage()
+    const read = async () => usage.read({ key: 'g', now, sessions: ['sess-a'], logs: await dispatch.usageLogs([id]), parts: [{ id: '事', startedAt: BASE_MS }] })
+    await writeFile(path, step('33333333-3333-4333-8333-333333333333', 900_000))
+    const before = await read()
+    for (const [name, conversation, tokens] of [
+      ['gemini-4-neon-high-0', '44444444-4444-4444-8444-444444444444', 10_000],
+      ['claude-opus-5-5-high-1', '55555555-5555-4555-8555-555555555555', 20_000],
+    ] as const) {
+      await mkdir(join(dir, name))
+      await rename(path, join(dir, name, 'events.jsonl'))
+      await writeFile(path, step(conversation, tokens))
+    }
+    const after = await read()
+    expect(after.tasks.get('事')).toEqual({ antigravity: 930_000 })
+    expect([...after.sources.keys()]).toEqual([...before.sources.keys()])
+    expect((await dispatch.usageLogs([id])).some(log => 'partial' in log)).toBe(false)
+    expect((await dispatch.state())!.runs[0]!.lastAt).toBe(BASE_MS)
+  })
+
+  it('Antigravity 有一轮的日志不在时，交出来的几份都注明没算全', async () => {
+    const home = await makeTempHome(), id = 'agy-worker/20251009-120000-707'
+    const dir = await createRun(home, 'agy-worker', '20251009-120000-707', {}, { 'task.md': '写代码', 'events.jsonl': '{}\n' })
+    await mkdir(join(dir, 'try-1'))
+    const dispatch = new Dispatch({ home, now: () => BASE_MS + 60_000, inspectProcesses: async () => new Map() })
+    expect(await dispatch.usageLogs([id])).toMatchObject([{ path: join(await realpath(dir), 'events.jsonl'), partial: true }])
+  })
+
+  it.each(['codex-worker', 'agy-worker'])('%s 刚打回、新一轮还没输出时不误报没动静：进度文件是空的，或还没建', async script => {
+    const home = await makeTempHome(), now = BASE_MS + 1_805_000
+    const dir = await createRun(home, script, '20251009-120000-708', {}, { 'task.md': '写代码', 'events.jsonl': '', clock: round(60, '第一轮').clock! })
+    await mkdir(join(dir, 'try-1'))
+    await writeFile(join(dir, 'try-1/events.jsonl'), round(60, '第一轮')['events.jsonl']!)
+    const read = async () => (await new Dispatch({ home, now: () => now, inspectProcesses: alive(home, 708, script) }).state())!.runs[0]!
+    await utimes(join(dir, 'try-1'), BASE_SEC + 1790, BASE_SEC + 1790)
+    await utimes(join(dir, 'events.jsonl'), BASE_SEC + 1795, BASE_SEC + 1795)
+    let run = await read()
+    expect(run.lastAt).toBe(BASE_MS + 1_795_000)
+    expect(stalledMinutes(run, now)).toBeUndefined()
+    await rm(join(dir, 'events.jsonl'))
+    run = await read()
+    expect(run.lastAt).toBe(BASE_MS + 1_790_000)
+    expect(stalledMinutes(run, now)).toBeUndefined()
+  })
+
+  it('Codex 打回后换了会话，两段会话的用量都算', async () => {
+    const home = await makeTempHome()
+    const threads = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']
+    const dir = await rounds(home, 705, threads.map(thread_id => ({ 'events.jsonl': JSON.stringify({ type: 'thread.started', thread_id }) + '\n', clock: '' })))
+    const day = join(await realpath(home), 'agent-tools/codex-home/sessions/2025/10/09')
+    await mkdir(day, { recursive: true })
+    for (const thread of threads) await writeFile(join(day, `rollout-x-${thread}.jsonl`), '{}\n')
+    const logs = await new Dispatch({ home, now: () => BASE_MS + 60_000 }).usageLogs(['codex-worker/' + dir.split('/').at(-1)])
+    expect(logs.map(log => log.path)).toEqual(threads.map(thread => join(day, `rollout-x-${thread}.jsonl`)))
+  })
+})
+
+const t: DispatchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
+it.each(['codex-worker', 'agy-worker'])('%s 写完后在验收、审查时直接这么写，不报没动静，打回后回到干活状态', async script => {
+  const home = await makeTempHome(), now = BASE_MS + 1_800_000
+  const dir = await createRun(home, script, '20251009-120000-710', {}, { 'task.md': '写代码', ...codexEvents([[BASE_MS + 60_000, say('给总指挥：做完了')]]) })
+  const touch = async (name: string, seconds: number) => { await appendFile(join(dir, name), ''); await utimes(join(dir, name), BASE_SEC + seconds, BASE_SEC + seconds) }
+  const read = async () => {
+    const run = (await new Dispatch({ home, now: () => now, inspectProcesses: alive(home, 710, script) }).state())!.runs[0]!
+    return { gate: run.gate, now: run.gate && runNow(run, t), stalled: stalledMinutes(run, now) !== undefined }
+  }
+  await touch('events.jsonl', 60)
+  expect(await read()).toEqual({ stalled: true })
+  await touch('gate.msg', 61)
+  expect(await read()).toEqual({ gate: 'check', now: '写完了，正在验收', stalled: false })
+  await touch('review.log', 700)
+  expect(await read()).toEqual({ gate: 'review', now: '验收过了，正在审查', stalled: false })
+  await rm(join(dir, 'review.log'))
+  await touch('events.jsonl', 900)
+  expect(await read()).toMatchObject({ gate: undefined })
+  await touch('gate.log', 1000)
+  await writeFile(join(dir, 'exit'), `0 ${BASE_SEC + 1100}\n`)
+  expect(await read()).toEqual({ stalled: false })
+})
+
+it.each(['state', 'runsOn', 'detail'] as const)('查进程途中刚好做完的活，%s 当轮就显示做完', async way => {
+  const home = await makeTempHome(), id = 'codex-worker/20251009-120000-720'
+  const dir = await createRun(home, 'codex-worker', '20251009-120000-720', {}, { 'task.md': '写代码' })
+  const dispatch = new Dispatch({ home, now: () => BASE_MS + 60_000, inspectProcesses: async () => {
+    await writeFile(join(dir, 'exit'), `0 ${BASE_SEC + 59}\n`)
+    return new Map()
+  } })
+  const day = new Date(BASE_MS)
+  const run = way === 'state' ? (await dispatch.state())!.runs[0]!
+    : way === 'runsOn' ? (await dispatch.runsOn([day.getFullYear(), day.getMonth() + 1, day.getDate()].map(part => String(part).padStart(2, '0')).join('-')))![0]!
+      : (await dispatch.detail(id))!.run
+  expect(run).toMatchObject({ id, state: 'done', exitCode: 0 })
+})
+
+it('Antigravity 做的审查只列一件，内层提问的步骤算在审查里；找不到那次审查时内层照常列出', async () => {
+  const home = await makeTempHome(), day = new Date(BASE_MS)
+  const stamp = [day.getFullYear(), day.getMonth() + 1, day.getDate()].map(part => String(part).padStart(2, '0'))
+  const model = 'gemini-4-carbon-high', review = `codex-review/${stamp.join('')}-120000-730`
+  const outer = await createRun(home, 'codex-review', review.split('/')[1]!, { model }, { 'report.md': '挡上线：0', exit: `0 ${BASE_SEC + 300}\n` })
+  const body = '你是代码审查员。\n\n看这次改动有没有做到。'
+  await createRun(home, 'agy-ask-read', `${stamp.join('')}-120001-731`, { model, startedAt: BASE_SEC + 1, parent: outer },
+    { 'prompt.md': `【只读排查】说明。用中文。\n\n${body}`, exit: `0 ${BASE_SEC + 290}\n` })
+  // 别的审查和别处的派活不受影响。
+  await createRun(home, 'codex-worker', `${stamp.join('')}-120002-732`, { startedAt: BASE_SEC + 2, parent: outer }, { 'task.md': '写代码', exit: `0 ${BASE_SEC + 100}\n` })
+  await writeTranscript(home, '44444444-4444-4444-8444-444444444444', [
+    JSON.stringify({ type: 'USER_INPUT', created_at: iso(BASE_MS + 2000), content: body }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: iso(BASE_MS + 10_000), content: '先看改动' }),
+  ])
+  const dispatch = new Dispatch({ home, now: () => BASE_MS + 400_000 })
+  const steps = [{ at: BASE_MS + 10_000, kind: 'say', text: '先看改动' }]
+  const snapshot = (await dispatch.state())!
+  expect(snapshot.runs.map(run => run.id.split('/')[0]).sort()).toEqual(['codex-review', 'codex-worker'])
+  expect(snapshot.transfers).toBeUndefined()
+  expect(snapshot.runs.find(run => run.id === review)).toMatchObject({ agent: 'antigravity', role: 'review', steps })
+  const past = (await dispatch.runsOn(stamp.join('-')))!
+  expect(past.find(run => run.id === review)).toMatchObject({ steps })
+  expect(past).toHaveLength(2)
+  // 应用刚打开就点细节，也要自己找到内层。
+  expect(await new Dispatch({ home, now: () => BASE_MS + 400_000 }).detail(review)).toMatchObject({ run: { steps }, report: '挡上线：0' })
+  await rm(outer, { recursive: true })
+  expect((await dispatch.state())!.runs.map(run => run.id.split('/')[0]).sort()).toEqual(['agy-ask-read', 'codex-worker'])
+})
+
+it.each([
+  ['/tmp', true], ['/tmp/a', true], ['/private/tmp/a', true], ['/var/folders/zz/T/a', true], ['/private/var/folders/zz/T/a', true],
+  ['/tmpfile', false], ['/var/folders-old/a', false], ['/Users/me/tmp/a', false], ['/Users/me/var/folders/a', false], ['tmp/a', false], ['', false],
+])('成效不算临时目录里的活：%s → %s', (dir, temp) => {
+  expect(isTempDir(dir)).toBe(temp)
+})
+
+it('窗口前那次派活换过会话又没留下结束记录时，接着用旧会话的只读活照样隔开，近 7 天和近 30 天一样', async () => {
+  const home = await makeTempHome(), day = 86_400_000, now = new Date(2026, 4, 28, 18).getTime()
+  const old = '55555555-5555-4555-8555-555555555555', kept = '66666666-6666-4666-8666-666666666666'
+  const sessions = join(home, 'agent-tools/codex-home/sessions/2026/05/10')
+  await mkdir(sessions, { recursive: true })
+  for (const thread of [old, kept]) await writeFile(join(sessions, `rollout-x-${thread}.jsonl`), '{}\n')
+  const events = (thread_id: string) => JSON.stringify({ type: 'thread.started', thread_id }) + '\n'
+  const at = (date: number, hour: number) => Math.floor(new Date(2026, 4, date, hour).getTime() / 1000)
+  const first = await createRun(home, 'codex-worker', '20260510-100000-801', { pid: 801, startedAt: at(10, 10), dir: '/work/demo-app' }, { 'task.md': '写代码', 'events.jsonl': events(kept) })
+  await mkdir(join(first, 'try-1'))
+  await writeFile(join(first, 'try-1/events.jsonl'), events(old))
+  // 只读活的记录名排在前面，先被读到。
+  await createRun(home, 'codex-worker', '20260511-100000-802', { pid: 802, startedAt: at(11, 10), dir: '/work/demo-app' },
+    { 'task.md': '【只读任务】查一下', 'events.jsonl': events(old), exit: `0 ${at(11, 11)}\n` })
+  await createRun(home, 'codex-worker', '20260527-100000-803', { pid: 803, startedAt: at(27, 10), dir: '/work/demo-app' },
+    { 'task.md': '接着做', 'events.jsonl': events(kept), exit: `0 ${at(27, 11)}\n` })
+  const read = async (days: number) => {
+    const data = (await new Dispatch({ home, now: () => now, inspectProcesses: async () => new Map() }).effectRuns(now - days * day, now))!
+    return { writes: data.writes.map(run => run.id.slice(-3)).sort(), excluded: data.excluded.map(item => [item.thread, item.logs.length]) }
+  }
+  const expected = { writes: ['801', '803'], excluded: [[old, 1]] }
+  expect(await read(30)).toEqual(expected)
+  expect(await read(7)).toEqual(expected)
+  // 前面的活刚好在窗口前一天时走另一条收集路径，结果也要一样。
+  expect(await read(17.25)).toEqual(expected)
+  expect(await read(16.5)).toEqual(expected)
 })

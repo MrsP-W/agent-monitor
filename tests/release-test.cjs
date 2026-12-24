@@ -6,6 +6,7 @@ const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
 
+const { command } = require('./command.ts')
 require('./network-boundary.test.cjs')
 
 const macOnly = { skip: process.platform !== 'darwin' && '需要 macOS 打包工具及原子交换' }
@@ -101,7 +102,7 @@ test('Electron 模板损坏时清除复制到一半的成品和暂存目录', ma
 })
 
 function script(file, body) {
-  fs.writeFileSync(file, '#!/bin/sh\nset -eu\n' + body + '\n', { mode: 0o755 })
+  command(file, '#!/bin/sh\nset -eu\n' + body + '\n')
 }
 
 function checkFixture(t, kernel) {
@@ -292,7 +293,7 @@ function installation(t) {
       env: { ...process.env, MONITOR_APPLICATIONS_DIR: apps, LOG: controlLog, ACTIVE: active, OLD_ID: oldId, NEW_ID: newId, RUNNING: '[]', ...extra },
     })
   }
-  return { apps, target, backups, source, executable, install, bundle, oldId, newId,
+  return { src, apps, target, backups, source, executable, install, bundle, oldId, newId,
     runOld: (location = target) => {
       fs.writeFileSync(active, oldId)
       fs.writeFileSync(active + '.path', location)
@@ -578,6 +579,77 @@ test('清理旧备份失败时安装仍报告成功', macOnly, t => {
   assert.ok(fs.existsSync(path.join(f.backups, '20261203-090000', appName)))
 })
 
+test('装回旧版：默认取最近一份备份，只按备份的标准检查，换下来的版本也留着备份', macOnly, t => {
+  const f = installation(t)
+  f.bundle(f.target, 'new')
+  const backup = (name, label) => {
+    const app = path.join(f.backups, name, appName)
+    f.bundle(app, label)
+    fs.mkdirSync(path.join(app, 'Contents/MacOS'))
+    fs.copyFileSync(f.executable, path.join(app, 'Contents/MacOS/Monitor'))
+    fs.chmodSync(path.join(app, 'Contents/MacOS/Monitor'), 0o755)
+    return app
+  }
+  const older = backup('20261201-090000-000001', '更早')
+  backup('20261202-090000-000001', 'old')
+  // 旧版的版本号、接口清单和当前源码不同，按新成品检查必然不过。
+  script(path.join(f.src, 'smoke-test'), 'test "$1" = --backup && test -f "$2/label"')
+  const label = () => fs.readFileSync(path.join(f.target, 'label'), 'utf8')
+  const result = f.install({}, '--rollback')
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(label(), 'old')
+  assert.deepEqual(f.calls(), ['quit-new', 'open-old'])
+  const kept = fs.readdirSync(f.backups).sort()
+  assert.equal(kept.length, 3)
+  assert.equal(fs.readFileSync(path.join(f.backups, kept[2], appName, 'label'), 'utf8'), 'new')
+  // 也可以指定装哪一份。
+  const picked = f.install({}, older)
+  assert.equal(picked.status, 0, picked.stderr)
+  assert.equal(label(), '更早')
+})
+
+test('装回旧版：旧版打不开时换回原来的版本，没有备份时什么都不动', macOnly, t => {
+  const f = installation(t)
+  f.bundle(f.target, 'new')
+  const none = f.install({}, '--rollback')
+  assert.equal(none.status, 1)
+  assert.match(none.stderr, /没有可以装回的旧版备份/)
+  assert.deepEqual(f.calls(), [])
+  const saved = path.join(f.backups, '20261202-090000-000001', appName)
+  f.bundle(saved, 'old')
+  fs.mkdirSync(path.join(saved, 'Contents/MacOS'))
+  fs.copyFileSync(f.executable, path.join(saved, 'Contents/MacOS/Monitor'))
+  fs.chmodSync(path.join(saved, 'Contents/MacOS/Monitor'), 0o755)
+  script(path.join(f.src, 'smoke-test'), 'test "$1" = --backup && test -f "$2/label"')
+  const result = f.install({ FAIL_AT: 'open-old' }, '--rollback')
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /旧版启动失败，已换回并重新打开原来的版本/)
+  assert.equal(fs.readFileSync(path.join(f.target, 'label'), 'utf8'), 'new')
+  assert.ok(fs.existsSync(saved))
+})
+
+test('备份只查应用标识和签名，不要求和当前源码的版本一致', macOnly, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-check-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const app = path.join(dir, appName), plist = path.join(app, 'Contents/Info.plist')
+  fs.mkdirSync(path.join(app, 'Contents/MacOS'), { recursive: true })
+  fs.copyFileSync('/usr/bin/true', path.join(app, 'Contents/MacOS/Monitor'))
+  const write = identifier => fs.writeFileSync(plist, '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Monitor</string>' +
+    '<key>CFBundleShortVersionString</key><string>1.0.0</string><key>CFBundleIdentifier</key><string>' + identifier + '</string></dict></plist>')
+  const sign = () => assert.equal(spawnSync('/usr/bin/codesign', ['--force', '--sign', '-', app]).status, 0)
+  const check = () => spawnSync(path.join(__dirname, '../scripts/smoke-test'), ['--backup', app], { encoding: 'utf8' })
+  write('io.github.mrsp-w.agent-monitor')
+  sign()
+  assert.equal(check().status, 0, check().stderr)
+  fs.appendFileSync(plist, ' ')
+  assert.notEqual(check().status, 0)
+  write('test.other')
+  sign()
+  const other = check()
+  assert.notEqual(other.status, 0)
+  assert.match(other.stderr, /应用标识错误/)
+})
+
 test('KaTeX 条目同时包含运行时包许可证和内联字体的版权声明', () => {
   const root = path.resolve(__dirname, '..')
   const notices = fs.readFileSync(path.join(root, 'THIRD_PARTY_NOTICES'), 'utf8')
@@ -679,6 +751,21 @@ test('公开仓库的提交只能署 GitHub 隐私邮箱，报错不露出邮箱
   result = check()
   assert.equal(result.status, 1)
   assert.match(result.stderr, /提交者邮箱不是 GitHub 隐私邮箱/)
+})
+
+test('读不到提交范围时署名检查不算通过，范围里没有提交时通过', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-range-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const email = '1+someone@users.noreply.github.com'
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: email }
+  spawnSync('git', ['init', '-q'], { cwd: dir, env })
+  spawnSync('git', ['commit', '-q', '--allow-empty', '-m', '隐私'], { cwd: dir, env })
+  const check = range => spawnSync('bash', [path.join(__dirname, '../scripts/check-identity.sh'), range], { cwd: dir, encoding: 'utf8' })
+  const missing = check('origin/main..HEAD')
+  assert.notEqual(missing.status, 0)
+  assert.match(missing.stderr, /读不到提交范围/)
+  const empty = check('HEAD..HEAD')
+  assert.equal(empty.status, 0, empty.stderr)
 })
 
 test('推到公开仓库前和主分支更新后都检查署名', () => {

@@ -12,6 +12,9 @@ const READING = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebFetch
 const DENIED = '总指挥这句话选的是「只看不改」，这一步会改东西，已经拦下。只查清楚、说结论；要动手，请他在输入框旁切到「动手做」再说一句。'
 const DISPATCH = '总指挥这句话选的是「只看不改」，只能派只读的活：codex-worker --read <目录> "任务" 或 agy-ask --read <目录> "任务"。命令单独写，前面最多加「cd 目录 &&」，不接管道和重定向，任务里不放要执行的命令。'
 
+/** 这一步要跑的命令。不只 Bash 会跑，盯着看的 Monitor 也会：参数里带命令的都算，不按工具名认。 */
+export const commandOf = (input: { command?: unknown } | undefined) => typeof input?.command === 'string' ? input.command : undefined
+
 /** 一个参数：普通字、单引号、不会执行别的命令的双引号；双引号里只认读文件和整段原文这两种写法。 */
 const WORD = /(?:[\w@%+=:,./~-]|'[^']*'|"(?:[^"\\$`]|\\[\s\S]|\$HOME\b|\$\(cat <<'(\w+)'\n(?:(?!\1\n)[^\n]*\n)*\1\n\s*\)|\$\(cat [\w@%+=:,./~-]+\))*")+/y
 function words(command: string): string[] | undefined {

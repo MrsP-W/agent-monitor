@@ -4,6 +4,7 @@ import * as claude from '../vendor/agent-timeline/claude.mjs'
 import { safeToolText } from './tool-text.ts'
 import {
   MONITOR_READ_MAX as WINDOW_BYTES,
+  MONITOR_KEPT_TOOLS as KEPT_TOOLS,
   MONITOR_MESSAGE_CAP as MESSAGE_CAP,
   type MonitorBridge,
   type MonitorConversation,
@@ -16,9 +17,13 @@ import { CodexConversation, CodexMessageOccurrences, codexHeaderMetadata } from 
 import { hiddenCodexPrompt, isInternal } from './prompt-tags.ts'
 import { claudeUserBlock, visibleUserText, withoutAttachmentHeader } from './fold.ts'
 import { equalFields } from './equal.ts'
-import { findWindowHeader, initialWindow, listedReader, logLineBytes, MiddleScan, readCodexHead, readLogTail, readWindowLines } from './tail.ts'
-import { claudeUserDispatch, observeClaudeSource, deleteOldestKey, type LogSource } from './parse.ts'
+import { findWindowHeader, initialWindow, listedReader, logLineBytes, MIDDLE_SCAN_BYTES, MiddleScan, readCodexHead, readLogTail, readWindowLines } from './tail.ts'
+import type { LogSlice } from '../../../shared/log-slice.ts'
+import { claudeUserDispatch, markCodexSaid, observeClaudeSource, deleteOldestKey, saidAt, type LogSource, type Speaker } from './parse.ts'
 
+
+/** 取回一句话时先读这么多，够一般的一条记录。 */
+const WORDS_BYTES = 64_000
 
 type Block = { type?: string; text?: string; id?: string; name?: string; input?: unknown; tool_use_id?: string; is_error?: boolean }
 type Parsed = {
@@ -88,13 +93,14 @@ function storeAgMessage(cursor: ConversationCursor, message: MonitorMessage, off
   cursor.positions.set(current, offset)
 }
 
+const hiddenAntigravityPrompt = (text: string) => visibleUserText(text, isInternal, 'antigravity') === undefined
+
 function addAntigravityRow(cursor: ConversationCursor, row: Record<string, unknown>, offset: number): void {
   const calls: unknown = row.tool_calls ?? row.toolCalls
   const at = dateValue(row.created_at ?? row.timestamp)
   const origin = cursor.agSteps!.observe(cursor.sources, row, offset)
   const key = origin?.key ?? 'byte:' + offset
-  const chat = origin === undefined ? undefined : antigravityChatMessage(row, cursor.log.identity, origin.offset, origin.at,
-    text => visibleUserText(text, isInternal, 'antigravity') === undefined)
+  const chat = origin === undefined ? undefined : antigravityChatMessage(row, cursor.log.identity, origin.offset, origin.at, hiddenAntigravityPrompt)
   if (chat) storeAgMessage(cursor, chat, offset, key + chat.role)
   if (row.source === 'MODEL' && Array.isArray(calls)) calls.forEach((value, index) => {
     if (!value || typeof value !== 'object') return
@@ -111,10 +117,41 @@ function addAntigravityRow(cursor: ConversationCursor, row: Record<string, unkno
       storeAgMessage(cursor, { id: resultId, role: 'tool', kind: 'result', toolName: name, callId, ...formatInput(output), at, status }, offset)
     }
   })
-  while (cursor.agMessages.size > MESSAGE_CAP) {
-    deleteOldestKey(cursor.agMessages)
-    cursor.limited = true
+}
+
+/** 超出条数时挑出要丢的：先丢最旧的工具记录，工具只剩最近那些了才丢最旧的话。 */
+function overflow(messages: readonly MonitorMessage[]): ReadonlySet<MonitorMessage> {
+  const extra = messages.length - MESSAGE_CAP
+  if (extra <= 0) return new Set()
+  const tools = messages.filter(message => message.role === 'tool')
+  const dropped = tools.slice(0, Math.min(extra, Math.max(0, tools.length - KEPT_TOOLS)))
+  return new Set([...dropped, ...messages.filter(message => message.role !== 'tool').slice(0, extra - dropped.length)])
+}
+
+function trimRows(cursor: ConversationCursor, rows: Map<unknown, MonitorMessage>): void {
+  const dropped = overflow([...rows.values()])
+  if (!dropped.size) return
+  cursor.limited = true
+  for (const [key, message] of rows) if (dropped.has(message)) rows.delete(key)
+}
+
+function trimClaude(cursor: ConversationCursor, messages: MonitorMessage[]): MonitorMessage[] {
+  const dropped = overflow(messages)
+  if (!dropped.size) return messages
+  cursor.limited = true
+  const kept: MonitorMessage[] = []
+  // 丢掉的那条正好标着一轮的开头时，由这一轮留下的第一条接着标，免得剩下的步骤算到上一轮名下。
+  let starts = false
+  for (const message of messages) {
+    if (dropped.has(message)) { starts ||= message.startsTurn === true; continue }
+    if (starts && message.role !== 'user' && !message.startsTurn) {
+      const first = cursor.sources.rebind(message, { ...message, startsTurn: true as const })
+      cursor.positions.set(first, cursor.positions.get(message)!)
+      kept.push(first)
+    } else kept.push(message)
+    starts = false
   }
+  return kept
 }
 
 function feed(cursor: ConversationCursor, text: string, data: Uint8Array, start: number): void {
@@ -159,20 +196,19 @@ function feed(cursor: ConversationCursor, text: string, data: Uint8Array, start:
       if (!timeOnly && replaces !== undefined) cursor.codexLines.delete(replaces)
       const [message] = messagesOf(cursor, row, offset, input.payload?.output)
       if (!message) continue
+      // 找回来的那句又记了一份：换成这一份，不列两遍。
+      cursor.codexLines.delete(-1 - offset)
       const entry = cwd ? {...message, sourceCwd: cwd} : message
       const current = previous && equalFields(previous, entry) ? previous : entry
       cursor.positions.set(current, input.offset)
       cursor.codexLines.set(timeOnly && replaces !== undefined ? replaces : row.sourceLine, current)
-      if (cursor.codexLines.size > MESSAGE_CAP) {
-        deleteOldestKey(cursor.codexLines)
-        cursor.limited = true
-      }
     }
+    trimRows(cursor, cursor.codexLines)
     next = [...cursor.codexLines.values()]
   } else if (cursor.log.product === 'claude') {
-    next = cursor.messages.concat(claudeMessages)
-    if (next.length > MESSAGE_CAP) { cursor.limited = true; next = next.slice(-MESSAGE_CAP) }
+    next = trimClaude(cursor, cursor.messages.concat(claudeMessages))
   } else {
+    trimRows(cursor, cursor.agMessages)
     next = [...cursor.agMessages.values()]
   }
   const sources = cursor.codex?.sources ?? cursor.sources
@@ -250,11 +286,18 @@ function messagesOf(cursor: ConversationCursor, row: Parsed, offset: number, out
   return result
 }
 
+/** 后台任务的通知也记成用户那边的，不算说过的话。 */
+const isSpoken = (message: MonitorMessage) => message.role !== 'tool' && message.notificationOffset === undefined
+
 function trimHistory(cursor: ConversationCursor, start: number): void {
-  const retained = (message: MonitorMessage) => {
+  const inWindow = (message: MonitorMessage) => {
     const offset = cursor.positions.get(message)
     return offset !== undefined && offset >= start
   }
+  // 留下的这一段里没有说过的话时，最后一问一答也留着。
+  const spoken = cursor.messages.filter(isSpoken)
+  const words = spoken.some(inWindow) ? [] : (['user', 'assistant'] as const).map(role => spoken.findLast(message => message.role === role))
+  const retained = (message: MonitorMessage) => inWindow(message) || words.includes(message)
   const messages = cursor.messages.filter(retained)
   if (messages.length !== cursor.messages.length) {
     cursor.messages = messages
@@ -270,7 +313,8 @@ function observeHistory(occurrences: CodexMessageOccurrences, line: string, offs
   let row
   try { row = JSON.parse(line) } catch { return }
   if (!row || typeof row !== 'object') return
-  occurrences.observe(row, -1 - offset, offset, 'history')
+  const match = occurrences.observe(row, -1 - offset, offset, 'history')
+  markCodexSaid(occurrences.sources, row, match?.origin ?? offset)
   return codexHeaderMetadata(row)
 }
 
@@ -290,6 +334,63 @@ async function restoreWindow(bridge: Pick<MonitorBridge, 'read'>, path: string, 
     if (status === 'complete') return { chunk: tail, start: tail.offset, header, replies, latestSize: tail.size }
   }
   return { chunk: first, start: history.start, header: history.header, replies: history.replies.copyForTail(), latestSize: tail.size }
+}
+
+const SPOKEN_ANTIGRAVITY = /"(?:USER|USER_INPUT|USER_EXPLICIT|ASSISTANT|MESSAGE|PLANNER_RESPONSE)"/iu
+
+/** 步骤索引不记说过的话，按它读过的同样几段再找一遍；同一轮里读过的字节直接取，不再读文件。 */
+async function antigravitySaid(bridge: Pick<MonitorBridge, 'read'>, path: string, end: number, tail: LogSlice) {
+  const said = { user: -1, assistant: -1 }
+  const status = await new MiddleScan(Math.max(0, end - MIDDLE_SCAN_BYTES)).read(bridge, path, end, tail, (line, offset) => {
+    if (!SPOKEN_ANTIGRAVITY.test(line)) return
+    let row
+    try { row = JSON.parse(line) } catch { return }
+    const chat = row && typeof row === 'object' ? antigravityChatMessage(row, '', offset, null, hiddenAntigravityPrompt) : undefined
+    if (chat) said[chat.role as Speaker] = offset
+  })
+  return status === 'failed' ? null : status === 'complete' || status === 'incomplete' ? said : undefined
+}
+
+/** 最后一句话后面跟着很长的工具记录时，末尾这一段里没有说过的话：把前文最后一问一答取回来，放在最前面。 */
+async function recallWords(bridge: Pick<MonitorBridge, 'read'>, target: ConversationCursor, end: number, tail: LogSlice,
+  said: Readonly<Record<Speaker, number>> | undefined): Promise<boolean> {
+  if (target.messages.some(isSpoken)) return true
+  const { path } = target.log
+  if (target.agSteps) {
+    const scanned = await antigravitySaid(bridge, path, end, tail)
+    if (scanned === null) return false
+    said = scanned
+  }
+  if (!said) return true
+  const found = createConversationCursor(target.sessionId, target.log)
+  if (found.codex) found.codex = new CodexConversation(true)
+  if (target.agSteps) found.agSteps = target.agSteps
+  const offsets = [said.user, said.assistant].filter(offset => offset >= 0 && offset < end).sort((a, b) => a - b)
+  for (const offset of offsets) {
+    const first = await bridge.read(path, offset, WORDS_BYTES)
+    // 提问里可能贴着大图，一直读到这一条的换行。
+    const lines = first && await readWindowLines(bridge, path, offset, first, 'claude')
+    if (!lines) return false
+    const newline = lines.data.indexOf(10)
+    if (newline >= 0) feed(found, lines.complete.slice(0, lines.complete.indexOf('\n')), lines.data.subarray(0, newline), offset)
+  }
+  // 只为看得见，不带来源目录：中间略过的记录可能换过目录，不能拿它当授权。
+  const words = <Key>(rows: Iterable<[Key, MonitorMessage]>) => Array.from(rows).filter(([, message]) => isSpoken(message)).map(([key, message]): [Key, MonitorMessage] => {
+    const { sourceCwd: _, startsTurn: __, ...copy } = message
+    target.positions.set(copy, found.positions.get(message)!)
+    return [key, copy]
+  })
+  if (target.codex) {
+    // 行号从 1 起，取回的用负数作键，不和后面读到的相撞。
+    target.codexLines = new Map([...words(found.codexLines).map(([, message]) => [-1 - target.positions.get(message)!, message] as const), ...target.codexLines])
+    trimRows(target, target.codexLines)
+    target.messages = [...target.codexLines.values()]
+  } else if (target.agSteps) {
+    target.agMessages = new Map([...words(found.agMessages), ...target.agMessages])
+    trimRows(target, target.agMessages)
+    target.messages = [...target.agMessages.values()]
+  } else target.messages = trimClaude(target, [...words(found.messages.entries()).map(([, message]) => message), ...target.messages])
+  return true
 }
 
 /**
@@ -322,6 +423,7 @@ export async function pollConversation(host: Pick<MonitorBridge, 'read'>, cursor
     let initialSize = truncated || (historyChanged && cursor.offset >= (cursor.initialSize ?? 0)) ? firstSize : (cursor.initialSize ??= firstSize)
     let latestSize = chunk.size
     let start = target.offset
+    let codexScanned = true
     if (target.codex && history && historyChanged && !fileChanged && initialSize > WINDOW_BYTES &&
       (firstSize > history.size || (firstSize === history.size && (chunk.grew || chunk.version === history.version)))) {
       const window = await restoreWindow(bridge, cursor.log.path, history, chunk, initialSize)
@@ -375,6 +477,7 @@ export async function pollConversation(host: Pick<MonitorBridge, 'read'>, cursor
           const { header, status, middleEnd } = await findWindowHeader(bridge, cursor.log.path, window.head, window.offset, window.chunk,
             (line, at) => { observeHistory(occurrences, line, at) }, () => { occurrences = occurrences.afterGap() })
           if (status === 'failed') return view(true)
+          codexScanned = status === 'complete' || status === 'incomplete'
           target.restart = status === 'pending'
           target.middleHeaderEnd = middleEnd
           target.codex = new CodexConversation(!header, status === 'limited' || status === 'pending' ? occurrences.afterGap() : occurrences,
@@ -420,12 +523,20 @@ export async function pollConversation(host: Pick<MonitorBridge, 'read'>, cursor
     const complete = await readWindowLines(bridge, cursor.log.path, start, chunk, cursor.log.product, target.skippingRecord)
     if (!complete) return view(true)
     target.claudeWindow = claudeWindow
+    // 前文没核对完时来源目录是空的，记下的还不是最后一句，等核对完重读时再取。
+    const opening = target.windowStart === undefined && start > 0
+    const before = !opening ? undefined : target.codex ? codexScanned ? target.codex.sources : undefined
+      : target.log.product === 'claude' && target.sources.verified ? target.sources : undefined
+    const said = before && { user: saidAt(before, 'user'), assistant: saidAt(before, 'assistant') }
+    // 只发图片开的那一轮没有文字可取，剩下的步骤不算到取回的那句话名下。
+    if (said && saidAt(before, 'turn') > Math.max(said.user, said.assistant)) target.pendingUserTurn = true
     if (complete.gap) {
       target.sources.gap()
       target.codex?.gap()
     }
     target.skippingRecord = !!complete.skipping
     if (complete.complete) feed(target, complete.complete, complete.data, start + (complete.leadingBytes ?? 0))
+    if (opening && !await recallWords(bridge, target, start, chunk, said)) return view(true)
     target.windowStart ??= start
     target.offset = start + complete.advance
     target.lastRead = { size: chunk.size, version: chunk.version }

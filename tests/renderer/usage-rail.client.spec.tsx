@@ -33,18 +33,18 @@ function mount(usage: MonitorUsageSnapshot | undefined, props: Partial<Parameter
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
-it('orders the cards as the dispatch center does and numbers them from the shared list', () => {
+it('orders the cards as the dispatch center does and names them without numbers', () => {
   const { view } = mount({})
   const cards = [...view.container.querySelectorAll('button[data-agent]')]
   expect(cards.map(card => card.getAttribute('data-agent'))).toEqual(['codex', 'antigravity', 'claude'])
-  expect(cards.map(card => card.firstElementChild!.firstElementChild!.textContent)).toEqual(['01 — Codex', '02 — Antigravity', '03 — Claude Code'])
-  expect([...view.getAllByRole('img')].map(mini => mini.textContent)).toEqual(['01—', '02—', '03—'])
+  expect(cards.map(card => card.firstElementChild!.firstElementChild!.textContent)).toEqual(['Codex', 'Antigravity', 'Claude Code'])
+  expect([...view.getAllByRole('img')].map(mini => mini.textContent)).toEqual(['Co—', 'An—', 'Cl—'])
 })
 
-it('keeps a monitored provider’s dispatch number when another provider is switched off', () => {
+it('leaves out the card of a provider that is switched off', () => {
   const { view } = mount({}, { agents: ['codex', 'claude'] })
   expect([...view.container.querySelectorAll('button[data-agent]')].map(card => card.firstElementChild!.firstElementChild!.textContent))
-    .toEqual(['01 — Codex', '03 — Claude Code'])
+    .toEqual(['Codex', 'Claude Code'])
 })
 
 it('shows both windows of every provider, with what is missing said plainly', () => {
@@ -60,7 +60,7 @@ it('shows both windows of every provider, with what is missing said plainly', ()
   expect(row('codex', 'week').textContent).toContain('5 天 20 小时后重置')
   expect(row('claude', 'fiveHour').textContent).toContain('43%')
   expect(row('claude', 'fiveHour').textContent).toContain('46 分后重置')
-  expect(row('claude', 'week').textContent).toContain('本周83%6 天 0 小时后重置')
+  expect(row('claude', 'week').textContent).toContain('本周剩 83%6 天 0 小时后重置')
   expect(row('antigravity', 'fiveHour').textContent).toBe('5 小时已过重置时间，等新数据')
   expect(row('antigravity', 'week').textContent).toBe('本周未提供')
   expect(card('claude').textContent).toContain('2 运行')
@@ -163,7 +163,7 @@ it('charts thirty days ending today and says where a shorter record starts', () 
       daily: Array.from({ length: 30 }, (_, index) => ({ dayKey: dayKey(now - (29 - index) * DAY), tokens: 12_345_678 })) },
     claude: { daily },
   })
-  expect(card('claude').textContent).toContain(`${first.getMonth() + 1}/${first.getDate()} 起有记录今日 400万`)
+  expect(card('claude').textContent).toContain(`${first.getMonth() + 1}/${first.getDate()} 起今日 400万`)
   expect([...card('claude').querySelectorAll('rect')].map(bar => bar.getAttribute('data-day')).slice(23))
     .toEqual(['past', 'past', 'none', 'past', 'none', 'none', 'today'])
   expect(card('codex').textContent).toContain('近 30 天今日 1234.6万')
@@ -264,7 +264,7 @@ it('charts cost when no day has tokens, shows a cost-only today, and tells a zer
   expect(card('codex').getAttribute('aria-label')).toContain('今日 $2.40，近 30 天有 2 天记录，单日最高 $2.40，')
   // Tokens win as soon as one day has them; a day with only a cost is then missing from the chart.
   expect(tail('claude')).toEqual(['zero', 'none', 'today'])
-  expect(card('claude').textContent).toContain(`${since} 起有记录今日 500`)
+  expect(card('claude').textContent).toContain(`${since} 起今日 500`)
   expect(card('claude').getAttribute('aria-label')).toContain('单日最高 500 tokens')
   // Small costs scale to their own peak, and a token day that slid out of the thirty days does not pick the unit.
   const history = dailyHistory([{ dayKey: dayKey(now - 30 * DAY), tokens: 7 }, { dayKey: dayKey(now - DAY), costUSD: 0.02 }, { dayKey: dayKey(now), costUSD: 0.04 }], now)
@@ -282,9 +282,9 @@ it('shows a quota of another or unstated window as its own row and counts it in 
   ] } })
   expect([...card('codex').querySelectorAll('[data-window]')].map(row => row.getAttribute('data-window')))
     .toEqual(['fiveHour', 'week', 'other:90', 'other:1440', 'other:unknown'])
-  expect(card('codex').querySelector('[data-window="other:1440"]')!.textContent).toContain('1 天30%6 小时 0 分后重置')
-  expect(card('codex').querySelector('[data-window="other:90"]')!.textContent).toContain('90 分钟60%')
-  expect(card('codex').querySelector('[data-window="other:unknown"]')!.textContent).toBe('额度7%')
+  expect(card('codex').querySelector('[data-window="other:1440"]')!.textContent).toContain('1 天剩 30%6 小时 0 分后重置')
+  expect(card('codex').querySelector('[data-window="other:90"]')!.textContent).toContain('90 分钟剩 60%')
+  expect(card('codex').querySelector('[data-window="other:unknown"]')!.textContent).toBe('额度剩 7%')
   expect(card('codex').getAttribute('aria-label')).toContain('1 天额度剩余 30%')
   expect(card('codex').getAttribute('aria-label')).toContain('，额度剩余 7%，')
   expect(view.getByRole('img', { name: 'Codex 最低剩余 7%' }).getAttribute('data-level')).toBe('danger')
@@ -324,8 +324,13 @@ it('says a quota may already be used up when its pace ran out after the reading'
 it('says the snapshot is still being read, was not found, or failed', () => {
   const { view, panel, card } = mount(undefined)
   expect(panel.getAllByText('正在读取额度')).toHaveLength(2)
+  // 还没读到就写“未提供”“缺 Codex”，会让人以为真的没有。
+  expect(card('codex').querySelector('[data-window="fiveHour"]')!.textContent).toBe('5 小时读取中')
+  expect(view.container.textContent).not.toMatch(/未提供|暂无每日记录/u)
+  expect(view.container.querySelector('[data-usage-missing]')).toBeNull()
   view.rerender(<UsageRail usage={{ codex: { state: 'error' } }} t={t} now={now} agents={dispatchSources} running={idle} filter="all" onFilter={() => {}} />)
   expect(panel.getAllByText('暂无额度数据')).toHaveLength(2)
+  expect(card('codex').querySelector('[data-window="fiveHour"]')!.textContent).toBe('5 小时未提供')
   expect(within(card('codex')).getByText('读取失败')).toBeTruthy()
   expect(card('codex').getAttribute('aria-label')).toContain('读取失败')
   expect(panel.getByText('今日合计').nextElementSibling!.textContent).toBe('—')
@@ -338,7 +343,7 @@ it('summarises each provider’s tightest share for the compact rail', () => {
   })
   const minis = view.getAllByRole('img')
   expect(minis.map(mini => [mini.getAttribute('aria-label'), mini.getAttribute('data-level'), mini.textContent])).toEqual([
-    ['Codex 最低剩余 49%', 'ok', '0149%'], ['Antigravity 暂无额度', null, '02—'], ['Claude Code 最低剩余 4%', 'danger', '034%'],
+    ['Codex 最低剩余 49%', 'ok', 'Co49%'], ['Antigravity 暂无额度', null, 'An—'], ['Claude Code 最低剩余 4%', 'danger', 'Cl4%'],
   ])
 })
 
@@ -412,8 +417,8 @@ it('retains valid unclassified quota rows in a mixed snapshot, and suppresses st
     { title: 'Other weekly', window: { usedPercent: 10, windowMinutes: 10080 } })
   const { card } = mount(parseWidgetSnapshot(fixture, now))
   const ag = card('antigravity')
-  expect(ag.querySelector('[data-window="ungrouped:0"]')?.textContent).toContain('Other model5 小时25%')
-  expect(ag.querySelector('[data-window="ungrouped:1"]')?.textContent).toContain('Other weekly本周90%')
+  expect(ag.querySelector('[data-window="ungrouped:0"]')?.textContent).toContain('Other model5 小时剩 25%')
+  expect(ag.querySelector('[data-window="ungrouped:1"]')?.textContent).toContain('Other weekly本周剩 90%')
   expect(ag.querySelector('[data-window="Claude/GPT:week"]')?.textContent).toContain('0%')
   expect(ag.textContent).not.toContain('已用完')
 })

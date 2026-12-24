@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { open, rm } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join } from 'node:path'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
+import { recordWrites } from './write-gate.ts'
 import { maxGroupFileBytes, type GroupAttach, type GroupFile } from '../shared/dispatch.ts'
 import { uuid } from './chat-cli.ts'
 import { detectImageMediaType, type GroupAttachInput } from './groups.ts'
@@ -55,7 +56,7 @@ export class DraftFiles {
       if (bytes.byteLength > maxGroupFileBytes) return 'too-big'
       const id = randomUUID(), path = join(this.store, 'drafts', id)
       const file: GroupFile = { id, name: fileName(raw), size: bytes.byteLength, kind: detectImageMediaType(bytes, bytes.byteLength) ? 'image' : 'file' }
-      await writeFileAtomic(path, bytes, privateFile)
+      await recordWrites.write(() => writeFileAtomic(path, bytes, privateFile))
       this.drafts.set(id, { file, path })
       return file
     } catch { return 'failed' }
@@ -66,7 +67,7 @@ export class DraftFiles {
   async discard(id: unknown) {
     const draft = this.get(id)
     if (!draft) return false
-    await rm(draft.path, { force: true })
+    await recordWrites.write(() => rm(draft.path, { force: true }))
     this.drafts.delete(draft.file.id)
     return true
   }

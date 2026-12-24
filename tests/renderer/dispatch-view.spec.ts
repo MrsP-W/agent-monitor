@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { DispatchStep, GroupInfo, GroupMessage, GroupTask } from '../../src/shared/dispatch.ts'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { cardOpen, contextLevel, countText, dayText, firstSentence, folderName, groupTurns, modelName, nowText, plainSteps, rivalSessions, RIVAL_MS, RIVAL_RUNNING_MS, spanText, stalledMinutes, tokenSum, tokensText, type DispatchText } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
+import { contextLevel, countText, dayText, firstSentence, folderName, modelName, nowText, plainSteps, rivalSessions, RIVAL_MS, RIVAL_RUNNING_MS, spanText, stalledMinutes, tokenSum, tokensText, type DispatchText } from '../../src/renderer/workbench/monitor/dispatch-view.ts'
 import type { MonitorSession } from '../../src/renderer/workbench/monitor/model.ts'
 
 const t: DispatchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
@@ -11,11 +11,19 @@ const step = (ago: number, kind: DispatchStep['kind'], text: string, ok?: boolea
 const say = (id: string, from: GroupMessage['from'], kind: GroupMessage['kind'] = 'say', ago = 0, more: Partial<GroupMessage> = {}): GroupMessage => ({ id, at: now - ago * min, from, kind, text: id, ...more })
 const group = (key: string, more: Partial<GroupInfo> = {}): GroupInfo => ({ key, name: key, dir: '/Users/me/' + key, busy: false, waiting: false, ...more })
 
+it.each([
+  ['把 a!=b 改成 a===b。再测', '把 a!=b 改成 a===b。'], ['打开 example.com/list?page=2 看看；再说', '打开 example.com/list?page=2 看看；'], ['foo?.bar 报错', 'foo?.bar 报错'],
+  ['「保留？」这个按钮改成「留下」', '「保留？」这个按钮改成「留下」'], ['Use v1.2. Then test', 'Use v1.2.'],
+])('第一句不断在半截：%s', (text, first) => {
+  expect(firstSentence(text)).toBe(first)
+})
+
 it('步骤写成大白话：原话取第一句，连续的改动和阅读合成一句，命令只留前两个词', () => {
   expect(firstSentence('## 打算先改 **结算**。然后再测\n第二行')).toBe('打算先改 结算。')
   expect(plainSteps([step(9, 'read', 'a'), step(8, 'read', 'b'), step(7, 'say', '先看懂。再动手'), step(6, 'edit', 'src/a.ts'), step(5, 'edit', 'src/b.ts'), step(5, 'edit', 'src/a.ts'),
     step(4, 'test', 'pnpm test', false), step(3, 'edit', 'src/深/c.ts'), step(2, 'command', '/usr/bin/node scripts/bench.mjs --days 3'), step(1, 'test', 'pnpm test')], t).map(item => item.text))
     .toEqual(['看文件和资料（2 处）', '说：先看懂。', '改了 2 个文件', '跑测试，没通过', '改了 c.ts', '跑命令 node bench.mjs', '在跑测试'])
+  expect(nowText([step(2, 'say', '他说「先停。」'), step(1, 'edit', 'a.ts')], t)).not.toContain('」。')
   expect(plainSteps([step(2, 'test', 'x'), step(1, 'read', 'a')], t).map(item => item.text)).toEqual(['跑测试', '看文件和资料'])
   expect(plainSteps([step(1, 'test', 'x', true)], t)[0]!.text).toBe('跑测试，通过')
 })
@@ -46,70 +54,13 @@ it('停下的活不写「在跑测试」，没改成的文件不算改了；时�
   const steps = [step(3, 'edit', 'a.ts', false), step(2, 'test', 'pnpm test')]
   expect(nowText(steps, t, false)).toBe('跑测试')
   expect(plainSteps(steps, t, true, false).map(item => item.text)).toEqual(['改 a.ts 没成功', '跑测试'])
-  expect([spanText(20_000, t), spanText(41 * min, t), spanText(72 * min, t)]).toEqual(['不到 1 分钟', '41 分钟', '1 小时 12 分钟'])
+  expect([spanText(20_000, t), spanText(41 * min, t), spanText(72 * min, t), spanText(1439 * min, t), spanText(71 * 60 * min, t)]).toEqual(['不到 1 分钟', '41 分钟', '1 小时 12 分钟', '23 小时 59 分钟', '2 天 23 小时'])
 })
 
 it('群清单里的时间：今天写几点几分，昨天写「昨天」，更早写日期；文件夹名取路径最后一级', () => {
   expect([now - 5 * min, new Date(2026, 11, 17, 0, 1).getTime(), new Date(2026, 11, 16, 23, 59).getTime(), new Date(2026, 11, 15, 23, 59).getTime(), new Date(2026, 11, 8, 12).getTime()].map(at => dayText(at, now, t)))
     .toEqual(['14:55', '00:01', '昨天', '12/15', '12/8'])
   expect([folderName('/Users/me/网店/'), folderName('C:\\活\\shop'), folderName('/')]).toEqual(['网店', 'shop', '/'])
-})
-
-it('以总指挥的每句话为起点算一件事：有总结又不是最新的才缩成一行', () => {
-  const messages = [say('早先的总结', 'claude', 'summary'), say('事一', 'me'), say('分工', 'claude', 'plan'), say('汇报', 'codex', 'report'), say('总结一', 'claude', 'summary'),
-    say('事二', 'me'), say('答', 'claude'), say('事三', 'me'), say('总结三', 'claude', 'summary')]
-  const turns = groupTurns(messages)
-  expect(turns.map(turn => [turn.key, turn.messages.length, turn.fold && `${turn.fold.say.id}→${turn.fold.summary.id}`])).toEqual([
-    ['早先的总结', 1, undefined], ['事一', 4, '事一→总结一'], ['事二', 2, undefined], ['事三', 2, undefined]])
-  expect(groupTurns([])).toEqual([])
-  // 回答拍板问题的那句不另起一件事。
-  expect(groupTurns([say('起名', 'me'), say('选哪个', 'claude', 'ask'), say('甲', 'me'), say('定了', 'claude', 'summary'), say('下一件', 'me')]).map(turn => [turn.key, turn.messages.length, !!turn.fold])).toEqual([['起名', 4, true], ['下一件', 1, false]])
-})
-
-it('消息流按任务卡说的「一件事」归：分工写了一样的目标是接着做，目标换了另算一件；记下的要求、监控台的话、问进度的话留在原位，一条不丢不重', () => {
-  const messages = [
-    say('做结算页', 'me', 'say', 90), say('分工一', 'claude', 'plan', 89, { goal: '结算页改成一步' }), say('记下：不用弹窗', 'claude', 'note', 88), say('总结一', 'claude', 'summary', 80),
-    // 上一件做完后再开口先当新的一件，分工写了和上一件一样的目标，就并回去接着做。
-    say('按钮再大一点', 'me', 'say', 70), say('分工二', 'claude', 'plan', 69, { goal: '结算页改成一步。' }), say('总结二', 'claude', 'summary', 60),
-    say('到哪了', 'me', 'say', 55, { query: true }), say('做完了，用了 300 万', 'claude', 'status', 55),
-    say('再做个导出', 'me', 'say', 50), say('分工三', 'claude', 'plan', 49, { goal: '订单导出' }), say('用量超线', 'claude', 'status', 48, { over: 'task:再做个导出' }), say('导出一半', 'codex', 'report', 40),
-  ]
-  const turns = groupTurns(messages)
-  expect(turns.map(turn => [turn.key, turn.messages.map(message => message.id).join(), !!turn.fold])).toEqual([
-    ['做结算页', '做结算页,分工一,记下：不用弹窗,总结一,按钮再大一点,分工二,总结二,到哪了,做完了，用了 300 万', true],
-    ['再做个导出', '再做个导出,分工三,用量超线,导出一半', false]])
-  expect(turns[0]!.fold).toEqual({ say: messages[0], summary: messages[6] })
-  expect(turns.flatMap(turn => turn.messages)).toEqual(messages)
-  // 只有记下的要求和监控台的话、还没人说过事：照样一条条显示。
-  // 总结之后说「继续」又出错的，不缩起来，出错看得见。
-  expect(groupTurns([say('改首页', 'me'), say('改好了', 'claude', 'summary'), say('继续', 'me'), say('断了', 'claude', 'failed'), say('做登录', 'me'), { ...say('分工', 'claude', 'plan'), goal: '做登录' }]).some(turn => turn.fold)).toBe(false)
-  expect(groupTurns([say('记下', 'claude', 'note'), say('状态', 'claude', 'status')]).map(turn => [turn.key, turn.messages.length, !!turn.fold])).toEqual([['记下', 2, false]])
-})
-
-it('交回得晚的汇报归旧的那件事，但显示在它交回的时间：落在别的事的总结之后时单独成段，不跟着缩起来', () => {
-  const began = now - 95 * min
-  const late = say('旧事的活出错了', 'codex', 'failed', 20, { began })
-  const messages = [say('事一', 'me', 'say', 100), say('分工一', 'claude', 'plan', 99, { goal: '事一' }), say('总结一', 'claude', 'summary', 90),
-    say('事二', 'me', 'say', 50), say('总结二', 'claude', 'summary', 40), late, say('记下', 'claude', 'note', 19),
-    say('事三', 'me', 'say', 10)]
-  const turns = groupTurns(messages)
-  expect(turns.map(turn => [turn.key, turn.messages.map(message => message.id).join(), !!turn.fold])).toEqual([
-    ['事一', '事一,分工一,总结一', true], ['事二', '事二,总结二', true], ['旧事的活出错了', '旧事的活出错了,记下', false], ['事三', '事三', false]])
-  expect(turns.flatMap(turn => turn.messages)).toEqual(messages)
-  // 交回时那件事还在做（后面才有总结），就留在那一段里。
-  const early = [say('事一', 'me', 'say', 100), say('总结一', 'claude', 'summary', 90), say('事二', 'me', 'say', 50), { ...late, at: now - 45 * min }, say('总结二', 'claude', 'summary', 40), say('事三', 'me', 'say', 10)]
-  expect(groupTurns(early).map(turn => [turn.key, turn.messages.length, !!turn.fold])).toEqual([['事一', 2, true], ['事二', 3, true], ['事三', 1, false]])
-})
-
-it('任务卡：做完的默认收成一行，没做完的默认展开；动过的只对同一件事、同一种完成状态有效', () => {
-  const task = (id: string, state: GroupTask['state']) => ({ id, state })
-  expect((['running', 'waiting', 'blocked', 'idle', 'done'] as const).map(state => cardOpen(task('a', state)))).toEqual([true, true, true, true, false])
-  expect(cardOpen(task('a', 'running'), { id: 'a', done: false, open: false })).toBe(false)
-  expect(cardOpen(task('a', 'done'), { id: 'a', done: true, open: true })).toBe(true)
-  // 收起之后这件事做完了又来了新要求、或换了一件事：有新动静，回到默认。
-  expect(cardOpen(task('a', 'running'), { id: 'a', done: true, open: false })).toBe(true)
-  expect(cardOpen(task('a', 'done'), { id: 'a', done: false, open: true })).toBe(false)
-  expect(cardOpen(task('b', 'blocked'), { id: 'a', done: false, open: false })).toBe(true)
 })
 
 it('花掉的用量：三家合计，以万为单位带千位逗号，上亿写亿；没统计出来或是零不显示', () => {

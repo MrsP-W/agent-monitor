@@ -4,8 +4,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { maxFixes, maxRules, maxThings, type AutoDraft, type AutoResult, type AutoRule, type DispatchBridge, type GroupChat, type GroupInfo, type GroupThing } from '../../src/shared/dispatch.ts'
 import { DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
-import { firstRun, resultText, whenText } from '../../src/renderer/workbench/monitor/auto-view.ts'
+import { firstRun, resultTagText, resultText, whenText } from '../../src/renderer/workbench/monitor/auto-view.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
+import { notesDisk, quits } from './notes-disk.ts'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
 const now = new Date(2026, 11, 20, 15).getTime()
@@ -46,7 +47,11 @@ const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
 const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 const nav = () => within(screen.getByRole('navigation', { name: t('dispatch.groups') }))
 const groupButton = (name: string) => nav().getAllByRole('listitem').slice(1).map(item => within(item).getByRole('button')).find(button => button.querySelector('strong')?.textContent === name)!
-const autoButton = () => screen.queryByRole('button', { name: t('dispatch.auto') })
+/** 群页面里的一件事。 */
+const block = (title: string) => within(screen.getByRole('region', { name: title }))
+/** 整个项目的入口收在「更多」里：先点开再找。 */
+const menu = () => { const more = screen.queryByRole('button', { name: t('dispatch.group.more') }); if (more?.getAttribute('aria-expanded') === 'false') fireEvent.click(more); return more && document.getElementById(more.getAttribute('aria-controls')!) }
+const autoButton = () => { const box = menu(); return box && within(box).queryByRole('button', { name: t('dispatch.auto') }) }
 const view = (name = '网店') => within(screen.getByRole('region', { name: t('dispatch.auto.of', { name }) }))
 const rows = () => view().queryAllByRole('listitem').filter(item => item.parentElement?.getAttribute('aria-label') === t('dispatch.auto.list'))
 const row = (index = 0) => within(rows()[index]!)
@@ -71,9 +76,7 @@ it('入口只有群有，另开的事没有；空的时候说清能拿它做什�
   const api = bridge([group('网店'), thing('网店#1', '改结算页')])
   await open(api, '网店', false)
   expect(autoButton()).toBeTruthy()
-  await click(within(screen.getByRole('navigation', { name: t('dispatch.things') })).getByRole('button', { name: /改结算页/u }))
-  expect(autoButton()).toBeNull()
-  await click(within(screen.getByRole('navigation', { name: t('dispatch.things') })).getByRole('button', { name: t('dispatch.thing.main') }))
+  expect(block('改结算页').queryByRole('button', { name: t('dispatch.auto') })).toBeNull()
   await click(autoButton()!)
   expect(api.rules).toHaveBeenLastCalledWith('网店')
   expect(view().getByText(t('dispatch.auto.empty'))).toBeTruthy()
@@ -168,6 +171,30 @@ it('删要确认一次：点「先留着」不删，确认了才删；已经开�
   expect(rows().map(item => item.textContent)).toEqual([expect.stringContaining('pnpm test')])
 })
 
+it('删的确认框：焦点落在「先留着」上，连按回车不会删掉；Esc 只收起确认，还在自动开工这一页，键盘的位置回到原来的按钮', async () => {
+  const api = bridge(undefined, { 网店: [say('s1', '09:00', '看反馈')] })
+  await open(api)
+  const remove = () => row().getByRole('button', { name: t('dispatch.auto.remove') })
+  await click(remove())
+  expect(document.activeElement).toBe(row().getByRole('button', { name: t('dispatch.auto.removeNo') }))
+  // 输入法选词时的 Esc 不算。
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape', isComposing: true }); await settle()
+  expect(row().queryByRole('alertdialog')).toBeTruthy()
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' }); await settle()
+  expect(row().queryByRole('alertdialog')).toBeNull()
+  expect(document.activeElement).toBe(remove())
+  await click(remove()); await click(document.activeElement as HTMLElement)
+  expect([rows().length, api.removeRule.mock.calls.length]).toEqual([1, 0])
+  expect(document.activeElement).toBe(remove())
+})
+it('填要做的事时，输入法选词按 Esc 只取消候选，不退回群聊', async () => {
+  await open(bridge())
+  await click(view().getByRole('button', { name: new RegExp(t('dispatch.auto.add.say'), 'u') }))
+  fill('text', '整理反')
+  fireEvent.keyDown(field('text'), { key: 'Escape', isComposing: true }); await settle()
+  expect(field('text').value).toBe('整理反')
+})
+
 it('暂停和恢复；现在跑一次，结果跟着平时的刷新变，不另外加快；还在跑时不能再点', async () => {
   const api = bridge(undefined, { 网店: [check('c1', '10:00', 'pnpm test')] })
   await open(api)
@@ -196,6 +223,38 @@ it('暂停和恢复；现在跑一次，结果跟着平时的刷新变，不另�
   expect(row().getByRole('status').textContent).toBe(t('dispatch.auto.failed'))
 })
 
+it('用量到线没开工也记成 quota：有说明就写说明；带的是检查输出时不写在这一行', () => {
+  const skipped = (text: string) => resultText({ at: now, state: 'skipped', why: 'quota', text }, t)
+  expect(skipped('用量到线，没开工。')).toBe('用量到线，没开工。')
+  expect(skipped('用量到线，没去修。\n2 failed')).toBe('用量到线，没去修。')
+  expect(skipped('被用量上限挡住了，没开工。')).toBe('被用量上限挡住了，没开工。')
+  expect(skipped('2 failed\nprice.test.ts')).toBe('Claude 的额度快用完或已用完，这次没让它动手。')
+})
+
+it('动过手才停下的：标签写停在半路，那句说改了的还在副本里，再接原因；一下都没动手的照旧', () => {
+  const at = (more: Partial<AutoResult>): AutoResult => ({ at: now, state: 'skipped', thing: 'thing:1', ...more }), half = '做到一半停下了，改了的还在副本里。'
+  for (const [result, text] of [
+    [at({ why: 'quota', text: '2 failed' }), half + 'Claude 的额度快用完或已用完。'], [at({ why: 'unread' }), half + '读不到 Claude 的额度。'],
+    [at({ why: 'quota', text: half + '被用量上限挡住了。\n2 failed' }), half + '被用量上限挡住了。'], [at({ why: 'quota', text: '用量到线，停在半路，没接着做。' }), half + '被用量上限挡住了。'],
+  ] as const) expect([resultTagText(result, t), resultText(result, t)]).toEqual(['停在半路', text])
+  expect(resultTagText(at({ why: 'active' }), t)).toBe('没开工')
+  expect(resultTagText({ at: now, state: 'skipped', why: 'quota' }, t)).toBe('没开工')
+})
+
+it('没跑成的写明原因；以前记下的英文报错不写出来', () => {
+  const failed = (text: string) => resultText({ at: now, state: 'failed', text }, t)
+  expect(failed('Claude Code 还没登录，这次没跑成。登录好以后再点「现在跑一次」。')).toBe('Claude Code 还没登录，这次没跑成。登录好以后再点「现在跑一次」。')
+  expect(failed('Error: 未能在受限权限下把话送给 Claude Code。')).toBe('出了问题，这次没跑成。')
+  expect(failed('spawn ENOENT')).toBe('出了问题，这次没跑成。')
+})
+
+it('用量到线只有一句说明时，不再给「看运行记录」；后面还有检查输出才给', async () => {
+  const last = (text: string, thing?: string): AutoResult => ({ at: now, state: 'skipped', why: 'quota', text, ...(thing && { thing }) }), half = '做到一半停下了，改了的还在副本里。被用量上限挡住了。'
+  await open(bridge([group('网店')], { 网店: [say('a', '09:00', '甲', { last: last('用量到线，没开工。') }), say('b', '10:00', '乙', { last: last('用量到线，没去修。\n2 failed') }),
+    say('c', '11:00', '丙', { last: last(half, 'thing:丙') }), say('d', '12:00', '丁', { last: last(half + '\n2 failed', 'thing:丁') })] }))
+  expect([0, 1, 2, 3].map(index => row(index).queryByRole('button', { name: t('dispatch.auto.textShow') }) !== null)).toEqual([false, true, false, true])
+})
+
 it('上次结果：每种状态和原因都写成人话、带时间', async () => {
   const results: [AutoResult, string, string][] = [
     [{ at: now - min, state: 'checking' }, '在检查', '正在跑检查。'],
@@ -208,7 +267,8 @@ it('上次结果：每种状态和原因都写成人话、带时间', async () =
     [{ at: now - min, state: 'stuck', fixes: 2 }, '没修好', '修了 2 次，检查还是没过，已停下等你看。'],
     [{ at: now - min, state: 'stopped' }, '已结束', '这次自动跑已结束：你叫停或接手了，或这件事已合回、不要了。'],
     [{ at: now - min, state: 'missed' }, '错过了', '到点时电脑关机、休眠或监控台没开，这次没跑，也不补跑。'],
-    [{ at: now - min, state: 'skipped', why: 'quota' }, '没开工', 'Claude 的额度快用完、已用完或读不到，这次没让它动手。'],
+    [{ at: now - min, state: 'skipped', why: 'quota' }, '没开工', 'Claude 的额度快用完或已用完，这次没让它动手。'],
+    [{ at: now - min, state: 'skipped', why: 'unread' }, '没开工', '读不到 Claude 的额度，这次没让它动手。可以稍后点「现在跑一次」。'],
     [{ at: now - min, state: 'skipped', why: 'full' }, '没开工', `这个群已经有 ${maxThings} 件事在同时做，这次没开工。`],
     [{ at: now - min, state: 'skipped', why: 'active' }, '没开工', '上次自动开的那件事还没收尾（合回项目或不要了），这次没再开。'],
     [{ at: now - min, state: 'skipped' }, '没开工', '到点了，这次没开工。'],
@@ -240,22 +300,19 @@ it('结果里有那件事的能点过去；详情默认收起、能展开；那�
   await tick(DISPATCH_REFRESH_MS)
   expect(row(0).getByRole('button', { name: t('dispatch.auto.textHide') }).getAttribute('aria-expanded')).toBe('true')
   await click(row(0).getByRole('button', { name: '去看「修检查」' }))
-  expect(screen.getByRole('region', { name: '网店 · 修检查' })).toBeTruthy()
+  expect(document.activeElement).toBe(screen.getByRole('region', { name: '修检查' }))
 })
 
-it('自动开工的事：事情条和标题处标「自动」，说话前提示说了以后会怎样；普通的事没有', async () => {
+it('自动开工的事：那一块标「自动」，说话前提示说了以后会怎样；普通的事没有', async () => {
   const api = bridge([group('网店'), thing('网店#1', '修检查', { auto: 'c1' }), thing('网店#2', '改结算页')])
   await open(api, '网店', false)
-  const bar = () => within(screen.getByRole('navigation', { name: t('dispatch.things') }))
-  expect(bar().getAllByRole('listitem').map(item => item.textContent)).toEqual(['群聊', '修检查自动没在干', '改结算页没在干'])
-  await click(bar().getByRole('button', { name: '修检查，自动开工的，没在干' }))
-  const chat = screen.getByRole('region', { name: '网店 · 修检查' })
-  expect(chat.querySelector('header')!.textContent).toContain('自动')
-  expect(within(chat).getByRole('note').textContent).toBe('这件事是自动开工的，要授权会停下等你。你在这里说话就算接手，后面和普通的事一样，权限也按你平时的设置。')
-  await click(bar().getByRole('button', { name: '改结算页，没在干' }))
-  const plain = screen.getByRole('region', { name: '网店 · 改结算页' })
-  expect(plain.querySelector('header')!.textContent).not.toContain('自动')
-  expect(within(plain).queryByRole('note')).toBeNull()
+  const say = screen.getByRole('textbox', { name: t('dispatch.say.label') }), told = () => say.getAttribute('aria-describedby') && document.getElementById(say.getAttribute('aria-describedby')!)!.textContent
+  expect(screen.getByRole('region', { name: '修检查' }).querySelector('header')!.textContent).toContain('自动')
+  await click(block('修检查').getByRole('button', { name: t('dispatch.block.talk') }))
+  expect(told()).toBe('这件事是自动开工的，要授权会停下等你。你在这里说话就算接手，后面和普通的事一样，权限也按你平时的设置。')
+  expect(screen.getByRole('region', { name: '改结算页' }).querySelector('header')!.textContent).not.toContain('自动')
+  await click(block('改结算页').getByRole('button', { name: t('dispatch.block.talk') }))
+  expect(told()).toBeNull()
 })
 
 it('满了说明，两种都不能再加；读不出来时说一句，上次读到的还留着', async () => {
@@ -329,7 +386,7 @@ it('正在填的时候列表刷新、别的动作返回，填的内容都不丢�
   expect(field('text').value).toBe('看反馈，再把能改的改了')
 })
 
-const dot = () => autoButton()!.hasAttribute('data-alert')
+const dot = () => autoButton()!.hasAttribute('aria-describedby')
 
 it('群头入口的提醒点：有需要看、还没看过的结果才有；进过自动开工页就消掉，同一次不再提醒，有了新的一次才又出现', async () => {
   const api = bridge(undefined, { 网店: [check('c1', '07:00', 'pnpm test', { last: { at: now - hour, state: 'passed' } }), say('s1', '09:00', '看反馈', { last: { at: now - 2 * hour, state: 'working' } })] })
@@ -386,11 +443,10 @@ it('要他动手的结果「去看」是醒目按钮；有改动等他看的直�
   // 沿用看改动的返回：回到那件事的对话。
   fireEvent.keyDown(document, { key: 'Escape' })
   await settle()
-  expect(screen.getByRole('region', { name: '网店 · 看反馈' })).toBeTruthy()
-  await click(within(screen.getByRole('navigation', { name: t('dispatch.things') })).getByRole('button', { name: t('dispatch.thing.main') }))
+  expect(screen.getByRole('region', { name: '看反馈' })).toBeTruthy()
   await click(autoButton()!)
   await click(go(0))
-  expect(screen.getByRole('region', { name: '网店 · 修检查' })).toBeTruthy()
+  expect(document.activeElement).toBe(screen.getByRole('region', { name: '修检查' }))
   expect(screen.getByRole('textbox', { name: t('dispatch.say.label') })).toBeTruthy()
 })
 
@@ -600,4 +656,70 @@ it('已结束、那件事还开着：还算自动开工的是已叫停，不算�
   await open(api)
   expect(rows().map(item => item.querySelector('[data-state]')!.textContent)).toEqual([
     '上次已叫停你叫停了这次自动跑。这件事还开着，你在里面说话就算接手。今天 14:00去看「甲」', '上次你已接手你在这件事里说过话，已经接手，这次自动跑到这里结束。今天 14:00去看「乙」'])
+})
+
+/** 关掉再打开监控台：记在页面里的全没了，只剩存着的那些。 */
+async function reopen(api: ReturnType<typeof bridge>, disk: ReturnType<typeof notesDisk>) {
+  const next = disk.reopened()
+  cleanup(); resetDispatchMemory()
+  await open(Object.assign(api, { project: next.project }))
+  return next
+}
+
+it.each(quits)('新加的填了一半、改的那条也改了一半，%s后重开都在：不抢焦点，不自己存成规则', async (_, quit) => {
+  const api = bridge(undefined, { 网店: [say('r1', '09:00', '看反馈')] }), disk = notesDisk()
+  await open(Object.assign(api, { project: disk.project }))
+  await click(row().getByRole('button', { name: t('dispatch.auto.edit') }))
+  fill('text', '看昨天的反馈')
+  await click(view().getByRole('button', { name: '每天检查，没过就修' }))
+  fill('time', '07:10'); fill('command', 'pnpm te')
+  await act(async () => { await quit() })
+  await reopen(api, disk)
+  expect([field('time').value, field('command').value]).toEqual(['07:10', 'pnpm te'])
+  expect(form()!.contains(document.activeElement)).toBe(false)
+  await click(row().getByRole('button', { name: t('dispatch.auto.editDraft') }))
+  expect(field('text').value).toBe('看昨天的反馈')
+  expect(document.activeElement).toBe(field('time'))
+  expect(api.saveRule).not.toHaveBeenCalled()
+})
+
+it('存成规则、点了「不存了」以后，存着的马上删掉，重开不会再出现', async () => {
+  const api = bridge(), disk = notesDisk()
+  await open(Object.assign(api, { project: disk.project }))
+  await click(view().getByRole('button', { name: '每天到点做件事' }))
+  fill('text', '看反馈'); await tick(500)
+  expect([...disk.saved.keys()]).toEqual(['auto:网店'])
+  await click(saveButton())
+  expect(disk.saved.size).toBe(0)
+  await click(view().getByRole('button', { name: '每天到点做件事' }))
+  fill('text', '再来一条'); await tick(500)
+  await click(within(form()!).getByRole('button', { name: t('dispatch.auto.form.cancel') }))
+  expect(disk.saved.size).toBe(0)
+  await reopen(api, disk)
+  expect(form()).toBeNull()
+  expect(rows()).toHaveLength(1)
+})
+
+it.each([
+  ['整份不对', { drafts: {}, open: 3 }], ['每一项都不对', { drafts: [null, { slot: '', form: { kind: '别的', time: '09:00', text: '', command: '' } }, { slot: 'r1', form: { kind: 'say', time: 9 } }], open: '' }],
+])('存着的自动开工坏了（%s），页面照常打开、照常填', async (_, value) => {
+  const api = bridge()
+  await open(Object.assign(api, { project: notesDisk({ 'auto:网店': value }).project }))
+  expect(form()).toBeNull()
+  await click(view().getByRole('button', { name: '每天到点做件事' }))
+  fill('text', '看反馈')
+  await click(saveButton())
+  expect(rows()).toHaveLength(1)
+})
+
+it('填的内容没存上，就在表单里写明；存上了收起', async () => {
+  const api = bridge(), disk = notesDisk()
+  disk.broken = true
+  await open(Object.assign(api, { project: disk.project }))
+  await click(view().getByRole('button', { name: '每天到点做件事' }))
+  fill('text', '看反'); await tick(500)
+  expect(within(form()!).getByRole('alert').textContent).toBe(t('dispatch.notes.lost'))
+  disk.broken = false
+  fill('text', '看反馈'); await tick(500)
+  expect(within(form()!).queryByRole('alert')).toBeNull()
 })

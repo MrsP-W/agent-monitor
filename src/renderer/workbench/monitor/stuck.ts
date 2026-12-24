@@ -34,6 +34,11 @@ export function shownSessions(newest: readonly MonitorSession[], now: number, ag
   return newest.slice(0, Math.min(MAX_SHOWN, agent !== 'all' ? recent + OLDER_SHOWN : Math.max(FALLBACK_READ, recent)))
 }
 
+/** 最近半小时有动静、因为放不下而没列进对话栏的会话有几个。 */
+export function unlistedSessions(newest: readonly MonitorSession[], now: number, shown: readonly string[]) {
+  return newest.filter(session => now - at(session) < RECENT_CHAT_MS && !shown.includes(session.id)).length
+}
+
 /**
  * 「全部」是一条时间线，只留 since 之后说的话，按每条消息自己的时间算，不看它属于哪个会话。
  * 只在动手、没说话的会话不列工具行，它在顶部有「正在执行」。

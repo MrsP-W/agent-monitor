@@ -62,6 +62,14 @@ function installMeasurement(): void {
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
 }
 
+it.each([
+  ['看下 /Users/demo/项目/小店官网/src/price.ts 哪里算错', '看下 price.ts 哪里算错'], ['整理/Users/demo/Downloads/报表/', '整理报表'], ['~/bin/deploy 跑不起来', 'deploy 跑不起来'],
+  // 普通文字、网址和标签里的斜杠不是路径。
+  ['手机/桌面/平板都要改', '手机/桌面/平板都要改'], ['打开 https://a.cn/tmp/x', '打开 https://a.cn/tmp/x'], ['<command>/help</command>', '<command>/help</command>'],
+])('会话名里的完整路径只留最后一段：%s', (text, expected) => {
+  expect(abbreviateConversation(text)).toBe(expected)
+})
+
 describe('WorkbenchShell', () => {
   afterEach(() => { cleanup() })
 
@@ -78,20 +86,22 @@ describe('WorkbenchShell', () => {
     let monitor: MonitorSnapshot = { sessions: [], running: 0, processes: { codex: [{ pid: 1, kind: 'cli' }], antigravity: [], claude: [{ pid: 2, kind: 'cli' }, { pid: 3, kind: 'cli' }] } }
     const props = () => <WorkbenchShell t={t} useActivity={selector => selector(idle)} useMonitor={selector => selector(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />
     const view = render(props())
-    fireEvent.click(view.getByRole('button', { name: zh['monitor.sources'] }))
-    const rows = view.container.querySelector('[data-monitor-region="sources"] > ul')!.children
-    expect(rows[0]?.textContent).toContain('检测到的进程 1')
-    expect(rows[0]?.textContent).toContain('暂无会话日志')
-    expect(rows[2]?.textContent).toContain('检测到的进程 2')
-    fireEvent.click(rows[2]!.querySelector('summary')!)
-    expect(rows[2]?.textContent).toContain('PID 2 · 命令行')
+    fireEvent.click(view.container.querySelector(`button[aria-label="${zh['rail.settings']}"]`)!)
+    const row = (agent: string) => view.container.querySelector(`[data-monitor-region="settings"] [data-source="${agent}"]`)!
+    expect(row('codex').textContent).toContain('检测到的进程 1')
+    expect(row('codex').textContent).toContain(zh['monitor.sourceNoSessions'])
+    // 一个进程也没有时不占一行。
+    expect(row('antigravity').textContent).not.toContain('检测到的进程')
+    expect(row('claude').textContent).toContain('检测到的进程 2')
+    fireEvent.click(row('claude').querySelector('summary')!)
+    expect(row('claude').textContent).toContain('PID 2 · 命令行')
     monitor = { ...monitor, processes: { codex: [], antigravity: [{ pid: 4, kind: 'desktop' }], claude: [] } }
     view.rerender(props())
-    expect(rows[0]?.textContent).toContain('检测到的进程 0')
-    expect(rows[1]?.textContent).toContain('检测到的进程 1')
+    expect(row('codex').textContent).not.toContain('检测到的进程')
+    expect(row('antigravity').textContent).toContain('检测到的进程 1')
     monitor = { ...monitor, processes: null }
     view.rerender(props())
-    expect(rows[0]?.textContent).toContain('进程状态不可用')
+    expect(row('codex').textContent).toContain(zh['monitor.processUnavailable'])
   })
 
   it('marks the monitor shell', () => {
@@ -203,7 +213,8 @@ describe('WorkbenchShell', () => {
         renderSlot={renderSlot}
       />,
     )
-    expect(view.getByRole('heading', { name: zh['monitor.title'] })).toBeTruthy()
+    // 页头写当前这一页的名字，会话数不算子代理。
+    expect(view.getByRole('heading', { level: 2, name: zh['monitor.overview'] })).toBeTruthy()
     expect(view.getByRole('button', { name: /^8 个会话/u })).toBeTruthy()
     expect(document.querySelector('[data-monitor-region="conversation"]')).toBeTruthy()
     expect(document.querySelector('[data-monitor-region="overview"] [data-monitor-region="activity"] [data-dispatch-wave] canvas')).not.toBeNull()
@@ -338,7 +349,7 @@ describe('WorkbenchShell', () => {
     expect(view.queryByText(/需要关注 ·/u)).toBeNull()
   })
 
-  it('调度中心装上时拿到当前数据，从“来源”页回来后也是最新的', () => {
+  it('调度中心装上时拿到当前数据，从设置回来后也是最新的', () => {
     const now = Date.now()
     const session = { id: 'c', agent: 'codex', surface: 'cli', status: 'running', title: '会话', cwd: '',
       startedAt: now, prompt: '', files: [], steps: [] } as const
@@ -350,7 +361,7 @@ describe('WorkbenchShell', () => {
     const first = wave()
     view.rerender(mount([session]))
     expect(shown()).toMatchObject({ sessions: 1, active: 1 })
-    fireEvent.click(view.getByRole('button', { name: zh['monitor.sources'] }))
+    fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
     expect(wave()).toBeNull()
     view.rerender(mount([session, { ...session, id: 'a', agent: 'claude' }]))
     fireEvent.click(view.getByRole('button', { name: zh['monitor.overview'] }))
@@ -360,6 +371,15 @@ describe('WorkbenchShell', () => {
     // 调度中心靠这份运行数决定动不动：任务结束后要变成 0。
     view.rerender(mount([{ ...session, status: 'done' }]))
     expect(shown()).toMatchObject({ sessions: 1, active: 0, sources: [{ count: 1, active: 0 }, { count: 0, active: 0 }, { count: 0, active: 0 }] })
+  })
+
+  it('页头写当前这一页的名字', () => {
+    const view = render(<WorkbenchShell t={t} useActivity={select => select(idle)} useMonitor={select => select({ running: 0, sessions: [] })} projectUsage={async () => null}
+      sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
+    for (const name of [zh['usage.title'], zh['rail.settings'], zh['monitor.overview']]) {
+      fireEvent.click(within(view.getByRole('navigation', { name: zh['rail.label'] })).getByRole('button', { name }))
+      expect(view.getByRole('heading', { level: 2, name })).toBeTruthy()
+    }
   })
 
   it('离开总览后调度中心卸下，不留排队的帧', () => {
@@ -423,7 +443,7 @@ describe('WorkbenchShell', () => {
     fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /文件 ·/u })[0]!)
     expect(selections.at(-1)).toEqual({ sessionId: 'repo-1', path: 'file-1.ts' })
     expect(view.container.querySelector('[data-dispatch-wave]')).toBeNull()
-    fireEvent.click(view.getByRole('button', { name: zh['monitor.sources'] }))
+    fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
     expect(selections.at(-1)).toBeNull()
     fireEvent.click(view.getByRole('button', { name: zh['monitor.overview'] }))
     fireEvent.change(view.getByRole('searchbox'), { target: { value: 'file-0.ts' } })
@@ -443,7 +463,7 @@ describe('WorkbenchShell', () => {
     let monitor: MonitorSnapshot = { running: 0, sessions: [{
       id: 'flow', agent: 'codex', surface: 'desktop', title: '活动流验证', cwd: '', startedAt: now - 100000,
       status: 'done', prompt: '', files: [], steps: [
-        { id: 'old', at: now - 60 * 60_000 + 5000, action: 'read', label: 'old.txt', status: 'done' },
+        { id: 'old', at: now - 30 * 60_000 + 5000, action: 'read', label: 'old.txt', status: 'done' },
         { id: 'recent', at: now - 1000, action: 'read', label: 'new.txt', status: 'done' },
       ],
     }] }
@@ -494,12 +514,12 @@ describe('WorkbenchShell', () => {
     expect([...rail.querySelectorAll('button[data-agent]')].map(button => button.getAttribute('data-agent'))).toEqual(['codex', 'antigravity', 'claude'])
     expect(card('claude')!.getAttribute('aria-label')).toContain('1 个会话运行中')
     expect(card('codex')!.getAttribute('aria-label')).toBe('Codex，5 小时额度未提供，本周额度剩余 90%，1 天 0 小时后重置，0 个会话运行中')
-    expect(events()).toEqual(['01 — Codex', '03 — Claude Code'])
+    expect(events()).toEqual(['Claude Code', 'Codex'])
 
     fireEvent.click(card('codex')!)
     expect(card('codex')!.getAttribute('aria-pressed')).toBe('true')
     expect(sourceFilter(zh['monitor.codex']).getAttribute('aria-pressed')).toBe('true')
-    expect(events()).toEqual(['01 — Codex'])
+    expect(events()).toEqual(['Codex'])
     fireEvent.click(card('codex')!)
     expect(card('codex')!.getAttribute('aria-pressed')).toBe('false')
     expect(view.getByRole('button', { name: zh['monitor.all'] }).getAttribute('aria-pressed')).toBe('true')
@@ -513,7 +533,7 @@ describe('WorkbenchShell', () => {
     expect(card('codex')!.getAttribute('aria-pressed')).toBe('true')
 
     // From another page a card leads back to the overview it filters.
-    fireEvent.click(view.getByRole('button', { name: zh['monitor.sources'] }))
+    fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
     expect(document.querySelector('[data-monitor-region="source-status"]')).toBeNull()
     fireEvent.click(card('claude')!)
     expect(view.getByRole('button', { name: zh['monitor.overview'] }).getAttribute('aria-current')).toBe('page')
@@ -522,7 +542,7 @@ describe('WorkbenchShell', () => {
     fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
     await act(async () => { fireEvent.click(view.getByRole('switch', { name: t('monitor.showAgent', { agent: zh['monitor.ag'] }) })) })
     expect(card('antigravity')).toBeNull()
-    expect(card('claude')!.firstElementChild!.firstElementChild!.textContent).toBe('03 — Claude Code')
+    expect(card('claude')!.firstElementChild!.firstElementChild!.textContent).toBe('Claude Code')
 
     // From a session's detail a card leaves the session and filters the overview.
     fireEvent.click(view.getByRole('button', { name: zh['monitor.overview'] }))
@@ -606,7 +626,8 @@ describe('WorkbenchShell', () => {
     expect(rows().map(row => row.querySelector('strong')!.textContent)).toEqual(['任务新', '任务旧'])
     expect(rows()[1]!.textContent).toContain('项目旧')
     // 回合末提问也标出来，和菜单栏提醒一致。
-    expect(rows()[1]!.textContent).toContain(zh['monitor.sessionState.waiting'])
+    expect(rows()[1]!.querySelector('em')!.textContent).toBe(zh['monitor.sessionState.waiting'])
+    expect(rows().map(row => row.dataset['agent'])).toEqual(['codex', 'codex'])
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(view.queryByRole('region', { name: zh['monitor.sessionList'] })).toBeNull()
     fireEvent.click(picker)
@@ -657,7 +678,7 @@ describe('WorkbenchShell', () => {
     const view = render(<WorkbenchShell t={t} useActivity={selector => selector(idle)} useMonitor={selector => selector({ running: 0, sessions: [] })} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
     expect(document.querySelector('[data-window-drag][aria-hidden="true"]')).not.toBeNull()
     const rail = view.getByRole('navigation', { name: zh['rail.label'] })
-    expect([...rail.querySelectorAll('button[aria-label]')].slice(0, 3).map(button => button.getAttribute('aria-label'))).toEqual([zh['monitor.overview'], zh['monitor.sources'], zh['rail.settings']])
+    expect([...rail.querySelectorAll('button[aria-label]')].slice(0, 2).map(button => button.getAttribute('aria-label'))).toEqual([zh['monitor.overview'], zh['rail.settings']])
   })
 
   it('shows the compact session count regardless of source', () => {
@@ -828,6 +849,21 @@ describe('WorkbenchShell', () => {
     expect(document.querySelector('[data-focus-message="true"]')?.textContent).toContain('较晚的问题')
   })
 
+  it('会话详情里的步骤和文件都是最新的在最上面，和记录存的先后无关', () => {
+    installMeasurement()
+    const at = Date.now() - 60_000
+    const step = (id: string, seconds: number) => ({ id, at: at + seconds * 1000, action: 'read' as const, label: `/demo/${id}.ts`, status: 'done' as const })
+    const file = (name: string, seconds: number) => ({ path: `/demo/${name}`, name, at: at + seconds * 1000, content: '' })
+    const monitor: MonitorSnapshot = { running: 0, sessions: [{ id: 's', agent: 'claude', surface: 'cli', title: '整理周报', cwd: '/demo', startedAt: at, status: 'completed', prompt: '',
+      files: [file('早改的.ts', 5), file('晚改的.ts', 40)], steps: [step('最后', 30), step('最先', 10), step('中间', 20)] }] }
+    const view = render(<WorkbenchShell t={t} useActivity={selector => selector(idle)} useMonitor={selector => selector(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
+    fireEvent.change(view.getByRole('searchbox'), { target: { value: '晚改的' } })
+    fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /文件 ·/u })[0]!)
+    const detail = document.querySelector('[data-monitor-region="detail"]')!
+    expect([...detail.querySelectorAll('ol li > span')].map(item => item.textContent)).toEqual(['查看 最后.ts', '查看 中间.ts', '查看 最先.ts'])
+    expect([...detail.querySelectorAll('[data-workbench-open-file]')].map(item => item.getAttribute('data-workbench-open-file'))).toEqual(['/demo/晚改的.ts', '/demo/早改的.ts'])
+  })
+
   it('同一会话并存的批准逐张列出，同名会话的额度错误按各自的时间列出', () => {
     installMeasurement()
     const now = Date.now()
@@ -841,7 +877,7 @@ describe('WorkbenchShell', () => {
     const menu = within(view.getByText('需要关注 · 5').closest('details')!)
     expect(menu.getAllByRole('button', { name: /同一会话 · 等待你的答复/u })).toHaveLength(3)
     expect(menu.getAllByRole('button', { name: /同一会话 · 额度不足/u }).map(button => button.textContent)).toEqual(
-      [now, now - 2000].map(at => new Date(at).toLocaleString() + ' · 同一会话 · 额度不足'))
+      [now, now - 2000].map(at => new Date(at).toLocaleTimeString('zh-CN', { hour12: false }) + ' · 同一会话 · 额度不足'))
   })
 
   it('does not guess the matching turn when the attention timestamp is missing', () => {
@@ -940,17 +976,18 @@ describe('WorkbenchShell', () => {
     expect(wait.textContent).toContain('等你确认计划')
     expect(wait.textContent).not.toContain('等你批准')
     expect(wait.textContent).toContain('定方案')
-    expect(error.querySelector('h4 b')!.textContent).toBe('1')
+    expect(error.querySelector('b')!.textContent).toBe('1')
     expect(error.textContent).toContain('项目甲')
     expect(error.textContent).not.toContain('中止的')
-    expect(error.textContent).not.toContain('停下')
+    expect(error.textContent).not.toMatch(/\d\d:\d\d/u)
     expect(view.getByText('需要关注 · 2')).toBeTruthy()
     // 没关联到会话的进程和会话数分开写。
-    expect(wave.querySelector('[data-dispatch-sources] p')!.textContent).toBe('Codex 0/0 +1 未关联')
-    // 日志没记文件名的步骤不写成“读取 读取文件”，时间带秒。
-    const recent = wave.querySelector('[data-kind="error"]')!.nextElementSibling!.textContent!
-    expect(recent).toContain('读取文件')
-    expect(recent).not.toContain('读取 读取文件')
+    expect(wave.querySelector('[data-dispatch-sources]')!.textContent).toBe('运行中 0另有 1 个进程没关联到会话')
+    // 日志没记文件名的步骤只写“查看文件”，时间带秒。
+    fireEvent.click(view.getByRole('button', { name: '放大查看' }))
+    const recent = view.getByRole('region', { name: '最近记录' }).textContent!
+    expect(recent).toContain('查看文件')
+    expect(recent).not.toContain('读取文件')
     expect(recent).toMatch(/\d\d:\d\d:\d\d Antigravity/u)
   })
 
@@ -1015,7 +1052,7 @@ describe('WorkbenchShell', () => {
     const group = view.getByText(/执行了 2 步/u).closest('details')!
     expect(group.open).toBe(false)
     // Folded to one line that says a step failed; only the failed step is named under it.
-    expect(group.querySelector('summary > span')?.textContent).toBe('执行了 2 步 · 1 步失败')
+    expect(group.querySelector('summary > span')?.textContent).toBe('执行了 2 步 · 1 步出错')
     expect(group.querySelector('summary')?.textContent).not.toContain('npm test')
     expect(group.querySelector('summary')?.textContent).not.toContain('assertion failed')
     expect(group.querySelector('summary')?.textContent).not.toContain('npm lint')
@@ -1053,7 +1090,7 @@ describe('WorkbenchShell', () => {
     const view = render(<WorkbenchShell t={t} useActivity={select => select(idle)} useMonitor={select => select(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
     const group = view.getByText(/执行了 100 步/u).closest('details')!
     const summary = group.querySelector('summary')!
-    expect(summary.querySelector('span')?.textContent).toBe('执行了 100 步 · 1 步失败')
+    expect(summary.querySelector('span')?.textContent).toBe('执行了 100 步 · 1 步出错')
     expect(summary.textContent).not.toContain('cmd-99')
     expect(summary.textContent).not.toContain('cmd-50')
     expect(group.querySelectorAll('details')).toHaveLength(100)

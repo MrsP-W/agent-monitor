@@ -2,9 +2,10 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { contextLimits, defaultContextLimit, lookOf, maxGroupFileBytes, maxGroupFiles, maxGroupText, permitOptions, type BoardItem, type BoardSnapshot, type DispatchBridge, type DispatchRun, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupThing, type GroupMessage, type GroupTask, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
+import { contextLimits, defaultContextLimit, lookOf, maxGroupFileBytes, maxGroupFiles, maxGroupText, permitOptions, type BoardItem, type BoardSnapshot, type DispatchBridge, type DayRecap, type DispatchRun, type EffectAgentSummary, type GroupChat, type GroupContext, type GroupFile, type GroupInfo, type GroupThing, type GroupMessage, type GroupTask, type RoleId, type RoleSetting, type RolesSnapshot } from '../../src/shared/dispatch.ts'
 import { groupTasks } from '../../src/shared/group-tasks.ts'
-import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
+import { CHAT_REFRESH_MS, DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory, stampText } from '../../src/renderer/workbench/DispatchPage.tsx'
+import { GROUP_CHANGED_MS, SIDE_REFRESH_MS } from '../../src/renderer/workbench/DispatchParts.tsx'
 import { DefaultRoles, ROLE_SAVED_MS } from '../../src/renderer/workbench/DispatchRoles.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import { dismiss } from '../../src/renderer/workbench/monitor/dismissed.ts'
@@ -35,10 +36,10 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
     recap: vi.fn<DispatchBridge['recap']>(async () => null),
     effect: vi.fn<DispatchBridge['effect']>(async () => null),
     chat: vi.fn<DispatchBridge['chat']>(async key => { const chat = store.get(key); return chat ? { ...chat, messages: [...chat.messages], runs: [...chat.runs], outside: [...chat.outside], tasks: [...chat.tasks] } : null }),
-    say: vi.fn<DispatchBridge['say']>(async (key, text, answer, files, look) => {
+    say: vi.fn<DispatchBridge['say']>(async (key, text, answer, files, look, _named, task) => {
       // 和后台一样：点选项的不看 look，照问那一题时的来。
       const chat = store.get(key)!, ask = chat.messages.find(item => item.id === answer), only = ask ? lookOf(chat.messages, ask) : look === true
-      chat.messages.push(msg('me', 'say', text, 0, { ...answer !== undefined && { answer }, ...files && { files: files.map(id => api.saved.get(id)!) }, ...only && { look: true as const } })); return 'ok' }),
+      chat.messages.push(msg('me', 'say', text, 0, { ...answer !== undefined && { answer }, ...files && { files: files.map(id => api.saved.get(id)!) }, ...only && { look: true as const }, ...task !== undefined && { task } })); return 'ok' }),
     /** 存下的附件；图片的缩略图就是它的 id。 */
     saved: new Map<string, GroupFile>(),
     attach: vi.fn<DispatchBridge['attach']>(async (_key, file) => {
@@ -66,9 +67,9 @@ function bridge(groups: GroupInfo[] = [group('网店')], chats: Record<string, P
     changeText: vi.fn<DispatchBridge['changeText']>(async () => null),
     commitChanges: vi.fn<DispatchBridge['commitChanges']>(async () => ({ state: 'failed' })),
     // 假的另开一件事：清单里多一件正在准备的，聊天里记下第一句。
-    openThing: vi.fn<DispatchBridge['openThing']>(async (key, text, files, look) => {
+    openThing: vi.fn<DispatchBridge['openThing']>(async (key, text, files, look, _named, id) => {
       const made = `${key}#${api.list.filter(item => item.thing).length + 1}`
-      api.list = [...api.list, { key: made, name: key, dir: `/Users/me/.things/${made}`, busy: true, waiting: false, thing: { parent: key, title: text.slice(0, 12), state: 'preparing', openedAt: Date.now() } }]
+      api.list = [...api.list, { key: made, name: key, dir: `/Users/me/.things/${made}`, busy: true, waiting: false, thing: { parent: key, title: text.length > 12 ? text.slice(0, 12) + '…' : text, state: 'preparing', openedAt: Date.now(), ...id !== undefined && { first: id } } }]
       store.set(made, { key: made, messages: [msg('me', 'say', text, 0, { ...files && { files: files.map(id => api.saved.get(id)!) }, ...look && { look: true as const } })], runs: [], outside: [], tasks: [] })
       return { state: 'ok', key: made }
     }),
@@ -122,11 +123,33 @@ async function openRoles(change: (snap: RolesSnapshot) => RolesSnapshot = snap =
   return { api, page }
 }
 const foreground = (on: boolean) => act(() => { document.documentElement.dataset.foreground = String(on); window.dispatchEvent(new Event('monitor-foreground')) })
+const visible = (on: boolean) => act(() => { document.documentElement.dataset.visible = String(on); window.dispatchEvent(new Event('monitor-visible')) })
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
 const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 const input = () => screen.getByRole('textbox', { name: t('dispatch.say.label') }) as HTMLTextAreaElement
 const type = (text: string) => fireEvent.change(input(), { target: { value: text } })
-const feedText = () => screen.getAllByRole('article').map(item => item.textContent)
+/** 群页面里的一件事。 */
+const blockAt = (id: string) => [...document.querySelectorAll<HTMLElement>('[data-block]')].find(node => node.dataset.block === id)
+const block = (title: string) => screen.getByRole('region', { name: title })
+/** 摊开着的每件事：状态、名字。 */
+const blocks = () => [...document.querySelectorAll<HTMLElement>('[data-block]:not([data-bare])')].map(node => [node.dataset.look, node.querySelector('h3')!.textContent])
+/** 按天收起的那些，一行一件。 */
+const press = async (find: () => HTMLElement | null) => { const button = find()!; await act(async () => { fireEvent.click(button) }) }
+const olds = () => screen.queryAllByRole('button').filter(button => /\b_old_/u.test(button.parentElement!.className))
+/** 把「看过程」都点开。 */
+const openLogs = () => { for (const button of screen.queryAllByRole('button', { name: /^看过程/u, expanded: false })) fireEvent.click(button) }
+/** 过程里和正在干的每一条。 */
+const feedText = () => { openLogs(); return screen.queryAllByRole('article').map(item => item.textContent) }
+const asks = () => [...document.querySelectorAll<HTMLElement>('[data-msg][data-kind="ask"]')]
+/** 没送到的那句上的「放回输入框」，和写着原话的那一块。 */
+const putBack = () => screen.getByRole('button', { name: t('dispatch.unsent.back') }) as HTMLButtonElement
+const lostText = () => screen.getByRole('group', { name: t('dispatch.unsent.title') }).querySelector('blockquote')!.textContent
+const picker = () => screen.getByRole('combobox', { name: t('dispatch.sayTo') }) as HTMLSelectElement
+/** 说给哪件事；不带名字是新的一件。 */
+const aim = (title?: string) => { const option = [...picker().options].find(item => item.textContent === (title === undefined ? t('dispatch.sayTo.new') : t('dispatch.sayTo.old', { title })))!; fireEvent.change(picker(), { target: { value: option.value } }) }
+const aimed = () => picker().selectedOptions[0]!.textContent
+/** 整个项目的入口和用量收在「更多」里：先点开再找。 */
+const menu = () => { const more = screen.queryByRole('button', { name: t('dispatch.group.more') }); if (more?.getAttribute('aria-expanded') === 'false') fireEvent.click(more); return more && document.getElementById(more.getAttribute('aria-controls')!) }
 const nav = () => within(screen.getByRole('navigation', { name: t('dispatch.groups') }))
 /** 群清单里某个群那一行（第一行是「全部项目」）。 */
 const groupButton = (name: string) => nav().getAllByRole('listitem').slice(1).map(item => within(item).getByRole('button')).find(button => button.querySelector('strong')?.textContent === name)!
@@ -140,7 +163,7 @@ async function open(api: ReturnType<typeof bridge>, into: string | null = (api.l
 }
 let entered = false
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); resetDispatchMemory(); seq = 0; entered = false })
-afterEach(() => { cleanup(); delete document.documentElement.dataset.foreground; vi.useRealTimers() })
+afterEach(() => { cleanup(); delete document.documentElement.dataset.foreground; delete document.documentElement.dataset.visible; vi.useRealTimers() })
 
 it('群清单 5 秒、当前群 2 秒取一次；窗口不在前面或离开页面就停，取失败留着上次的内容', async () => {
   const api = bridge([group('网店', { last: msg('codex', 'report', '改好了。还有别的', 3) })], { 网店: { messages: [msg('codex', 'report', '改好了。', 3)] } })
@@ -162,6 +185,237 @@ it('群清单 5 秒、当前群 2 秒取一次；窗口不在前面或离开页�
   page.unmount()
   await tick(DISPATCH_REFRESH_MS * 3)
   expect([api.groups.mock.calls.length, api.chat.mock.calls.length]).toEqual([3, 4])
+})
+
+/** 后台会说哪个群变了：say 就是它说的那一声。 */
+function telling(api: ReturnType<typeof bridge>) {
+  const heard = new Set<(key: string) => void>()
+  const onGroupChanged = vi.fn<NonNullable<DispatchBridge['onGroupChanged']>>(listener => { heard.add(listener); return () => { heard.delete(listener) } })
+  return Object.assign(api, { heard, onGroupChanged, tell: (key: string) => act(() => { for (const listener of [...heard]) listener(key) }) })
+}
+
+it('后台说群有变化：0.15 秒内就取，连着变 20 次合并着取；别的群变了不取这个群；离开页面不再听', async () => {
+  const api = telling(bridge([group('网店'), group('知识库')], { 网店: { messages: [msg('codex', 'report', '改好了。', 3)] } }))
+  const page = await open(api, '网店')
+  const counts = () => [api.groups, api.board, api.chat].map(item => item.mock.calls.length)
+  const start = counts()
+  api.store.get('网店')!.messages.push(msg('codex', 'report', '又改了一处。', 0))
+  api.tell('网店')
+  await tick(GROUP_CHANGED_MS - 1)
+  expect(counts()).toEqual(start)
+  await tick(1)
+  expect(counts()).toEqual(start.map(n => n + 1))
+  expect(feedText().join()).toContain('又改了一处。')
+
+  for (let n = 0; n < 20; n++) { api.store.get('网店')!.messages.push(msg('codex', 'report', `第 ${n} 条。`, 0)); api.tell('网店'); await tick(20) }
+  await tick(GROUP_CHANGED_MS)
+  expect(api.chat.mock.calls.length - start[2]! - 1).toBeLessThanOrEqual(4)
+  expect(feedText().join()).toContain('第 19 条。')
+
+  const [groups, , chats] = counts()
+  api.tell('知识库')
+  await tick(GROUP_CHANGED_MS)
+  expect([api.groups.mock.calls.length, api.chat.mock.calls.length]).toEqual([groups! + 1, chats])
+  page.unmount()
+  expect(api.heard.size).toBe(0)
+  await tick(DISPATCH_REFRESH_MS * 3)
+  expect([api.groups.mock.calls.length, api.chat.mock.calls.length]).toEqual([groups! + 1, chats])
+})
+
+it('后台漏说了一次，2 秒内定时取会补上', async () => {
+  const api = telling(bridge([group('网店')], { 网店: { messages: [msg('codex', 'report', '改好了。', 3)] } }))
+  await open(api)
+  api.store.get('网店')!.messages.push(msg('codex', 'report', '没人说的这一条。', 0))
+  await tick(CHAT_REFRESH_MS)
+  expect(feedText().join()).toContain('没人说的这一条。')
+  expect(api.chat).toHaveBeenCalledTimes(2)
+})
+
+it('窗口看得见但不在前面：后台一说就更新，有活在跑才另外每 10 秒取一次；看不见时全停，回来马上取', async () => {
+  const api = telling(bridge([group('网店')], { 网店: { messages: [msg('codex', 'report', '改好了。', 3)] } }))
+  await open(api)
+  visible(true)
+  foreground(false)
+  await settle()
+  const counts = () => [api.groups, api.board, api.chat].map(item => item.mock.calls.length)
+  const idle = counts()
+  await tick(SIDE_REFRESH_MS * 3)
+  expect(counts()).toEqual(idle)
+
+  api.list = [group('网店', { busy: true })]
+  api.store.get('网店')!.messages.push(msg('codex', 'report', '放在旁边也看得到。', 0))
+  api.tell('网店')
+  await tick(GROUP_CHANGED_MS)
+  expect(counts()).toEqual(idle.map(n => n + 1))
+  expect(feedText().join()).toContain('放在旁边也看得到。')
+  await tick(SIDE_REFRESH_MS)
+  expect(counts()).toEqual(idle.map(n => n + 2))
+  await tick(SIDE_REFRESH_MS)
+  expect(counts()).toEqual(idle.map(n => n + 3))
+
+  visible(false)
+  expect(api.heard.size).toBe(0)
+  await tick(SIDE_REFRESH_MS * 3)
+  expect(counts()).toEqual(idle.map(n => n + 3))
+  visible(true)
+  await settle()
+  expect(counts()).toEqual(idle.map(n => n + 4))
+})
+
+it('几天前的派活，详情里写清是哪天；记录有几行读不出来，群里写明', async () => {
+  const day = 86_400_000, old = { ...run('codex-worker/a', 'done'), startedAt: now - 3 * day - 10 * min, lastAt: now - 3 * day, endedAt: now - 3 * day }
+  const api = bridge([group('网店')], { 网店: { messages: [msg('me', 'say', '弄快点', 50)], lost: 2, outside: [old] } })
+  api.detail.mockResolvedValue({ run: old, task: '改首页', report: '改好了' })
+  await open(api)
+  expect(screen.getByText(t('dispatch.group.lost', { n: 2 }))).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: t('dispatch.outside', { n: 1 }) }))
+  const row = screen.getByRole('button', { name: t('dispatch.outside.open', { title: old.title }) })
+  expect(row.textContent).toContain(t('dispatch.returned', { time: stampText(old.endedAt, now, t) }))
+  fireEvent.click(row)
+  await settle()
+  const text = screen.getByRole('complementary', { name: t('dispatch.drawer') }).textContent!
+  for (const key of ['dispatch.sent', 'dispatch.returned'] as const) expect(text).toContain(t(key, { time: stampText(key === 'dispatch.sent' ? old.startedAt : old.endedAt, now, t) }))
+  expect(stampText(old.endedAt, now, t)).toContain(t('dispatch.date', { m: 12, d: 14 }))
+})
+
+it('放在旁边看时，开着的细节和「自动开工」的提醒也跟着更新', async () => {
+  const api = telling(bridge([group('网店', { busy: true })], { 网店: { messages: [msg('me', 'say', '弄快点', 50)], runs: [run('codex-worker/a')] } }))
+  await open(api)
+  await press(() => screen.getByRole('button', { name: t('dispatch.detail') }))
+  await settle()
+  visible(true)
+  foreground(false)
+  await settle()
+  const before = [api.detail.mock.calls.length, api.rules.mock.calls.length]
+  api.list = [group('网店')]
+  api.store.get('网店')!.runs = []
+  api.tell('网店')
+  await tick(GROUP_CHANGED_MS)
+  expect([api.detail.mock.calls.length, api.rules.mock.calls.length]).toEqual(before.map(n => n + 1))
+  expect(screen.getByRole('complementary', { name: t('dispatch.drawer') }).textContent).toContain(t('dispatch.returned', { time: '14:55' }))
+  // 细节可能是从「全部项目」点开的别的群的活：哪个群变了都取；「自动开工」只管这个群。
+  api.tell('知识库')
+  await tick(GROUP_CHANGED_MS)
+  expect([api.detail.mock.calls.length, api.rules.mock.calls.length]).toEqual([before[0]! + 2, before[1]! + 1])
+})
+
+it('后台没有这项通知时，窗口不在前面就停，和原来一样', async () => {
+  const api = bridge([group('网店', { busy: true })])
+  await open(api)
+  visible(true)
+  foreground(false)
+  await tick(SIDE_REFRESH_MS * 3)
+  expect([api.groups.mock.calls.length, api.chat.mock.calls.length]).toEqual([1, 1])
+})
+
+it('刚发出、后台还没收下的话：左边那个群马上写「在干活」，没送到就一起撤掉', async () => {
+  const api = bridge([group('网店'), group('知识库')])
+  await open(api, '网店')
+  const busy = (name: string) => groupButton(name).textContent!.includes(t('dispatch.groupBusy'))
+  let answer!: (value: 'ok' | 'failed') => void
+  api.say.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  type('改首页')
+  await press(() => screen.getByRole('button', { name: t('dispatch.say.send') }))
+  expect([busy('网店'), busy('知识库')]).toEqual([true, false])
+  await act(async () => { answer('failed') })
+  expect(busy('网店')).toBe(false)
+  expect(input().value).toBe('改首页')
+})
+
+/** 后台先把话记进群里，过一会儿才回「收下」：done 是它回的那一下。 */
+function slow(api: ReturnType<typeof bridge>) {
+  const real = api.say.getMockImplementation()!, wait: { done: (state?: 'ok' | 'failed') => Promise<void> } = { done: async () => {} }
+  api.say.mockImplementationOnce(async (...args) => { await real(...args); return new Promise(resolve => { wait.done = (state = 'ok') => act(async () => { resolve(state) }) }) })
+  return wait
+}
+const times = (text: string) => { openLogs(); return [...document.querySelectorAll<HTMLElement>('article[data-mine]')].filter(item => item.textContent!.includes(text)).length }
+
+it('后台先记下这句话、过一会儿才回「收下」：群里只有一条，那件事一直写着在做；以前说过的同一句不算', async () => {
+  const messages = [msg('me', 'say', '改首页', 30), msg('me', 'say', '改成蓝色', 20), msg('claude', 'summary', '改好了。', 10)]
+  const chat = { messages, get tasks() { return groupTasks(messages, []) } }
+  const api = telling(bridge([group('网店')], { 网店: chat }))
+  await open(api)
+  aim('改首页')
+  const wait = slow(api), before = times('改成蓝色')
+  type('改成蓝色')
+  await press(() => screen.getByRole('button', { name: t('dispatch.say.send') }))
+  expect(times('改成蓝色')).toBe(before + 1)
+  const looks = blocks()
+  api.tell('网店')
+  await tick(GROUP_CHANGED_MS)
+  expect(api.chat).toHaveBeenCalledTimes(2)
+  expect(times('改成蓝色')).toBe(before + 1)
+  expect(document.querySelectorAll('[data-mine][data-wait]')).toHaveLength(0)
+  expect(blocks()).toEqual(looks)
+  await wait.done()
+  await settle()
+  expect(times('改成蓝色')).toBe(before + 1)
+  expect(api.say).toHaveBeenCalledTimes(1)
+})
+
+it('新的一件也只有一块；这时接着写的话跟着它，不说它没了，收下以后就能发', async () => {
+  const api = telling(bridge([group('网店')]))
+  await open(api)
+  const wait = slow(api)
+  type('改首页')
+  await press(() => screen.getByRole('button', { name: t('dispatch.say.send') }))
+  type('按钮大一点')
+  const send = () => screen.getByRole('button', { name: t('dispatch.say.send') }) as HTMLButtonElement
+  const note = document.body.textContent!.includes(t('dispatch.sayTo.waitNote'))
+  expect([note, blocks()]).toEqual([true, [['running', '改首页']]])
+  api.tell('网店')
+  await tick(GROUP_CHANGED_MS)
+  expect([blocks(), olds().length]).toEqual([[['running', '改首页']], 0])
+  expect(document.body.textContent).toContain(t('dispatch.sayTo.waitNote'))
+  expect(aimed()).toBe(t('dispatch.sayTo.wait'))
+  await wait.done()
+  await settle()
+  expect(aimed()).toBe(t('dispatch.sayTo.old', { title: '改首页' }))
+  await press(send)
+  expect(api.say.mock.calls.at(-1)).toEqual(['网店', '按钮大一点', undefined, undefined, false, undefined, api.store.get('网店')!.messages[0]!.id, expect.any(String)])
+})
+
+it('连说两句一样的：各认各的，后一句先收下也不会少一条', async () => {
+  const api = telling(bridge([group('网店')], { 网店: { messages: [msg('me', 'say', '改首页', 30)] } }))
+  await open(api)
+  aim('改首页')
+  const send = async () => { type('再大一点'); await press(() => screen.getByRole('button', { name: t('dispatch.say.send') })) }
+  const wait = slow(api)
+  await send()
+  api.tell('网店')
+  await tick(GROUP_CHANGED_MS)
+  expect(times('再大一点')).toBe(1)
+  let done!: () => void
+  api.say.mockImplementationOnce(() => new Promise(resolve => { done = () => resolve('ok') }))
+  await send()
+  expect(times('再大一点')).toBe(2)
+  await act(async () => { done() })
+  await settle()
+  expect(times('再大一点')).toBe(2)
+  await wait.done()
+  await settle()
+  expect(times('再大一点')).toBe(2)
+})
+
+it('另开的一件已经在清单里、后台还没回「收下」：只有一块，原话还在', async () => {
+  const api = telling(bridge([group('网店', { busy: true })], { 网店: { messages: [msg('me', 'say', '弄快点', 50)], runs: [run('codex-worker/a')] } }))
+  await open(api)
+  const real = api.openThing.getMockImplementation()!
+  let done!: () => void
+  api.openThing.mockImplementationOnce(async (...args) => { const made = await real(...args); return new Promise(resolve => { done = () => resolve(made) }) })
+  const mine = () => blocks().filter(([, title]) => title!.startsWith('把结算页'))
+  aim()
+  type('把结算页改成一步，原来那三步先留着，我看过再删')
+  await press(() => screen.getByRole('button', { name: t('dispatch.say.send') }))
+  expect(mine()).toHaveLength(1)
+  api.tell('网店')
+  await tick(GROUP_CHANGED_MS)
+  expect(mine()).toHaveLength(1)
+  expect(blockAt('网店#1')!.textContent).toContain('原来那三步先留着，我看过再删')
+  await act(async () => { done() })
+  await settle()
+  expect(mine()).toHaveLength(1)
+  expect(api.openThing).toHaveBeenCalledTimes(1)
 })
 
 it('群清单照接口的顺序列：最后一句、时间和状态；先看等回话的群', async () => {
@@ -197,8 +451,9 @@ it('回车发送、Shift 加回车换行、输入法选词的回车不发；发�
   let sent!: (value: 'ok') => void
   api.say.mockImplementationOnce(() => new Promise(resolve => { sent = resolve }))
   fireEvent.keyDown(input(), { key: 'Enter' })
-  expect(api.say).toHaveBeenCalledWith('网店', '做个优惠券', undefined, undefined, false)
+  expect(api.say).toHaveBeenCalledWith('网店', '做个优惠券', undefined, undefined, false, undefined, 'new', expect.any(String))
   // 还没送到就已经显示出来，输入框也空了。
+  expect(blocks()).toEqual([['running', '做个优惠券']])
   expect(feedText()).toEqual(['总总指挥15:00做个优惠券'])
   expect(input().value).toBe('')
   api.store.get('网店')!.messages.push(msg('me', 'say', '做个优惠券', 0))
@@ -206,12 +461,16 @@ it('回车发送、Shift 加回车换行、输入法选词的回车不发；发�
   await act(async () => { sent('ok') })
   await settle()
   expect([api.groups.mock.calls.length, api.chat.mock.calls.length]).toEqual([before[0]! + 1, before[1]! + 1])
+  expect(blocks()).toEqual([['idle', '做个优惠券']])
   expect(feedText()).toEqual(['总总指挥15:00做个优惠券'])
-  for (const [result, reason] of [['not-installed', '没发出去：这台电脑还没装 Claude Code。装好后再点发送。急的话在消息里加上 @Codex 或 @Antigravity 再发一次。'], ['signed-out', '没发出去：Claude Code 还没登录。先登录好，回来再点发送。急的话在消息里加上 @Codex 或 @Antigravity 再发一次。'], ['folder-missing', '没发出去：找不到这个项目的文件夹了。请把文件夹放回原处后再试。'], ['failed', '没发出去，再发一次。']] as const) {
+  // 只有这一件没做完，接下来的话默认接着它说。
+  const said = api.store.get('网店')!.messages[0]!.id
+  expect(aimed()).toBe('接着「做个优惠券」')
+  for (const [result, reason] of [['not-installed', '没发出去：这台电脑还没装 Claude Code。装好后再点发送。急的话在消息里加上 @Codex 或 @Antigravity 再发一次。'], ['signed-out', '没发出去：Claude Code 还没登录。先登录好，回来再点发送。急的话在消息里加上 @Codex 或 @Antigravity 再发一次。'], ['folder-missing', '没发出去：找不到这个项目的文件夹了。请把文件夹放回原处后再试。'], ['limit', t('dispatch.say.limit')], ['checking', t('dispatch.say.checking')], ['failed', '没发出去，再发一次。']] as const) {
     api.say.mockResolvedValueOnce(result)
     type('  再加个满减  ')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^发送/u })) })
-    expect(api.say).toHaveBeenLastCalledWith('网店', '再加个满减', undefined, undefined, false)
+    expect(api.say).toHaveBeenLastCalledWith('网店', '再加个满减', undefined, undefined, false, undefined, said, expect.any(String))
     expect(screen.getByRole('alert').textContent).toBe(reason)
     expect(input().value).toBe('再加个满减')
     expect(feedText()).toHaveLength(1)
@@ -221,25 +480,44 @@ it('回车发送、Shift 加回车换行、输入法选词的回车不发；发�
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-it('拍板的选项是按钮，第一个是推荐的；点了等于在群里说这句话，回过之后按钮消失', async () => {
+it('拍板先写一句问题，再列选项，第一个是推荐的，背景收起；点了等于在群里说这句话，回过之后卡片消失', async () => {
   const api = bridge([group('网店', { waiting: true })], { 网店: { messages: [
     msg('me', 'say', '弄快点', 20), msg('claude', 'ask', '旧问题？', 18, { options: ['早先的选项'] }), msg('me', 'say', '按你说的', 17),
-    msg('claude', 'ask', '**要不要只显示 30 天？**\n我建议 30 天。', 2, { options: ['只显示 30 天', '全部显示'] })] } })
+    msg('claude', 'ask', '**要不要只显示 30 天？**\n**只显示 30 天**：打开快一倍。\n**全部显示**：还是现在这么慢。\n背景：表里有两年的记录。', 2, { options: ['只显示 30 天', '全部显示'] })] } })
   await open(api)
-  expect(screen.queryByRole('button', { name: '早先的选项' })).toBeNull()
-  const ask = screen.getAllByRole('article').at(-1)!
-  expect(ask.textContent).toBe('CCClaude Code等你拍板14:58要不要只显示 30 天？\n我建议 30 天。只显示 30 天全部显示或者在下面直接回一句')
-  expect(ask.getAttribute('data-kind')).toBe('ask')
-  expect(within(ask).getAllByRole('button').map(button => [button.textContent, button.hasAttribute('data-solid')])).toEqual([['只显示 30 天', true], ['全部显示', false]])
+  expect(screen.queryByRole('button', { name: '选「早先的选项」' })).toBeNull()
+  expect(asks()).toHaveLength(1)
+  const ask = asks()[0]!
+  expect(within(ask).getByRole('heading', { level: 4 }).textContent).toBe('要不要只显示 30 天？')
+  expect(within(ask).getAllByRole('listitem').map(item => item.textContent)).toEqual(['只显示 30 天推荐打开快一倍。选这个', '全部显示还是现在这么慢。选这个'])
+  expect(within(ask).getAllByRole('button', { name: /^选「/u }).map(button => [button.getAttribute('aria-label'), button.hasAttribute('data-solid')])).toEqual([['选「只显示 30 天」', true], ['选「全部显示」', false]])
+  expect(document.getElementById(within(ask).getByRole('button', { name: '选「全部显示」' }).getAttribute('aria-describedby')!)!.textContent).toBe('还是现在这么慢。')
+  expect(ask.textContent).not.toContain('两年的记录')
+  fireEvent.click(within(ask).getByRole('button', { name: /^看背景/u }))
+  expect(ask.textContent).toContain('两年的记录')
   type('写了一半')
-  await act(async () => { fireEvent.click(within(ask).getByRole('button', { name: '全部显示' })) })
+  await act(async () => { fireEvent.click(within(ask).getByRole('button', { name: '选「全部显示」' })) })
   await settle()
   expect(api.say).toHaveBeenCalledWith('网店', '全部显示', api.store.get('网店')!.messages[3]!.id)
-  expect(screen.queryByRole('button', { name: '全部显示' })).toBeNull()
+  expect(asks()).toEqual([])
+  openLogs()
   expect(screen.getAllByRole('article').at(-2)!.getAttribute('data-kind')).toBe('asked')
   expect(feedText().at(-1)).toBe('总总指挥15:00全部显示')
   // 点选项不动输入框里写了一半的话。
   expect(input().value).toBe('写了一半')
+})
+
+it('旧格式的拍板：没有选项后果、没有选项，都照原文显示，能直接回一句', async () => {
+  const api = bridge(undefined, { 网店: { messages: [msg('me', 'say', '看看库存', 9), msg('claude', 'ask', '要改哪一版？\n我建议新版。', 5, { options: ['新版', '旧版'] })] } })
+  await open(api)
+  expect(within(asks()[0]!).getAllByRole('listitem').map(item => item.textContent)).toEqual(['新版推荐选这个', '旧版选这个'])
+  api.store.get('网店')!.messages.push(msg('me', 'say', '新版', 1, { answer: api.store.get('网店')!.messages[1]!.id }), msg('claude', 'ask', '库存低于几件时提醒？', 0, { id: 'q' }))
+  await tick(CHAT_REFRESH_MS)
+  expect(asks()[0]!.textContent).toBe('库存低于几件时提醒？')
+  expect(input().placeholder).toBe(t('dispatch.sayTo.ask'))
+  type('五件')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '五件', 'q', undefined, false, undefined, api.store.get('网店')!.messages[0]!.id)
 })
 
 it('两个问题同时等着时，点哪个回哪个，另一个还留着；自己打字只关最近一道', async () => {
@@ -251,28 +529,34 @@ it('两个问题同时等着时，点哪个回哪个，另一个还留着；自�
   type('进度怎么样了？')
   fireEvent.keyDown(input(), { key: 'Enter' })
   await settle()
-  expect(screen.getAllByRole('article').map(item => item.getAttribute('data-kind'))).toEqual(['ask', 'asked', null])
+  expect(api.say).toHaveBeenLastCalledWith('网店', '进度怎么样了？', second, undefined, false)
+  expect(asks().map(item => item.dataset.msg)).toEqual([first])
   // 再点第一道题的选项，把剩下那一道也关掉。
-  await act(async () => { fireEvent.click(within(screen.getAllByRole('article')[0]!).getByRole('button', { name: '同意' })) })
+  await act(async () => { fireEvent.click(within(asks()[0]!).getByRole('button', { name: '选「同意」' })) })
   await settle()
   expect(api.say).toHaveBeenLastCalledWith('网店', '同意', first)
-  expect(screen.queryByRole('button', { name: '同意' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '选「同意」' })).toBeNull()
 })
 
-it('太长的话不发也不截：没发出去的和新写的合在一起，一个字不少', async () => {
+it('太长的话不发也不截；没发出去的单独留着，不动新写的，一个字不少', async () => {
   const api = bridge(), long = '长'.repeat(maxGroupText - 1), reply = Promise.withResolvers<'failed'>()
   await open(api)
   api.say.mockReturnValueOnce(reply.promise)
   type(long)
   fireEvent.keyDown(input(), { key: 'Enter' })
+  aim()
   type('先别发布')
   await act(async () => { reply.resolve('failed') })
-  expect(input().value).toBe(long + '\n先别发布')
+  expect(input().value).toBe('先别发布')
+  type('')
+  await act(async () => { fireEvent.click(putBack()) })
+  expect(input().value).toBe(long)
+  type(long + '\n先别发布')
   expect(screen.getByRole('alert').textContent).toBe('太长了，一次最多 8000 字，现在 8004 字。删短一些，或分几次说。')
   expect((screen.getByRole('button', { name: /^发送/u }) as HTMLButtonElement).disabled).toBe(true)
   fireEvent.keyDown(input(), { key: 'Enter' })
   expect(api.say).toHaveBeenCalledTimes(1)
-  expect(input().value).toContain('先别发布')
+  expect(input().value).toBe(long + '\n先别发布')
 })
 
 it('旧通知和记住的旧群都回到列表，不读取旧群、不替用户选择别的群', async () => {
@@ -335,6 +619,7 @@ it('分工画成对齐的几行，Claude Code 自己那行写「我自己」；�
   const api = bridge(undefined, { 网店: { messages: [msg('claude', 'plan', '这样分：', 5, { tasks: [{ from: 'antigravity', text: '先查清慢在哪' }, { from: 'codex', text: '改掉' }, { from: 'claude', text: '做界面' }] }),
     msg('codex', 'failed', '没改成，见 [日志](https://example.com/a) ![图](https://example.com/b.png)\n- `a.ts` 报错', 2), msg('antigravity', 'stopped', '停了', 1), msg('claude', 'say', '知道了', 1)] } })
   await open(api)
+  openLogs()
   const [plan, failed, stopped, said] = screen.getAllByRole('article')
   expect(within(plan!).getAllByRole('term').map(item => item.textContent)).toEqual(['Antigravity', 'Codex', '我自己'])
   expect(within(plan!).getAllByRole('definition').map(item => item.textContent)).toEqual(['先查清慢在哪', '改掉', '做界面'])
@@ -344,21 +629,86 @@ it('分工画成对齐的几行，Claude Code 自己那行写「我自己」；�
   expect([plan, failed, stopped, said].map(item => item!.querySelector('p span[data-s]')?.textContent)).toEqual(['分工', '出错', '已停下', undefined])
 })
 
-it('正在干的每件一条，排在所有消息后面，内容原地换；很久没动静有提醒；Claude Code 自己那条没有看细节', async () => {
+it('Claude 同一步做了 10 秒以上，后面写已经多久；换了一步重新算，没带几点开始的不写', async () => {
+  const claude = { text: '正在跑命令', startedAt: now - 3 * min, lastAt: now, stepAt: now - 7_500 }
+  const api = bridge([group('网店', { busy: true })], { 网店: { messages: [msg('me', 'say', '弄快点', 3)], claude } })
+  await open(api)
+  const line = () => document.querySelector('[data-kind=live] [data-live] p')!.textContent
+  expect(line()).toBe('正在跑命令')
+  await tick(2_000)
+  expect(line()).toBe('正在跑命令')
+  await tick(1_000)
+  expect(line()).toBe('正在跑命令 · 已经 10 秒')
+  await tick(30_000)
+  expect(line()).toBe('正在跑命令 · 已经 40 秒')
+  await tick(50_000)
+  expect(line()).toBe('正在跑命令 · 已经 1 分钟')
+  api.store.get('网店')!.claude = { ...claude, text: '正在想', stepAt: Date.now() }
+  await tick(CHAT_REFRESH_MS)
+  expect(line()).toBe('正在想')
+  await tick(10_000)
+  expect(line()).toBe('正在想 · 已经 12 秒')
+  api.store.get('网店')!.claude = { text: '在做界面', startedAt: now - 3 * min, lastAt: now }
+  await tick(CHAT_REFRESH_MS + 20_000)
+  expect(line()).toBe('在做界面')
+})
+
+it('「已经多久」每秒只换那几个字，不重画整页；窗口看得见就接着走，看不见就停', async () => {
+  const api = bridge([group('网店', { busy: true })], { 网店: { messages: [msg('me', 'say', '弄快点', 3)], claude: { text: '正在跑命令', startedAt: now - 3 * min, lastAt: now, stepAt: now - 20_000 } } })
+  let drawn = 0
+  render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={(key, params) => { if (key === 'dispatch.groups') drawn++; return t(key, params) }} />)
+  await settle()
+  fireEvent.click(groupButton('网店'))
+  await settle()
+  const line = () => document.querySelector('[data-kind=live] [data-live] p')!.textContent
+  // 不在前面时不定时取数，画面只剩这几个字在变。
+  visible(true)
+  foreground(false)
+  await settle()
+  const before = drawn
+  await tick(20_000)
+  expect(line()).toBe('正在跑命令 · 已经 40 秒')
+  expect(drawn).toBe(before)
+  visible(false)
+  expect(vi.getTimerCount()).toBe(0)
+  await tick(20_000)
+  expect(line()).toBe('正在跑命令 · 已经 40 秒')
+  visible(true)
+  expect(line()).toBe('正在跑命令 · 已经 1 分钟')
+})
+
+it('正在干的每件一条，写在那件事里，内容原地换；很久没动静有提醒；Claude Code 自己那条没有看细节', async () => {
   const api = bridge([group('网店', { busy: true })], { 网店: { messages: [msg('me', 'say', '弄快点', 50)], runs: [run('codex-worker/a')], claude: { text: '在做界面', startedAt: now - 12 * min, lastAt: now - min } } })
   await open(api)
-  expect(feedText()).toEqual(['总总指挥14:10弄快点', 'CXCodex在干活14:59 更新打算加在满减之后。在跑测试干了 41 分钟看细节', 'CCClaude Code在干活14:59 更新在做界面干了 12 分钟'])
-  const live = screen.getAllByRole('article')[1]!
+  const lives = () => within(block('弄快点')).getAllByRole('article').filter(item => item.dataset.kind === 'live')
+  expect(blocks()).toEqual([['running', '弄快点']])
+  expect(lives().map(item => item.textContent)).toEqual(['CXCodex在干活14:59 更新打算加在满减之后。在跑测试干了 41 分钟看细节', 'CCClaude Code在干活14:59 更新在做界面干了 12 分钟'])
+  const live = lives()[0]!
   const chat = api.store.get('网店')!
   chat.runs = [run('codex-worker/a', 'running', { lastAt: now - 11 * min, steps: [{ at: now - 11 * min, kind: 'say', text: '改完了，准备交回。' }] })]
   chat.messages.push(msg('antigravity', 'report', '查清了。', 0))
   delete chat.claude
   await tick(CHAT_REFRESH_MS)
-  expect(feedText().slice(1)).toEqual(['AGAntigravity汇报15:00查清了。', 'CXCodex在干活14:49 更新改完了，准备交回。干了 41 分钟▲ 11 分钟没动静看细节'])
+  expect(lives().map(item => item.textContent)).toEqual(['CXCodex在干活14:49 更新改完了，准备交回。干了 41 分钟▲ 11 分钟没动静看细节'])
+  // 中途交回的那句不用翻过程就看得到。
+  expect(block('弄快点').textContent).toContain('查清了。')
   // 还是原来那一条，不是新增的。
-  expect(screen.getAllByRole('article')[2]).toBe(live)
+  expect(lives()[0]).toBe(live)
   fireEvent.click(within(live).getByRole('button', { name: '▲ 11 分钟没动静' }))
   expect(screen.getByRole('complementary', { name: t('dispatch.drawer') })).toBeTruthy()
+})
+
+it.each([['check', '写完了，正在验收'], ['review', '验收过了，正在审查']] as const)('脚本在 %s 时卡片和细节都写「%s」，不提没动静', async (gate, text) => {
+  const api = bridge([group('网店', { busy: true })], { 网店: { messages: [msg('me', 'say', '弄快点', 50)], runs: [run('codex-worker/a', 'running', { gate, lastAt: now - 11 * min, steps: [{ at: now - 11 * min, kind: 'say', text: '改完了，准备交回。' }] })] } })
+  await open(api)
+  const live = within(block('弄快点')).getAllByRole('article').find(item => item.dataset.kind === 'live')!
+  expect(live.textContent).toContain(text)
+  expect(live.textContent).not.toContain('没动静')
+  fireEvent.click(within(live).getByRole('button', { name: '看细节' }))
+  const drawer = screen.getByRole('complementary', { name: t('dispatch.drawer') })
+  await tick(0)
+  expect(drawer.textContent).toContain(text)
+  expect(drawer.textContent).not.toMatch(/没动静|前有动静/u)
 })
 
 const talk = (id: string, title: string, cwd: string, ago: number, more: Partial<MonitorSession> = {}): MonitorSession =>
@@ -375,8 +725,8 @@ it('另有对话也在改这个项目时，群头下面提示一条，标题点�
   await settle()
   fireEvent.click(groupButton('网店'))
   expect(note()!.textContent).toBe('Claude Code 里另有一个对话也在改这个项目：「把结算页改成两栏」，3 分钟前有动静。两边同时改容易撞车，最好等它做完再在这里开工。')
-  // 提示在群头下面、消息上方；群清单里不加东西。
-  expect(note()!.previousElementSibling?.tagName).toBe('HEADER')
+  // 提示在每件事上方；群清单里不加东西。
+  expect(note()!.previousElementSibling).toBeNull()
   expect(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).queryByText(/另有/u)).toBeNull()
   fireEvent.click(within(note()!).getByRole('button', { name: '把结算页改成两栏' }))
   expect(opened).toHaveBeenCalledWith(other)
@@ -398,33 +748,39 @@ it('另有对话也在改这个项目时，群头下面提示一条，标题点�
   expect(note()).toBeNull()
 })
 
-it('较早的事有了总结就缩成一行，点开是完整消息，再点收起；最新的那件和没总结的不缩', async () => {
-  const api = bridge(undefined, { 网店: { messages: [
-    msg('me', 'say', '夜间灰字看不清', 200), msg('claude', 'plan', '我来改', 199), msg('claude', 'summary', '灰字都提亮了。已经上线', 150),
-    msg('me', 'say', '没总结的事', 100), msg('codex', 'report', '做了一半', 90),
-    msg('me', 'say', '弄快点', 20), msg('claude', 'summary', '快了。', 1)] } })
+it('一件事一块：最近的一件摊开，更早的按天收成一行，点开是那件事，再点收起；过程默认收着', async () => {
+  const api = bridge(undefined, { 网店: told([
+    msg('me', 'say', '夜间灰字看不清', 1600), msg('claude', 'plan', '我来改', 1599), msg('claude', 'summary', '灰字都提亮了。已经上线', 1550),
+    msg('me', 'say', '没总结的事', 100, { task: 'new' }), msg('codex', 'report', '做了一半', 90),
+    msg('me', 'say', '弄快点', 20, { task: 'new' }), msg('claude', 'summary', '快了。', 1)]) })
   await open(api)
-  const fold = screen.getByRole('button', { expanded: false })
-  expect(fold.textContent).toBe('11:40总指挥：夜间灰字看不清总结Claude Code灰字都提亮了。12:30')
-  expect(feedText()).toEqual(['总总指挥13:20没总结的事', 'CXCodex汇报13:30做了一半', '总总指挥14:40弄快点', 'CCClaude Code总结14:59快了。'])
-  fireEvent.click(fold)
-  expect(feedText().slice(0, 3)).toEqual(['总总指挥11:40夜间灰字看不清', 'CCClaude Code分工11:41我来改', 'CCClaude Code总结12:30灰字都提亮了。已经上线'])
-  fireEvent.click(screen.getByRole('button', { expanded: true, name: /收起这件事/u }))
-  expect(feedText()).toHaveLength(4)
+  expect(blocks()).toEqual([['done', '弄快点']])
+  expect(screen.getAllByRole('heading', { level: 3 }).map(node => node.textContent)).toEqual(['弄快点', '今天', '昨天'])
+  expect(olds().map(button => button.textContent)).toEqual(['停着没总结的事做了一半13:30', '做完了夜间灰字看不清灰字都提亮了。13:10'])
+  expect(within(block('弄快点')).getByRole('button', { name: '看过程（2 条）' }).getAttribute('aria-expanded')).toBe('false')
+  expect(screen.queryAllByRole('article')).toEqual([])
+  fireEvent.click(olds()[1]!)
+  expect(block('夜间灰字看不清').textContent).toContain('灰字都提亮了。')
+  fireEvent.click(within(block('夜间灰字看不清')).getByRole('button', { name: '看过程（3 条）' }))
+  expect(screen.getAllByRole('article').map(item => item.textContent)).toEqual(['总总指挥12:20夜间灰字看不清'.replace('12:20', '昨天 12:20'), 'CCClaude Code分工昨天 12:21我来改', 'CCClaude Code总结昨天 13:10灰字都提亮了。已经上线'])
+  fireEvent.click(olds()[1]!)
+  expect(screen.queryByRole('region', { name: '夜间灰字看不清' })).toBeNull()
 })
 
 it('汇报右下角有看细节：任务里的链接和图片只当文字；停下这件活要确认，按下后不能重复点，没停下来有提示', async () => {
   const api = bridge([group('网店', { busy: true })], { 网店: { messages: [msg('antigravity', 'report', '查清了。慢在两处', 9, { run: 'agy-ask/z' })], runs: [run('codex-worker/a')] } })
   const page = await open(api)
   // 做完的活：看交回的报告，没有停下。
-  fireEvent.click(within(screen.getAllByRole('article')[0]!).getByRole('button', { name: t('dispatch.detail') }))
+  openLogs()
+  const article = (kind: string) => screen.getAllByRole('article').find(item => item.dataset.kind === kind)!
+  fireEvent.click(within(article('report')).getByRole('button', { name: t('dispatch.detail') }))
   await settle()
   expect(api.detail).toHaveBeenLastCalledWith('agy-ask/z')
   let drawer = page.getByRole('complementary', { name: t('dispatch.drawer') })
   expect(drawer.textContent).toContain('做完')
   expect(drawer.textContent).toContain('都改好了。')
   expect(within(drawer).queryByRole('button', { name: t('dispatch.stop') })).toBeNull()
-  fireEvent.click(within(screen.getAllByRole('article')[1]!).getByRole('button', { name: t('dispatch.detail') }))
+  fireEvent.click(within(article('live')).getByRole('button', { name: t('dispatch.detail') }))
   await settle()
   drawer = page.getByRole('complementary', { name: t('dispatch.drawer') })
   expect(api.detail).toHaveBeenLastCalledWith('codex-worker/a')
@@ -437,7 +793,7 @@ it('汇报右下角有看细节：任务里的链接和图片只当文字；停�
   expect(api.detail).toHaveBeenCalledTimes(asked + 1)
   fireEvent.click(within(drawer).getByRole('button', { name: t('dispatch.stop') }))
   const confirm = within(drawer).getByRole('alertdialog')
-  expect(confirm.textContent).toBe('停下「优惠金额计算」？Codex 会停下这件活，已经改的文件留着，由 Claude Code 接着处理。停下先不停')
+  expect(confirm.textContent).toBe('停下「优惠金额计算」？Codex 会停下这件活，已经改的文件留着。要接着做，再说一句就行。停下先不停')
   // Esc 先只收起确认。
   fireEvent.keyDown(document, { key: 'Escape' })
   expect(within(drawer).queryByRole('alertdialog')).toBeNull()
@@ -513,48 +869,52 @@ it('每个群各自记住没发出去的草稿，切群、换页都不丢；选�
   expect(screen.queryByRole('complementary')).toBeNull()
 })
 
-it('往上翻着看时新消息不拉着滚，底部出现「有新消息」；在底部附近就跟着滚', async () => {
-  const api = bridge(undefined, { 网店: { messages: [msg('me', 'say', '弄快点', 9)] } })
-  const page = await open(api)
-  const feed = page.container.querySelector('article')!.parentElement!.parentElement!
-  let top = 0
-  Object.defineProperties(feed, { scrollHeight: { get: () => 1000 }, clientHeight: { get: () => 300 }, scrollTop: { get: () => top, set: value => { top = value } } })
-  top = 200
-  fireEvent.scroll(feed)
-  api.store.get('网店')!.messages.push(msg('codex', 'report', '改好了。', 0))
-  await tick(CHAT_REFRESH_MS)
-  expect(top).toBe(200)
-  fireEvent.click(page.getByRole('button', { name: t('dispatch.fresh') }))
-  expect(top).toBe(1000)
-  expect(page.queryByRole('button', { name: t('dispatch.fresh') })).toBeNull()
-  top = 660
-  fireEvent.scroll(feed)
-  api.store.get('网店')!.messages.push(msg('claude', 'summary', '全做完了。', 0))
-  await tick(CHAT_REFRESH_MS)
-  expect(top).toBe(1000)
-  expect(page.queryByRole('button', { name: t('dispatch.fresh') })).toBeNull()
-  // 往上翻着时自己说了话，也回到底部。
-  top = 0
-  fireEvent.scroll(feed)
-  type('好')
-  fireEvent.keyDown(input(), { key: 'Enter' })
-  expect(top).toBe(1000)
+it('刷新时正在看的那条不动：上面多出内容就跟着挪；停在最上面时不挪', async () => {
+  let shift = 0
+  const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return (this as HTMLElement).dataset.msg ? new DOMRect(0, 300 + shift, 500, 100) : new DOMRect(0, 0, 500, 400)
+  })
+  try {
+    const api = bridge(undefined, { 网店: { messages: [msg('me', 'say', '弄快点', 9), msg('codex', 'report', '改了一半', 8)] } })
+    const page = await open(api)
+    openLogs()
+    const stream = page.container.querySelector<HTMLElement>('[class*=stream]')!
+    const article = screen.getAllByRole('article')[0]!
+    let top = 200
+    Object.defineProperty(stream, 'scrollTop', { get: () => top, set: value => { top = value } })
+    // 他刚点过那条里的内容：以它为准。
+    fireEvent.click(within(block('弄快点')).getByRole('button', { name: /^看过程/u })); fireEvent.click(within(block('弄快点')).getByRole('button', { name: /^看过程/u }))
+    expect(article).toBeTruthy()
+    for (const node of page.container.querySelectorAll('[data-keep]')) node.removeAttribute('data-keep')
+    fireEvent.scroll(stream)
+    shift = 80
+    api.store.get('网店')!.messages.push(msg('codex', 'report', '改好了。', 0))
+    await tick(CHAT_REFRESH_MS)
+    expect(top).toBe(280)
+    top = 0
+    fireEvent.scroll(stream)
+    shift = 160
+    api.store.get('网店')!.messages.push(msg('claude', 'say', '还差一点', 0))
+    await tick(CHAT_REFRESH_MS)
+    expect(top).toBe(0)
+  } finally { rect.mockRestore() }
 })
 
-it('点名：点头部的三家把「@名字」写进光标处；打 @ 弹出清单，上下键选、回车是选人不是发送，Esc 收起；消息里的 @名字 上那一家的颜色', async () => {
+it('点名：点「@」按钮在光标处弹出三家；打 @ 也弹出清单，上下键选、回车是选人不是发送，Esc 收起；消息里的 @名字 上那一家的颜色', async () => {
   // jsdom 没有文字高亮，补一个最小的，只看标了哪些字。
   const marks = new Map<string, Set<Range>>()
   vi.stubGlobal('Highlight', class extends Set<Range> {})
   vi.stubGlobal('CSS', { highlights: marks })
   const api = bridge(undefined, { 网店: { messages: [msg('me', 'say', '@Codex 改一下，@Antigravity 先查', 5), msg('claude', 'plan', '好，@Codex 来改 **@Codex**', 4)] } })
   const page = await open(api)
+  openLogs()
   const marked = (agent: string) => [...marks.get(`dispatch-at-${agent}`) ?? []].map(range => `${range.startContainer.parentElement!.closest('article')!.getAttribute('data-agent')}:${range.toString()}`)
   expect([marked('codex'), marked('antigravity'), marked('claude')]).toEqual([['me:@Codex', 'claude:@Codex', 'claude:@Codex'], ['me:@Antigravity'], []])
-  const members = within(page.getByRole('group', { name: t('dispatch.members') }))
-  expect(members.getAllByRole('button').map(button => [button.textContent, button.title])).toEqual([['CCClaude Code', '点名让 Claude Code 干'], ['CXCodex', '点名让 Codex 干'], ['AGAntigravity', '点名让 Antigravity 干']])
   type('先查再改')
   input().setSelectionRange(2, 2)
-  fireEvent.click(members.getByRole('button', { name: /Codex/u }))
+  fireEvent.click(page.getByRole('button', { name: t('dispatch.mention') }))
+  expect(input().value).toBe('先查 @再改')
+  fireEvent.mouseDown(within(page.getByRole('listbox')).getByRole('option', { name: /Codex/u }))
   expect(input().value).toBe('先查 @Codex 再改')
   expect([document.activeElement === input(), input().selectionStart]).toEqual([true, 10])
   const typeAt = (text: string) => fireEvent.change(input(), { target: { value: text, selectionStart: text.length, selectionEnd: text.length } })
@@ -580,7 +940,7 @@ it('点名：点头部的三家把「@名字」写进光标处；打 @ 弹出清
   typeAt('@没这个人')
   expect(list()).toBeNull()
   await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }) })
-  expect(api.say).toHaveBeenCalledWith('网店', '@没这个人', undefined, undefined, false)
+  expect(api.say).toHaveBeenCalledWith('网店', '@没这个人', undefined, undefined, false, undefined, api.store.get('网店')!.messages[0]!.id, expect.any(String))
   vi.unstubAllGlobals()
 })
 
@@ -720,13 +1080,13 @@ it('改过的行有「恢复默认」；模型选不到了的那一行说明要�
   expect(within(screen.getByRole('region', { name: 'Codex' })).queryByText(t('dispatch.roleNoModels'))).toBeNull()
 })
 
-function shell(dispatch: WorkbenchShellProps['dispatch'], sessions: MonitorSession[] = []) {
+function shell(dispatch: WorkbenchShellProps['dispatch'], sessions: MonitorSession[] = [], more: Partial<WorkbenchShellProps> = {}) {
   const snapshot: MonitorSnapshot = { sessions, running: 0, ready: true }
   return render(<WorkbenchShell t={t} useActivity={select => select({ steps: [], trace: [], files: [], file: null, sending: false, failed: false })} useMonitor={select => select(snapshot)}
-    dispatch={dispatch} projectUsage={async () => null} sessionOf={() => undefined} SessionProvider={({ children }) => <>{children}</>} renderSlot={() => null} />)
+    dispatch={dispatch} projectUsage={async () => null} sessionOf={() => undefined} SessionProvider={({ children }) => <>{children}</>} renderSlot={() => null} {...more} />)
 }
 const navNames = () => within(screen.getByRole('navigation', { name: t('rail.label') })).getAllByRole('button').map(button => button.getAttribute('aria-label'))
-  .filter(name => [t('monitor.overview'), t('dispatch.title'), t('dispatch.navWaiting'), t('usage.title'), t('monitor.sources'), t('rail.settings')].includes(name ?? ''))
+  .filter(name => [t('monitor.overview'), t('dispatch.title'), t('dispatch.navWaiting'), t('usage.title'), t('rail.settings')].includes(name ?? ''))
 
 it('从设置打开默认分工，改完返回设置，保存时不带隐藏的总负责', async () => {
   const api = bridge()
@@ -748,6 +1108,37 @@ it('从设置打开默认分工，改完返回设置，保存时不带隐藏的�
   expect(entry()).toBeTruthy()
 })
 
+it('在设置里开关了某家助手：回到「成效」「每日小结」「默认分工」先写正在读取，不拿开关之前的数字和清单顶着', async () => {
+  const api = bridge()
+  api.roleSnap = roleDefaults()
+  api.groups.mockResolvedValue({ at: now, groups: api.list, roles: true })
+  const agent = (jobs: number): EffectAgentSummary => ({ jobs, unfinished: 0, reworked: 0, checkFirstPass: { passed: 0, total: 0 }, reviewFirstPass: { passed: 0, total: 0 } })
+  api.effect.mockResolvedValue({ days: 7, at: now, outcomeSince: null, agents: { codex: agent(8), antigravity: agent(3) }, reviews: { total: 0, blocked: 0 }, top: [] })
+  api.recap.mockResolvedValue({ at: now, day: '2026-12-17', done: [], todo: [] } satisfies DayRecap)
+  let disabled: 'antigravity'[] = []
+  const get = async () => ({ version: '6.0.0', disabled })
+  shell(api, [], { settingsBridge: { get, set: get } })
+  await settle()
+  const go = async (name: string) => { fireEvent.click(screen.getByRole('button', { name })); await settle() }
+  const tab = async (name: string) => { fireEvent.click(screen.getByRole('tab', { name })); await settle() }
+  const panel = () => screen.getByRole('tabpanel').textContent
+  await go(t('dispatch.title')); await tab(t('dispatch.views.days')); await tab(t('dispatch.views.effect'))
+  expect(panel()).toContain('8 件')
+  await go(t('rail.settings')); await go(t('monitor.defaultRoles.openLabel'))
+  expect(modelBox('审查代码')).toBeTruthy()
+  fireEvent.keyDown(document, { key: 'Escape' }); await settle()
+  disabled = ['antigravity']
+  await act(async () => { window.dispatchEvent(new Event('monitor-settings-changed')) }); await settle()
+  // 都还没读回来。
+  for (const read of [api.effect, api.recap, api.roles]) read.mockImplementation(() => new Promise<never>(() => {}))
+  await go(t('monitor.defaultRoles.openLabel'))
+  expect([screen.queryAllByRole('combobox').length, screen.getByRole('region', { name: t('dispatch.roles') }).textContent]).toEqual([0, expect.stringContaining(t('dispatch.detailLoading'))])
+  await go(t('dispatch.title'))
+  expect([panel()!.includes('8 件'), panel()!.includes(t('dispatch.board.loading'))]).toEqual([false, true])
+  await tab(t('dispatch.views.days'))
+  expect(panel()).toContain(t('dispatch.board.loading'))
+})
+
 it('从调度页的提示点开另一个对话，看完能返回调度页', async () => {
   vi.useRealTimers()
   shell(bridge([group('网店', { session: 's-网店' })]), [talk('claude:/Users/me/.claude/projects/x/s-别的.jsonl', '把结算页改成两栏', '/Users/me/网店', 0, { activityAt: Date.now() - 2 * min })])
@@ -762,11 +1153,11 @@ it('从调度页的提示点开另一个对话，看完能返回调度页', asyn
   cleanup()
 })
 
-it('左栏顺序是总览、调度、项目用量、来源、设置；没装派活脚本或宿主没有这项能力时不出现调度', async () => {
+it('左栏顺序是总览、调度、项目用量、设置；没装派活脚本或宿主没有这项能力时不出现调度', async () => {
   vi.useRealTimers()
   const view = shell(bridge())
   await act(async () => {})
-  expect(navNames()).toEqual(['总览', '调度', '项目用量', '来源', '设置'])
+  expect(navNames()).toEqual(['总览', '调度', '项目用量', '设置'])
   fireEvent.click(screen.getByRole('button', { name: t('dispatch.title') }))
   expect(screen.getByRole('button', { name: t('dispatch.title') }).getAttribute('aria-current')).toBe('page')
   expect(screen.getByRole('region', { name: t('dispatch.title') })).toBeTruthy()
@@ -775,11 +1166,11 @@ it('左栏顺序是总览、调度、项目用量、来源、设置；没装派�
   none.groups.mockResolvedValue(null)
   shell(none)
   await act(async () => {})
-  expect(navNames()).toEqual(['总览', '项目用量', '来源', '设置'])
+  expect(navNames()).toEqual(['总览', '项目用量', '设置'])
   cleanup()
   shell(undefined)
   await act(async () => {})
-  expect(navNames()).toEqual(['总览', '项目用量', '来源', '设置'])
+  expect(navNames()).toEqual(['总览', '项目用量', '设置'])
 })
 
 it('有群在等回话时左栏「调度」带一个小标记和读屏说明；不在调度页也每 15 秒看一次，窗口不在前面就停', async () => {
@@ -836,10 +1227,12 @@ it('附件：选了文件马上排在输入框上方，图片是缩略图、文�
   expect(api.discard).toHaveBeenCalledWith('网店', 'f2')
   expect(sendButton().disabled).toBe(false)
   await act(async () => { fireEvent.click(sendButton()) })
-  expect(api.say).toHaveBeenCalledWith('网店', '', undefined, ['f9', 'f1'], false)
+  expect(api.say).toHaveBeenCalledWith('网店', '', undefined, ['f9', 'f1'], false, undefined, 'new', expect.any(String))
   expect(tray()).toBeNull()
   await settle()
   // 发出去的那条带着附件：图片显示缩略图，文件是卡片，点了用系统程序打开。
+  openLogs()
+  await settle()
   const [mine] = screen.getAllByRole('article')
   expect(within(mine!).getByRole('button', { name: t('dispatch.file.open', { name: '截图.png' }) }).querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,f9')
   const card = within(mine!).getByRole('button', { name: t('dispatch.file.open', { name: '需求.pdf' }) })
@@ -876,7 +1269,7 @@ it('附件：太大的、没存上的、超过个数的都说清原因；切群�
   api.say.mockResolvedValueOnce('failed')
   type('看看这些')
   await act(async () => { fireEvent.click(sendButton()) })
-  expect(api.say).toHaveBeenLastCalledWith('网店', '看看这些', undefined, expect.any(Array), false)
+  expect(api.say).toHaveBeenLastCalledWith('网店', '看看这些', undefined, expect.any(Array), false, undefined, 'new', expect.any(String))
   expect(screen.getByRole('alert').textContent).toBe('没发出去，再发一次。')
   expect(input().value).toBe('看看这些')
   expect(within(tray()!).getAllByRole('listitem')).toHaveLength(maxGroupFiles)
@@ -900,6 +1293,8 @@ it('附件：拖进来有高亮，松手就加；输入框里粘贴截图也算�
   // 发出去以后，消息里取不到缩略图的图片退回文件卡片。
   await act(async () => { fireEvent.click(sendButton()) })
   await settle()
+  openLogs()
+  await settle()
   expect(within(screen.getAllByRole('article')[0]!).getByRole('button', { name: t('dispatch.file.open', { name: 'image.png' }) }).textContent).toBe('image.png2 KB')
 })
 
@@ -915,7 +1310,7 @@ it('消息里的图片附件先占位再显示缩略图；只发了附件的话�
   expect(shot.querySelector('span')).not.toBeNull()
   await act(async () => { shown('data:image/png;base64,p1') })
   expect(shot.querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,p1')
-  expect(screen.getAllByRole('article')[0]!.textContent).toContain('首页这样改')
+  expect(block('首页这样改').textContent).toContain('你说的首页这样改')
 })
 
 it('话筒：边说边出的字接在原有草稿后面，录音中有计时；Esc 先停录音，最终的字留在输入框不发送', async () => {
@@ -983,7 +1378,7 @@ it('话筒：切走时最终文字还没回来，切回来锁住不能改、不�
   const api = bridge([group('网店'), group('知识库')])
   await open(api)
   const pick = (name: string) => fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getByRole('button', { name: new RegExp(name, 'u') }))
-  const member = () => within(screen.getByRole('group', { name: t('dispatch.members') })).getAllByRole('button')[0]!
+  const member = () => screen.getByRole('button', { name: t('dispatch.mention') })
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
   act(() => api.hearing!('同意'))
   let final!: (value: { text: string }) => void
@@ -996,6 +1391,8 @@ it('话筒：切走时最终文字还没回来，切回来锁住不能改、不�
   expect(input().readOnly).toBe(true)
   expect(sendButton().disabled).toBe(true)
   expect((member() as HTMLButtonElement).disabled).toBe(true)
+  // 说给谁也先不能换，免得字落到别的事上。
+  expect(picker().disabled).toBe(true)
   expect((screen.getByRole('button', { name: t('dispatch.mic.start') }) as HTMLButtonElement).disabled).toBe(true)
   await act(async () => { final({ text: '同意退款' }) })
   expect(input().value).toBe('同意退款')
@@ -1003,19 +1400,20 @@ it('话筒：切走时最终文字还没回来，切回来锁住不能改、不�
   expect(sendButton().disabled).toBe(false)
 })
 
-it('话筒：还没听到字时上一句发送失败退回，和接下来听到的字分两行', async () => {
+it('话筒：还没听到字时上一句发送失败退回，不混进接下来听到的字', async () => {
   const api = bridge()
   await open(api)
   type('首笔退款100')
   let answer!: (value: 'failed') => void
   api.say.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
   await act(async () => { fireEvent.click(sendButton()) })
+  aim()
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
   await act(async () => { answer('failed') })
   act(() => api.hearing!('50元另退'))
   api.stopListening.mockResolvedValueOnce({ text: '50元另退' })
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.stop') })) })
-  expect(input().value).toBe('首笔退款100\n50元另退')
+  expect([input().value, lostText()]).toEqual(['50元另退', '首笔退款100'])
 })
 
 it('话筒：录音时上一句发送失败退回，退回的话和录音的字都留着', async () => {
@@ -1025,6 +1423,7 @@ it('话筒：录音时上一句发送失败退回，退回的话和录音的字�
   let answer!: (value: 'failed') => void
   api.say.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
   await act(async () => { fireEvent.click(sendButton()) })
+  aim()
   expect(input().value).toBe('')
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
   act(() => api.hearing!('总数'))
@@ -1032,9 +1431,9 @@ it('话筒：录音时上一句发送失败退回，退回的话和录音的字�
   api.stopListening.mockImplementationOnce(() => new Promise(resolve => { final = resolve }))
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.stop') })) })
   await act(async () => { answer('failed') })
-  expect(input().value).toBe('上句\n总数')
+  expect([input().value, lostText()]).toEqual(['总数', '上句'])
   await act(async () => { final({ text: '总数改成十' }) })
-  expect(input().value).toBe('上句\n总数改成十')
+  expect([input().value, lostText()]).toEqual(['总数改成十', '上句'])
 })
 
 it('附件：发送中离开调度页、发送失败后回来，退回的附件和草稿看得见，下一句只带看得见的附件', async () => {
@@ -1053,7 +1452,7 @@ it('附件：发送中离开调度页、发送失败后回来，退回的附件�
   expect(input().value).toBe('看这张图')
   fireEvent.click(screen.getByRole('button', { name: t('dispatch.attach.remove', { name: '截图.png' }) }))
   await act(async () => { fireEvent.click(sendButton()) })
-  expect(api.say).toHaveBeenLastCalledWith('网店', '看这张图', undefined, undefined, false)
+  expect(api.say).toHaveBeenLastCalledWith('网店', '看这张图', undefined, undefined, false, undefined, 'new', expect.any(String))
 })
 
 it('话筒：点了停止、最终文字回来前不能改也不能发；助手自己停下时界面收尾', async () => {
@@ -1161,7 +1560,7 @@ it('换页回来时打开页面带的群清单还没有刚选的群，先不换�
   await settle()
   type('继续改结算页')
   await act(async () => { fireEvent.click(sendButton()) })
-  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined, undefined, false)
+  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined, undefined, false, undefined, 'new', expect.any(String))
 })
 
 it('换页回来时侧栏先刷新、调度页自己的清单还没到，也不切到同名的另一个群', async () => {
@@ -1180,12 +1579,12 @@ it('换页回来时侧栏先刷新、调度页自己的清单还没到，也不�
   await settle()
   type('继续改结算页')
   await act(async () => { fireEvent.click(sendButton()) })
-  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined, undefined, false)
+  expect(api.say).toHaveBeenLastCalledWith('dir:/Users/me/新群/shop', '继续改结算页', undefined, undefined, false, undefined, 'new', expect.any(String))
 })
 
 const ctx = (used: number, limit = 150_000, more: Partial<GroupContext> = {}): GroupContext => ({ used, limit, ...more })
-const useBox = () => screen.queryAllByRole('group').find(item => item.getAttribute('aria-label')?.startsWith('上下文')) ?? null
-const compactButton = () => screen.queryByRole('button', { name: /^(压缩|正在压缩)$/u }) as HTMLButtonElement | null
+const useBox = () => { menu(); return screen.queryAllByRole('group').find(item => item.getAttribute('aria-label')?.startsWith('上下文')) ?? null }
+const compactButton = () => { menu(); return screen.queryByRole('button', { name: /^(压缩|正在压缩)$/u }) as HTMLButtonElement | null }
 const tipOf = (box: HTMLElement) => document.getElementById(box.getAttribute('aria-describedby')!)!
 /** 换掉后台那个群的上下文，等下一次取聊天。 */
 async function setContext(api: ReturnType<typeof bridge>, key: string, context: GroupContext | undefined, more: Partial<GroupChat> = {}) {
@@ -1246,7 +1645,7 @@ it('点「压缩」：压的时候按钮写正在压缩、不能再点，输入�
   expect(input().readOnly).toBe(false)
   type('顺便看下首页')
   await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }) })
-  expect(api.say).toHaveBeenLastCalledWith('网店', '顺便看下首页', undefined, undefined, false)
+  expect(api.say).toHaveBeenLastCalledWith('网店', '顺便看下首页', undefined, undefined, false, undefined, 'new', expect.any(String))
 
   await act(async () => { finish() })
   await settle()
@@ -1269,23 +1668,23 @@ it('点「压缩」：压的时候按钮写正在压缩、不能再点，输入�
 it('没压成：每种原因一句看得懂的话，过几秒收起；本来就不大只是提一句，不算出错', async () => {
   const api = bridge([group('网店')], { 网店: { context: ctx(363_400) } })
   await open(api)
-  for (const kind of ['busy', 'not-installed', 'signed-out', 'folder-missing', 'failed'] as const) {
+  for (const kind of ['busy', 'interrupted', 'not-installed', 'signed-out', 'folder-missing', 'failed'] as const) {
     api.compact.mockResolvedValueOnce(kind)
-    await act(async () => { fireEvent.click(compactButton()!) })
+    await press(compactButton)
     expect(screen.getByRole('alert').textContent).toBe(t(`dispatch.compact.${kind}`))
     expect([compactButton()!.textContent, useBox()!.getAttribute('aria-label')]).toEqual(['压缩', '上下文 36.3万 / 15万，已经超过上限'])
   }
   await tick(6_000)
   expect(screen.queryByRole('alert')).toBeNull()
   api.compact.mockRejectedValueOnce(new Error('断了'))
-  await act(async () => { fireEvent.click(compactButton()!) })
+  await press(compactButton)
   expect(screen.getByRole('alert').textContent).toBe('没压缩成，再试一次。')
   // 再点一次，上一句先收起。
   api.compact.mockResolvedValueOnce('small')
-  await act(async () => { fireEvent.click(compactButton()!) })
+  await press(compactButton)
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.getAllByRole('status').map(item => item.textContent)).toContain('现在还不大，不用压缩。')
-  expect(api.compact).toHaveBeenCalledTimes(7)
+  expect(api.compact).toHaveBeenCalledTimes(8)
 })
 
 it('Claude Code 正在说话或动手时不能压缩，提示等这一轮做完', async () => {
@@ -1297,7 +1696,7 @@ it('Claude Code 正在说话或动手时不能压缩，提示等这一轮做完'
   // 只有 Codex、Antigravity 在干活时可以压。
   await setContext(api, '网店', ctx(363_400), { runs: [run('codex-worker/a')] })
   expect([compactButton()!.hasAttribute('aria-disabled'), compactButton()!.title]).toEqual([false, t('dispatch.compact.tip')])
-  await act(async () => { fireEvent.click(compactButton()!) })
+  await press(compactButton)
   expect(api.compact).toHaveBeenCalledTimes(1)
 })
 
@@ -1324,7 +1723,7 @@ it('压缩的状态和提示按群记：切到别的群看不到，切回来还�
   expect(screen.getAllByRole('status').map(item => item.textContent)).toContain('现在还不大，不用压缩。')
   // 另一个群压成了，这个群的头上不写。
   await pick('知识库')
-  await act(async () => { fireEvent.click(compactButton()!) })
+  await press(compactButton)
   await settle()
   expect(useBox()!.textContent!.startsWith('已压缩 8万 → 2.1万')).toBe(true)
   await pick('网店')
@@ -1457,7 +1856,7 @@ it('审查代码留在 Codex 组原位置，模型下拉按 Codex 和 Antigravit
   expect([...agySection.querySelectorAll('li[data-role]')].map(el => el.getAttribute('data-role'))).toEqual(['agy-write', 'agy-read', 'agy-plan', 'agy-copy'])
 
   // 说明文字明确「碰到钱……强度自动至少很深」只对 Codex 成立。
-  const desc = within(rowOf('审查代码')).getByText(/上线前把关/u).textContent
+  const desc = within(rowOf('审查代码')).getByText(/改完先把关/u).textContent
   expect(desc).toContain('用 Codex')
   expect(desc).toContain('很深')
 
@@ -1498,12 +1897,62 @@ it('Antigravity 清单读不到时审查代码仍可选 Codex；两家都读不�
   expect(within(rowOf('审查代码')).queryByRole('button')).toBeNull()
 })
 
+it('审查代码现在选的那一家清单没读到：这一行写明先留着、可以换成哪家；Codex 没读到时组头不说审查也不能改', async () => {
+  const agy = (snap: RolesSnapshot) => snap.roles.map(item => item.id === 'codex-review' ? { ...item, agent: 'antigravity' as const, model: 'gemini-4-carbon', effort: 'high', changed: true } : item)
+  const { api } = await openRoles(snap => ({ roles: agy(snap), models: { ...snap.models, antigravity: [] } }))
+  expect(rowOf('审查代码').textContent).toContain(t('dispatch.roleOtherOnly', { agent: 'Antigravity', other: 'Codex' }))
+  expect(rowOf('写关键代码').textContent).not.toContain('没读到')
+  await act(async () => { fireEvent.change(modelBox('审查代码'), { target: { value: 'gpt-6.3-astra' } }) }); await settle()
+  expect(api.setRole).toHaveBeenLastCalledWith('codex-review', expect.objectContaining({ model: 'gpt-6.3-astra' }))
+  cleanup(); resetDispatchMemory()
+  // 反过来：Codex 的没读到，审查还能换成 Antigravity 的。
+  await openRoles(snap => ({ ...snap, models: { ...snap.models, codex: [] } }))
+  const codex = screen.getByRole('region', { name: 'Codex' })
+  expect([codex.textContent!.includes(t('dispatch.roleNoModels')), codex.textContent!.includes(t('dispatch.roleNoModelsButReview'))]).toEqual([false, true])
+  expect(modelBox('审查代码').disabled).toBe(false)
+  expect(rowOf('审查代码').textContent).toContain(t('dispatch.roleOtherOnly', { agent: 'Codex', other: 'Antigravity' }))
+  cleanup(); resetDispatchMemory()
+  // 清单都读到了、两家都没读到，这一行都不写。
+  for (const models of [{}, { codex: [], antigravity: [] }]) {
+    await openRoles(snap => ({ ...snap, models: { ...snap.models, ...models } }))
+    expect(rowOf('审查代码').textContent).not.toContain('没读到')
+    cleanup(); resetDispatchMemory()
+  }
+})
+
+it('在设置里关掉的助手：写明是关掉了、打开后才能选，不叫他去查登录；Codex 和 Antigravity 一个说法，没读到清单的照旧', async () => {
+  const says = (key: 'dispatch.roleOff' | 'dispatch.roleOffButReview' | 'dispatch.roleNoModels', agent: string) => t(key, { agent })
+  const part = (name: string) => screen.getByRole('region', { name })
+  const boxes = (name: string) => within(part(name)).getAllByRole('combobox').filter(box => !(box as HTMLSelectElement).disabled).map(box => box.getAttribute('aria-label'))
+  // 关掉 Antigravity：后台给的是空清单；审查正选着它的模型。
+  await openRoles(snap => ({ off: ['antigravity'], models: { ...snap.models, antigravity: [] }, roles: snap.roles.map(item => item.id === 'codex-review' ? { ...item, agent: 'antigravity' as const, model: 'gemini-4-carbon', effort: 'high', changed: true } : item) }))
+  expect(part('Antigravity').textContent).toContain(says('dispatch.roleOff', 'Antigravity'))
+  expect(boxes('Antigravity')).toEqual([])
+  expect(screen.getByText(says('dispatch.roleOff', 'Antigravity')).dataset.off).toBe('')
+  expect(rowOf('审查代码').textContent).toContain(t('dispatch.roleOtherOff', { agent: 'Antigravity', other: 'Codex' }))
+  expect(screen.getByRole('region', { name: t('dispatch.roles') }).textContent).not.toMatch(/没读到|没有读到|已登录/u)
+  cleanup(); resetDispatchMemory()
+  // 关掉 Codex：本机还留着它的清单，一样不能选，也不说「原来选的用不了了」；审查还能换成 Antigravity 的。
+  await openRoles(snap => ({ ...snap, off: ['codex'], roles: snap.roles.map(item => item.agent === 'codex' ? { ...item, missing: true as const } : item) }))
+  expect(part('Codex').textContent).toContain(says('dispatch.roleOffButReview', 'Codex'))
+  expect([shown(modelBox('写关键代码')), modelBox('写关键代码').disabled, modelBox('审查代码').disabled]).toEqual(['GPT-6.3 Astra', true, false])
+  expect(optionTexts(modelBox('审查代码')).slice(1)).toEqual(['Gemini 4 Neon', 'Gemini 4 Argon', 'Gemini 4 Carbon'])
+  expect(rowOf('审查代码').textContent).toContain(t('dispatch.roleOtherOff', { agent: 'Codex', other: 'Antigravity' }))
+  expect(within(part('Codex')).queryByRole('alert')).toBeNull()
+  cleanup(); resetDispatchMemory()
+  // 一家关掉、一家没读到：各说各的。
+  await openRoles(snap => ({ ...snap, off: ['codex'], models: { ...snap.models, antigravity: [] } }))
+  expect(part('Codex').textContent).toContain(says('dispatch.roleOff', 'Codex'))
+  expect(screen.getByText(t('dispatch.roleNoModels')).dataset.off).toBeUndefined()
+  expect(part('Antigravity').textContent).not.toContain(says('dispatch.roleOff', 'Antigravity'))
+})
+
 it('离开页面期间过期的压缩提示，回来时一下也不显示；没过期的还在', async () => {
   const api = bridge([group('网店')], { 网店: { context: ctx(363_400) } })
   const view = () => render(<DispatchPage bridge={api} initial={{ at: now, groups: api.list }} t={t} />)
   let page = await open(api)
   api.compact.mockResolvedValueOnce('failed')
-  await act(async () => { fireEvent.click(compactButton()!) })
+  await press(compactButton)
   expect(screen.getByRole('alert').textContent).toBe('没压缩成，再试一次。')
   page.unmount()
   await tick(3_000)
@@ -1531,7 +1980,7 @@ it('打开调度先看「全部项目」：四段按顺序列，空的不显示�
   expect(section('done')).toBeNull()
   expect(section('running')!.textContent).toContain('网店Codex群外派的刚刚整理文案')
   expect(boardRow().textContent).toContain('2 件等你 · 1 件卡住 · 1 件在推进')
-  expect(within(groupButton('网店')).getByRole('img', { name: '2 个问题等你拍板' }).textContent).toBe('2')
+  expect(within(groupButton('网店')).getByRole('img', { name: '2 件等你' }).textContent).toBe('2')
   expect(within(groupButton('知识库')).queryByRole('img')).toBeNull()
   api.boardItems = [item('blocked', 'c', '额度用完了。', 30)]
   await tick(DISPATCH_REFRESH_MS)
@@ -1551,7 +2000,7 @@ it('总看板还没读到时写「正在读取」，不先说没有要处理的�
   expect(boardRow().textContent).not.toContain(t('dispatch.board.idle'))
 })
 
-it('在总看板点选项只回那一题并立刻收走；没送到就留着并说原因', async () => {
+it('在总看板点选项只回那一题，留在原位停用到读回来；没送到能重新点并说原因', async () => {
   const api = bridge()
   api.boardItems = [item('ask', 'a', '要上线吗？', 5, { options: ['上线', '等等'] }), item('ask', 'b', '留哪一版？', 9, { options: ['新版'] })]
   await open(api, null)
@@ -1561,6 +2010,11 @@ it('在总看板点选项只回那一题并立刻收走；没送到就留着并�
   expect(section('ask')!.textContent).toContain('要上线吗？')
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '回答「网店」：上线' })) })
   expect(api.say).toHaveBeenLastCalledWith('网店', '上线', 'a')
+  // 还没读回来：卡片在原位，连同别的题都点不动。
+  expect(section('ask')!.textContent).toContain(t('dispatch.answering', { option: '上线' }))
+  expect(screen.getAllByRole('button', { name: /^回答/u }).every(button => (button as HTMLButtonElement).disabled)).toBe(true)
+  api.boardItems = api.boardItems.slice(1)
+  await tick(DISPATCH_REFRESH_MS)
   expect(section('ask')!.textContent).not.toContain('要上线吗？')
   expect(section('ask')!.textContent).toContain('留哪一版？')
 })
@@ -1603,6 +2057,7 @@ it('在总看板直接回答的问题写全原文，标识符一个字都不少'
   api.boardItems = [item('ask', 'a', '删除表 user_test 吗？\n另一张 usertest 不动。', 5, { options: ['删除'] })]
   await open(api, null)
   expect(section('ask')!.textContent).toContain('删除表 user_test 吗？')
+  fireEvent.click(within(section('ask')!).getByRole('button', { name: /^看背景/u }))
   expect(section('ask')!.textContent).toContain('另一张 usertest 不动。')
   // 读屏听到的也是原题：打开的按钮念全文，回答的按钮指着原题。
   expect(within(section('ask')!).getAllByRole('button')[0]!.getAttribute('aria-label')).toContain('删除表 user_test 吗？')
@@ -1662,9 +2117,7 @@ it('从总看板跳到群里那条时只滚消息列表，不推动外面的框'
 
 /** 一个群的聊天，任务照正式的算法从消息里算出来。 */
 const told = (messages: GroupMessage[], change: (tasks: GroupTask[]) => void = () => {}): Partial<GroupChat> => { const tasks = groupTasks(messages, [], false); change(tasks); return { messages, tasks } }
-const card = () => screen.queryByRole('region', { name: t('dispatch.task') })
 const spent = (word: string) => screen.queryAllByRole('group').find(item => item.getAttribute('aria-label')?.startsWith(word)) ?? null
-const feedBox = () => screen.getAllByRole('article')[0]!.parentElement!.parentElement!
 /** 一件做到一半卡住的事：分了工、一家交了成果、一家出错、总指挥又补了一句要求。 */
 const stuck = () => [
   msg('me', 'say', '把结算页改成一步', 60, { id: 'start' }),
@@ -1674,167 +2127,170 @@ const stuck = () => [
   msg('me', 'say', '金额保留两位小数', 30),
 ]
 
-it('两件事各有自己的标准，旧核对结果打开原来的任务卡', async () => {
+it('两件事各有自己的标准，互不串；核对结果归到它说的那件，点它打开那件的清单', async () => {
   const before = [msg('me', 'say', '首页太慢', 300, { id: 'old' }),
-    msg('claude', 'plan', '先看图片', 299, { goal: '加快首页' }), msg('claude', 'summary', '好了', 290),
-    msg('claude', 'status', '逐条核对完了', 289, { accept: 'old' })]
-  const api = bridge([group('网店')], { 网店: told([...before, ...stuck()], tasks => {
+    msg('claude', 'plan', '先看图片', 299, { goal: '加快首页' }), msg('claude', 'summary', '好了', 290)]
+  // 核对结果晚到，那时已经在做下一件了。
+  const api = bridge([group('网店')], { 网店: told([...before, ...stuck(), msg('claude', 'status', '逐条核对完了', 1, { accept: 'old' })], tasks => {
     for (const task of tasks) task.acceptance = { doer: ['claude'], items: [{ id: '标准', text: task.id + '的标准', state: 'unsure', why: '缺少依据' }] }
   }) })
   await open(api)
-  fireEvent.click(screen.getByRole('button', { expanded: false, name: /首页太慢|加快首页/u }))
+  const old = () => blockAt('old')
+  expect(old()).toBeUndefined()
+  expect(blockAt('start')!.textContent).toContain('start的标准')
+  expect(blockAt('start')!.textContent).not.toContain('old的标准')
+  expect(blockAt('start')!.textContent).not.toContain('逐条核对完了')
+  fireEvent.click(screen.getByRole('button', { expanded: false, name: /加快首页/u }))
   await settle()
-  expect(screen.getAllByText('old的标准')).toHaveLength(1)
-  fireEvent.click(screen.getByRole('button', { name: t('dispatch.accept.result') }))
+  expect(old()!.querySelectorAll('[data-accept]')).toHaveLength(1)
+  expect(old()!.querySelector('[data-accept]')!.textContent).toContain('old的标准')
+  expect(old()!.textContent).not.toContain('start的标准')
+  fireEvent.click(within(old()!).getByRole('button', { name: t('dispatch.accept.result') }))
   await settle()
-  expect(card()!.textContent).toContain('old的标准')
-  expect(card()!.textContent).not.toContain('start的标准')
+  expect((document.activeElement as HTMLElement).dataset.accept).toBe('old')
 })
 
-it('任务卡固定在消息上方：目标、最新要求、每家做到哪、卡在哪、成果和状态；没有的那几样不占地方，没说过事的群没有卡片', async () => {
+it('一件事一块写全：你说的、卡在哪、每家做到哪、成果和状态；没有的那几样不占地方，没说过事的群写还没开工', async () => {
   const api = bridge([group('网店'), group('知识库'), group('空群')], { 网店: told(stuck()), 知识库: told([msg('me', 'say', '查一下去年的报价', 5)]) })
   await open(api, '网店')
-  const box = card()!
-  // 卡片在消息列表外面、紧挨在它上方，消息滚动时不跟着走。
-  expect(box.contains(screen.getAllByRole('article')[0]!)).toBe(false)
-  expect(box.nextElementSibling!.contains(feedBox())).toBe(true)
-  expect(within(box).getByRole('button', { name: '结算页改成一步完成', expanded: true })).toBeTruthy()
-  expect(box.dataset.state).toBe('blocked')
-  expect(box.querySelector('header')!.textContent).toBe('结算页改成一步完成卡住了')
-  const facts = [...box.querySelectorAll('dt')].map(term => [term.textContent, term.nextElementSibling!.textContent])
-  expect(facts).toEqual([
-    ['卡在哪', '跑测试时沙箱拦了写入。'],
-    ['最新要求', '金额保留两位小数'],
-    ['做到哪', 'CXCodex：改金额计算没做成AGAntigravity：查支付文档做完CCClaude Code：改界面等着'],
-    ['成果', '支付文档要点.md支付平台说明'],
-  ])
-  expect([...box.querySelectorAll('li[data-state]')].map(item => (item as HTMLElement).dataset.state)).toEqual(['failed', 'done', 'waiting'])
+  const box = block('结算页改成一步完成')
+  expect(box.querySelector('header')!.textContent).toBe('出错停下结算页改成一步完成14:30')
+  expect(box.textContent).toContain('你说的金额保留两位小数')
+  expect(box.textContent).toContain('跑测试时沙箱拦了写入。先停下了。')
+  expect(within(box).getAllByRole('heading', { level: 4 }).map(node => node.textContent)).toEqual(['做到哪', '成果'])
+  expect([...box.querySelectorAll<HTMLElement>('li[data-state]')].map(item => [item.dataset.state, item.textContent])).toEqual([['failed', 'CXCodex：改金额计算没做成'], ['done', 'AGAntigravity：查支付文档做完'], ['waiting', 'CCClaude Code：改界面等着']])
+  expect(within(within(box).getByRole('list', { name: t('dispatch.results') })).getAllByRole('button').map(button => button.textContent)).toEqual(['支付文档要点.md', '支付平台说明'])
 
-  // 只说过一句、还没分工：没有「最新要求」「卡在哪」「成果」，做到哪按状态写一句。
+  // 只说过一句、还没分工：没有「做到哪」「成果」，按状态写一句。
   fireEvent.click(groupButton('知识库'))
   await settle()
-  expect(card()!.querySelector('header')!.textContent).toBe('查一下去年的报价停着')
-  expect([...card()!.querySelectorAll('dt')].map(term => [term.textContent, term.nextElementSibling!.textContent])).toEqual([['做到哪', t('dispatch.task.bare.idle')]])
+  expect(blocks()).toEqual([['idle', '查一下去年的报价']])
+  expect(block('查一下去年的报价').textContent).toContain(t('dispatch.task.bare.idle'))
+  expect(within(block('查一下去年的报价')).queryAllByRole('heading', { level: 4 })).toEqual([])
 
   fireEvent.click(groupButton('空群'))
   await settle()
-  expect(card()).toBeNull()
+  expect(blocks()).toEqual([])
+  expect(screen.getByRole('heading', { level: 3, name: t('dispatch.empty.title') })).toBeTruthy()
+  expect(document.activeElement).toBe(input())
 })
 
-it('任务卡的五种状态各有一块牌子：正在做、等你拍板、卡住了、做完了、停着', async () => {
-  const api = bridge([group('网店')], { 网店: told(stuck()) })
+it('他自己点停的不用出错的红框，写明文件留着、再说一句就接着干', async () => {
+  const api = bridge([group('网店')], { 网店: told([msg('me', 'say', '改结算页', 9), msg('claude', 'stopped', '都停下了，已经改的文件留着。再说一句就接着干。', 5)]) })
+  await open(api)
+  const box = block('改结算页')
+  expect(box.dataset.look).toBe('stopped')
+  expect(box.querySelector('[data-calm]')!.textContent).toContain('已经改的文件留着。再说一句就接着干')
+  expect(document.body.textContent).not.toMatch(/件出错|出错停下/u)
+})
+
+it('每种状态各有一块牌子，群头写有几件要他处理', async () => {
+  const api = bridge([group('网店')], { 网店: told([msg('me', 'say', '改结算页', 9)]) })
   await open(api)
   const seen: string[] = []
-  for (const state of ['running', 'waiting', 'blocked', 'done', 'idle'] as const) {
+  for (const state of ['running', 'waiting', 'blocked', 'stopped', 'done', 'idle'] as const) {
     api.store.get('网店')!.tasks = [{ ...api.store.get('网店')!.tasks[0]!, state }]
     await tick(CHAT_REFRESH_MS)
-    seen.push(card()!.querySelector('header span')!.textContent!)
+    seen.push(block('改结算页').querySelector('header span')!.textContent! + '｜' + screen.getByRole('heading', { level: 2, name: '网店' }).nextElementSibling!.textContent)
   }
-  expect(seen).toEqual(['正在做', '等你拍板', '卡住了', '做完了', '停着'])
+  expect(seen).toEqual(['在做｜1 件在做', '等你拍板｜1 件等你', '出错停下｜1 件出错', '已停下｜1 件已停下', '做完了｜没有要你处理的事', '停着｜没有要你处理的事'])
 })
 
-it('任务卡能收成一行，每个群各自记住；做完的默认收着，换了一件事或这件事又有新动静就回到默认', async () => {
-  const api = bridge([group('网店'), group('知识库')], { 网店: told(stuck()), 知识库: told([msg('me', 'say', '查报价', 9), msg('claude', 'summary', '查到了，去年是 3 万。', 8)]) })
-  const page = await open(api, '网店')
-  const toggle = () => within(card()!).getByRole('button', { name: /结算页|查报价|导出/u })
-  fireEvent.click(toggle())
-  expect(toggle().getAttribute('aria-expanded')).toBe('false')
-  // 收起只剩一行：目标和状态。
-  expect(card()!.textContent).toBe('结算页改成一步完成卡住了')
+it('长回报展开后，剩下的一开头就是缩进的代码：照代码显示，第一行的缩进不丢', async () => {
+  const code = '    const a = 1\n      const b = 2'
+  await open(bridge(undefined, { 网店: { messages: [msg('me', 'say', '看看', 5), msg('claude', 'summary', `改好了，代码是这样。\n\n${code}\n\n完了。`, 1)] } }))
+  fireEvent.click(screen.getByRole('button', { name: /^看全部/u })); await settle()
+  expect(document.querySelector('[data-block] pre')?.textContent).toMatch(/const a = 1 *\n  const b = 2/u)
+})
+it('正在读取、读不到各写一句，不当成空的群；读到了就换成内容', async () => {
+  const api = bridge([group('网店', { last: msg('claude', 'say', '在做', 1) })], { 网店: { messages: [msg('me', 'say', '改结算页', 9)] } })
+  let answer!: (value: GroupChat | null) => void
+  api.chat.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  await open(api)
+  expect(screen.getByRole('status').textContent).toBe(t('dispatch.group.loading'))
+  await act(async () => { answer(null) })
+  expect(screen.getByRole('status').textContent).toBe(t('dispatch.group.unread'))
+  expect(screen.queryByText(t('dispatch.empty.title'))).toBeNull()
+  await tick(CHAT_REFRESH_MS)
+  expect(blocks()).toEqual([['idle', '改结算页']])
+  expect(screen.queryByRole('status')).toBeNull()
+})
 
-  // 另一个群的事做完了，默认就是一行；点开后各记各的。
+it('展开了的都记着：刷新、切群、换页回来不收回去；打到一半的字和焦点也在', async () => {
+  const api = bridge([group('网店'), group('知识库')], { 网店: told([msg('me', 'say', '首页太慢', 1500), msg('claude', 'summary', '快了一半。', 1490), ...stuck()]) })
+  const page = await open(api, '网店')
+  const state = () => [olds()[0]!.getAttribute('aria-expanded'), within(block('结算页改成一步完成')).getByRole('button', { name: /^看过程/u }).getAttribute('aria-expanded')]
+  expect(state()).toEqual(['false', 'false'])
+  fireEvent.click(olds()[0]!)
+  fireEvent.click(within(block('结算页改成一步完成')).getByRole('button', { name: /^看过程/u }))
+  type('打到一半')
+  input().focus()
+  api.store.get('网店')!.messages.push(msg('codex', 'report', '又改了一处', 0))
+  await tick(CHAT_REFRESH_MS)
+  expect([...state(), input().value, document.activeElement === input()]).toEqual(['true', 'true', '打到一半', true])
   fireEvent.click(groupButton('知识库'))
   await settle()
-  expect([toggle().getAttribute('aria-expanded'), card()!.textContent]).toEqual(['false', '查报价做完了'])
-  fireEvent.click(toggle())
-  expect(card()!.querySelector('dd')!.textContent).toBe(t('dispatch.task.bare.done'))
   fireEvent.click(groupButton('网店'))
   await settle()
-  expect(toggle().getAttribute('aria-expanded')).toBe('false')
-  // 换页再回来也记得。
+  expect([...state(), input().value]).toEqual(['true', 'true', '打到一半'])
   page.unmount()
   await open(api)
-  expect(toggle().getAttribute('aria-expanded')).toBe('false')
-
-  // 这件事做完了：回到默认（收着）；之后开了新的一件：默认展开。
-  api.store.get('网店')!.tasks = [{ ...api.store.get('网店')!.tasks[0]!, state: 'done' }]
-  await tick(CHAT_REFRESH_MS)
-  expect(toggle().getAttribute('aria-expanded')).toBe('false')
-  fireEvent.click(toggle())
-  expect(toggle().getAttribute('aria-expanded')).toBe('true')
-  const next = msg('me', 'say', '再做个导出', 0)
-  api.store.get('网店')!.messages.push(next)
-  api.store.get('网店')!.tasks = [{ id: next.id, goal: '再做个导出', state: 'running', steps: [], results: [], startedAt: next.at, lastAt: next.at }, ...api.store.get('网店')!.tasks]
-  await tick(CHAT_REFRESH_MS)
-  expect([toggle().getAttribute('aria-expanded'), card()!.querySelector('dd')!.textContent]).toEqual(['true', t('dispatch.task.bare.running')])
-
-  // 干着时手动收起，做完再接着做：旧的收起不再算数。
-  fireEvent.click(toggle())
-  const now = api.store.get('网店')!
-  for (const state of ['done', 'running'] as const) {
-    now.tasks = [{ ...now.tasks[0]!, state }, ...now.tasks.slice(1)]
-    await tick(CHAT_REFRESH_MS)
-  }
-  expect(toggle().getAttribute('aria-expanded')).toBe('true')
-  // 看着「之前的事」时换了一件，清单收起，露出新的这件。
-  const past = () => within(card()!).getByRole('button', { name: t('dispatch.task.past') })
-  fireEvent.click(past())
-  expect(past().getAttribute('aria-expanded')).toBe('true')
-  now.tasks = [{ ...now.tasks[0]!, id: '又一件' }, ...now.tasks]
-  await tick(CHAT_REFRESH_MS)
-  expect(past().getAttribute('aria-expanded')).toBe('false')
+  expect([...state(), input().value]).toEqual(['true', 'true', '打到一半'])
 })
 
-it('点「卡在哪」和「之前的事」里的一条，只滚消息列表到那条消息；缩起的旧事先展开；开头已经翻不到的那件点不了', async () => {
+it('等他定的排最前；他正在打字时先不换位置，字没了再换', async () => {
+  const api = bridge([group('网店'), thing('网店#1', '补测试', {}, { busy: true }), thing('网店#2', '改结算页', { openedAt: now - 90 * min }, { busy: true })],
+    { '网店#1': { messages: [msg('me', 'say', '补测试', 30)], runs: [run('a')] }, '网店#2': { messages: [msg('me', 'say', '改结算页', 90)], runs: [run('b')] } })
+  await open(api, '网店')
+  expect(blocks()).toEqual([['running', '补测试'], ['running', '改结算页']])
+  aim('补测试')
+  type('再补两条')
+  input().focus()
+  api.store.get('网店#2')!.messages.push(msg('claude', 'ask', '留哪一版？', 0, { options: ['新版', '旧版'] }))
+  await tick(CHAT_REFRESH_MS)
+  expect(blocks()).toEqual([['running', '补测试'], ['ask', '改结算页']])
+  type('')
+  await tick(CHAT_REFRESH_MS)
+  expect(blocks()).toEqual([['ask', '改结算页'], ['running', '补测试']])
+  expect(document.activeElement).toBe(input())
+})
+
+it('从总看板跳到某条消息：收着的那件和「看过程」自动展开，只滚这一列，焦点落上去', async () => {
   const into = vi.fn(), prior = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
   Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: into })
   const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     return (this as HTMLElement).dataset.msg ? new DOMRect(0, 900, 500, 100) : new DOMRect(0, 100, 500, 400)
   })
   try {
-    const before = [msg('me', 'say', '首页太慢', 300, { id: 'old' }), msg('claude', 'summary', '首页快了一半。图片改成按需加载。', 290)]
-    const api = bridge([group('网店')], { 网店: told([...before, ...stuck()], tasks => {
-      tasks[1]!.tokens = { claude: 2_000_000, codex: 1_100_000 }
-      // 更早的一件：开头那句已经不在最近 400 条里。
-      tasks.push({ id: 'gone', goal: '换支付渠道', state: 'done', steps: [], results: [], summary: '换好了。', startedAt: now - 900 * min, lastAt: now - 800 * min })
-    }) })
-    await open(api)
-    // 旧的那件缩成了一行，里面的消息还没画出来。
-    expect(screen.getByRole('button', { expanded: false, name: /首页太慢/u })).toBeTruthy()
-    const feed = feedBox()
-    fireEvent.click(within(card()!).getByRole('button', { name: '到群里看这条：跑测试时沙箱拦了写入。' }))
-    expect((document.activeElement as HTMLElement).dataset.msg).toBe('fail')
-    // 那条在列表顶往下 800，列表高 400、它高 100：滚 650 正好居中。
-    expect(feed.scrollTop).toBe(650)
-
-    const pastButton = within(card()!).getByRole('button', { name: t('dispatch.task.past') })
-    expect(pastButton.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(pastButton)
-    const rows = within(within(card()!).getByRole('list', { name: t('dispatch.task.past') })).getAllByRole('button')
-    expect(rows.map(row => [row.textContent, (row as HTMLButtonElement).disabled])).toEqual([
-      ['首页太慢做完了10:10首页快了一半。用了 310 万', false], ['换支付渠道做完了01:40换好了。', true]])
-    expect(rows[1]!.title).toBe(t('dispatch.task.pastGone'))
-    fireEvent.click(rows[0]!)
+    const api = bridge([group('网店')], { 网店: told([msg('me', 'say', '首页太慢', 1500), msg('codex', 'report', '图片太大。', 1495, { id: 'old' }), msg('claude', 'summary', '快了一半。', 1490), ...stuck()]) })
+    api.boardItems = [item('done', 'old', '图片太大。', 1495)]
+    const page = await open(api, null)
+    fireEvent.click(screen.getByRole('button', { name: /图片太大/u }))
+    await settle()
     expect((document.activeElement as HTMLElement).dataset.msg).toBe('old')
-    expect(screen.getByRole('button', { expanded: true, name: /收起这件事/u })).toBeTruthy()
-    expect(feed.scrollTop).toBe(1300)
-    expect(feed.closest('section')!.scrollTop).toBe(0)
-    expect(card()!.scrollTop).toBe(0)
+    expect(document.activeElement!.hasAttribute('data-reveal')).toBe(true)
+    expect(block('首页太慢').contains(document.activeElement)).toBe(true)
+    // 那条在列表顶往下 800，列表高 400、它高 100：滚 650 正好居中。
+    const stream = page.container.querySelector<HTMLElement>('[class*=stream]')!
+    expect(stream.scrollTop % 650).toBe(0)
+    expect(stream.scrollTop).toBeGreaterThan(0)
+    expect(stream.closest('section')!.scrollTop).toBe(0)
     expect(into).not.toHaveBeenCalled()
-    // 只有一件事时没有「之前的事」。
-    api.store.get('网店')!.tasks = api.store.get('网店')!.tasks.slice(0, 1)
-    await tick(CHAT_REFRESH_MS)
-    expect(within(card()!).queryByRole('button', { name: t('dispatch.task.past') })).toBeNull()
+    // 几秒后不再描边，也不再抢焦点。
+    await tick(6_000)
+    expect(document.querySelector('[data-reveal]')).toBeNull()
   } finally {
     rect.mockRestore()
     if (prior) Object.defineProperty(Element.prototype, 'scrollIntoView', prior); else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
   }
 })
 
-it('成果点一下就打开：任务卡上的和消息下面的都行；文件不在了说一声', async () => {
+it('成果点一下就打开：那件事右边的和过程里消息下面的都行；文件不在了说一声', async () => {
   const api = bridge([group('网店')], { 网店: told(stuck()) })
   await open(api)
-  fireEvent.click(within(card()!).getByRole('button', { name: '打开成果：支付平台说明' }))
+  openLogs()
+  const side = () => within(screen.getAllByRole('list', { name: t('dispatch.results') })[0]!)
+  fireEvent.click(side().getByRole('button', { name: '打开成果：支付平台说明' }))
   await settle()
   expect(api.openResult).toHaveBeenLastCalledWith('网店', 'doc', 1)
   expect(screen.queryByRole('alert')).toBeNull()
@@ -1848,23 +2304,24 @@ it('成果点一下就打开：任务卡上的和消息下面的都行；文件�
   expect(screen.getByRole('alert').textContent).toBe(t('dispatch.result.openFailed'))
   // 取不到结果（接口出错）也按没打开说。
   api.openResult.mockRejectedValueOnce(new Error('x'))
-  fireEvent.click(within(card()!).getByRole('button', { name: '打开成果：支付文档要点.md' }))
+  fireEvent.click(side().getByRole('button', { name: '打开成果：支付文档要点.md' }))
   await settle()
   expect(screen.getByRole('alert').textContent).toBe(t('dispatch.result.openFailed'))
 })
 
-it('用量：任务卡写这件事三家合计用了多少，群头写今天多少，超过提醒线换警示样式并写进读屏的名字；和上下文是分开的两块；没有数据不显示', async () => {
+it('用量：每件事的过程里写三家合计用了多少，「更多」里写今天多少，超过提醒线换警示样式并写进读屏的名字；和上下文是分开的两块；没有数据不显示', async () => {
   const api = bridge([group('网店')], { 网店: { ...told(stuck()), context: ctx(21_000) } })
   await open(api)
+  openLogs(); menu()
   expect([spent('用了'), spent('今天')]).toEqual([null, null])
   const chat = api.store.get('网店')!
   chat.tasks = [{ ...chat.tasks[0]!, tokens: { claude: 8_200_000, codex: 3_000_000, antigravity: 1_200_000 } }]
   chat.today = { claude: 20_000_000, codex: 11_200_000 }
   await tick(CHAT_REFRESH_MS)
   let used = spent('用了')!, day = spent('今天')!
-  expect([used.getAttribute('aria-label'), used.dataset.over, card()!.contains(used)]).toEqual(['用了 1,240 万', undefined, true])
+  expect([used.getAttribute('aria-label'), used.dataset.over, block('结算页改成一步完成').contains(used)]).toEqual(['用了 1,240 万', undefined, true])
   expect(tipOf(used).textContent).toBe(t('dispatch.tokens.taskTip') + 'Claude Code 820 万 · Codex 300 万 · Antigravity 120 万')
-  expect([day.getAttribute('aria-label'), day.dataset.over, day.closest('header')!.contains(useBox())]).toEqual(['今天 3,120 万', undefined, true])
+  expect([day.getAttribute('aria-label'), day.dataset.over, menu()!.contains(day) && menu()!.contains(useBox())]).toEqual(['今天 3,120 万', undefined, true])
   expect(tipOf(day).textContent).toBe(t('dispatch.tokens.dayTip') + 'Claude Code 2,000 万 · Codex 1,120 万')
   // 上下文还是自己那一块，带着「上下文」三个字。
   expect(useBox()!.getAttribute('aria-label')).toBe('上下文 2.1万 / 15万')
@@ -1889,7 +2346,8 @@ it('记下的要求画成居中的一行「记下了」；监控台自己说的�
     msg('claude', 'status', '正在做：Codex 在改金额计算。', 20, { id: 's' }), msg('claude', 'status', '这件事已经用了 2,100 万，超过提醒线了。', 10, { id: 'o', over: 'task:start' })]
   const api = bridge([group('网店', { last: messages.at(-1)! }), group('知识库', { last: messages[2]! })], { 网店: told(messages) })
   await open(api, '网店')
-  const feed = feedBox()
+  openLogs()
+  const feed = block('结算页改成一步完成')
   const noteRow = within(feed).getByRole('note')
   expect([noteRow.textContent, noteRow.dataset.msg, within(feed).queryAllByRole('article').some(item => item.contains(noteRow))]).toEqual(['记下了：以后都不用弹窗', 'n', false])
   // 一条不丢、照时间排。
@@ -1899,25 +2357,26 @@ it('记下的要求画成居中的一行「记下了」；监控台自己说的�
   expect([rows.s!.dataset.agent, rows.s!.dataset.over, rows.o!.dataset.agent, rows.o!.dataset.over]).toEqual(['monitor', undefined, 'monitor', ''])
   expect(rows.o!.textContent).not.toContain('Claude Code')
   expect(screen.getAllByRole('article')[1]!.textContent).toBe('CCClaude Code分工14:01目标结算页改成一步完成分三块做。Codex改金额计算Antigravity查支付文档我自己改界面')
-  // 问进度的那句不算新的一件事，任务卡还是原来那件。
-  expect(within(card()!).getByRole('button', { name: '结算页改成一步完成' })).toBeTruthy()
+  // 问进度的那句不算新的一件事，还是原来那一块；答的那句不用翻过程就看得到。
+  expect(blocks()).toHaveLength(1)
   expect(groupButton('网店').textContent).toContain('监控台这件事已经用了 2,100 万，超过提醒线了。')
   expect(groupButton('网店').textContent).not.toContain('Claude Code')
   expect(groupButton('知识库').textContent).toBe('知知识库14:02记下了：以后都不用弹窗')
 })
 
-it('交回得晚的汇报归旧的那件事，但在消息里照时间显示，不藏进缩起的旧事里', async () => {
+it('交回得晚的汇报归旧的那件事，不算到新的一件里', async () => {
   const messages = [msg('me', 'say', '首页太慢', 300), msg('claude', 'plan', '让 Codex 查。', 299, { goal: '首页提速', tasks: [{ from: 'codex', text: '查慢在哪' }] }), msg('claude', 'summary', '先这样，快了一半。', 280),
     msg('me', 'say', '改个错别字', 100), msg('claude', 'summary', '改好了。', 95),
     msg('codex', 'failed', '查慢在哪：额度用完，没查完。', 60, { began: now - 299 * min, id: 'late' }),
     msg('me', 'say', '再做个导出', 5)]
   const api = bridge([group('网店')], { 网店: told(messages) })
   await open(api)
-  expect(screen.getAllByRole('button', { expanded: false }).filter(button => /总指挥：/u.test(button.textContent!)).map(button => /总指挥：(.+?)总结/u.exec(button.textContent!)![1])).toEqual(['首页太慢', '改个错别字'])
-  expect(feedText()).toEqual(['CXCodex出错14:00查慢在哪：额度用完，没查完。', '总总指挥14:55再做个导出'])
-  // 它算在旧的那件事里：那件事有没补救的失败，但已经总结过，卡片上仍是做完了。
-  fireEvent.click(within(card()!).getByRole('button', { name: t('dispatch.task.past') }))
-  expect(within(within(card()!).getByRole('list', { name: t('dispatch.task.past') })).getAllByRole('button').map(row => row.textContent!.slice(0, 7))).toEqual(['改个错别字做完', '首页提速做完了'])
+  expect(blocks()).toEqual([['idle', '再做个导出']])
+  expect(olds().map(button => button.querySelector('b')!.textContent)).toEqual(['首页提速', '改个错别字'])
+  fireEvent.click(olds()[0]!)
+  openLogs()
+  expect(block('首页提速').querySelector('[data-msg=late]')).toBeTruthy()
+  expect(block('再做个导出').querySelector('[data-msg=late]')).toBeNull()
 })
 
 const lookGroup = () => screen.getByRole('radiogroup', { name: t('dispatch.look.label') })
@@ -1943,7 +2402,7 @@ it('只看不改：默认动手做；切了就保持，发话带上当时选的�
   let sent!: (value: 'ok') => void
   api.say.mockImplementationOnce(() => new Promise(resolve => { sent = resolve }))
   fireEvent.keyDown(input(), { key: 'Enter' })
-  expect(api.say).toHaveBeenLastCalledWith('网店', '结算页为什么慢', undefined, undefined, true)
+  expect(api.say).toHaveBeenLastCalledWith('网店', '结算页为什么慢', undefined, undefined, true, undefined, 'new', expect.any(String))
   // 还没读回来的那句也带标记。
   expect(feedText()).toEqual(['总总指挥只看不改15:00结算页为什么慢'])
   api.store.get('网店')!.messages.push(msg('me', 'say', '结算页为什么慢', 0, { look: true }))
@@ -1952,9 +2411,10 @@ it('只看不改：默认动手做；切了就保持，发话带上当时选的�
   expect(feedText()).toEqual(['总总指挥只看不改15:00结算页为什么慢'])
   // 发完还是只看；下一句点按钮发也一样。
   expect(lookNow()).toEqual(['false', 'true'])
+  const first = api.store.get('网店')!.messages[0]!.id
   type('再看看首页')
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^发送/u })) })
-  expect(api.say).toHaveBeenLastCalledWith('网店', '再看看首页', undefined, undefined, true)
+  expect(api.say).toHaveBeenLastCalledWith('网店', '再看看首页', undefined, undefined, true, undefined, first, expect.any(String))
   // 键盘：左右键换，焦点跟到选中的那一段；只有选中的那段在 Tab 顺序里。
   lookRadio(true).focus()
   fireEvent.keyDown(lookRadio(true), { key: 'ArrowLeft' })
@@ -1963,7 +2423,7 @@ it('只看不改：默认动手做；切了就保持，发话带上当时选的�
   expect([lookRadio(false).tabIndex, lookRadio(true).tabIndex]).toEqual([0, -1])
   type('改成只算一次')
   fireEvent.keyDown(input(), { key: 'Enter' })
-  expect(api.say).toHaveBeenLastCalledWith('网店', '改成只算一次', undefined, undefined, false)
+  expect(api.say).toHaveBeenLastCalledWith('网店', '改成只算一次', undefined, undefined, false, undefined, first, expect.any(String))
   await settle()
   // 动手做的不标；只问进度的就算记了 look 也不标。
   api.store.get('网店')!.messages.push(msg('me', 'say', '到哪了', 0, { query: true, look: true }))
@@ -1983,7 +2443,7 @@ it('只看不改：按群各记各的，没切过的照群里上一次的，页�
   fireEvent.click(lookRadio(false))
   type('改首页')
   fireEvent.keyDown(input(), { key: 'Enter' })
-  expect(api.say).toHaveBeenLastCalledWith('官网', '改首页', undefined, undefined, false)
+  expect(api.say).toHaveBeenLastCalledWith('官网', '改首页', undefined, undefined, false, undefined, 'new', expect.any(String))
   await settle()
   await pick('网店')
   expect(lookNow()).toEqual(['false', 'true'])
@@ -2008,14 +2468,14 @@ it('只看不改：带附件发也带上选择；发送失败草稿和附件还�
   api.say.mockResolvedValueOnce('failed')
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^发送/u })) })
   await settle()
-  expect(api.say).toHaveBeenLastCalledWith('网店', '看看这个报错', undefined, ['f1'], true)
+  expect(api.say).toHaveBeenLastCalledWith('网店', '看看这个报错', undefined, ['f1'], true, undefined, 'new', expect.any(String))
   expect(screen.getByRole('alert').textContent).toBe(t('dispatch.say.failed'))
   expect(input().value).toBe('看看这个报错')
   expect(within(screen.getByRole('list', { name: t('dispatch.attach.list') })).getAllByRole('listitem')).toHaveLength(1)
   expect(lookNow()).toEqual(['false', 'true'])
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^发送/u })) })
   await settle()
-  expect(api.say).toHaveBeenLastCalledWith('网店', '看看这个报错', undefined, ['f1'], true)
+  expect(api.say).toHaveBeenLastCalledWith('网店', '看看这个报错', undefined, ['f1'], true, undefined, 'new', expect.any(String))
   expect(feedText().at(-1)).toContain('只看不改')
   // 录音中输入框锁着，切换照常能点，听到的字不受影响。
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.mic.start') })) })
@@ -2033,17 +2493,16 @@ it('只看不改：点拍板选项照问那一题时的来，不改输入框旁�
     msg('me', 'say', '查查为什么慢', 10, { look: true }), msg('claude', 'ask', '接着查首页吗？', 8, { options: ['接着查'] }),
     msg('me', 'say', '到哪了', 7, { query: true }), msg('claude', 'ask', '要不要顺手清缓存？', 6, { options: ['清'] })] } })
   await open(api)
-  const asks = () => screen.getAllByRole('article').filter(item => item.getAttribute('data-kind') === 'ask')
   // 现在选的是动手做，两道题都是只看时问的（中间那句只是问进度）。
   expect(asks().map(ask => ask.textContent!.includes(t('dispatch.look.askOn')))).toEqual([true, true])
-  const option = within(asks()[0]!).getByRole('button', { name: '接着查' })
+  const option = within(asks()[0]!).getByRole('button', { name: '选「接着查」' })
   expect(document.getElementById(option.getAttribute('aria-describedby')!)!.textContent).toBe(t('dispatch.look.askOn'))
   // 切到只看，就一样了，不用说明。
   fireEvent.click(lookRadio(true))
   expect(screen.queryByText(t('dispatch.look.askOn'))).toBeNull()
-  expect(within(asks()[0]!).getByRole('button', { name: '接着查' }).hasAttribute('aria-describedby')).toBe(false)
+  expect(within(asks()[0]!).getByRole('button', { name: '选「接着查」' }).hasAttribute('aria-describedby')).toBe(false)
   fireEvent.click(lookRadio(false))
-  await act(async () => { fireEvent.click(within(asks()[0]!).getByRole('button', { name: '接着查' })) })
+  await act(async () => { fireEvent.click(within(asks()[0]!).getByRole('button', { name: '选「接着查」' })) })
   await settle()
   expect(api.say).toHaveBeenLastCalledWith('网店', '接着查', api.store.get('网店')!.messages[1]!.id)
   expect(lookNow()).toEqual(['true', 'false'])
@@ -2105,62 +2564,65 @@ it('撞车提醒能关掉：关掉的那几个对话不再提醒，新出现的�
   expect(note()!.textContent).toContain('另有 3 个对话')
 })
 
-const chipButton = () => screen.queryByRole('button', { name: /^看这件事/u })
-const hideCard = () => within(card()!).getByRole('button', { name: t('dispatch.task.hide') })
-
-it('任务卡能整张收走：群头出现「看这件事」，点了放回来；记的是这件事，换了新的事卡片再出现；切群、换页回来仍收着', async () => {
-  const api = bridge([group('网店'), group('知识库')], { 网店: told(stuck()), 知识库: told([msg('me', 'say', '查报价', 9), msg('claude', 'plan', '这就查。', 8, { goal: '查去年的报价' })]) })
-  const page = await open(api, '网店')
-  expect(chipButton()).toBeNull()
-  fireEvent.click(hideCard())
-  expect(card()).toBeNull()
-  // 小按钮在群头里，焦点交给它；卡住的事在按钮上看得出来，读屏也读得到。
-  const chip = chipButton()!
-  expect(chip.closest('header')).toBe(screen.getByRole('heading', { level: 2, name: '网店' }).parentElement)
-  expect(document.activeElement).toBe(chip)
-  expect([chip.textContent, chip.getAttribute('data-state'), chip.getAttribute('title')]).toEqual(['看这件事，卡住了', 'blocked', '放回任务卡：结算页改成一步完成'])
-
-  // 别的群的卡片不受影响；切回来仍收着。
-  fireEvent.click(groupButton('知识库'))
-  await settle()
-  expect(card()!.textContent).toContain('查去年的报价')
-  expect(chipButton()).toBeNull()
-  fireEvent.click(groupButton('网店'))
-  await settle()
-  expect(card()).toBeNull()
-  // 换页再回来也收着。
-  page.unmount()
+it('说给谁：只有一件没做完就默认接着它，点「接着说」或在框上换；换了写到一半的字跟过去；接着说时带上那件事', async () => {
+  const messages = [msg('me', 'say', '首页太慢', 300, { id: 'one' }), msg('claude', 'summary', '快了一半。', 290), msg('me', 'say', '做优惠券', 20, { id: 'two', task: 'new' })]
+  const api = bridge([group('网店')], { 网店: told(messages) })
   await open(api)
-  expect(card()).toBeNull()
-
-  // 点「看这件事」放回来，焦点落到卡片标题上，小按钮没了。
-  fireEvent.click(chipButton()!)
-  expect(card()!.textContent).toContain('结算页改成一步完成')
-  expect(document.activeElement).toBe(within(card()!).getByRole('button', { name: /结算页/u }))
-  expect(chipButton()).toBeNull()
-
-  // 再收走；说了一件新的事，卡片照常出现。
-  fireEvent.click(hideCard())
-  expect(card()).toBeNull()
-  const chat = api.store.get('网店')!
-  const next = [...chat.messages, msg('claude', 'summary', '结算页改好了。', 2), msg('me', 'say', '再做个导出', 1), msg('claude', 'plan', '好。', 0, { goal: '订单能导出成表格' })]
-  Object.assign(chat, told(next))
+  expect(aimed()).toBe('接着「做优惠券」')
+  type('先做满减')
+  fireEvent.click(olds()[0]!)
+  fireEvent.click(within(block('首页太慢')).getByRole('button', { name: t('dispatch.block.talk') }))
+  expect([aimed(), input().value, document.activeElement === input()]).toEqual(['接着「首页太慢」', '先做满减', true])
+  type('图片再小一点')
+  await act(async () => { fireEvent.click(sendButton()) })
+  await settle()
+  expect(api.say).toHaveBeenLastCalledWith('网店', '图片再小一点', undefined, undefined, false, undefined, 'one', expect.any(String))
+  // 发完放开，照现在的情况重新默认。
+  api.store.get('网店')!.messages.push(msg('claude', 'summary', '更小了。', 0))
   await tick(CHAT_REFRESH_MS)
-  expect(card()!.textContent).toContain('订单能导出成表格')
-  expect(chipButton()).toBeNull()
+  // 停着的那件被接过去了，收在今天里，照样能接着说。
+  const parked = olds().find(button => button.textContent!.includes('做优惠券'))!
+  if (parked.getAttribute('aria-expanded') === 'false') fireEvent.click(parked)
+  fireEvent.click(within(block('做优惠券')).getByRole('button', { name: t('dispatch.block.talk') }))
+  type('满 100 减 10')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '满 100 减 10', undefined, undefined, false, undefined, 'two', expect.any(String))
+  expect(api.openThing).not.toHaveBeenCalled()
 })
 
-it('收走的任务卡：等拍板时小按钮带「等你拍板」，正在做的不带；状态变了跟着变', async () => {
-  const ask = [msg('me', 'say', '做个优惠券', 9), msg('claude', 'ask', '满减之前还是之后？', 8, { options: ['之前', '之后'] })]
-  const api = bridge([group('网店')], { 网店: told(ask) })
+it('打字时替他定住说给谁：中途那件事做完了，这句话还是接着它', async () => {
+  const api = bridge([group('网店')], { 网店: told([msg('me', 'say', '做优惠券', 20, { id: 'two' })]) })
   await open(api)
-  fireEvent.click(hideCard())
-  expect([chipButton()!.textContent, chipButton()!.getAttribute('data-state')]).toEqual(['看这件事，等你拍板', 'waiting'])
-  const chat = api.store.get('网店')!
-  const done = [...ask, msg('me', 'say', '之后', 1, { answer: ask[1]!.id })]
-  Object.assign(chat, told(done, tasks => { tasks[0]!.state = 'running' }))
+  type('先做满减')
+  Object.assign(api.store.get('网店')!, told([...api.store.get('网店')!.messages, msg('claude', 'summary', '做好了。', 0)]))
   await tick(CHAT_REFRESH_MS)
-  expect([chipButton()!.textContent, chipButton()!.getAttribute('data-state')]).toEqual(['看这件事', null])
+  expect([blocks(), aimed(), input().value]).toEqual([[['done', '做优惠券']], '接着「做优惠券」', '先做满减'])
+  // 字删光了就回到默认：没有没做完的，是新的一件。
+  type('')
+  expect(aimed()).toBe(t('dispatch.sayTo.new'))
+})
+
+it('有拍板问题没答时直接说话，算回答那件事最近的问题', async () => {
+  const messages = [msg('me', 'say', '做个优惠券', 9, { id: 'start' }), msg('claude', 'ask', '满减之前还是之后？', 8, { id: 'q', options: ['之前', '之后'] })]
+  const api = bridge([group('网店')], { 网店: told(messages) })
+  await open(api)
+  expect([aimed(), input().placeholder]).toEqual(['接着「做个优惠券」', t('dispatch.sayTo.ask')])
+  type('都不要，按满减算')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '都不要，按满减算', 'q', undefined, false, undefined, 'start')
+})
+
+it('权限询问在等时直接发话算不允许，说话框先写明；不把权限询问当问题回答；另开的事不受影响就不写', async () => {
+  const api = bridge([group('网店', { waiting: true }), thing('网店#1', '补测试')], { 网店: told([msg('me', 'say', '清图片', 9, { id: 'start' }), permitAsk(2, { id: 'p' })]) })
+  await open(api)
+  const told_ = () => document.getElementById(input().getAttribute('aria-describedby') ?? '')?.textContent
+  aim('清图片')
+  expect(told_()).toBe(t('dispatch.sayTo.permit'))
+  type('先别删')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '先别删', undefined, undefined, false, undefined, 'start', expect.any(String))
+  aim('补测试')
+  expect(told_()).toBeUndefined()
 })
 
 it('群外的活能关掉：关掉的是当时列着的，有新派的活才再出现，只列新的；切群回来仍关着', async () => {
@@ -2186,39 +2648,19 @@ it('群外的活能关掉：关掉的是当时列着的，有新派的活才再�
   expect(within(box()!).getAllByRole('listitem').map(node => node.textContent)).toEqual(['CXCodex补测试在干活干了 41 分钟'])
 })
 
-it('本来停在最底下的聊天，关掉提示、收走或放回任务卡之后仍在最底下', async () => {
-  // 假的尺寸变化通知：页面靠它在消息列表变高变矮后贴回底部。
-  const watching: (() => void)[] = []
-  vi.stubGlobal('ResizeObserver', class { constructor(private readonly run: () => void) {} observe() { watching.push(this.run) } disconnect() {} })
-  try {
-    const api = bridge([group('网店')], { 网店: told(stuck()) })
-    await open(api)
-    const feed = feedBox()
-    let top = 0, height = 1000
-    Object.defineProperties(feed, { scrollHeight: { get: () => height }, clientHeight: { get: () => 300 }, scrollTop: { get: () => top, set: value => { top = value } } })
-    fireEvent.click(hideCard())
-    height = 1200
-    act(() => { for (const run of watching) run() })
-    expect(top).toBe(1200)
-    fireEvent.click(chipButton()!)
-    height = 900
-    act(() => { for (const run of watching) run() })
-    expect(top).toBe(900)
-  } finally { vi.unstubAllGlobals() }
-})
-
 const risky = 'rm -rf build && echo "**done**"\n  <img src=x onerror=alert(1)>\n[点我](https://example.com)\n\tcat  a   b'
 const permitAsk = (ago: number, more: Partial<GroupMessage> = {}) => msg('claude', 'ask', 'Claude Code 想运行一条命令，要你允许。', ago, { options: [...permitOptions], permit: { tool: 'Bash', detail: risky }, ...more })
 const stepBox = (node: HTMLElement) => node.querySelector('pre')
+
 
 it('允许这一次：原文放在代码框里一个字不改，Markdown 和 HTML 都只当文字；两个按钮一样醒目、不自动聚焦；说明换成只放行这一步', async () => {
   const ask = permitAsk(2)
   const api = bridge([group('网店', { waiting: true })], { 网店: { messages: [msg('me', 'say', '清一下旧的打包结果', 3, { look: true }), ask] } })
   await open(api)
-  const card = screen.getAllByRole('article').at(-1)!
+  const card = asks()[0]!
   expect([card.getAttribute('data-kind'), card.hasAttribute('data-permit')]).toEqual(['ask', true])
-  // 头像名字照旧，标签写「等你允许」。
-  expect(card.textContent).toBe(`CCClaude Code等你允许14:58Claude Code 想运行一条命令，要你允许。要做的这一步Bash${risky}允许这一次不允许只放行这一步，不改权限设置。直接发新消息也算不允许`)
+  expect(blocks()[0]![0]).toBe('permit')
+  expect(card.textContent).toBe(`Claude Code 想运行一条命令，要你允许。要做的这一步Bash${risky}允许这一次不允许只放行这一步，不改权限设置。直接发新消息也算不允许`)
   const box = stepBox(card)!
   expect(box.textContent).toBe(risky)
   // 原文是一整段文字：没有被画成粗体、图片或链接。
@@ -2244,7 +2686,7 @@ it('允许这一次：原文比框高时写「内容较长，先往下看完」�
   try {
     const api = bridge([group('网店', { waiting: true })], { 网店: { messages: [permitAsk(2)] } })
     await open(api)
-    const card = screen.getAllByRole('article').at(-1)!
+    const card = asks()[0]!
     expect(within(card).getByText(t('dispatch.permit.long'))).toBeTruthy()
     expect(within(card).getByText(t('dispatch.permit.more'))).toBeTruthy()
     // 提醒写在按钮那一行里。
@@ -2258,9 +2700,9 @@ it('允许这一次：原文比框高时写「内容较长，先往下看完」�
 
 it('允许这一次：点完两个按钮立刻都不能再点，连点只发一次；没发出去说原因并能重新点', async () => {
   const ask = permitAsk(2)
-  const api = bridge([group('网店', { waiting: true })], { 网店: { messages: [ask] } })
+  const api = bridge([group('网店', { waiting: true })], { 网店: { messages: [msg('me', 'say', '清一下旧的打包结果', 5), ask] } })
   await open(api)
-  const card = () => screen.getAllByRole('article').find(node => node.hasAttribute('data-permit'))!
+  const card = () => asks()[0]!
   const allow = () => within(card()).getByRole('button', { name: '允许这一次' }) as HTMLButtonElement, deny = () => within(card()).getByRole('button', { name: '不允许' }) as HTMLButtonElement
   let sent!: (value: 'failed' | 'ok') => void
   api.say.mockImplementationOnce(() => new Promise(resolve => { sent = resolve }))
@@ -2268,8 +2710,9 @@ it('允许这一次：点完两个按钮立刻都不能再点，连点只发一�
   act(() => { allow().click(); allow().click(); deny().click() })
   expect(api.say).toHaveBeenCalledTimes(1)
   expect(api.say).toHaveBeenCalledWith('网店', '允许这一次', ask.id)
-  // 还没送到：先按允许了显示，不再给按钮。
-  expect(within(card()).queryByRole('button', { name: '允许这一次' })).toBeNull()
+  // 还没送到：卡片留在原位，两个按钮都停用，写着点了哪个。
+  expect([allow().disabled, deny().disabled]).toEqual([true, true])
+  expect(card().textContent).toContain(t('dispatch.answering', { option: '允许这一次' }))
   await act(async () => { sent('failed') })
   expect(screen.getByRole('alert').textContent).toBe(t('dispatch.say.failed'))
   expect([allow().disabled, deny().disabled]).toEqual([false, false])
@@ -2282,23 +2725,24 @@ it('允许这一次：点完两个按钮立刻都不能再点，连点只发一�
   await act(async () => { sent('ok') })
   await settle()
   expect(api.say).toHaveBeenCalledTimes(1)
-  expect(card().textContent).toContain('没有允许')
-  expect(within(card()).queryByRole('button', { name: '不允许' })).toBeNull()
+  expect(feedText()[1]).toContain('没有允许')
+  expect(screen.queryByRole('button', { name: '不允许' })).toBeNull()
 })
 
 it('允许这一次：答过的写「允许了这一次」或「没有允许」，失效的写「已过期，这一步没做」；原文折成一行，点了展开还是原样', async () => {
   const allowed = permitAsk(30, { id: 'p-yes' }), denied = permitAsk(20, { id: 'p-no' }), typed = permitAsk(15, { id: 'p-typed' }), gone = permitAsk(10, { id: 'p-gone' }), open1 = permitAsk(1, { id: 'p-open' })
   const api = bridge([group('网店', { waiting: true })], { 网店: { messages: [
-    allowed, msg('me', 'say', '允许这一次', 29, { answer: 'p-yes' }),
+    msg('me', 'say', '清一下旧的打包结果', 40), allowed, msg('me', 'say', '允许这一次', 29, { answer: 'p-yes' }),
     denied, msg('me', 'say', '不允许', 19, { answer: 'p-no' }),
     typed, msg('me', 'say', '先别动，换个办法', 14),
     // 点了允许，可 Claude 已经停了：没有执行。
     gone, msg('me', 'say', '允许这一次', 9, { answer: 'p-gone' }), msg('claude', 'status', '这一步没有执行：Claude Code 已经停下了。', 8, { expired: 'p-gone' }),
     open1] } })
   await open(api)
-  const cardOf = (id: string) => screen.getAllByRole('article').find(node => node.dataset.msg === id)!
+  openLogs()
+  const cardOf = (id: string) => document.querySelector<HTMLElement>(`[data-msg="${id}"]`)!
   const tagOf = (id: string) => cardOf(id).querySelector('p > span[data-s]')!.textContent
-  expect(['p-yes', 'p-no', 'p-typed', 'p-gone', 'p-open'].map(tagOf)).toEqual(['允许了这一次', '没有允许', '没有允许', '已过期，这一步没做', '等你允许'])
+  expect(['p-yes', 'p-no', 'p-typed', 'p-gone'].map(tagOf)).toEqual(['允许了这一次', '没有允许', '没有允许', '已过期，这一步没做'])
   expect(['p-yes', 'p-no', 'p-typed', 'p-gone', 'p-open'].map(id => cardOf(id).getAttribute('data-kind'))).toEqual(['asked', 'asked', 'asked', 'asked', 'ask'])
   // 答过的：没有按钮，原文折成一行，只露出第一行。
   const done = cardOf('p-yes')
@@ -2316,14 +2760,15 @@ it('允许这一次：答过的写「允许了这一次」或「没有允许」�
   expect(within(cardOf('p-open')).getAllByRole('button').map(button => button.textContent)).toEqual(['允许这一次', '不允许'])
 })
 
-it('允许这一次：任务卡的「卡在哪」点过去能定位到这条询问', async () => {
+it('允许这一次：从总看板点过去能定位到这条询问', async () => {
   const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 100, 500, 400))
   try {
     const ask = permitAsk(2, { id: 'p-step' })
     const api = bridge([group('网店', { waiting: true })], { 网店: told([msg('me', 'say', '清一下旧的打包结果', 3), ask]) })
-    await open(api)
-    expect(card()!.getAttribute('data-state')).toBe('waiting')
-    fireEvent.click(within(card()!).getByRole('button', { name: /^到群里看这条/u }))
+    api.boardItems = [item('ask', 'p-step', ask.text, 2, { options: [...permitOptions], permit: ask.permit! })]
+    await open(api, null)
+    fireEvent.click(screen.getByRole('button', { name: /^到「网店」群里看这条/u }))
+    await settle()
     expect((document.activeElement as HTMLElement).dataset.msg).toBe('p-step')
     expect(document.activeElement!.hasAttribute('data-reveal')).toBe(true)
   } finally { rect.mockRestore() }
@@ -2352,6 +2797,9 @@ it('总看板上的权限询问：原文代码框写全，两个按钮一样醒�
   expect(api.say).toHaveBeenCalledWith('网店', '允许这一次', 'p')
   expect([allow.disabled, deny.disabled]).toEqual([true, true])
   await act(async () => { sent('ok') })
+  expect([allow.disabled, deny.disabled]).toEqual([true, true])
+  api.boardItems = api.boardItems.slice(1)
+  await tick(DISPATCH_REFRESH_MS)
   expect(section('ask')!.textContent).not.toContain('要你允许')
   expect(section('ask')!.textContent).toContain('留哪一版？')
 })
@@ -2359,106 +2807,115 @@ it('总看板上的权限询问：原文代码框写全，两个按钮一样醒�
 /** 群里另开的一件事。 */
 const thing = (key: string, title: string, more: Partial<GroupThing> = {}, info: Partial<GroupInfo> = {}): GroupInfo =>
   group(key, { name: '网店', dir: `/Users/me/.things/${key}`, thing: { parent: '网店', title, state: 'open', openedAt: now - 30 * min, ...more }, ...info })
-const things = () => screen.queryByRole('navigation', { name: t('dispatch.things') })
-const thingTexts = () => within(things()!).getAllByRole('listitem').map(item => item.textContent)
-const thingButton = (title: string) => within(things()!).getAllByRole('button').find(button => button.querySelector('b')?.textContent === title)!
-const newThing = () => screen.getByRole('button', { name: t('dispatch.thing.new') }) as HTMLButtonElement
-const sayTo = () => document.getElementById(input().getAttribute('aria-describedby') ?? '')?.textContent
 
-it('左栏只列群，另开的事不当成群；群的标记算上它各件事的；没有另开的事时群里不多出那一排', async () => {
+it('另开的那件事有几行记录读不出来，写在它自己那一块里；没坏的不写', async () => {
+  await open(bridge([group('网店'), thing('网店#1', '改结算页'), thing('网店#2', '补测试')], { 网店: { messages: [] }, '网店#1': { messages: [msg('me', 'say', '改结算页', 9)], lost: 2 }, '网店#2': { messages: [msg('me', 'say', '补测试', 8)] } }), '网店')
+  const note = screen.getByText(t('dispatch.group.lost', { n: 2 }))
+  expect(block('改结算页').contains(note)).toBe(true)
+  expect(screen.queryAllByText(/行读不出来/u)).toHaveLength(1)
+})
+
+it('左栏只列群，另开的事不当成群；群的标记算上它各件事的', async () => {
   const api = bridge([group('网店'), thing('网店#1', '改结算页', {}, { waiting: true }), thing('网店#2', '补测试', {}, { busy: true }), group('知识库'), thing('没主的', '找不到群', { parent: '不在了' })])
   await open(api, '知识库')
   expect(nav().getAllByRole('listitem').slice(1).map(item => item.querySelector('strong')!.textContent)).toEqual(['网店', '知识库'])
   expect(groupButton('网店').textContent).toContain(t('dispatch.groupWaiting'))
   expect(groupButton('知识库').textContent).not.toContain(t('dispatch.groupWaiting'))
-  expect(things()).toBeNull()
-  expect(sayTo()).toBeUndefined()
-  // 「另开一件事」的入口一直在。
-  expect(newThing().getAttribute('aria-pressed')).toBe('false')
+  expect(blocks()).toEqual([])
+  expect(aimed()).toBe(t('dispatch.sayTo.new'))
   // 群里的事只有在干的，群也算正在干。
   api.list = [group('网店'), thing('网店#2', '补测试', {}, { busy: true }), group('知识库')]
   await tick(DISPATCH_REFRESH_MS)
   expect(groupButton('网店').textContent).toContain(t('dispatch.groupBusy'))
 })
 
-it('群里一眼看到同时在做的几件事和各自的状态，点一下切过去；输入框写着在对哪件事说', async () => {
+it('另开的事和群里的事在同一页，各是一块，操作都用它自己的 key', async () => {
   const api = bridge([group('网店', { busy: true }), thing('网店#1', '改结算页', {}, { waiting: true }), thing('网店#2', '补测试', {}, { busy: true }),
     thing('网店#3', '换图标', {}, { last: msg('claude', 'summary', '都做完了。', 2) }), thing('网店#4', '查日志', { openedAt: now - 5 * min }), thing('网店#5', '搬目录', { state: 'preparing', openedAt: now - min }), thing('网店#6', '试新版', { state: 'failed', openedAt: now })],
-  { '网店#1': { messages: [msg('claude', 'ask', '结算页留哪一版？', 3, { options: ['新版', '旧版'] })] } })
+  { 网店: { messages: [msg('me', 'say', '改首页', 60, { id: 'home' })], runs: [run('r')], repo: true }, '网店#1': { messages: [msg('me', 'say', '改结算页', 9), msg('claude', 'ask', '结算页留哪一版？', 3, { id: 'q', options: ['新版', '旧版'] })] }, '网店#3': { messages: [msg('me', 'say', '换图标', 9), msg('claude', 'summary', '都做完了。', 2)] } })
   await open(api, '网店')
-  expect(thingTexts()).toEqual(['群聊在干活', '改结算页等你拍板', '补测试在干活', '换图标做完，可以看改动', '查日志没在干', '搬目录正在准备', '试新版没开成'])
-  expect(within(things()!).getAllByRole('button').filter(button => button.getAttribute('aria-current')).map(button => button.textContent)).toEqual(['群聊在干活'])
-  expect(thingButton('改结算页').getAttribute('aria-label')).toBe('改结算页，等你拍板')
-  expect(sayTo()).toBe('在群聊里说')
-  // 群聊里没有「不要了」。
-  expect(screen.queryByRole('button', { name: /^不要「/u })).toBeNull()
-  fireEvent.click(thingButton('改结算页'))
-  await settle()
-  expect(api.chat).toHaveBeenLastCalledWith('网店#1')
-  expect(thingButton('改结算页').getAttribute('aria-current')).toBe('true')
+  expect(blocks()).toEqual([['ask', '改结算页'], ['failed', '试新版'], ['preparing', '搬目录'], ['running', '补测试'], ['running', '改首页'], ['idle', '查日志'], ['done', '换图标']])
+  expect(new Set(api.chat.mock.calls.map(call => call[0]))).toEqual(new Set(['网店', '网店#1', '网店#2', '网店#3', '网店#4', '网店#5', '网店#6']))
   expect(groupButton('网店').getAttribute('aria-current')).toBe('true')
-  expect(screen.getByRole('region', { name: '网店 · 改结算页' })).toBeTruthy()
-  expect(sayTo()).toBe('对「改结算页」这件事说')
-  expect(feedText().join()).toContain('结算页留哪一版？')
-  // 正在准备的：看得到，但先不能发。
-  fireEvent.click(thingButton('搬目录'))
-  await settle()
-  type('先别动图片')
-  expect(sendButton().disabled).toBe(true)
-  expect(screen.getByRole('status').textContent).toBe(t('dispatch.thing.preparing'))
-  // 没建成的：没有输入框，说怎么办。
-  fireEvent.click(thingButton('试新版'))
-  await settle()
-  expect(screen.queryByRole('textbox', { name: t('dispatch.say.label') })).toBeNull()
-  expect(note()!.textContent).toContain(t('dispatch.thing.failed'))
+  // 群里的事没有「不要了」。
+  expect(within(block('改首页')).queryByRole('button', { name: /^不要「/u })).toBeNull()
+  // 点选项、单独停下、接着说都发给它自己。
+  await act(async () => { fireEvent.click(within(block('改结算页')).getByRole('button', { name: '选「旧版」' })) })
+  expect(api.say).toHaveBeenLastCalledWith('网店#1', '旧版', 'q')
+  fireEvent.click(within(block('补测试')).getByRole('button', { name: t('dispatch.block.halt') }))
+  const ask = within(block('补测试')).getByRole('alertdialog')
+  expect(document.activeElement!.textContent).toBe(t('dispatch.stopNo'))
+  await act(async () => { fireEvent.click(within(ask).getByRole('button', { name: t('dispatch.block.halt') })) })
+  expect(api.halt.mock.calls).toEqual([['网店#2']])
+  aim('换图标')
+  type('再大一点')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('网店#3', '再大一点', undefined, undefined, false, undefined, undefined, expect.any(String))
+  // 正在准备的、没建成的看得到，但不能说给它。
+  expect([...picker().options].map(option => option.textContent)).not.toContain('接着「搬目录」')
+  expect([...picker().options].map(option => option.textContent)).not.toContain('接着「试新版」')
+  expect(block('试新版').textContent).toContain(t('dispatch.thing.failed'))
+  expect(block('搬目录').textContent).toContain(t('dispatch.block.preparingNote'))
 })
 
-it('草稿、只看不改和发出去的话按事分开：切来切去不串，话发给正在看的那件事', async () => {
+it('「都停下」把群里和另开的事里正在干的都停下', async () => {
+  const api = bridge([group('网店', { busy: true }), thing('网店#1', '改结算页'), thing('网店#2', '补测试', {}, { busy: true })], { 网店: { messages: [msg('me', 'say', '改首页', 40)], runs: [run('r')] } })
+  await open(api, '网店')
+  fireEvent.click(screen.getByRole('button', { name: t('dispatch.halt') }))
+  await act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: t('dispatch.halt') })) })
+  expect(api.halt.mock.calls).toEqual([['网店'], ['网店#2']])
+})
+
+it('一个群一份草稿：换说给谁，字和只看不改都留着；晚到的失败不动新写的，单独留着放回来', async () => {
   const api = bridge([group('网店'), thing('网店#1', '改结算页'), thing('网店#2', '补测试')])
   await open(api, '网店')
-  type('群里的话')
-  fireEvent.click(thingButton('改结算页'))
-  await settle()
+  aim('改结算页')
+  type('结算页的话')
+  fireEvent.click(lookRadio(true))
+  aim('补测试')
+  expect([input().value, lookNow()]).toEqual(['结算页的话', ['false', 'true']])
+  type('测试的话')
+  fireEvent.click(lookRadio(false))
+  let sent!: (value: 'failed') => void
+  api.say.mockImplementationOnce(() => new Promise(resolve => { sent = resolve }))
+  fireEvent.click(sendButton())
+  expect(api.say).toHaveBeenLastCalledWith('网店#2', '测试的话', undefined, undefined, false, undefined, undefined, expect.any(String))
+  aim('改结算页')
   expect(input().value).toBe('')
   type('结算页的话')
   fireEvent.click(lookRadio(true))
-  fireEvent.click(thingButton('补测试'))
-  await settle()
-  expect(input().value).toBe('')
-  expect(lookNow()).toEqual(['true', 'false'])
-  type('测试的话')
-  // 晚到的结果不落到别的事上：发出去还没回来就切走。
-  let sent!: (value: 'ok') => void
-  api.say.mockImplementationOnce(() => new Promise(resolve => { sent = resolve }))
-  fireEvent.click(sendButton())
-  expect(api.say).toHaveBeenLastCalledWith('网店#2', '测试的话', undefined, undefined, false)
-  fireEvent.click(thingButton('改结算页'))
-  await settle()
-  expect(input().value).toBe('结算页的话')
-  expect(lookNow()).toEqual(['false', 'true'])
-  expect(screen.queryAllByRole('article').map(item => item.textContent).join()).not.toContain('测试的话')
-  await act(async () => { sent('ok') })
-  expect(screen.queryAllByRole('article').map(item => item.textContent).join()).not.toContain('测试的话')
-  expect(input().value).toBe('结算页的话')
-  fireEvent.click(sendButton())
-  await settle()
-  expect(api.say).toHaveBeenLastCalledWith('网店#1', '结算页的话', undefined, undefined, true)
-  fireEvent.click(thingButton('群聊'))
-  await settle()
-  expect(input().value).toBe('群里的话')
+  await act(async () => { sent('failed') })
+  // 没发出去的单独留着，这边写着的字、对象和只看不改都不动。
+  expect([input().value, aimed(), lookNow()]).toEqual(['结算页的话', t('dispatch.sayTo.old', { title: '改结算页' }), ['false', 'true']])
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect([lostText(), putBack().disabled]).toEqual(['测试的话', true])
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('网店#1', '结算页的话', undefined, undefined, true, undefined, undefined, expect.any(String))
+  await act(async () => { fireEvent.click(putBack()) })
+  expect([input().value, aimed(), lookNow()]).toEqual(['测试的话', t('dispatch.sayTo.old', { title: '补测试' }), ['true', 'false']])
   expect(api.store.get('网店')!.messages).toEqual([])
 })
 
-it('另开一件事：写第一句（能带附件、只看不改），附件存在群名下，发出后直接切到那件事；写到一半的不串进群聊', async () => {
-  const api = bridge([group('网店')], { 网店: { repo: true } })
+it('换到另一件事说时附件跟过去：存在各自的对话名下，原来那份删掉', async () => {
+  const api = bridge([group('网店'), thing('网店#1', '改结算页')])
+  await open(api, '网店')
+  aim()
+  await pickFiles(file('图.png', 'image/png'))
+  await settle()
+  aim('改结算页')
+  await settle()
+  expect(api.attach.mock.calls.map(call => call[0])).toEqual(['网店', '网店#1'])
+  expect(api.discard).toHaveBeenCalledWith('网店', 'f1')
+  expect(within(tray()!).getAllByRole('listitem')).toHaveLength(1)
+  type('照这张改')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('网店#1', '照这张改', undefined, ['f2'], false, undefined, undefined, expect.any(String))
+})
+
+it('新的一件事：群里还有没做完的就另开副本，同一页多出一块；附件存在群名下；第一句只出现一次', async () => {
+  const api = bridge([group('网店')], { 网店: { repo: true, messages: [msg('me', 'say', '改首页', 9)] } })
   await open(api)
-  type('群里写到一半')
-  fireEvent.click(newThing())
-  expect(newThing().getAttribute('aria-pressed')).toBe('true')
-  expect(input().value).toBe('')
-  expect(sayTo()).toBe(t('dispatch.thing.sayToNew'))
-  expect(screen.getByText(t('dispatch.thing.new.from'))).toBeTruthy()
-  expect(thingTexts()).toEqual(['群聊', '另开一件事'])
+  aim()
   // 只有附件没有字，不能发。
   await pickFiles(file('图.png', 'image/png'))
   await settle()
@@ -2466,84 +2923,90 @@ it('另开一件事：写第一句（能带附件、只看不改），附件存�
   expect(sendButton().disabled).toBe(true)
   type('把结算页改成一步')
   fireEvent.click(lookRadio(true))
+  let made!: () => void
+  const real = api.openThing.getMockImplementation()!
+  api.openThing.mockImplementationOnce((...args) => new Promise(resolve => { made = () => { void real(...args).then(resolve) } }))
   fireEvent.click(sendButton())
-  expect(api.openThing).toHaveBeenCalledWith('网店', '把结算页改成一步', ['f1'], true)
+  expect(api.openThing).toHaveBeenCalledWith('网店', '把结算页改成一步', ['f1'], true, undefined, expect.any(String))
+  // 还没建好就先有一块，写着正在准备。
+  expect(blocks()).toEqual([['preparing', '把结算页改成一步'], ['idle', '改首页']])
+  await act(async () => { made() })
   await settle()
   await tick(DISPATCH_REFRESH_MS)
-  expect(api.chat).toHaveBeenLastCalledWith('网店#1')
-  expect(thingTexts()).toEqual(['群聊', '把结算页改成一步正在准备'])
-  expect(thingButton('把结算页改成一步').getAttribute('aria-current')).toBe('true')
+  expect(blocks()).toEqual([['preparing', '把结算页改成一步'], ['idle', '改首页']])
   expect(feedText().filter(text => text!.includes('把结算页改成一步'))).toHaveLength(1)
-  expect(newThing().getAttribute('aria-pressed')).toBe('false')
-  fireEvent.click(thingButton('群聊'))
-  await settle()
-  expect(input().value).toBe('群里写到一半')
   expect(api.say).not.toHaveBeenCalled()
-  // 再点一次入口是不开了，回到原来那段对话。
-  fireEvent.click(newThing())
-  fireEvent.click(newThing())
-  expect(input().value).toBe('群里写到一半')
+  expect(input().value).toBe('')
 })
 
-it('另开不了时说清原因：已经三件在干、项目还没用 Git 管理版本；没开成的话和附件留着', async () => {
-  const full = bridge([group('网店'), thing('网店#1', '甲', {}, { busy: true }), thing('网店#2', '乙', { state: 'preparing' }), thing('网店#3', '丙', {}, { busy: true }), group('知识库')], { 网店: { repo: true }, 知识库: {} })
+it('新的一件事：群里没有没做完的，就在原来那段对话里说，标明是新的一件', async () => {
+  const api = bridge([group('网店'), thing('网店#1', '补测试', {}, { busy: true })], { 网店: told([msg('me', 'say', '改首页', 9), msg('claude', 'summary', '改好了。', 5)]) })
+  await open(api)
+  aim()
+  type('把结算页改成一步')
+  await act(async () => { fireEvent.click(sendButton()) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '把结算页改成一步', undefined, undefined, false, undefined, 'new', expect.any(String))
+  expect(api.openThing).not.toHaveBeenCalled()
+})
+
+it('另开不了时说清原因：已经三件在干、项目还没有版本记录；没开成的话和附件留着，没有版本记录的能改在原来那段里做', async () => {
+  const busy = { 网店: { messages: [msg('me', 'say', '改首页', 9)] } }
+  const full = bridge([group('网店'), thing('网店#1', '甲', {}, { busy: true }), thing('网店#2', '乙', { state: 'preparing' }), thing('网店#3', '丙', {}, { busy: true })], busy)
   await open(full, '网店')
-  fireEvent.click(newThing())
-  expect(screen.getByRole('status').textContent).toBe(t('dispatch.thing.new.full', { n: 3 }))
+  aim()
+  const why = () => document.getElementById(sendButton().getAttribute('aria-describedby') ?? '')
+  expect(why()!.textContent).toBe(t('dispatch.thing.new.full', { n: 3 }))
+  expect(why()!.getAttribute('role')).toBe('status')
   type('再来一件')
   expect(sendButton().disabled).toBe(true)
-  expect(sendButton().getAttribute('aria-describedby')).toBe(screen.getByRole('status').id)
-  // 换一个不是 Git 仓库的群。
-  fireEvent.click(groupButton('知识库'))
-  await settle()
-  fireEvent.click(newThing())
-  expect(screen.getByRole('status').textContent).toBe(t('dispatch.thing.new.no-repo'))
-  expect(screen.getByRole('status').textContent).not.toMatch(/工作树|分支|仓库/u)
   cleanup(); resetDispatchMemory(); entered = false
-  // 后台说不行：四种都有话，写的东西放回输入框。
-  const api = bridge([group('网店')], { 网店: { repo: true } })
+  // 后台说不行：每种都有话，写的东西放回输入框。
+  const api = bridge([group('网店')], busy)
   await open(api)
-  fireEvent.click(newThing())
-  for (const state of ['full', 'no-repo', 'folder-missing', 'failed'] as const) {
+  aim()
+  await pickFiles(file('图.png', 'image/png'))
+  const here = () => screen.queryByRole('button', { name: t('dispatch.sayTo.here') })
+  for (const state of ['full', 'no-repo', 'folder-missing', 'limit', 'failed'] as const) {
     api.openThing.mockResolvedValueOnce({ state })
     type('改结算页')
     fireEvent.click(sendButton())
     await settle()
-    expect(screen.getByRole('alert').textContent).toBe(t(`dispatch.thing.open.${state}`))
-    expect(input().value).toBe('改结算页')
-    expect(thingTexts()).toEqual(['群聊', '另开一件事'])
+    expect(screen.getByRole('alert').textContent).toContain(t(`dispatch.thing.open.${state}`))
+    expect(screen.getByRole('alert').textContent).not.toMatch(/工作树|分支|仓库/u)
+    expect([input().value, within(tray()!).getAllByRole('listitem').length, here() !== null, aimed()]).toEqual(['改结算页', 1, state === 'no-repo', t('dispatch.sayTo.new')])
+    expect(blocks()).toHaveLength(1)
   }
   api.openThing.mockRejectedValueOnce(new Error('断了'))
   fireEvent.click(sendButton())
   await settle()
   expect(screen.getByRole('alert').textContent).toBe(t('dispatch.thing.open.failed'))
+  api.openThing.mockResolvedValueOnce({ state: 'no-repo' })
+  fireEvent.click(sendButton())
+  await settle()
+  await act(async () => { fireEvent.click(here()!) })
+  expect(api.say).toHaveBeenLastCalledWith('网店', '改结算页', undefined, ['f1'], false, undefined, 'new', expect.any(String))
 })
 
-it('已合回和不要了的事收起来能翻到，点开只看记录、没有输入框；「不要了」要再确认一次', async () => {
+it('已合回和不要了的按天收起，点开才取，只看记录、不能接着说；「不要了」要再确认一次', async () => {
   const api = bridge([group('网店'), thing('网店#1', '改结算页'), thing('网店#2', '旧首页', { state: 'merged', closedAt: now - 60 * min }), thing('网店#3', '试配色', { state: 'dropped', closedAt: now - 10 * min })],
-    { '网店#2': { messages: [msg('claude', 'summary', '首页改好了。', 70)], repo: true } })
+    { '网店#2': { messages: [msg('me', 'say', '改首页', 80), msg('claude', 'summary', '首页改好了。', 70)], repo: true } })
   await open(api, '网店')
-  expect(thingTexts()).toEqual(['群聊', '改结算页没在干'])
-  const more = within(things()!).getByRole('button', { name: '已收尾 2' })
-  expect(more.getAttribute('aria-expanded')).toBe('false')
-  fireEvent.click(more)
-  expect(within(screen.getByRole('list', { name: t('dispatch.thing.closedList') })).getAllByRole('button').map(button => button.querySelector('b')!.textContent + button.querySelector('span')!.textContent)).toEqual(['试配色不要了', '旧首页已合回'])
-  fireEvent.click(thingButton('旧首页'))
+  expect(blocks()).toEqual([['idle', '改结算页']])
+  expect(olds().map(button => button.querySelector('span')!.textContent + button.querySelector('b')!.textContent)).toEqual(['不要了试配色', '已合回旧首页'])
+  expect(api.chat.mock.calls.some(call => call[0] === '网店#2')).toBe(false)
+  fireEvent.click(olds()[1]!)
   await settle()
-  expect(feedText().join()).toContain('首页改好了。')
-  expect(screen.queryByRole('textbox', { name: t('dispatch.say.label') })).toBeNull()
-  expect(screen.queryByRole('button', { name: t('dispatch.changes') })).toBeNull()
-  expect(screen.queryByRole('button', { name: /^不要「/u })).toBeNull()
-  expect(note()!.textContent).toContain(t('dispatch.thing.merged'))
-  // 清单一直开着，看得到自己在哪；能一键回群聊。
-  expect(thingButton('旧首页').getAttribute('aria-current')).toBe('true')
-  fireEvent.click(within(note()!).getByRole('button', { name: t('dispatch.thing.toMain') }))
-  await settle()
-  expect(input()).toBeTruthy()
+  const old = block('旧首页')
+  expect(old.textContent).toContain('首页改好了。')
+  expect(old.textContent).toContain(t('dispatch.thing.merged'))
+  expect(within(old).getAllByRole('button').map(button => button.textContent)).toEqual(['看过程（2 条）'])
+  expect([...picker().options].map(option => option.textContent)).toEqual([t('dispatch.sayTo.new'), '接着「改结算页」'])
+  // 取到一次就够，不跟着定时取。
+  await tick(CHAT_REFRESH_MS * 3)
+  expect(api.chat.mock.calls.filter(call => call[0] === '网店#2')).toHaveLength(1)
   // 不要了：先问，写清后果；先留着就什么都不做。
-  fireEvent.click(thingButton('改结算页'))
-  await settle()
-  fireEvent.click(screen.getByRole('button', { name: '不要「改结算页」这件事了' }))
+  const drop = () => fireEvent.click(screen.getByRole('button', { name: '不要「改结算页」这件事了' }))
+  drop()
   const ask = screen.getByRole('alertdialog', { name: '不要「改结算页」这件事了' })
   expect(ask.textContent).toContain(t('dispatch.thing.dropBody'))
   expect(document.activeElement!.textContent).toBe(t('dispatch.thing.dropNo'))
@@ -2552,19 +3015,73 @@ it('已合回和不要了的事收起来能翻到，点开只看记录、没有�
   expect(api.dropThing).not.toHaveBeenCalled()
   // 没删成：留在原处并说一声。
   api.dropThing.mockResolvedValueOnce(false)
-  fireEvent.click(screen.getByRole('button', { name: '不要「改结算页」这件事了' }))
+  drop()
   fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: t('dispatch.thing.dropYes') }))
   await settle()
   expect(screen.getByRole('alert').textContent).toBe(t('dispatch.thing.dropFailed'))
-  expect(thingButton('改结算页').getAttribute('aria-current')).toBe('true')
+  expect(blocks()).toEqual([['idle', '改结算页']])
   fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: t('dispatch.thing.dropYes') }))
   await settle()
   expect(api.dropThing).toHaveBeenLastCalledWith('网店#1')
-  // 清单还没读回来，页面已经当它收尾了：回到群聊，它进了「已收尾」。
-  expect(screen.getByRole('status').textContent).toBe('「改结算页」已经不要了，记录收在「已收尾」里')
-  expect(thingTexts().slice(0, 1)).toEqual(['群聊'])
-  expect(within(things()!).getByRole('button', { name: '已收尾 3' })).toBeTruthy()
+  // 清单还没读回来，页面已经当它收尾了：收进按天的记录里。
+  expect(screen.getByRole('status').textContent).toBe('「改结算页」已经不要了，记录还能在下面翻到')
+  expect(blocks()).toEqual([])
+  expect(olds()).toHaveLength(3)
   expect(input()).toBeTruthy()
+})
+
+it('不要一件事时副本里还有没进项目的：先列名单，看过再点一次才删；先留着再打开就重新问', async () => {
+  const api = bridge([group('网店'), thing('网店#1', '改结算页')])
+  await open(api, '网店')
+  const drop = () => fireEvent.click(screen.getByRole('button', { name: '不要「改结算页」这件事了' }))
+  const press = async (name: string) => { fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name })); await settle() }
+  const left = { state: 'left' as const, paths: ['小程序/', '成果/报告.pdf'], total: 30, mark: '甲' }
+  api.dropThing.mockResolvedValue(left)
+  drop()
+  await press(t('dispatch.thing.dropYes'))
+  expect(screen.getByRole('alertdialog').textContent).toContain('小程序/、成果/报告.pdf 等 30 个')
+  expect(screen.getByRole('alertdialog').textContent).toContain('找不回来')
+  expect(blocks()).toHaveLength(1)
+  await press(t('dispatch.thing.dropNo'))
+  drop()
+  expect(screen.getByRole('alertdialog').textContent).toContain(t('dispatch.thing.dropBody'))
+  await press(t('dispatch.thing.dropYes'))
+  expect(api.dropThing).toHaveBeenLastCalledWith('网店#1')
+  // 项目文件夹找不到：说清原因，不让他反复点。
+  api.dropThing.mockResolvedValueOnce('folder-missing')
+  await press(t('dispatch.thing.dropLeftYes'))
+  expect(api.dropThing).toHaveBeenLastCalledWith('网店#1', '甲')
+  expect(screen.getByRole('alert').textContent).toBe(t('dispatch.thing.dropFolderMissing'))
+  api.dropThing.mockResolvedValueOnce({ state: 'unchecked', mark: 'unchecked' })
+  await press(t('dispatch.thing.dropYes'))
+  expect(screen.getByRole('alertdialog').textContent).toContain(t('dispatch.thing.dropUnchecked'))
+  api.dropThing.mockResolvedValue(true)
+  await press(t('dispatch.thing.dropLeftYes'))
+  expect(api.dropThing).toHaveBeenLastCalledWith('网店#1', 'unchecked')
+  expect(blocks()).toEqual([])
+})
+
+it('写到一半时那件事收尾了：字留在原处，不自动改投，等他重新选', async () => {
+  const api = bridge([group('网店'), thing('网店#1', '改结算页')])
+  await open(api, '网店')
+  aim('改结算页')
+  type('再加一行小字')
+  api.list = [group('网店'), thing('网店#1', '改结算页', { state: 'merged', closedAt: now })]
+  await tick(DISPATCH_REFRESH_MS)
+  expect([aimed(), input().value, sendButton().disabled]).toEqual([t('dispatch.sayTo.closed', { title: '改结算页' }), '再加一行小字', true])
+  aim()
+  expect([aimed(), input().value, sendButton().disabled]).toEqual([t('dispatch.sayTo.new'), '再加一行小字', false])
+})
+
+it('从「看改动」回来还停在原来那一块', async () => {
+  const api = bridge([group('网店'), thing('网店#1', '改结算页')], { 网店: { messages: [msg('me', 'say', '改首页', 9)], repo: true } })
+  await open(api, '网店')
+  fireEvent.click(within(block('改结算页')).getByRole('button', { name: /^看改动/u }))
+  await settle()
+  expect(api.changes).toHaveBeenLastCalledWith('网店#1')
+  fireEvent.keyDown(document, { key: 'Escape' })
+  await settle()
+  expect(document.activeElement).toBe(block('改结算页'))
 })
 
 it('总看板上带着事的条目写「群名 · 事名」，回答发给那件事，点开去那件事的对话；通知点进来也选中那件事', async () => {
@@ -2574,7 +3091,7 @@ it('总看板上带着事的条目写「群名 · 事名」，回答发给那件
   const row = screen.getByRole('button', { name: '回答「网店 · 改结算页」：新版' }).closest('article')!
   expect(row.textContent).toContain('网店 · 改结算页')
   // 群名旁的数字算上这件事的问题。
-  expect(within(groupButton('网店')).getByRole('img', { name: '1 个问题等你拍板' })).toBeTruthy()
+  expect(within(groupButton('网店')).getByRole('img', { name: '1 件等你' })).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: '回答「网店 · 改结算页」：新版' }))
   await settle()
   expect(api.say).toHaveBeenCalledWith('网店#1', '新版', 'q1')
@@ -2582,8 +3099,8 @@ it('总看板上带着事的条目写「群名 · 事名」，回答发给那件
   await tick(DISPATCH_REFRESH_MS)
   fireEvent.click(screen.getByRole('button', { name: /^到「网店 · 改结算页」群里看这条/u }))
   await settle()
-  expect(api.chat.mock.calls.at(-1)![0]).toBe('网店#1')
-  expect(thingButton('改结算页').getAttribute('aria-current')).toBe('true')
+  expect(api.chat).toHaveBeenLastCalledWith('网店#1', 'q1')
+  expect(block('改结算页').contains(document.activeElement)).toBe(true)
   expect(groupButton('网店').getAttribute('aria-current')).toBe('true')
   cleanup(); resetDispatchMemory(); entered = false
   const noted = bridge([group('网店'), group('知识库'), thing('网店#1', '改结算页')])
@@ -2591,8 +3108,7 @@ it('总看板上带着事的条目写「群名 · 事名」，回答发给那件
   await open(noted, '知识库')
   noted.groups.mockImplementation(async () => ({ at: Date.now(), groups: [...noted.list], focus }))
   await tick(DISPATCH_REFRESH_MS)
-  expect(thingButton('改结算页').getAttribute('aria-current')).toBe('true')
-  expect(sayTo()).toBe('对「改结算页」这件事说')
+  expect(document.activeElement).toBe(block('改结算页'))
 })
 
 it('另开的事的 Claude 对话不当成「另有对话在改这个项目」', async () => {
@@ -2607,25 +3123,23 @@ it('另开的事的 Claude 对话不当成「另有对话在改这个项目」',
   expect(note()!.textContent).toContain('别处开的')
 })
 
-it('「另开一件事」写到一半的话不会串到名字带换行的另一个群里', async () => {
+it('新的一件事写到一半的话不会串到名字带换行的另一个群里', async () => {
   // 文件夹名能带换行：以前草稿记在「群 key + 换行 + new」名下，正好和这样一个群的 key 相同。
   const api = bridge([group('网店'), group('网店\nnew', { name: '怪名字' })])
   await open(api, '网店')
-  fireEvent.click(newThing())
   type('只给新的一件事写的')
   fireEvent.click(groupButton('怪名字'))
   await settle()
   expect(input().value).toBe('')
   fireEvent.click(groupButton('网店'))
   await settle()
-  fireEvent.click(newThing())
   expect(input().value).toBe('只给新的一件事写的')
 })
 
 it('另开的事建好了、群清单还没回来时自己切到了别处：迟到的清单不把页面拉走', async () => {
-  const api = bridge([group('网店'), group('知识库')], { 网店: { repo: true } })
+  const api = bridge([group('网店'), group('知识库')], { 网店: { repo: true, messages: [msg('me', 'say', '改首页', 9)] } })
   await open(api, '网店')
-  fireEvent.click(newThing())
+  aim()
   type('把结算页改成一步')
   let late!: () => void
   api.groups.mockImplementationOnce(() => new Promise(resolve => { late = () => resolve({ at: Date.now(), groups: [...api.list] }) }))
@@ -2639,43 +3153,39 @@ it('另开的事建好了、群清单还没回来时自己切到了别处：迟�
   expect(screen.getByRole('heading', { level: 2, name: '知识库' })).toBeTruthy()
   expect(groupButton('知识库').getAttribute('aria-current')).toBe('true')
   expect(api.chat).toHaveBeenLastCalledWith('知识库')
-  // 回到网店，那件事在那一排里，第一句只在它自己的对话里。
+  // 回到网店，那件事有自己的一块，第一句不在群里原来那件里。
   fireEvent.click(groupButton('网店'))
   await settle()
-  expect(thingTexts()).toEqual(['群聊', '把结算页改成一步正在准备'])
-  expect(screen.queryAllByRole('article').map(node => node.textContent).join()).not.toContain('把结算页改成一步')
+  expect(blocks()).toEqual([['preparing', '把结算页改成一步'], ['idle', '改首页']])
+  openLogs()
+  expect(block('改首页').textContent).not.toContain('把结算页改成一步')
 })
 
-it('已收尾和没建成的事：历史里没答的选项和授权按钮不能点，拖进来的附件不收', async () => {
-  const asks = () => [msg('claude', 'ask', '留哪一版？', 9, { options: ['新版', '旧版'] }), msg('claude', 'ask', 'Claude Code 想运行一条命令，要你允许。', 5, { options: [...permitOptions], permit: { tool: 'Bash', detail: risky } })]
+it('已收尾和没建成的事：历史里没答的选项和授权按钮不能点，说话框也选不到它们', async () => {
+  const both = () => [msg('claude', 'ask', '留哪一版？', 9, { options: ['新版', '旧版'] }), msg('claude', 'ask', 'Claude Code 想运行一条命令，要你允许。', 5, { options: [...permitOptions], permit: { tool: 'Bash', detail: risky } })]
   const api = bridge([group('网店'), thing('网店#1', '旧首页', { state: 'merged', closedAt: now - 60 * min }), thing('网店#2', '试配色', { state: 'dropped', closedAt: now - 50 * min }), thing('网店#3', '试新版', { state: 'failed' }), thing('网店#4', '还在做')],
-    { '网店#1': { messages: asks() }, '网店#2': { messages: asks() }, '网店#3': { messages: asks() }, '网店#4': { messages: asks() } })
+    { '网店#1': { messages: both() }, '网店#2': { messages: both() }, '网店#3': { messages: both() }, '网店#4': { messages: both() } })
   await open(api, '网店')
-  fireEvent.click(within(things()!).getByRole('button', { name: '已收尾 2' }))
-  for (const title of ['旧首页', '试配色', '试新版']) {
-    fireEvent.click(thingButton(title))
-    await settle()
-    const chat = screen.getByRole('region', { name: `网店 · ${title}` })
-    expect(feedText().join()).toContain('留哪一版？')
-    expect(within(chat).queryByRole('button', { name: '新版' })).toBeNull()
-    expect(within(chat).queryByRole('button', { name: /允许/u })).toBeNull()
-    expect(chat.textContent).toContain(t('dispatch.permit.void'))
-    fireEvent.dragEnter(chat, { dataTransfer: { types: ['Files'], files: [] } })
-    await act(async () => { fireEvent.drop(chat, { dataTransfer: { types: ['Files'], files: [file('说明.md', 'text/markdown')] } }) })
-  }
-  expect(api.attach).not.toHaveBeenCalled()
-  expect(api.say).not.toHaveBeenCalled()
-  // 还在做的事照常能答。
-  fireEvent.click(thingButton('还在做'))
+  for (const button of olds()) fireEvent.click(button)
   await settle()
-  expect(screen.getByRole('button', { name: '新版' })).toBeTruthy()
-  expect(screen.getAllByRole('button', { name: /允许/u }).length).toBeGreaterThan(0)
+  openLogs()
+  for (const title of ['旧首页', '试配色', '试新版']) {
+    const box = block(title)
+    expect(box.textContent).toContain('留哪一版？')
+    expect(within(box).queryByRole('button', { name: /^选「/u })).toBeNull()
+    expect(within(box).queryByRole('button', { name: /允许/u })).toBeNull()
+    expect(box.textContent).toContain(t('dispatch.permit.void'))
+  }
+  expect([...picker().options].map(option => option.textContent)).toEqual([t('dispatch.sayTo.new'), '接着「还在做」'])
+  // 还在做的事照常能答。
+  expect(within(block('还在做')).getByRole('button', { name: '选「新版」' })).toBeTruthy()
+  expect(within(block('还在做')).getAllByRole('button', { name: /允许/u }).length).toBeGreaterThan(0)
 })
 
-it('事那一排有最高高度，超出在里面滚动，不挤掉聊天区', () => {
-  const css = readFileSync(`${process.cwd()}/src/renderer/workbench/DispatchPage.module.css`, 'utf8')
-  const rule = /^\.things \{([^}]*)\}/mu.exec(css)![1]!
-  expect(rule).toMatch(/max-height: \d+px/u)
-  expect(rule).toMatch(/overflow-y: auto/u)
-  expect(rule).toMatch(/flex: none/u)
+it('一行最多约 42 个汉字：正文宽度按字号限死，不跟着窗口变宽', () => {
+  const css = readFileSync(`${process.cwd()}/src/renderer/workbench/DispatchThings.module.css`, 'utf8')
+  const sizes = [...css.matchAll(/--read: (\d+)px/gu)].map(match => Number(match[1])), fonts = [...css.matchAll(/--fs: (\d+)px/gu)].map(match => Number(match[1]))
+  expect(sizes.length).toBe(fonts.length)
+  for (const [index, read] of sizes.entries()) expect((read + 60) / fonts[index]!).toBeLessThan(47)
+  expect(css).toMatch(/\.left \{ max-width: calc\(var\(--read\) \+ 60px\)/u)
 })

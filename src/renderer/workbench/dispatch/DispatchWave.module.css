@@ -1,23 +1,75 @@
-/* 调度中心：上面是波形画布，下面一排数据格。颜色取自主题变量，日间夜间跟着应用走。
+/* 调度中心：从上到下是波形、谁在做什么、近 30 分钟的活动、一行汇总。颜色取自主题变量，日间夜间跟着应用走。
    高度靠外层的纵向弹性布局撑开，不用百分比：container-type: size 的盒子自身内容高度算 0，百分比在高度不定的外层里会塌成 0。 */
 .wave {
   --wave-bg: var(--dsh-scope-bg); --wave-ink: var(--dsh-scope-ink); --wave-amber: var(--dsh-scope-run);
   --wave-amber-fill: var(--dsh-lookout-amber); --wave-amber-ink: var(--dsh-lookout-amber-ink); --wave-red: var(--dsh-scope-err);
+  --wave-codex: var(--dsh-agent-codex); --wave-ag: var(--dsh-agent-ag); --wave-claude: var(--dsh-agent-claude);
   display: flex; flex-direction: column; flex: 1 1 0; width: 100%; min-height: 0; overflow: hidden; container-type: size;
   background: var(--wave-bg); color: var(--wave-ink);
-  font: 10px/15px 'SF Mono', ui-monospace, Menlo, Consolas, 'PingFang SC', monospace; font-variant-numeric: tabular-nums;
+  font: 12px/18px 'SF Mono', ui-monospace, Menlo, Consolas, 'PingFang SC', monospace; font-variant-numeric: tabular-nums;
 }
+.wave [data-agent='codex'] { --mark: var(--wave-codex); }
+.wave [data-agent='antigravity'] { --mark: var(--wave-ag); }
+.wave [data-agent='claude'] { --mark: var(--wave-claude); }
 .canvas { display: block; flex: 1 1 0; min-height: 0; width: 100%; }
-.cells { flex: none; display: grid; grid-template-columns: 1.3fr 1.2fr 1.2fr 1.4fr; border-top: 1px solid var(--dsh-scope-rule); }
-.cells > div { box-sizing: border-box; min-width: 0; height: 72px; padding: 7px 9px 0; border-left: 1px dashed var(--dsh-scope-rule); overflow: hidden; white-space: nowrap; }
-.cells > div:first-child { border-left: 0; }
-.cells h4 { display: flex; justify-content: space-between; gap: 6px; margin: 0 0 2px; font: inherit; font-weight: 600; }
-.cells p { margin: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsh-scope-dim); }
-.cells p b { color: var(--wave-ink); font-weight: 600; }
-.cells [data-kind='wait'][data-on] :is(h4, p b) { color: var(--wave-amber); }
-.cells [data-kind='wait'][data-on] h4 b { padding: 0 5px; background: var(--wave-amber-fill); color: var(--wave-amber-ink); }
-.cells [data-kind='error'][data-on] :is(h4, p b) { color: var(--wave-red); }
-.cells [data-kind='error'][data-on] h4 b { padding: 0 5px; background: var(--wave-red); color: var(--wave-bg); }
-/* 面板矮时只留波形；窄时收起最近记录。 */
-@container (max-height: 250px) { .cells { display: none; } }
-@container (max-width: 480px) { .cells { grid-template-columns: 1fr 1fr 1fr; } .cells > div:last-child { display: none; } }
+
+/* 谁在做什么：最多占不到一半高，多了在里面滚。 */
+.lists { flex: 0 1 auto; min-height: 0; max-height: 45%; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--dsh-scope-rule); scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
+.records { padding: 8px 20px; }
+.records h4 { margin: 0 0 4px; font: inherit; font-weight: 600; }
+.records ol { margin: 0; padding: 0; list-style: none; }
+.records li { display: grid; grid-template-columns: 62px 88px minmax(0, 1fr); gap: 10px; }
+.records :is(time, span, p) { margin: 0; color: var(--dsh-scope-dim); }
+.records b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+
+/* 近 30 分钟的活动：每根柱子是半分钟，按各家的颜色叠起来。 */
+.activity { flex: none; display: flex; flex-direction: column; height: 108px; padding: 8px 20px 6px; border-top: 1px solid var(--dsh-scope-rule); }
+.activity header { flex: none; display: flex; flex-wrap: wrap; gap: 0 14px; height: 18px; overflow: hidden; }
+.activity h4 { margin: 0 auto 0 0; font: inherit; font-weight: 600; white-space: nowrap; }
+.activity header span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.activity header i { width: 8px; height: 8px; background: var(--mark); }
+.activity header b { font-weight: 600; }
+.activity header [data-off] { color: var(--dsh-scope-dim); }
+.activity header [data-off] i { opacity: .4; }
+.activity header [data-kind='error'] { color: var(--wave-red); }
+.activity header [data-kind='error'] i { height: 3px; background: var(--wave-red); }
+.bars { flex: 1; min-height: 0; display: flex; margin-top: 8px; border-bottom: 1px solid var(--dsh-scope-rule); }
+.bars > span { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column-reverse; gap: 1px; padding-inline: 1px; }
+.bars > span::before { content: ''; position: absolute; inset: auto 1px 0; height: 2px; background: var(--dsh-scope-rule); }
+.bars i { position: relative; flex: none; min-height: 3px; background: var(--mark); }
+.bars i:last-child { border-radius: 2px 2px 0 0; }
+.bars > span[data-error]::after { content: ''; position: absolute; inset: auto 1px -4px; height: 3px; background: var(--wave-red); }
+.bars > span[data-over] { background: color-mix(in srgb, var(--wave-ink) 14%, transparent); }
+.activity footer { flex: none; display: grid; grid-template-columns: 1fr 1fr 1fr auto; padding-top: 4px; color: var(--dsh-scope-dim); font-size: 12px; line-height: 16px; }
+
+/* 一行汇总。等你和出错有东西时才变色，并写出最该先看的那条。 */
+.foot { flex: none; display: flex; align-items: center; gap: 6px 18px; min-height: 32px; padding: 5px 20px; border-top: 1px solid var(--dsh-scope-rule); overflow: hidden; }
+.foot p { flex: none; display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; white-space: nowrap; }
+.foot p:last-child { margin-left: auto; }
+.foot b { font-weight: 600; }
+.foot span { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsh-scope-dim); }
+.foot p[data-on] { flex: 0 1 auto; }
+.foot p[data-on] > span { color: var(--wave-ink); }
+.foot [data-kind='wait'][data-on] { color: var(--wave-amber); font-weight: 600; }
+.foot [data-kind='wait'][data-on] b { padding: 0 6px; background: var(--wave-amber-fill); color: var(--wave-amber-ink); }
+.foot [data-kind='error'][data-on] { color: var(--wave-red); font-weight: 600; }
+.foot [data-kind='error'][data-on] b { padding: 0 6px; background: var(--wave-red); color: var(--wave-bg); }
+.foot p[data-on] > span { font-weight: 400; }
+
+/* 没人在干活时波形收矮，活动图占满余下的地方。 */
+.wave[data-idle] .canvas { flex: 0 1 200px; }
+.wave[data-idle] .activity { flex: 1 1 108px; }
+/* 放大查看：左边谁在做什么，右边最近的记录。 */
+.wave[data-detailed] .lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); align-items: start; }
+.wave[data-detailed] .activity { height: 150px; }
+
+/* 面板矮时先收起活动图，再收起清单，最后只留波形；没人在干活时没有清单，活动图留得久一些。窄时汇总只写数字。 */
+@container (max-height: 430px) { .wave:not([data-idle]) .activity { display: none; } }
+@container (max-height: 300px) { .activity { display: none; } .wave[data-idle] .canvas { flex: 1 1 0; } }
+@container (max-height: 300px) { .lists { display: none; } }
+@container (max-height: 200px) { .foot { display: none; } }
+@container (max-width: 620px) { .foot { justify-content: space-between; } .foot p > span { display: none; } .foot p[data-on] { flex: none; } }
+/* 窄了不写标题；三家和出错数一行放不下就折成两行，图的高度不变。 */
+@container (max-width: 460px) { .activity { height: auto; } .activity h4 { display: none; } .activity header { height: auto; justify-content: space-between; } .bars { flex: none; height: 50px; } }
+/* 最窄时不写会话总数，页面标题旁边已经有了；剩下三个数才不会叠在一起。 */
+@container (max-width: 340px) { .foot { gap: 6px 8px; padding-inline: 14px; } .foot p:last-child { display: none; } }

@@ -1,4 +1,4 @@
-/* 「做到什么算完」：自己带齐颜色、字体和按钮的样子，只用应用主题里的变量；按自己所在的宽度排版，放进任务卡或侧栏都行。 */
+/* 「做到什么算完」：自己带齐颜色、字体和按钮的样子，只用应用主题里的变量；按自己所在的宽度排版。 */
 .vars {
   --ink: var(--dsh-monitor-ink); --muted: var(--dsh-monitor-muted); --edge: var(--dsh-monitor-edge); --raised: var(--dsh-monitor-raised);
   --s-ink: var(--dsh-scope-ink); --s-bg: var(--dsh-scope-bg); --s-dim: var(--dsh-scope-dim); --s-rule: var(--dsh-scope-rule);
@@ -9,7 +9,7 @@
 :global([data-dsh-workbench][data-theme='night']) .vars { --s-dim: rgb(206,205,200); --muted: rgb(222,221,216); --amber: rgb(255,182,70); }
 .vars *, .vars *::before, .vars *::after { box-sizing: border-box; }
 /* 清掉默认的外距内距：用 :where，不压过下面各自的样式。 */
-.vars :where(h3, p, ul, ol, li, pre) { margin: 0; padding: 0; }
+.vars :where(h4, p, ul, ol, li, pre) { margin: 0; padding: 0; }
 .vars :where(ul, ol) { list-style: none; }
 .vars svg { display: block; flex: none; }
 .vars button { font: inherit; color: inherit; cursor: pointer; }
@@ -23,7 +23,7 @@
 .vars .btn[data-quiet] { min-height: 24px; padding: 1px 9px; border-color: var(--s-rule); background: transparent; color: var(--s-dim); }
 :global([data-dsh-workbench][data-theme='night']) .vars .btn[data-quiet] { border-color: color-mix(in srgb, var(--s-ink) 55%, transparent); color: var(--s-ink); }
 /* 文字样的小按钮：点开原始记录、对应立项书。 */
-.vars .link { display: inline-flex; align-items: center; gap: 3px; padding: 0; vertical-align: baseline; white-space: nowrap; border: 0; background: transparent; color: var(--s-dim); font: 11.5px/20px var(--mono); }
+.vars .link { display: inline-flex; align-items: center; gap: 3px; padding: 0; vertical-align: baseline; white-space: nowrap; border: 0; background: transparent; color: var(--s-dim); font: 12px/20px var(--mono); }
 .link svg { width: 10px; height: 10px; }
 .link[aria-expanded='true'] { color: var(--s-ink); }
 .link[aria-expanded='true'] svg { transform: rotate(90deg); }
@@ -43,8 +43,9 @@
 /* 整块。 */
 .accept { container-type: inline-size; min-width: 0; }
 .head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 28px; }
-.head h3 { font-size: 13.5px; line-height: 21px; font-weight: 600; }
-.head .btn { margin-left: auto; }
+.head h4 { font: 600 13px/18px var(--mono); }
+.edit { display: flex; gap: 8px; }
+.head .edit { margin-left: auto; }
 .list { display: grid; margin-top: 4px; border-top: 1px solid var(--s-rule); }
 .item { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 0 12px; align-items: start; padding: 9px 10px 10px 9px; border-bottom: 1px dashed var(--s-rule); border-left: 3px solid transparent; }
 .item:last-child { border-bottom: 0; }
@@ -53,14 +54,14 @@
 .item[data-s='unsure'] { border-left-color: var(--amber); background: color-mix(in srgb, var(--amber) 13%, var(--raised)); }
 .main { display: grid; gap: 5px; justify-items: start; min-width: 0; }
 /* 标准本身是主体：正文字号。 */
-.text { font-size: 13.5px; line-height: 21px; overflow-wrap: anywhere; }
+.text { font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
 /* 差在哪、差什么：比证据重一档。 */
-.why { font-size: 13px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.why { font-size: 14px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
 /* 证据：次一级。 */
 .proof { display: grid; gap: 4px; justify-items: start; justify-self: stretch; min-width: 0; }
-.say { color: var(--muted); font-size: 12.5px; line-height: 19px; overflow-wrap: anywhere; }
+.say { color: var(--muted); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
 .gap { word-spacing: 4px; }
-.by { color: var(--s-dim); font: 11.5px/19px var(--mono); white-space: nowrap; }
+.by { color: var(--s-dim); font: 12px/20px var(--mono); white-space: nowrap; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
 /* 截图的缩略图：只露出页面顶上那一截，点了看全。 */
 .vars .shot { display: block; width: 132px; height: 84px; padding: 0; border: 1px solid var(--s-rule); background: var(--s-bg); overflow: hidden; }
@@ -68,10 +69,10 @@
 .shot span { display: block; width: 100%; height: 100%; }
 /* 原始记录：等宽、照原样换行，太长在框里滚。 */
 .raw { width: 100%; min-width: 0; border: 1px solid var(--s-rule); background: var(--raised); }
-.raw > p { padding: 2px 10px; border-bottom: 1px solid var(--s-rule); color: var(--s-dim); font: 11.5px/18px var(--mono); overflow-wrap: anywhere; }
+.raw > p { padding: 2px 10px; border-bottom: 1px solid var(--s-rule); color: var(--s-dim); font: 12px/18px var(--mono); overflow-wrap: anywhere; }
 .raw pre { max-height: 168px; padding: 6px 10px 8px; overflow: auto; overscroll-behavior: contain; color: var(--ink); font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
 .raw pre:focus-visible { outline-offset: -2px; }
-.from { color: var(--muted); font-size: 12.5px; line-height: 19px; overflow-wrap: anywhere; }
+.from { color: var(--muted); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
 /* 窄的地方（侧栏）：状态挪到标准上面一行，文字用满整行。 */
 @container (max-width: 440px) {
   .item { grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 8px 8px 9px 7px; }
@@ -82,11 +83,11 @@
 .zoom { max-width: min(92vw, 560px); max-height: 92vh; padding: 0; border: 1px solid var(--s-ink); background: var(--raised); color: var(--ink); overflow: visible; }
 .zoom::backdrop { background: rgb(0 0 0 / 55%); }
 .zoom > div { display: flex; flex-direction: column; max-height: calc(92vh - 2px); }
-.zoom p { display: flex; flex: none; align-items: center; gap: 12px; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--s-rule); font-size: 12.5px; line-height: 19px; }
+.zoom p { display: flex; flex: none; align-items: center; gap: 12px; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--s-rule); font-size: 13px; line-height: 19px; }
 .zoom p span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .zoom img { display: block; min-height: 0; max-width: 100%; max-height: calc(92vh - 46px); margin: 0 auto; object-fit: contain; }
 
-/* 一句话的进度：任务卡标题行、整块的标题旁、合回项目旁边用。 */
+/* 一句话的进度：清单的标题旁、收起的那一行用。 */
 .sum { display: inline-flex; flex: none; align-items: center; gap: 8px; color: var(--s-dim); font: 12px/18px var(--mono); white-space: nowrap; }
 .sum b { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
 .sum b svg { width: 11px; height: 11px; }
@@ -96,11 +97,12 @@
 
 /* 分工消息下面列出的标准。 */
 .plan { display: grid; gap: 3px; justify-items: start; max-width: min(700px, 100%); margin-top: 2px; padding: 6px 12px 8px; border: 1px solid var(--edge); border-left: 2px solid var(--s-ink); background: var(--raised); }
-.plan h3 { color: var(--s-dim); font: 600 11.5px/20px var(--mono); }
+.plan h4 { color: var(--s-dim); font: 600 12px/20px var(--mono); }
 .plan ol { display: grid; gap: 2px; counter-reset: n; }
-.plan li { display: grid; grid-template-columns: 1.5em minmax(0, 1fr); font-size: 13.5px; line-height: 21px; overflow-wrap: anywhere; counter-increment: n; }
+.plan li { display: grid; grid-template-columns: 1.5em minmax(0, 1fr); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; counter-increment: n; }
 .plan li::before { content: counter(n) '.'; color: var(--s-dim); font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.plan .btn { margin-top: 4px; }
+.plan li .acts { grid-column: 2; margin-bottom: 4px; }
+.plan > .edit { margin-top: 4px; }
 
 /* 合回项目、提交旁边的一行：全做到是一句话，还有没过的是个能点回去的按钮。 */
 .vars.merge { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-width: 100%; margin: 0; padding: 0; border: 0; background: transparent; font: 12px/18px var(--mono); text-align: start; }

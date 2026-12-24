@@ -382,7 +382,7 @@ it('窗口恢复可见和进入设置时重查安装状态，失败可重试，�
     visibility(true)
     visibility(true)
     expect(read).toHaveBeenCalledTimes(3)
-    fireEvent.click(view.getByRole('button', { name: zh['monitor.sources'] }))
+    fireEvent.click(view.getByRole('button', { name: zh['monitor.overview'] }))
     fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
     expect(await view.findByText('宿主模型设置')).toBeTruthy()
     await act(async () => { old.resolve(absent) })

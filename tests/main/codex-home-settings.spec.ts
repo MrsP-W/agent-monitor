@@ -43,11 +43,19 @@ function oldGrant(name: string) {
   return old
 }
 function settings() {
-  const changed = vi.fn()
-  const state = registerMonitorSettings(() => true, () => undefined, changed)
+  const changed = vi.fn(), switched = vi.fn()
+  const state = registerMonitorSettings(() => true, () => undefined, changed, switched)
   const invoke = (...args: unknown[]) => host.handle.mock.calls.find(([key]) => key === 'monitor:settings')![1]({}, ...args)
-  return { state, changed, invoke }
+  return { state, changed, switched, invoke }
 }
+
+it('开关关掉、打开都说一声，打开后才补得上关着时没做的事', async () => {
+  const { state, switched, invoke } = settings()
+  await invoke('claude', false)
+  expect(state.disabled).toContain('claude')
+  await invoke('claude', true)
+  expect(switched.mock.calls).toEqual([['claude', false], ['claude', true]])
+})
 
 it.each(['已有授权'])('窗口创建前加载%s只读文件，不向目录发起同步或异步查询', mode => {
   const saved = oldGrant('记录')

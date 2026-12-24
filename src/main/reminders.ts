@@ -1,0 +1,65 @@
+import type { Broken, ProjectStore } from './project-store.ts'
+
+/** 一件等他定的事。同一件事每次报上来，编号要一样：处理前后靠它认。 */
+export interface Waiting {
+  id: string
+  /** 点开提醒到哪里。 */
+  key: string
+  title: string
+  body: string
+  /** 放着不管也不耽误别的，只提醒一次：改好了等他看、等合回。 */
+  once?: true
+}
+export interface Notice { title: string; body: string; key: string }
+
+const hour = 3_600_000
+/** 晚上 10 点到早上 8 点不弹。 */
+const night = (at: number) => { const time = new Date(at).getHours(); return time >= 22 || time < 8 }
+
+/**
+ * 等他定的事该不该弹、弹哪一句、弹过几次。
+ * 只看每次报上来的还没定的事，不靠各处自己来登记；弹窗由外面传进来的 show 做。
+ */
+export class Reminders {
+  constructor(private readonly options: {
+    store: ProjectStore
+    now(): number
+    /** 「等你确认时提醒」开着没有。 */
+    on(): boolean
+    /** 窗口就在他眼前。 */
+    front(): boolean
+    show(notice: Notice): void
+  }) {}
+
+  /**
+   * 每分钟报一遍现在还没定的事，不在里面的就是处理了。
+   * whole 是这一次读全了没有：没读全时报上来的照常提醒，没报上来的次数先留着，不然会被当成处理了，下次又从头提醒。
+   * unsure 是只有这几件说不准还在不在：只留它们的，别的照常清。
+   * 提醒记录坏了就不弹，把哪份坏了交回来。
+   */
+  async tick(waiting: readonly Waiting[], whole = true, unsure: readonly string[] = []): Promise<Broken | undefined> {
+    const { store, show } = this.options
+    let notice: Notice | undefined
+    const saved = await store.update(null, 'reminders', ({ items }) => {
+      const at = this.options.now()
+      if (whole) for (const id of Object.keys(items)) if (!unsure.includes(id) && !waiting.some(item => item.id === id)) delete items[id]
+      // 关着的时候不记次数：再打开时，还没定的照样提醒他一次。
+      if (!this.options.on()) return
+      for (const { id } of waiting) items[id] ??= { since: at, times: 0 }
+      const front = this.options.front()
+      if (!front && night(at)) return
+      const due = waiting.filter(({ id, once }) => {
+        const { times, last } = items[id]!
+        return last === undefined || !once && at - last >= (times === 1 ? hour : 4 * hour)
+      })
+      for (const { id } of due) items[id] = { since: items[id]!.since, times: items[id]!.times + 1, last: at }
+      if (front || !due.length) return
+      const first = due.reduce((a, b) => items[b.id]!.since < items[a.id]!.since ? b : a)
+      notice = due.length === 1 ? { title: first.title, body: first.body, key: first.key }
+        : { title: `有 ${due.length} 件事等你定`, body: `最早的一件 · ${first.title}`, key: first.key }
+    })
+    if (saved.state === 'broken') return saved
+    // 先存下次数再弹：存不上还弹，每分钟都会弹一次；弹完才存，中间退出，重开又弹一次。
+    if (notice) show(notice)
+  }
+}

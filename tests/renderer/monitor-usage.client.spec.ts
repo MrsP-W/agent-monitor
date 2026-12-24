@@ -16,3 +16,19 @@ it('deduplicates cumulative Codex usage and repeated Claude message usage', asyn
   const day=new Date(now)
   expect(snapshot.usage?.claude).toEqual({ todayTokens:44,todayKey:`${day.getFullYear()}-${String(day.getMonth()+1).padStart(2,'0')}-${String(day.getDate()).padStart(2,'0')}` })
 })
+
+it.each([
+  ['另一种额度不顶掉主额度，用量总数照记', 'codex_other', 95],
+  ['写明是主额度的照常更新', 'codex', 0],
+  ['旧记录不写是哪一种，照常更新', undefined, 0],
+])('Codex 分开计量的额度：%s', async (_, limit_id, used) => {
+  const now = Date.parse('2026-12-02T08:00:00Z')
+  const row = (ago: number, tokens: number, limits: object) => JSON.stringify({ timestamp: new Date(now - ago).toISOString(), type: 'event_msg',
+    payload: { type: 'token_count', info: { total_token_usage: { total_tokens: tokens } }, rate_limits: limits } }) + '\n'
+  const data = Buffer.from(JSON.stringify({ type: 'session_meta', payload: { id: 'demo' } }) + '\n'
+    + row(2000, 100, { limit_id: 'codex', primary: { used_percent: 95 } }) + row(1000, 150, { limit_id, primary: { used_percent: 0 } }))
+  const { usage } = await pollMonitor({ files: async () => [{ path: '/codex', product: 'codex', identity: 'c', stamp: '1', size: data.length }],
+    read: async () => ({ data, bytes: data.length, size: data.length, version: '1' }), readText: async () => null }, new Map(), now)
+  expect(usage?.codex?.quotas?.map(item => item.usedPercent)).toEqual([used])
+  expect(usage?.codex?.tokens).toBe(150)
+})

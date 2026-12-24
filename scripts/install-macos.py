@@ -142,16 +142,31 @@ class Installation:
         shutil.rmtree(self.pending)
         return reopened
 
-    def install(self, source):
+    def saved(self, p):
+        app = p / NAME
+        try:
+            return (re.fullmatch(r'\d{8}-\d{6}(-\d{6})?', p.name)
+                    and not p.is_symlink() and p.is_dir() and not app.is_symlink() and app.is_dir())
+        except OSError as error:
+            print(f'跳过无法读取的备份 {p}：{error}', file=sys.stderr)
+            return False
+
+    def install(self, source=None):
         self.recover_legacy()
         self.recover()
+        if source is None:
+            backups = sorted(p for p in self.backups.iterdir() if self.saved(p))
+            if not backups:
+                raise ValueError(f'没有可以装回的旧版备份：{self.backups}')
+            source = backups[-1] / NAME
+        rollback = source.is_relative_to(self.backups)
         if not source.is_dir():
             raise ValueError(f'找不到成品，请先构建：{source}')
         self.pending.mkdir(mode=0o700)
         opening = False
         try:
             self.run(['/usr/bin/ditto', source, self.slot])
-            self.run([SOURCE / 'smoke-test', self.slot])
+            self.run([SOURCE / 'smoke-test', *(['--backup'] if rollback else []), self.slot])
             check_arch(self.slot)
             old = identity(self.target)
             installed = self.target if old is not None else self.slot
@@ -176,7 +191,7 @@ class Installation:
                 backup = self.backups / datetime.now().strftime('%Y%m%d-%H%M%S-%f')
                 self.pending.rename(backup)
                 (backup / self.record.name).unlink()
-                print(f'旧版已备份到：{backup}')
+                print(f'{"换下来的版本" if rollback else "旧版"}已备份到：{backup}')
             else:
                 self.record.unlink()
                 self.pending.rmdir()
@@ -184,8 +199,9 @@ class Installation:
             reopened = self.recover()
             if opening:
                 if reopened is not None:
-                    raise RuntimeError('新版启动失败，已回退并重新打开旧版。') from error
-                raise RuntimeError('新版启动失败，已撤销本次安装。') from error
+                    raise RuntimeError('旧版启动失败，已换回并重新打开原来的版本。' if rollback
+                                       else '新版启动失败，已回退并重新打开旧版。') from error
+                raise RuntimeError(('旧版' if rollback else '新版') + '启动失败，已撤销本次安装。') from error
             raise
         print(f'已安装并打开：{self.target}')
         try:
@@ -196,15 +212,7 @@ class Installation:
 
     def prune(self, current):
         # 本次刚生成的备份一定保留，不受时钟回拨影响；其余按名字（安装时间）保留最新的。
-        def saved(p):
-            app = p / NAME
-            try:
-                return (p != current and re.fullmatch(r'\d{8}-\d{6}(-\d{6})?', p.name)
-                        and not p.is_symlink() and p.is_dir() and not app.is_symlink() and app.is_dir())
-            except OSError as error:
-                print(f'跳过无法读取的备份 {p}：{error}', file=sys.stderr)
-                return False
-        others = sorted(p for p in self.backups.iterdir() if saved(p))
+        others = sorted(p for p in self.backups.iterdir() if p != current and self.saved(p))
         for old in others[:max(0, len(others) - (KEEP_BACKUPS - (current is not None)))]:
             # 只删安装器放进去的应用包，用户另存在同目录的文件保留；一份删不掉不影响其余。
             try:
@@ -225,7 +233,7 @@ def main():
     lock = os.open(backups, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        Installation(apps, backups, lock).install(Path(sys.argv[2]).resolve())
+        Installation(apps, backups, lock).install(None if sys.argv[2] == '--rollback' else Path(sys.argv[2]).resolve())
     finally:
         os.close(lock)
 

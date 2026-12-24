@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import type { ExplainKeyArgs, ExplainKeyResult, ExplainKeyStatus } from '../../main/ipc.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
-import type { MonitorAgent, MonitorSession, MonitorSnapshot, MonitorSourceStatus } from './monitor/model.ts'
+import { useForeground } from './foreground.ts'
+import { mainSessionCounts, type MonitorAgent, type MonitorSession, type MonitorSnapshot, type MonitorSourceHealth, type MonitorSourceStatus } from './monitor/model.ts'
 import { useMarkdownDelegate } from '../primitives/markdown/MarkdownDelegate.tsx'
 import css from './WorkbenchShell.module.css'
 
-/** Agents in the status bar and source settings. */
-export const monitorAgents = ['codex', 'claude', 'antigravity'] as const
-/** Source order of the dispatch center. Event tags and usage cards reuse its numbering. */
+/** 三家助手的顺序。筛选、用量、调度中心、项目用量和设置都按它排，同一屏里不出现两种次序。 */
 export const dispatchSources = ['codex', 'antigravity', 'claude'] as const
 type MonitorSwitch = MonitorAgent | 'error' | 'approval' | 'keepInTray'
 /** 「帮我解读」的开关、已允许解读的项目、敏感词和本月用量。 */
@@ -52,9 +51,9 @@ export function agentKey(agent: MonitorAgent) {
 
 /**
  * @param status - Most recent source scan status.
- * @returns The status label shared by the source and settings pages.
+ * @returns The status label on the settings page.
  */
-export function sourceStatusKey(status: MonitorSourceStatus | undefined) {
+function sourceStatusKey(status: MonitorSourceStatus | undefined) {
   if (status === 'error') return 'monitor.sourceError'
   if (status === 'missing') return 'monitor.sourceMissing'
   if (status === 'ok') return 'monitor.sourceHealthy'
@@ -90,29 +89,37 @@ export function useMonitorSettings(bridge?: MonitorSettingsBridge) {
   }
   const [settings, setSettings] = useState<Settings>()
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState(false)
-  useEffect(() => {
-    let active = true
-    const refresh = () => void bridge?.get().then(value => { if (active) setSettings(value) }, () => { if (active) setError(true) })
-    refresh()
-    window.addEventListener('monitor-settings-changed', refresh)
-    return () => { active = false; window.removeEventListener('monitor-settings-changed', refresh) }
+  const [error, setError] = useState<'read' | 'save'>()
+  const live = useRef<MonitorSettingsBridge>()
+  const refresh = useCallback(async () => {
+    if (!bridge) return
+    try {
+      const value = await bridge.get()
+      if (live.current === bridge) { setSettings(value); setError(undefined) }
+    } catch { if (live.current === bridge) setError('read') }
   }, [bridge])
+  useEffect(() => {
+    live.current = bridge
+    void refresh()
+    window.addEventListener('monitor-settings-changed', refresh)
+    return () => { live.current = undefined; window.removeEventListener('monitor-settings-changed', refresh) }
+  }, [bridge, refresh])
   // 去系统设置里批准登录项后切回来，状态要跟上。
   const pendingLogin = settings?.options?.openAtLogin === 'needs-approval'
   useEffect(() => {
     if (!pendingLogin) return
-    const refresh = () => void bridge?.get().then(setSettings, () => setError(true))
     window.addEventListener('focus', refresh)
     return () => window.removeEventListener('focus', refresh)
-  }, [pendingLogin, bridge])
-  const save = async (pending: Promise<Settings> | undefined) => {
-    if (!pending) return
+  }, [pendingLogin, refresh])
+  /** 返回有没有存上，没存上时界面留着刚填的内容。 */
+  const save = async (pending: Promise<Settings> | undefined): Promise<boolean> => {
+    if (!pending) return false
     setSaving(true)
     try {
       setSettings(await pending)
-      setError(false)
-    } catch { setError(true) }
+      setError(undefined)
+      return true
+    } catch { setError('save'); return false }
     finally { setSaving(false) }
   }
   const change = (key: MonitorSwitch, enabled: boolean) => save(bridge?.set(key, enabled))
@@ -137,7 +144,7 @@ export function useMonitorSettings(bridge?: MonitorSettingsBridge) {
     removeWord: (word: string) => save(bridge?.removeExplainWord?.(word)),
   }
   return { explain, allowProject, invalidHomes: settings?.invalidCodexHomes, extraHomes: settings?.extraCodexHomes, addHome, removeHome, theme, night, chooseTheme, version: settings?.version, disabled: settings?.disabled ?? noSwitches,
-    busy: !settings || saving, settingsFileDamaged: settings?.settingsFileDamaged, error, change, options: settings?.options, changeOption }
+    busy: !settings || saving, settingsFileDamaged: settings?.settingsFileDamaged, error, refresh, change, options: settings?.options, changeOption }
 }
 
 type Preferences = ReturnType<typeof useMonitorSettings>
@@ -160,9 +167,9 @@ function OptionRow({ name, t, preferences }: { name: MonitorOption; t: Workbench
   {value === 'needs-approval' && <p className={css.settingsNote} role="status">{t('monitor.option.needsApproval')}</p>}</>
 }
 
-function NotifyRow({ name, t, preferences }: { name: 'error' | 'approval' | 'keepInTray'; t: WorkbenchText; preferences: Preferences }) {
+function NotifyRow({ name, t, preferences, help }: { name: 'error' | 'approval' | 'keepInTray'; t: WorkbenchText; preferences: Preferences; help?: ReactNode }) {
   const label = t(`monitor.notify.${name}`)
-  return <label className={css.settingRow}><span>{label}</span><Switch name={name} preferences={preferences} label={label} /></label>
+  return <label className={css.settingRow}><span>{label}{help}</span><Switch name={name} preferences={preferences} label={label} /></label>
 }
 
 /**
@@ -203,7 +210,6 @@ function ExplainKeySettings({ t, manage }: { t: WorkbenchText; manage: NonNullab
   }, [manage, apply])
   async function update(...args: ExplainKeyArgs) {
     setBusy(true)
-    setDraft('')
     try { apply(await manage(...args)) }
     catch { apply({ ok: false, reason: 'keySettings' }) }
   }
@@ -252,12 +258,11 @@ function ExplainSettingsGroup({ t, preferences }: { t: WorkbenchText; preference
   const explain = preferences.explain
   if (!explain) return null
   const duplicate = explain.sensitiveWords.some(item => item.toLowerCase() === word.trim().toLowerCase())
-  const addWord = (event: FormEvent) => {
+  const addWord = async (event: FormEvent) => {
     event.preventDefault()
     const value = word.trim()
     if (!value || duplicate) return
-    setWord('')
-    void explain.addWord(value)
+    if (await explain.addWord(value)) setWord('')
   }
   return <section className={css.settingsGroup} aria-label={t('explain.title')}>
     <h3>{t('explain.title')}</h3>
@@ -282,7 +287,7 @@ function ExplainSettingsGroup({ t, preferences }: { t: WorkbenchText; preference
         <span className={css.settingsPath}>{item}</span>
         <button type="button" className={css.settingsButton} disabled={preferences.busy} aria-label={`${t('explain.remove')} ${item}`} onClick={() => void explain.removeWord(item)}>{t('explain.remove')}</button>
       </div>)}
-      <form className={css.settingRow} onSubmit={addWord}>
+      <form className={css.settingRow} onSubmit={event => void addWord(event)}>
         <input className={css.settingsInput} type="text" aria-label={t('explain.wordInput')} placeholder={t('explain.wordPlaceholder')} value={word} disabled={preferences.busy} onChange={event => setWord(event.target.value)} />
         <button type="submit" className={css.settingsButton} disabled={preferences.busy || duplicate || word.trim() === ''}>{t('explain.addWord')}</button>
       </form>
@@ -293,21 +298,61 @@ function ExplainSettingsGroup({ t, preferences }: { t: WorkbenchText; preference
   </section>
 }
 
+const noSubscription = () => () => {}
+const noSuccessTime = () => undefined
+
+function SourceCheckTime({ clock, time, t }: { clock: MonitorSourceHealth['lastSuccess']; time: (at: number) => string; t: WorkbenchText }) {
+  const foreground = useForeground()
+  const at = useSyncExternalStore(foreground && clock ? clock.subscribe : noSubscription, clock?.getState ?? noSuccessTime)
+  return <>{at === undefined ? t('monitor.sourceNeverChecked') : t('monitor.sourceChecked', { time: time(at) })}</>
+}
+
+/** 一个来源：开关、检查结果、会话数和最近的记录。进程清单放在开关那一行外面，展开它不会碰到开关。 */
+function SourceRow({ agent, count, health, processes, time, t, preferences }: {
+  agent: MonitorAgent; count: number; health: MonitorSourceHealth | undefined; processes: MonitorSnapshot['processes']
+  time: (at: number) => string; t: WorkbenchText; preferences: Preferences
+}) {
+  const last = health?.lastActivity ?? 0
+  // 有额外的 Codex 目录要重新选择时先写明，是哪一个在下面的目录清单里。
+  const reselect = agent === 'codex' && !!preferences.invalidHomes?.length
+  return <div className={css.sourceRow} data-source={agent}>
+    <label className={css.settingRow}>
+      <span><span className={css.sourceLabel} data-agent={agent}><b>{t(agentKey(agent))}</b></span>
+        <small><span className={css.sourceState} data-status={reselect ? 'error' : health?.status ?? 'unchecked'}>{t(reselect ? 'monitor.sourceReselect' : sourceStatusKey(health?.status))}</span>
+          {' · '}{count === 0 ? t('monitor.sourceNoSessions') : t('monitor.sourceCount', { count })}
+          {' · '}{last > 0 ? t('monitor.sourceLast', { time: time(last) }) : t('monitor.sourceNoActivity')}
+          {' · '}<SourceCheckTime clock={health?.lastSuccess} time={time} t={t} /></small></span>
+      <Switch name={agent} preferences={preferences} label={t('monitor.showAgent', { agent: t(agentKey(agent)) })} />
+    </label>
+    {processes == null ? <p className={css.settingsNote}>{t('monitor.processUnavailable')}</p>
+      : processes[agent].length > 0 && <details className={css.sourceProcesses}>
+        <summary>{t('monitor.processCount', { count: processes[agent].length })}</summary>
+        <ul>{processes[agent].map(process => <li key={process.pid}>PID {process.pid} · {t(process.kind === 'desktop' ? 'monitor.processDesktop' : process.kind === 'cli' ? 'monitor.processCli' : 'monitor.processAgent')}</li>)}</ul>
+      </details>}
+  </div>
+}
+
 /**
  * @param props - Unfiltered local source facts, saved settings and the host's model settings group.
  * @returns The standalone settings page.
  */
-export function MonitorSettings({ t, preferences, sessions, health, widgetUpdatedAt, now, autoloopConfigured, onDefaultRoles, children }: {
-  t: WorkbenchText; preferences: Preferences; sessions: readonly MonitorSession[]; health: MonitorSnapshot['health']
+export function MonitorSettings({ t, preferences, sessions, health, processes, time, widgetUpdatedAt, now, autoloopConfigured, onDefaultRoles, children, backups }: {
+  t: WorkbenchText; preferences: Preferences; sessions: readonly MonitorSession[]; health: MonitorSnapshot['health']; processes: MonitorSnapshot['processes']
+  /** 当天只写几点几分，更早的带上日期。 */
+  time: (at: number) => string
   widgetUpdatedAt: number | undefined; now: number; autoloopConfigured: boolean
   /** 打开默认分工；本机不能派活时不给，这一组不出现。 */
-  onDefaultRoles?: (() => void) | undefined; children: ReactNode
+  onDefaultRoles?: (() => void) | undefined
+  /** 「记录备份」；后台没有这项能力时不带，这一块和提醒的说明都不出现。 */
+  backups?: ReactNode; children: ReactNode
 }) {
   const { openExternalLink } = useMarkdownDelegate()
-  const updated = widgetUpdatedAt !== undefined && new Date(widgetUpdatedAt).toLocaleString()
+  const counts = useMemo(() => mainSessionCounts(sessions), [sessions])
   return <section className={css.monitorSettings} data-monitor-region="settings">
-    <h2>{t('rail.settings')}</h2>
     {preferences.settingsFileDamaged && <p role="status">{t('monitor.settingsFileDamaged')}</p>}
+    {preferences.error && <p role="alert">{t('monitor.settingsError')}{preferences.error === 'read' &&
+      <> <button type="button" className={css.settingsButton} onClick={() => void preferences.refresh()}>{t('model.retry')}</button></>}</p>}
+    <div className={css.settingsColumns}>
     <section className={css.settingsGroup}>
       <h3>{t('monitor.appearance')}</h3>
       <div className={css.settingRow}>
@@ -317,8 +362,8 @@ export function MonitorSettings({ t, preferences, sessions, health, widgetUpdate
     </section>
     <section className={css.settingsGroup}>
       <h3>{t('monitor.notifications')}</h3>
-      <NotifyRow name="error" t={t} preferences={preferences} />
-      <NotifyRow name="approval" t={t} preferences={preferences} />
+      <NotifyRow name="error" t={t} preferences={preferences} help={backups && <small>{t('project.remind.error')}</small>} />
+      <NotifyRow name="approval" t={t} preferences={preferences} help={backups && <small>{t('project.remind.approval')}</small>} />
       <OptionRow name="quota" t={t} preferences={preferences} />
       <OptionRow name="done" t={t} preferences={preferences} />
     </section>
@@ -327,12 +372,12 @@ export function MonitorSettings({ t, preferences, sessions, health, widgetUpdate
       <OptionRow name="openAtLogin" t={t} preferences={preferences} />
       <NotifyRow name="keepInTray" t={t} preferences={preferences} />
     </section>
+    {backups}
     <section className={css.settingsGroup}>
       <h3>{t('monitor.dataSources')}</h3>
-      {monitorAgents.map(agent => <label className={css.settingRow} key={agent}>
-        <span>{t(agentKey(agent))}<small>{t('monitor.sourceCount', { count: sessions.filter(item => item.agent === agent).length })} · {t(sourceStatusKey(health?.[agent]?.status))}</small></span>
-        <Switch name={agent} preferences={preferences} label={t('monitor.showAgent', { agent: t(agentKey(agent)) })} />
-      </label>)}
+      <p className={css.settingsNote}>{t('monitor.sourcesNote')}{autoloopConfigured && t('monitor.sourcesHubNote')}</p>
+      {dispatchSources.map(agent => <SourceRow key={agent} agent={agent} count={counts[agent]}
+        health={health?.[agent]} processes={processes} time={time} t={t} preferences={preferences} />)}
       {preferences.extraHomes && <div className={css.settingsBlock}>
         <h4>额外的 Codex 记录目录</h4>
         {preferences.extraHomes.map(path => <div className={css.settingRow} key={path}>
@@ -344,7 +389,7 @@ export function MonitorSettings({ t, preferences, sessions, health, widgetUpdate
         </div>
       </div>}
       <div className={css.settingRow}><span>{t('monitor.widgetSource')}<small>
-        {updated ? t('monitor.lastUpdated', { time: updated }) : t('monitor.noUpdate')}
+        {widgetUpdatedAt === undefined ? t('monitor.noUpdate') : t('monitor.lastUpdated', { time: time(widgetUpdatedAt) })}
         {widgetUpdatedAt !== undefined && now - widgetUpdatedAt > 300_000 && ` · ${t('monitor.olderThanFive')}`}
       </small></span></div>
     </section>
@@ -361,6 +406,6 @@ export function MonitorSettings({ t, preferences, sessions, health, widgetUpdate
         {openExternalLink && <button type="button" className={css.settingsButton} onClick={() => void openExternalLink(RELEASES_URL)}>{t('monitor.releases')}</button>}</div>
       <div className={`${css.settingRow} ${css.settingsNote}`}>{t('monitor.privacy', { hub: autoloopConfigured ? t('monitor.privacyHub') : '' })}</div>
     </section>
-    {preferences.error && <p role="alert">{t('monitor.settingsError')}</p>}
+    </div>
   </section>
 }

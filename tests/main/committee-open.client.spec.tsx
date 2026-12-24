@@ -40,7 +40,7 @@ it('从调度打开立项书，确认名称后即使只收到完成快照也会�
     committee: {
       setProjectBot,
       onChange(listener: () => void) { changed = listener; return () => {} },
-      read: async () => ({ home, cases: [item], members: [], models: {
+      read: async () => ({ home, cases: [item], waiting: [], members: [], models: {
         claude: ['opus', 'fable'].map(id => ({ id, name: id, efforts: ['default', 'low', 'medium', 'high', 'xhigh', 'max'] })), codex: [], antigravity: [],
       } }),
       checkName, approve,
@@ -95,7 +95,7 @@ it.each(buildProblems)('创建中断时在步骤提示下说明原因和处理�
   }
   openCase(id)
   render(<DispatchCommittee bridge={{ resume, back } as unknown as CommitteeBridge} voice={{} as DispatchBridge}
-    snapshot={{ home: '/项目', cases: [item], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }}
+    snapshot={{ home: '/项目', cases: [item], waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }}
     t={t} now={at} hasGroup={() => false} onBack={vi.fn()} onOpenGroup={vi.fn()} />)
   expect(screen.getByRole('status').textContent).toBe('创建「资料册」已中断')
   const alert = screen.getByRole('alert')
@@ -104,6 +104,9 @@ it.each(buildProblems)('创建中断时在步骤提示下说明原因和处理�
     identity: '提交姓名和邮箱', occupied: '同名文件夹', quit: '应用已退出', claude: 'Claude Code', other: '错误记录',
   }[broken])
   expect(alert.textContent).toContain('已创建的文件和聊天记录会保留')
+  // 换过名字的，用之前哪个名字都接得回，不能再说只有原名才行。
+  expect(alert.textContent).toContain('不管断在哪一步，用原来的名字重新批准都会接回原来的文件夹，接着创建；中间换过名字的，用之前哪个名字都行')
+  expect(alert.textContent).not.toContain('登记后中断')
   fireEvent.click(screen.getByRole('button', { name: broken === 'quit' ? '返回立项书' : '继续创建' }))
   if (broken === 'quit') {
     expect(back).toHaveBeenCalledWith(id)
@@ -113,7 +116,7 @@ it.each(buildProblems)('创建中断时在步骤提示下说明原因和处理�
 })
 
 const home = (bridge: object, voice = {}) => <DispatchCommittee bridge={bridge as CommitteeBridge} voice={voice as DispatchBridge}
-  snapshot={{ home: '/项目', cases: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }}
+  snapshot={{ home: '/项目', cases: [], waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }}
   t={t} now={0} hasGroup={() => false} onBack={vi.fn()} onOpenGroup={vi.fn()} />
 const idea = () => screen.getByLabelText<HTMLTextAreaElement>(t('dispatch.committee.idea'))
 const begin = () => screen.getByRole<HTMLButtonElement>('button', { name: new RegExp(t('dispatch.committee.begin'), 'u') })
@@ -174,7 +177,7 @@ it('岗位用的助手关掉后，写明是哪一家，点批准带到那个岗�
   Element.prototype.scrollIntoView = vi.fn()
   openCase('关')
   const page = (off: boolean) => <DispatchCommittee bridge={{ checkName: async () => 'ok' } as unknown as CommitteeBridge} voice={{} as DispatchBridge}
-    snapshot={{ home: '/项目', cases: [item], busy: false, members: [{ agent: 'codex', model: '甲模型', ...(off && { off }) }], models: { claude: [{ id: 'opus', name: 'Opus', efforts: [] }], codex: off ? [] : [{ id: 'alpha', name: '甲模型', efforts: [] }], antigravity: [] } }}
+    snapshot={{ home: '/项目', cases: [item], waiting: [], busy: false, members: [{ agent: 'codex', model: '甲模型', ...(off && { off }) }], models: { claude: [{ id: 'opus', name: 'Opus', efforts: [] }], codex: off ? [] : [{ id: 'alpha', name: '甲模型', efforts: [] }], antigravity: [] } }}
     t={t} now={at} hasGroup={() => false} onBack={vi.fn()} onOpenGroup={vi.fn()} />
   const { rerender } = render(page(false))
   fireEvent.click(screen.getByText('批准并开工'))

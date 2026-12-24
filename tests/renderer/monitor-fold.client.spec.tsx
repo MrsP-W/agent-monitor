@@ -666,7 +666,7 @@ it('同一会话连着的消息只在第一条写出处，换了会话才再写�
   // 出处在正文上方，每条都留着时间。
   const first = view.row('A#a1')
   expect(first.firstElementChild?.tagName).toBe('HEADER')
-  expect(first.querySelector('header')?.textContent).toContain('· A')
+  expect([...first.querySelectorAll('header [data-agent] > *')].map(part => part.textContent)).toEqual(['Claude Code', 'A'])
   for (const id of ['B#b2', 'A#a1', 'A#q']) expect(view.row(id).querySelector('header time')).toBeTruthy()
   expect(view.row('A#t').querySelector('[data-agent], header, time')).toBeNull()
 })
@@ -678,11 +678,11 @@ it('同一会话里更早的一轮用分界隔开', () => {
   expect(view.log.querySelectorAll('header [data-agent]')).toHaveLength(1)
 })
 
-it('没关联到会话的运行进程不在对话区重复，事件区照常列出', () => {
+it('没关联到会话的运行进程不在对话区重复，调度中心照常列出', () => {
   const view = mount(one([say('a', 0, '在')], { processes: { codex: [], claude: [], antigravity: [{ pid: 4242, kind: 'cli', busy: true }] } }))
   expect(view.log.textContent).not.toContain('4242')
   expect(view.log.querySelector('[data-stream-running]')).toBeNull()
-  expect(view.container.querySelector('[data-monitor-region="events"]')?.textContent).toContain('未关联会话 · PID 4242')
+  expect(view.container.querySelector('[data-monitor-region="activity"]')?.textContent).toContain('未关联会话 · PID 4242')
 })
 
 const stamp = new Date(now).toISOString()

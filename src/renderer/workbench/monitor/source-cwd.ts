@@ -75,6 +75,13 @@ export class SourceDirectories {
     return row
   }
 
+  /** 同一行换了一份对象时，沿用原来的归属。 */
+  rebind<T extends object>(from: object, to: T): T {
+    const key = this.messageKeys.get(from)
+    if (key) this.messageKeys.set(to, key)
+    return to
+  }
+
   /** 已发布的行也要反映后来出现的明确冲突，保留上一份快照的值。 */
   checked<T extends {sourceCwd?: string; callId?: string | undefined}>(row: T): T {
     if (!row.sourceCwd) return row

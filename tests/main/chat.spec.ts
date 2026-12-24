@@ -7,6 +7,7 @@ import { basename, dirname, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextStep } from '../fixtures/claude-next-step.ts'
+import { command } from '../command.ts'
 import { waitingQuestion } from '../../src/renderer/workbench/monitor/autoloop-messages.ts'
 import { createConversationCursor, pollConversation } from '../../src/renderer/workbench/monitor/conversation.ts'
 import { MONITOR_READ_MAX } from '../../src/renderer/workbench/monitor/model.ts'
@@ -140,7 +141,7 @@ async function fixture(timeout?: number, stopGrace = termGrace) {
   const cid = randomUUID(), kid = randomUUID()
   const cfile = join(projects, cid + '.jsonl'), kfile = join(rolls, 'rollout-timestamp-' + kid + '.jsonl')
   for (const dir of [cwd, rolls, projects, dirname(claude), dirname(codex), join(home, '.local/bin')]) await mkdir(dir, {recursive:true})
-  for (const script of [claude, codex]) await writeFile(script, '#!' + process.execPath + '\n' + fixtureCli, {mode:0o755})
+  for (const script of [claude, codex]) command(script, '#!' + process.execPath + '\n// ' + basename(script) + '\n' + fixtureCli)
   await symlink(codex, join(home, '.local/bin/codex'))
   await writeFile(join(home, 'rollouts'), rolls)
   await writeFile(kfile, jsonl({type:'session_meta', timestamp:askedAt-1, payload:{id:kid,cwd}}, codexQuestion, {type:'event_msg',payload:{type:'task_complete'}}))
@@ -153,7 +154,7 @@ async function fixture(timeout?: number, stopGrace = termGrace) {
   const sessions = new ChatSessions(() => monitor)
   const tasks = new Map<string,ChatTask>()
   const chat = new ChatMonitor(sessions,cli,t => tasks.set(t.taskId,t),timeout,grace,stopGrace)
-  cleanups.push(async () => { await chat.shutdown(); monitor.close(); await rm(home,{force:true,recursive:true}) })
+  cleanups.push(async () => { await chat.shutdown(); monitor.close(); await rm(home, { force: true, recursive: true, maxRetries: 5, retryDelay: 50 }) })
   const state = await chat.state()
   const id = (agent: ChatAgent) => agent + ':' + (agent === 'codex' ? kfile : cfile)
   const behave = (scenario: string) => writeFile(join(home, 'scenario'), scenario)
@@ -731,6 +732,20 @@ describe('chat with local fixture CLIs', () => {
     expect(confirm.mock.calls).toEqual([[1],[1]])
   })
 
+  it('退出前要先查一下再问时，查的时候再点退出不重复问；答了不退出，下次照样问', async () => {
+    const answers: ((yes: boolean) => void)[] = [], confirm = vi.fn(() => new Promise<boolean>(resolve => { answers.push(resolve) }))
+    const quit = vi.fn(), shutdown = vi.fn(async () => {}), event = { preventDefault: vi.fn() }, beforeQuit = chatQuit({ count: 1, shutdown }, confirm, quit)
+    expect([beforeQuit(event), beforeQuit(event)]).toEqual([false, false])
+    expect(confirm).toHaveBeenCalledOnce()
+    answers[0]!(false)
+    await vi.waitFor(() => { beforeQuit(event); expect(confirm).toHaveBeenCalledTimes(2) })
+    expect(shutdown).not.toHaveBeenCalled()
+    answers[1]!(true)
+    await vi.waitFor(() => expect(quit).toHaveBeenCalledOnce())
+    expect(shutdown).toHaveBeenCalledOnce()
+    expect(beforeQuit(event)).toBe(true)
+  })
+
   it.each(['codex','claude'] as const)('waits for the %s protocol acknowledgement after stdin has closed', async agent => {
     const f = await fixture(), input = f.make(agent)
     await f.behave('ack-gate')
@@ -861,7 +876,7 @@ describe('chat with local fixture CLIs', () => {
     const newer = f.claude.replace('2.1.334','2.10.1')
     await mkdir(dirname(newer),{recursive:true}); await writeFile(newer,'#!' + process.execPath + '\nconsole.log(\'{"loggedIn":false}\')',{mode:0o755})
     expect((await f.chat.state()).agents[1]?.problem).toBe('signed-out')
-    await chmod(f.codex,0o600)
+    await rm(f.codex); await writeFile(f.codex,'',{mode:0o600})
     expect((await f.chat.state()).agents[0]?.problem).toBe('not-installed')
   })
 

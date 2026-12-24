@@ -32,9 +32,6 @@
   --dsh-mon-rail-bright: var(--dsw-static-neutral-50);
   --dsh-mon-code-punctuation: var(--dsw-static-neutral-200);
   --dsh-mon-code-gutter: var(--dsw-static-neutral-500);
-  --dsh-mon-source-codex: var(--dsw-static-blue-500);
-  --dsh-mon-source-ag: var(--dsw-static-violet-400);
-  --dsh-mon-source-claude: var(--dsw-static-amber-600);
   --dsh-mon-code-string: var(--dsw-static-green-400);
   --dsh-mon-code-keyword: var(--dsw-static-deepseek-300);
   --dsh-mon-code-function: var(--dsw-static-amber-400);
@@ -207,6 +204,10 @@
   --dsh-scope-run: rgb(138, 78, 0);
   --dsh-scope-err: rgb(189, 45, 25);
   --dsh-scope-scan: rgb(0 0 0 / 2.8%);
+  /* 三家助手的颜色，各页都从这里取。互相分得开（含色弱），也不和琥珀（等你）、红（出错）混。 */
+  --dsh-agent-codex: rgb(28, 96, 190);
+  --dsh-agent-ag: rgb(154, 42, 142);
+  --dsh-agent-claude: rgb(180, 74, 44);
 }
 [data-dsh-workbench][data-monitor][data-theme='night'] {
   --dsh-flow-paper: rgb(49, 49, 47);
@@ -225,4 +226,7 @@
   --dsh-scope-run: rgb(255, 178, 36);
   --dsh-scope-err: rgb(255, 106, 85);
   --dsh-scope-scan: rgb(255 255 255 / 3%);
+  --dsh-agent-codex: rgb(79, 141, 240);
+  --dsh-agent-ag: rgb(199, 99, 180);
+  --dsh-agent-claude: rgb(224, 122, 85);
 }

@@ -1,21 +1,26 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { waveLayout, waveMoving, waveWindow, type WavePalette, type WaveRun, type WaveSpike } from './draw.ts'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { ActivityChart, type ActivitySlot } from './ActivityChart.tsx'
+import { waveMoving, waveSpan, waveWindow, type WavePalette, type WaveRun, type WaveSpike } from './draw.ts'
 import { createWaveLayers } from './layers.ts'
 import { createWaveLoop, type WaveLoop } from './loop.ts'
-import { bySince, dispatchActivity, dispatchSignature, type DispatchModel, type DispatchNotice } from './model.ts'
+import { bySince, dispatchActivity, dispatchSignature, shortTitle, type DispatchModel, type DispatchNotice } from './model.ts'
 import css from './DispatchWave.module.css'
 
 /** 读不到样式变量时用的颜色，和主题里的同名变量一致。 */
 const FALLBACK: Record<'day' | 'night', WavePalette> = {
-  day: { bg: 'rgb(247, 246, 242)', ink: 'rgb(19, 19, 19)', amber: 'rgb(138, 78, 0)', amberFill: 'rgb(255, 177, 53)', amberInk: 'rgb(50, 30, 6)', red: 'rgb(189, 45, 25)', gain: 1.5 },
-  night: { bg: 'rgb(10, 10, 10)', ink: 'rgb(236, 235, 230)', amber: 'rgb(255, 178, 36)', amberFill: 'rgb(255, 182, 70)', amberInk: 'rgb(48, 29, 7)', red: 'rgb(255, 106, 85)', gain: 1 },
+  day: { bg: 'rgb(247, 246, 242)', ink: 'rgb(19, 19, 19)', amber: 'rgb(138, 78, 0)', amberFill: 'rgb(255, 177, 53)', amberInk: 'rgb(50, 30, 6)', red: 'rgb(189, 45, 25)',
+    agents: ['rgb(28, 96, 190)', 'rgb(154, 42, 142)', 'rgb(180, 74, 44)'], gain: 1.5 },
+  night: { bg: 'rgb(10, 10, 10)', ink: 'rgb(236, 235, 230)', amber: 'rgb(255, 178, 36)', amberFill: 'rgb(255, 182, 70)', amberInk: 'rgb(48, 29, 7)', red: 'rgb(255, 106, 85)',
+    agents: ['rgb(79, 141, 240)', 'rgb(199, 99, 180)', 'rgb(224, 122, 85)'], gain: 1 },
 }
 const VARIABLES = { bg: '--wave-bg', ink: '--wave-ink', amber: '--wave-amber', amberFill: '--wave-amber-fill', amberInk: '--wave-amber-ink', red: '--wave-red' } as const
+/** 各家的颜色变量，按编号排：Codex、Antigravity、Claude。 */
+const AGENT_VARIABLES = ['--wave-codex', '--wave-ag', '--wave-claude'] as const
 
 function readPalette(element: Element, night: boolean): WavePalette {
   const fallback = FALLBACK[night ? 'night' : 'day'], style = getComputedStyle(element)
   const colors = Object.fromEntries(Object.entries(VARIABLES).map(([key, name]) => [key, style.getPropertyValue(name).trim() || fallback[key as keyof typeof VARIABLES]]))
-  return { ...fallback, ...colors }
+  return { ...fallback, ...colors, agents: AGENT_VARIABLES.map((name, index) => style.getPropertyValue(name).trim() || fallback.agents[index]!) }
 }
 
 /** 新记录多久以内到达才算“刚发生”。更早的是切换筛选或补读带出来的旧记录，不冒尖峰。 */
@@ -35,10 +40,10 @@ const p2 = (n: number) => String(n).padStart(2, '0')
 const hm = (at: number) => { const date = new Date(at); return `${p2(date.getHours())}:${p2(date.getMinutes())}` }
 const hms = (at: number) => `${hm(at)}:${p2(new Date(at).getSeconds())}`
 
-/** 数据格里的一条等待或出错：哪一家、哪个会话、从几点起。没有可靠时间就不写几点。 */
-function Notice({ name, notice, tail, label }: { name: string; notice: Pick<DispatchNotice, 'title' | 'since'>; tail: string; label?: string }) {
-  const when = notice.since === null ? '' : `${hm(notice.since)} ${tail}`
-  return <><p><b>{name}</b></p><p><span>{notice.title}</span></p>{(label || when) && <p>{[when, label].filter(Boolean).join(' · ')}</p>}</>
+/** 汇总行里最先该看的那条等待或出错：哪一家、哪个会话、从几点起。没有可靠时间就不写几点。 */
+function Notice({ name, notice, label }: { name: string; notice: Pick<DispatchNotice, 'title' | 'started' | 'since'>; label?: string }) {
+  const when = notice.since === null ? '' : `${hm(notice.since)} 起`
+  return <span>{[name, notice.title, notice.started, when, label].filter(Boolean).join(' · ')}</span>
 }
 
 export interface DispatchWaveProps {
@@ -50,13 +55,19 @@ export interface DispatchWaveProps {
   readonly foreground: boolean
   /** 首轮数据是否读完。读完之前出现的记录不算新记录。 */
   readonly ready: boolean
+  /** 近 30 分钟每半分钟做了几步。 */
+  readonly activity: readonly ActivitySlot[]
+  /** 放大查看：下面多列一份最近的记录。 */
+  readonly detailed?: boolean
+  /** 波形下面的正在运行清单。 */
+  readonly children?: ReactNode
 }
 
 /**
- * 调度中心：三家助手各一道波形，从右端“现在”往左滚。
+ * 调度中心：上面三家助手各一道波形，从右端“现在”往左滚；下面是谁在做什么、近 30 分钟的活动和一行汇总。
  * 只在窗口可见、在前台、页面没隐藏、面板在视口内、系统没要求减少动态效果，并且确实有东西在动时才连续出帧。
  */
-export function DispatchWave({ model, night, visible, foreground, ready }: DispatchWaveProps) {
+export function DispatchWave({ model, night, visible, foreground, ready, activity: slots, detailed = false, children }: DispatchWaveProps) {
   const box = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null)
   const loop = useRef<WaveLoop | null>(null)
   const wasLive = useRef(false)
@@ -88,12 +99,12 @@ export function DispatchWave({ model, night, visible, foreground, ready }: Dispa
     const paint = () => {
       const s = state.current, now = Date.now()
       if (!context || !s.visible || s.width < 1 || s.height < 1) { mark(false); return false }
-      const { seconds } = waveLayout(s.width, s.height, s.model.sources.length), window = waveWindow(seconds)
+      const { seconds } = waveSpan(s.width), window = waveWindow(seconds)
       s.spikes = s.spikes.filter(spike => now - spike.at < window)
       // 变化点只留画面里还看得到的，外加窗口之前最近的一个（它决定最左边那一段）。
       for (const list of s.runs) while (list.length > 1 && now - list[1]!.at >= window) list.shift()
       layers(context, { width: s.width, height: s.height, now, epoch: s.epoch, palette: s.palette, model: s.model, spikes: s.spikes, runs: s.runs, still: s.still, ratio: s.ratio, revision: s.revision })
-      const moving = !s.still && waveMoving(s.model, s.spikes, now, seconds, s.runs)
+      const moving = !s.still && waveMoving({ model: s.model, spikes: s.spikes, runs: s.runs, now }, seconds)
       // 标记的是“正在连续出帧”：失焦时画面里有东西该动，但实际停着。
       mark(moving && s.playing)
       return moving
@@ -143,7 +154,7 @@ export function DispatchWave({ model, night, visible, foreground, ready }: Dispa
         if (!event.shown || s.seen.has(event.key) || now - event.at > FRESH_MS) continue
         // 同一批的每条记录各冒一个尖峰，落在它自己发生的时刻。
         hit.add(event.source); added++
-        s.spikes.push({ at: Math.min(now, event.at), born: now, source: event.source, text: event.text })
+        s.spikes.push({ at: Math.min(now, event.at), born: now, source: event.source, text: shortTitle(event.text) })
       }
       // 没有新记录、只有输出在增长的会话，冒一下不带字的尖峰。
       for (const [id, [source, count, visible]] of model.live) {
@@ -198,19 +209,19 @@ export function DispatchWave({ model, night, visible, foreground, ready }: Dispa
   const fails = model.sources.flatMap(source => source.error ? [{ name: source.name, notice: source.error }] : []).sort((a, b) => bySince(a.notice, b.notice))
   const total = (items: readonly { notice: { count: number } }[]) => items.reduce((n, item) => n + item.notice.count, 0)
   const loose = model.sources.reduce((n, source) => n + source.loose, 0), linked = model.active - loose
-  const summary = `运行中 ${linked}${loose ? `，另有 ${loose} 个进程没关联到会话` : ''}，等你 ${total(waits)}，出错 ${total(fails)}`
-  return <div ref={box} className={css.wave} data-dispatch-wave="" data-theme={night ? 'night' : 'day'} data-moving="false"
+  const summary = `运行中 ${linked}${loose ? `，另有 ${loose} 个进程没关联到会话` : ''}，等你 ${total(waits)}，出错停下 ${total(fails)}`
+  return <div ref={box} className={css.wave} data-dispatch-wave="" data-theme={night ? 'night' : 'day'} data-moving="false" data-idle={model.active || waits.length ? undefined : ''} data-detailed={detailed ? '' : undefined}
     data-dispatch={JSON.stringify({ sessions: model.sessions, active: model.active, sources: model.sources.map(s => ({ count: s.count, active: s.active, waiting: s.waiting?.count ?? 0, errors: s.error?.count ?? 0 })) })}>
     <canvas ref={canvas} className={css.canvas} role="img" aria-label={`调度中心波形：${summary}`} />
-    <div className={css.cells}>
-      <div data-dispatch-sources=""><h4>运行中 <b>{linked} / {model.sessions}</b></h4>
-        {model.sources.map(source => <p key={source.agent} title={source.loose ? `另有 ${source.loose} 个运行中的进程没关联到会话` : undefined}>{source.name} <b>{source.active - source.loose}</b>/{source.count}{source.loose > 0 && <> <b>+{source.loose}</b> 未关联</>}</p>)}</div>
-      <div data-kind="wait" data-on={waits.length ? '' : undefined}><h4>等你 <b>{total(waits)}</b></h4>
-        {waits.length ? waits.slice(0, 1).map(({ name, notice }) => <Notice key={name} name={name} notice={notice} tail="起" label={notice.label} />) : <p>没有</p>}</div>
-      <div data-kind="error" data-on={fails.length ? '' : undefined}><h4>出错 <b>{total(fails)}</b></h4>
-        {fails.length ? fails.slice(0, 1).map(({ name, notice }) => <Notice key={name} name={name} notice={notice} tail="停下" />) : <p>没有</p>}</div>
-      <div><h4>最近记录 <b>{model.eventCount}</b></h4>
-        {model.events.length ? model.events.slice(0, 3).map(event => <p key={event.key}>{hms(event.at)} {model.sources[event.source]?.name} <b>{event.text}</b></p>) : <p>最近一小时没有</p>}</div>
+    {(children || detailed) && <div className={css.lists}>{children}
+      {detailed && <section className={css.records} aria-label="最近记录"><h4>最近记录</h4>
+        {model.events.length ? <ol>{model.events.map(event => <li key={event.key}><time>{hms(event.at)}</time> <span>{model.sources[event.source]?.name}</span> <b>{event.text}</b></li>)}</ol> : <p>近 30 分钟没有</p>}</section>}</div>}
+    <ActivityChart slots={slots} sources={model.sources} />
+    <div className={css.foot}>
+      <p data-dispatch-sources="">运行中 <b>{linked}</b>{loose > 0 && <span>另有 {loose} 个进程没关联到会话</span>}</p>
+      <p data-kind="wait" data-on={waits.length ? '' : undefined}>等你 <b>{total(waits)}</b>{waits[0] && <Notice name={waits[0].name} notice={waits[0].notice} label={waits[0].notice.label} />}</p>
+      <p data-kind="error" data-on={fails.length ? '' : undefined}>出错停下 <b>{total(fails)}</b>{fails[0] && <Notice name={fails[0].name} notice={fails[0].notice} />}</p>
+      <p>会话 <b>{model.sessions}</b>{model.subtasks > 0 && <span>另有 {model.subtasks} 个子任务</span>}</p>
     </div>
   </div>
 }

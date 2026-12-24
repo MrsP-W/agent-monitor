@@ -7,9 +7,11 @@ import { mentions } from '../../src/main/direct-dispatch.ts'
 import type { ChangesSnapshot } from '../../src/shared/changes.ts'
 import type { PreviewAsk, PreviewBridge, PreviewSnapshot, PreviewSpot, PreviewTell } from '../../src/shared/preview.ts'
 import { DISPATCH_REFRESH_MS, DispatchPage, resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
-import { previewUnsent } from '../../src/renderer/workbench/DispatchPreview.tsx'
+import { forgetPreview, movePreview, previewUnsent } from '../../src/renderer/workbench/DispatchPreview.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
+import type { ProjectSnapshot } from '../../src/shared/project.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
+import { notesDisk, quits } from './notes-disk.ts'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
 const now = new Date(2026, 11, 22, 15).getTime(), min = 60_000
@@ -35,7 +37,7 @@ function bridge(snapshot: PreviewSnapshot | null = { kind: 'web', state: 'runnin
     previews: previews as typeof previews | undefined,
     groups: vi.fn<DispatchBridge['groups']>(async () => ({ at: Date.now(), groups: [{ ...info }] })),
     chat: vi.fn<DispatchBridge['chat']>(async () => ({ ...chat, messages: [...chat.messages], runs: [...chat.runs], tasks: groupTasks(chat.messages, chat.runs, chat.claude !== undefined) })),
-    say: vi.fn<DispatchBridge['say']>(async (_key, text) => { if (api.said === 'ok') chat.messages.push(msg('me', 'say', text)); return api.said }),
+    say: vi.fn<DispatchBridge['say']>(async (_key, text, _ask, files, _look, _named, task) => { if (api.said === 'ok') chat.messages.push(msg('me', 'say', text, { ...(task && { task }), ...(files && { files: files.map(id => ({ id, name: id.slice(2), kind: 'image' as const, size: 4 })) }) })); return api.said }),
     attach: vi.fn<DispatchBridge['attach']>(async (_key, file) => ({ id: `f-${file.name}`, name: file.name, kind: 'image', size: file.size }) satisfies GroupFile),
     discard: vi.fn<DispatchBridge['discard']>(async () => true),
     board: vi.fn<DispatchBridge['board']>(async () => ({ at: Date.now(), items: [] })), decisions: vi.fn<DispatchBridge['decisions']>(async () => ({ at: Date.now(), items: [] })),
@@ -51,7 +53,9 @@ const settle = () => tick(0)
 const refresh = () => tick(DISPATCH_REFRESH_MS + 100)
 const panel = () => within(screen.getByRole('region', { name: t('dispatch.preview') }))
 const button = (name: string | RegExp) => panel().getByRole('button', { name }) as HTMLButtonElement
-const entry = () => screen.getAllByRole('button', { name: t('dispatch.preview') })[0]!
+/** 整个项目的入口收在「更多」里：先点开再找。 */
+const menu = () => { const more = screen.queryByRole('button', { name: t('dispatch.group.more') }); if (more?.getAttribute('aria-expanded') === 'false') fireEvent.click(more); return more && document.getElementById(more.getAttribute('aria-controls')!) }
+const entry = () => within(menu()!).getByRole('button', { name: t('dispatch.preview') })
 const view = () => panel().getByTitle(t('dispatch.preview.page')) as HTMLIFrameElement
 const box = () => panel().getByRole('textbox') as HTMLTextAreaElement
 
@@ -79,8 +83,9 @@ async function open(api: Api, ready = true) {
   await enter(ready)
   return page
 }
-async function enter(ready = true) {
-  fireEvent.click(entry()); await settle()
+/** thing 是从另开的哪件事那一块进去。 */
+async function enter(ready = true, thing?: string) {
+  fireEvent.click(thing ? within(screen.getByRole('region', { name: thing })).getByRole('button', { name: t('dispatch.preview') }) : entry()); await settle()
   if (document.querySelector('iframe') && ready) { hook(); tell({ type: 'ready' }); await tick(5) }
 }
 /** 指着一处写一条，点「先记下」，等画面截好。 */
@@ -282,6 +287,32 @@ it('附件最多带 10 张，多出来的写明没有图', async () => {
   expect(text).not.toContain('意见11.png')
 })
 
+it.each([['checking', '没发出去：正在检查合回后的样子，查完再发。急的话先去「看改动」点「停下检查」。'], ['limit', '没发出去：被用量上限挡住了。先回到群里，在说话框上面选怎么办，再回来发。']] as const)('看效果里发意见，后台回 %s：写明原因，意见留着', async (state, why) => {
+  const api = bridge()
+  await open(api); await note('按钮', '按钮太淡')
+  api.said = state; await send()
+  expect(panel().getByText(`${why}意见都还留着。`)).toBeTruthy()
+  expect(previewUnsent('网店')).toBe(1)
+  api.said = 'ok'; await send()
+  expect(previewUnsent('网店')).toBe(0)
+})
+
+it('发意见被用量上限挡住，回群里加过再回来：红字收走，意见还在', async () => {
+  const api = bridge(), calm: ProjectSnapshot = { limits: { used: 0 }, broken: [], letters: [] }, why = `${t('dispatch.aside.limit')}意见都还留着。`
+  let current = calm, changed = (_key: string) => {}
+  const project = { ...notesDisk().project, clearLetter: async () => true, read: async () => current, onChange: (listener: typeof changed) => { changed = listener; return () => {} } }
+  const read = async (next: ProjectSnapshot) => { current = next; act(() => changed('网店')); await settle() }
+  await open(Object.assign(api, { project })); await note('按钮', '按钮太淡')
+  api.said = 'limit'; await send()
+  await read({ ...calm, limits: { used: 3, hit: { kind: 'day', used: 3, max: 2, digest: '卡一' } } })
+  expect(panel().getByText(why)).toBeTruthy()
+  await leave()
+  await read(calm)
+  await enter()
+  expect(panel().queryByText(why)).toBeNull()
+  expect(previewUnsent('网店')).toBe(1)
+})
+
 it('没发出去：意见和图都留着，说明原因，再发一次不重复存附件；这时删掉的，存下的图也删掉', async () => {
   const api = bridge()
   await open(api); await note('标题', '字写错了'); await note('按钮', '太淡')
@@ -301,7 +332,7 @@ it('没发出去：意见和图都留着，说明原因，再发一次不重复�
 it('中间的汇报不算改好：等总结出来、没人在干活、没有等拍板的才请他逐条看', async () => {
   const api = bridge()
   await open(api); await note('标题', '字写错了'); await send()
-  const count = () => screen.queryByRole('img', { name: t('dispatch.preview.toCheck', { n: 1 }) })
+  const count = () => menu() && within(menu()!).queryByRole('img', { name: t('dispatch.preview.toCheck', { n: 1 }) })
   await work(api, true); api.now.messages.push(msg('claude', 'plan', '分给 Antigravity', { goal: '照着意见改', tasks: [{ from: 'antigravity', text: '改' }] }), msg('antigravity', 'report', '改了一半')); await refresh()
   expect(count()).toBeNull()
   // 群自己说不忙了，但还有活在跑、Claude 还在说、还有问题没回，都不算。
@@ -324,7 +355,7 @@ it('正在逐条看时又忙起来，列表不消失；新发出去的意见另�
   await work(api, true)
   expect(checks(1)).toBeTruthy()
   await note('标题', '字写错了'); await send(); await work(api, true)
-  expect(screen.getByRole('img', { name: t('dispatch.preview.toCheck', { n: 1 }) })).toBeTruthy()
+  expect(within(menu()!).getByRole('img', { name: t('dispatch.preview.toCheck', { n: 1 }) })).toBeTruthy()
   await enter()
   fireEvent.click(button(t('dispatch.preview.check.okLabel', { text: '按钮太淡' }))); await settle()
   expect(checks(1)).toBeNull()
@@ -401,6 +432,14 @@ it('按宽度切换和 Esc：先收意见框，再退出写意见，再按才回
   expect(screen.queryByRole('region', { name: t('dispatch.preview') })).toBeNull()
 })
 
+it('写意见时，输入法选词按 Esc 只取消候选，不收起意见框、不退回群聊', async () => {
+  await open(bridge())
+  fireEvent.click(button(t('dispatch.preview.pick'))); tell({ type: 'picked', spot: spot('标题') }); await settle()
+  fireEvent.change(box(), { target: { value: '太' } })
+  fireEvent.keyDown(box(), { key: 'Escape', isComposing: true }); await settle()
+  expect((box() as HTMLTextAreaElement).value).toBe('太')
+})
+
 /** 群里另开的一件事：它自己的 key，能看改动、能合回、能不要。 */
 function thingBridge(auto?: string) {
   const api = bridge(), thing: GroupInfo = { key: '事', name: '网店', dir: '/Users/me/copy', busy: false, waiting: false, thing: { parent: '网店', title: '优惠弹窗', state: 'open', openedAt: now - min, ...(auto !== undefined && { auto }) } }
@@ -412,7 +451,6 @@ function thingBridge(auto?: string) {
 async function openThing(api: ReturnType<typeof thingBridge>) {
   render(<DispatchPage bridge={api as unknown as DispatchBridge} initial={{ at: now, groups: [api.info, api.thing] }} t={t} />); await settle()
   fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getAllByRole('button').find(one => one.querySelector('strong')?.textContent === '网店')!); await settle()
-  fireEvent.click(screen.getAllByRole('button').find(one => one.title === '优惠弹窗')!); await settle()
 }
 const sendButton = () => button(t('dispatch.changes.send'))
 const askNow = (api: Api) => api.now.messages.push(msg('claude', 'ask', '红色还是蓝色？', { options: ['红', '蓝'] }))
@@ -465,10 +503,10 @@ it('页面上的字、报错和以前的意见里有 @ 某一家，不会被当�
 
 it('另开的事：看效果里有没发的意见就不能合回，说明是哪里的；「不要了」提醒会一起丢', async () => {
   const api = thingBridge()
-  await openThing(api); await enter(); await note('标题', '字写错了')
+  await openThing(api); await enter(true, '优惠弹窗'); await note('标题', '字写错了')
   tell({ type: 'picked', spot: spot('按钮') }); await settle(); fireEvent.change(box(), { target: { value: '写到一半' } })
   fireEvent.click(button(t('dispatch.thing.changes.back'))); await settle()
-  fireEvent.click(screen.getByRole('button', { name: t('dispatch.changes') })); await tick(50)
+  fireEvent.click(within(screen.getByRole('region', { name: '优惠弹窗' })).getByRole('button', { name: /^看改动/u })); await tick(50)
   expect((screen.getByRole('button', { name: t('dispatch.thing.merge.go') }) as HTMLButtonElement).disabled).toBe(true)
   expect(screen.getByText(t('dispatch.thing.merge.previewNotes'))).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: t('dispatch.thing.changes.back') })); await settle()
@@ -479,9 +517,23 @@ it('另开的事：看效果里有没发的意见就不能合回，说明是哪�
   expect(previewUnsent('事')).toBe(0); expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
 })
 
+it('用下拉换到另开的事看一眼再换回来：从哪件事进来的还记着，意见还在，新写的也发给它', async () => {
+  const api = thingBridge()
+  api.now.messages.splice(0, 2, msg('me', 'say', '做甲', { id: 'a', at: now - 20 * min }), msg('claude', 'summary', '甲好了', { at: now - 10 * min }), msg('me', 'say', '做乙', { id: 'b', task: 'new', at: now - 5 * min }))
+  await openThing(api)
+  await into('做甲'); await note('标题', '甲的字太小')
+  const where = () => screen.getByRole('combobox', { name: t('dispatch.preview.place') })
+  const swap = async (to: string) => { fireEvent.change(where(), { target: { value: to } }); await settle(); hook(); tell({ type: 'ready' }); await tick(5) }
+  await swap('事'); await swap('网店')
+  expect(button(t('dispatch.changes.notes', { n: 1 }))).toBeTruthy()
+  await note('按钮', '甲的按钮太淡'); await send()
+  const [key, text, , , , , task] = api.say.mock.calls[0]!
+  expect([key, task, text.includes('甲的字太小'), text.includes('甲的按钮太淡')]).toEqual(['网店', 'a', true, true])
+})
+
 it.each(['dropped', 'merged'] as const)('不是他点「不要了」收尾的（%s）：没发的意见连同截图移到项目里，写一半的也在，能接着发', async how => {
   const api = thingBridge('r1')
-  await openThing(api); await enter(); await note('标题', '字写错了')
+  await openThing(api); await enter(true, '优惠弹窗'); await note('标题', '字写错了')
   tell({ type: 'picked', spot: spot('按钮') }); await settle(); fireEvent.change(box(), { target: { value: '写到一半' } })
   api.thing.thing!.state = how
   await refresh()
@@ -497,7 +549,7 @@ it.each(['dropped', 'merged'] as const)('不是他点「不要了」收尾的（
 
 it('移过去时编号和项目里已有的撞上：换新号，画着旧号的图不带', async () => {
   const api = thingBridge()
-  await openThing(api); await enter(); await note('标题', '副本里的')
+  await openThing(api); await enter(true, '优惠弹窗'); await note('标题', '副本里的')
   fireEvent.click(within(screen.getByRole('navigation', { name: t('dispatch.groups') })).getAllByRole('button').find(one => one.querySelector('strong')?.textContent === '网店')!); await settle()
   await enter(); await note('按钮', '项目里的')
   api.thing.thing!.state = 'merged'; await refresh()
@@ -510,7 +562,8 @@ it('发送期间改了同一条：新旧各算一条，判其中一条不带走�
   const api = bridge()
   await open(api); await note('按钮', '按钮太淡')
   let done = (_: GroupSay) => {}
-  api.say.mockImplementationOnce((_key, text) => new Promise(resolve => { done = said => { api.now.messages.push(msg('me', 'say', text)); resolve(said) } }))
+  const say = api.say.getMockImplementation()!
+  api.say.mockImplementationOnce((...args) => new Promise(resolve => { done = () => resolve(say(...args)) }))
   await send()
   fireEvent.click(button(t('dispatch.changes.notes', { n: 1 })))
   fireEvent.click(button(t('dispatch.changes.note.editLabel', { text: '按钮太淡' }))); await settle()
@@ -540,13 +593,15 @@ it.each(['宽度', '页面', '位置'])('截图中途%s变了，这张图不要�
 })
 
 it('最后没做成、卡住了，不请他看；直接答完、没写总结的也算做完', async () => {
-  const api = bridge(), count = () => screen.queryByRole('img', { name: t('dispatch.preview.toCheck', { n: 1 }) })
+  const api = bridge(), count = () => menu() && within(menu()!).queryByRole('img', { name: t('dispatch.preview.toCheck', { n: 1 }) })
   await open(api); await note('标题', '字写错了'); await send()
   api.now.messages.push(msg('claude', 'plan', '分工', { goal: '改标题', tasks: [{ from: 'antigravity', text: '改' }] }), msg('antigravity', 'report', '改了一半'), msg('antigravity', 'failed', '没做成')); await refresh()
   expect(count()).toBeNull()
   api.now.messages.push(msg('me', 'say', '再试')); api.now.messages.push(msg('claude', 'summary', '这回好了')); await refresh()
   expect(count()).toBeTruthy()
   await enter(); fireEvent.click(button(t('dispatch.preview.check.okLabel', { text: '字写错了' })))
+  // 看完了再进来写的，是给新的一件。
+  fireEvent.click(button(t('dispatch.changes.back'))); await settle(); await enter()
   await note('按钮', '太淡'); await send(); api.now.messages.push(msg('claude', 'say', '改深了')); await refresh()
   expect(count()).toBeTruthy()
 })
@@ -645,7 +700,7 @@ it('焦点在页面里按 Esc：收意见框，退出写意见，再按回群聊
 })
 
 it('自动开工的那件事：下拉里标出来，发意见前写明发出去就算接手', async () => {
-  await openThing(thingBridge('r1')); await enter()
+  await openThing(thingBridge('r1')); await enter(true, '优惠弹窗')
   expect(panel().getByRole('option', { name: t('dispatch.preview.place.auto', { title: '优惠弹窗' }) })).toBeTruthy()
   expect(panel().getByText(t('dispatch.preview.autoNote'))).toBeTruthy()
 })
@@ -658,4 +713,170 @@ it.each([false, 'throw'])('没停下来要说一声，并重新读一次状态�
   fireEvent.click(button(t('dispatch.preview.stop'))); await settle()
   expect(screen.getByText(t('dispatch.preview.stopFailed'))).toBeTruthy()
   expect(api.previews!.read.mock.calls.length).toBe(reads + 1)
+})
+
+/** 同一个群里的两件事，各从自己那一块进「看效果」。 */
+async function into(title: string) {
+  const row = screen.queryAllByRole('button', { expanded: false }).find(one => one.querySelector('b')?.textContent === title)
+  if (row) { fireEvent.click(row); await settle() }
+  await enter(true, title)
+}
+const leave = async () => { fireEvent.click(button(t('dispatch.changes.back'))); await settle() }
+const counted = (box: HTMLElement) => within(box).queryByRole('img', { name: /条意见/u })?.textContent
+it('同一个群的两件事各记各的意见：分开发、分开算，没发成的原因也不串；群头的入口算全群的', async () => {
+  const api = bridge()
+  api.now.messages.splice(0, 2, msg('me', 'say', '做甲', { id: 'a', at: now - 20 * min }), msg('claude', 'summary', '甲好了', { at: now - 19 * min }), msg('me', 'say', '做乙', { id: 'b', task: 'new', at: now - 10 * min }), msg('claude', 'summary', '乙好了', { at: now - 9 * min }))
+  await open(api); await leave()
+  await into('做甲'); await note('标题', '甲的字太小'); await leave()
+  await into('做乙')
+  expect(panel().queryByRole('button', { name: t('dispatch.changes.notes', { n: 1 }) })).toBeNull()
+  await note('按钮', '乙的按钮太淡'); await note('价格', '乙的价格错了')
+  api.said = 'failed'; await send()
+  expect(panel().getByRole('alert')).toBeTruthy()
+  await leave()
+  expect([counted(screen.getByRole('region', { name: '做甲' })), counted(screen.getByRole('region', { name: '做乙' })), counted(menu()!)]).toEqual(['1', '2', '3'])
+  await into('做甲')
+  expect(panel().queryByRole('alert')).toBeNull()
+  await leave(); await into('做乙')
+  api.said = 'ok'; await send()
+  const [key, text, , files, , , task] = api.say.mock.calls.at(-1)!
+  expect([key, task, files]).toEqual(['网店', 'b', [expect.any(String), expect.any(String)]])
+  expect(text).toContain('乙的按钮太淡'); expect(text).toContain('乙的价格错了'); expect(text).not.toContain('甲的字太小')
+  expect(previewUnsent('网店')).toBe(1)
+  await into('做甲'); await send()
+  expect(api.say.mock.calls.at(-1)![1]).toContain('甲的字太小'); expect(api.say.mock.calls.at(-1)![6]).toBe('a')
+  expect(previewUnsent('网店')).toBe(0)
+})
+it('从「更多」写的记在当时那件名下：换了事不带过去，点别的事那一条能换回去发', async () => {
+  const api = bridge()
+  api.now.messages.splice(0, 2, msg('me', 'say', '做甲', { id: 'a', at: now - 20 * min }))
+  await open(api); await note('标题', '甲的字太小'); await leave()
+  api.now.messages.push(msg('claude', 'summary', '甲好了'), msg('me', 'say', '做乙', { id: 'b', task: 'new' })); await refresh()
+  await enter()
+  expect(panel().queryByRole('button', { name: t('dispatch.changes.notes', { n: 1 }) })).toBeNull()
+  await note('按钮', '乙的按钮太淡'); await send()
+  expect([api.say.mock.calls[0]![6], api.say.mock.calls[0]![1].includes('甲的字太小')]).toEqual(['b', false])
+  await enter(); fireEvent.click(button(t('dispatch.panel.other', { title: '做甲', n: 1 }))); await settle(); await send()
+  expect([api.say.mock.calls[1]![6], api.say.mock.calls[1]![1].includes('甲的字太小')]).toEqual(['a', true])
+})
+
+/** 关掉再打开监控台：记在页面里的全没了，只剩存着的那些。 */
+async function reopen(api: Api, disk: ReturnType<typeof notesDisk>) {
+  const next = disk.reopened()
+  cleanup(); resetDispatchMemory(); asks = []; spots = []
+  await open(Object.assign(api, { project: next.project }))
+  return next
+}
+const pile = (n: number) => within(panel().getByRole('list', { name: t('dispatch.changes.notes', { n }) }))
+
+it.each(quits)('没发的意见和写了一半的，%s后重开都在：写明原来指的是哪里，不抢焦点，不多发一句话', async (_, quit) => {
+  const api = bridge(), disk = notesDisk()
+  await open(Object.assign(api, { project: disk.project }))
+  await note('按钮', '按钮太淡')
+  tell({ type: 'picked', spot: spot('标题') }); await settle()
+  fireEvent.change(box(), { target: { value: '标题再大' } })
+  await act(async () => { await quit() })
+  expect(JSON.stringify([...disk.saved])).not.toContain('shot')
+  await reopen(api, disk)
+  expect(previewUnsent('网店')).toBe(2)
+  expect(box().value).toBe('标题再大')
+  expect(document.activeElement).not.toBe(box())
+  expect(panel().getByText('首页 · 标题')).toBeTruthy()
+  fireEvent.click(button(t('dispatch.changes.notes', { n: 1 })))
+  expect(pile(1).getByText('按钮太淡')).toBeTruthy()
+  expect(pile(1).getByText('首页 · 按钮')).toBeTruthy()
+  expect(api.say).not.toHaveBeenCalled()
+  // 接着写完，两条一起发得出去；没有截图的带上位置。
+  fireEvent.click(button(t('dispatch.changes.note.save'))); await tick(1000); await send()
+  expect(api.say.mock.calls[0]![1]).toContain('按钮太淡')
+  expect(api.say.mock.calls[0]![1]).toContain('标题再大')
+})
+
+it('意见发出去以后马上删掉存着的，重开不会再出现', async () => {
+  const api = bridge(), disk = notesDisk()
+  await open(Object.assign(api, { project: disk.project }))
+  await note('按钮', '按钮太淡')
+  expect(disk.saved.size).toBe(1)
+  await send()
+  expect(disk.saved.size).toBe(0)
+  await reopen(api, disk)
+  expect(previewUnsent('网店')).toBe(0)
+  expect(panel().queryByRole('textbox')).toBeNull()
+})
+
+it('「还不对」里补了一半的字，重开后那一条和补的字都在', async () => {
+  const api = bridge(), disk = notesDisk()
+  await round(Object.assign(api, { project: disk.project }))
+  fireEvent.click(button(t('dispatch.preview.check.noLabel', { text: '按钮太淡' }))); await settle()
+  fireEvent.change(box(), { target: { value: '还是看不清' } }); await tick(500)
+  await reopen(api, disk)
+  // 调度页打开时还没去取存着的，从「更多」进来先到新的一件；它记在原来那件名下，底下点一下就换过去。
+  if (!checks(1)) { await refresh(); fireEvent.click(button(/^「.*」1 条$/su)); await settle() }
+  expect(within(checks(1)!).getByText('按钮太淡')).toBeTruthy()
+  expect(box().value).toBe('还是看不清')
+  expect(document.activeElement).not.toBe(box())
+})
+
+it('重开后页面没跑着：写了一半的意见照样看得到、能记下', async () => {
+  const api = bridge(), disk = notesDisk()
+  await open(Object.assign(api, { project: disk.project }))
+  fireEvent.click(button(t('dispatch.preview.pick'))); tell({ type: 'picked', spot: spot('标题') }); await settle()
+  fireEvent.change(box(), { target: { value: '标题再大' } }); await tick(500)
+  api.snap = { kind: 'web', state: 'idle' }
+  await reopen(api, disk)
+  expect(panel().getByText('首页 · 标题')).toBeTruthy()
+  expect(box().value).toBe('标题再大')
+  fireEvent.click(button(t('dispatch.changes.note.save'))); await settle()
+  expect(button(t('dispatch.changes.notes', { n: 1 }))).toBeTruthy()
+})
+
+it.each([
+  ['整份不对', { parts: 5 }], ['每一项都不对', { parts: [null, { from: 'new', notes: [{ id: 'a', n: 1, text: '没有位置' }, 4], sent: [{ id: 'b' }], draft: { text: '没有位置', spot: { page: '/' } } }] }],
+])('存着的意见坏了（%s），页面照常打开、照常写', async (_, value) => {
+  const api = bridge()
+  await open(Object.assign(api, { project: notesDisk({ 'preview:网店': value }).project }))
+  expect(previewUnsent('网店')).toBe(0)
+  await note('按钮', '按钮太淡')
+  expect(previewUnsent('网店')).toBe(1)
+})
+
+it('意见没存上，就在那个框里写明；记下以后写在底下，存上了收起', async () => {
+  const api = bridge(), disk = notesDisk()
+  disk.broken = true
+  await open(Object.assign(api, { project: disk.project }))
+  fireEvent.click(button(t('dispatch.preview.pick'))); tell({ type: 'picked', spot: spot('标题') }); await settle()
+  fireEvent.change(box(), { target: { value: '标题再大' } }); await tick(500)
+  expect(within(box().closest('form')!).getByRole('alert').textContent).toBe(t('dispatch.notes.lost'))
+  fireEvent.click(button(t('dispatch.changes.note.save'))); await tick(1000)
+  expect(panel().getAllByText(t('dispatch.notes.lost'))).toHaveLength(1)
+  disk.broken = false
+  await note('按钮', '按钮太淡')
+  expect(panel().queryByText(t('dispatch.notes.lost'))).toBeNull()
+})
+
+it('收尾后移到项目名下、没存上：原来那份不删；重开再移一次，不会一条变两条', async () => {
+  const api = bridge(), one = { id: 'a', n: 1, spot: spot('按钮'), phone: false, text: '按钮太淡' }
+  const disk = notesDisk({ 'preview:网店#1': { parts: [{ from: '', notes: [one], sent: [] }] } })
+  await open(Object.assign(api, { project: disk.project }))
+  disk.broken = true
+  await act(async () => { movePreview('网店#1', '网店', api) })
+  window.dispatchEvent(new Event('pagehide')); await settle()
+  expect([...disk.saved.keys()]).toEqual(['preview:网店#1'])
+  disk.broken = false
+  window.dispatchEvent(new Event('pagehide')); await settle()
+  expect([...disk.saved.keys()]).toEqual(['preview:网店'])
+  // 存上了还没来得及删就断了：两边都有，再移一次还是一条。
+  const both = notesDisk({ 'preview:网店#1': { parts: [{ from: '', notes: [one], sent: [] }] }, 'preview:网店': { parts: [{ from: 'new', notes: [one], sent: [] }] } })
+  cleanup(); resetDispatchMemory()
+  await open(Object.assign(api, { project: both.project }))
+  await act(async () => { movePreview('网店#1', '网店', api) }); await settle()
+  expect([...both.saved]).toEqual([['preview:网店', { parts: [{ from: 'new', notes: [one], sent: [] }] }]])
+})
+
+it('那件事收尾了，存着的意见跟着移到项目名下；点了「不要了」就一起删', async () => {
+  const api = bridge(), one = { id: 'a', n: 1, spot: spot('按钮'), phone: false, text: '按钮太淡' }
+  const disk = notesDisk({ 'preview:网店#1': { parts: [{ from: '', notes: [one], sent: [] }] }, 'preview:网店#2': { parts: [{ from: '', notes: [one], sent: [] }] } })
+  await open(Object.assign(api, { project: disk.project }))
+  await act(async () => { movePreview('网店#1', '网店', api); forgetPreview('网店#2', api) })
+  expect([...disk.saved]).toEqual([['preview:网店', { parts: [{ from: 'new', notes: [one], sent: [] }] }]])
 })

@@ -42,6 +42,6 @@ it('委员会复用调度请求，推送可取消订阅，脚本不可用时拒�
     expect(host.invoke).toHaveBeenCalledWith('monitor:dispatch', 'committee-attach', expect.objectContaining({ name: '附件.txt' }))
   } finally {
     host.dispose()
-    await rm(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })

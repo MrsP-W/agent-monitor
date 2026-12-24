@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import type { DispatchBridge, EffectAgentSummary, EffectDays, EffectJob, EffectPassCount, EffectSnapshot } from '../../shared/dispatch.ts'
 import { boardPanel, daysMemory, type DaysTarget } from './DispatchDays.tsx'
 import { Ava, Tag } from './DispatchParts.tsx'
@@ -6,6 +6,7 @@ import { useForeground } from './foreground.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import { effectAgents, effectDays, effectEmpty, effectTag, passPercent, sinceDay } from './monitor/days-view.ts'
 import { agentKeys, spanText, tokensText } from './monitor/dispatch-view.ts'
+import { sourcesNow, watchSources } from './monitor/sources.ts'
 import css from './DispatchPage.module.css'
 
 /** 「全部项目」看板的成效视图：Codex 和 Antigravity 写代码的活做得怎么样、费不费、返不返工。 */
@@ -36,13 +37,14 @@ export function EffectView({ bridge, t, openId, onOpen }: {
   const [again, setAgain] = useState(0)
   const selectedDay = useRef<HTMLButtonElement>(null)
   const foreground = useForeground()
+  const sources = useSyncExternalStore(watchSources, sourcesNow), slot = `${sources}\n${days}`
   useEffect(() => {
     if (!foreground) return
     let live = true, shown = 0
     const load = () => {
       const turn = ++daysMemory.turn
       void bridge.effect(days).catch(() => null).then(next => {
-        if (next && turn > (daysMemory.effects.get(days)?.turn ?? 0)) daysMemory.effects.set(days, { turn, snapshot: next })
+        if (next && turn > (daysMemory.effects.get(slot)?.turn ?? 0)) daysMemory.effects.set(slot, { turn, snapshot: next })
         if (!live || turn <= shown) return
         shown = turn
         setStatus({ days, failed: !next, turn })
@@ -51,9 +53,9 @@ export function EffectView({ bridge, t, openId, onOpen }: {
     load()
     const timer = setInterval(load, EFFECT_REFRESH_MS)
     return () => { live = false; clearInterval(timer) }
-  }, [bridge, days, foreground, again])
+  }, [bridge, days, slot, foreground, again])
 
-  const current = daysMemory.effects.get(days)?.snapshot
+  const current = daysMemory.effects.get(slot)?.snapshot
   const failed = !current && status?.days === days && status.failed
   const loading = !current && !failed
   const pick = (next: EffectDays) => { daysMemory.effectDays = next; setDays(next) }
@@ -92,7 +94,7 @@ function EffectBody({ snapshot, t, openId, onOpen }: { snapshot: EffectSnapshot;
     const title = job.title || t('dispatch.effect.untitled')
     return <article className={css.bItem} data-agent={job.agent}>
       <button type="button" className={`${css.bMain} ${css.dMain}`} aria-label={t('dispatch.board.openRun', { text: title })} aria-pressed={openId === job.id}
-        onClick={event => onOpen({ project: job.project, from: job.agent, source: { type: 'run', id: job.id }, text: title }, event)}>
+        onClick={event => onOpen({ project: job.project, from: job.agent, source: { type: 'run', id: job.id }, text: title, job }, event)}>
         <Ava who={job.agent} small t={t} /><span className={css.dBody}>
           <span className={css.bTop}><b className={css.bProj}>{job.projectName || t('dispatch.board.other')}</b><span className={css.bWho}>{t(agentKeys[job.agent])}</span>
             <Tag s={effectTag[job.result]}>{t(`dispatch.effect.result.${job.result}`)}</Tag></span>
