@@ -1,14 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { chmod, link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { expect, it, onTestFinished, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { buildStep } from '../../src/main/committee-build.ts'
 import type { BuildStep, Proposal } from '../../src/shared/committee.ts'
 
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>()
-  return { ...fs, writeFile: vi.fn(fs.writeFile), readFile: vi.fn(fs.readFile) }
+  return { ...fs, writeFile: vi.fn(fs.writeFile), readFile: vi.fn(fs.readFile), rename: vi.fn(fs.rename), link: vi.fn(fs.link) }
 })
 
 async function project() {
@@ -203,23 +204,77 @@ it('手工改回更早写过的那一版也是用户改的，照留并说明', a
   expect(item.approved!.kept).toEqual(['产品说明.md'])
 })
 
-it('核对以后、换上以前刚存进去的手改，留用户的；旧版只记摘要的也认得出是自己写的', async () => {
-  const { item, dir, dot, run } = await project(), file = join(dir, '产品说明.md')
-  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+it('旧版只记摘要的，只认最后一次写的那四份；手工改回更早一版的照留', async () => {
+  const { item, dir, dot, run } = await project(), file = join(dir, '产品说明.md'), journal = join(dot, 'monitor-written')
+  /** 旧版每次批准都按这个顺序记四行，只有摘要。 */
+  const old = async () => (await Promise.all(['.gitignore', 'AGENTS.md', 'CLAUDE.md', '产品说明.md'].map(async name => createHash('sha256').update(name + '\0' + await readFile(join(dir, name), 'utf8')).digest('hex') + '\n'))).join('')
   await run('folder'); await run('docs')
-  const journal = join(dot, 'monitor-written')
-  await writeFile(journal, (await readFile(journal, 'utf8')).replaceAll(/ .+$/gmu, ''))
+  const first = await readFile(file, 'utf8'), one = await old()
   item.proposal!.goal = '第二版目标'; await run('docs')
-  expect(await readFile(file, 'utf8')).toContain('第二版目标')
-  item.proposal!.goal = '第三版目标'
-  let raced = false
-  vi.mocked(readFile).mockImplementation((async (path: string, ...rest: never[]) => {
-    const text = await fs.readFile(path, ...rest)
-    if (path === file && !raced) { raced = true; await fs.writeFile(file, '刚存的手改') }
-    return text
-  }) as never)
-  try { await run('docs') } finally { vi.mocked(readFile).mockImplementation(fs.readFile as never) }
-  expect(raced).toBe(true)
-  expect(await readFile(file, 'utf8')).toBe('刚存的手改')
+  const two = await old()
+  await writeFile(journal, one + two)
+  await writeFile(file, first)
+  item.proposal!.goal = '第三版目标'; await run('docs')
+  expect(await readFile(file, 'utf8')).toBe(first)
   expect(item.approved!.kept).toEqual(['产品说明.md'])
+  await writeFile(journal, two + one); await run('docs')
+  expect(await readFile(file, 'utf8')).toContain('第三版目标')
+  expect(item.approved!.kept).toBeUndefined()
+})
+
+describe('换文档的那一瞬间有人在改', () => {
+  const ready = async (name = '产品说明.md') => {
+    const data = await project(), file = name === 'README.md' ? data.list : join(data.dir, name)
+    if (name === 'README.md') await writeFile(file, '| 项目 | 说明 |\n| --- | --- |\n')
+    await data.run('folder'); await data.run('docs')
+    if (name !== 'README.md') data.item.proposal!.goal = '第二版目标'
+    return { ...data, file }
+  }
+  const real = () => vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+
+  it('最后核对以后、挪开以前按原路径存的：留用户的', async () => {
+    const { item, file, run } = await ready(), fs = await real()
+    vi.mocked(rename).mockImplementationOnce(async (from, to) => { await fs.writeFile(from, '刚存的手改'); await fs.rename(from, to) })
+    await run('docs')
+    expect(await readFile(file, 'utf8')).toBe('刚存的手改')
+    expect(item.approved!.kept).toEqual(['产品说明.md'])
+  })
+
+  it('编辑器早就打开着，挪开以后才存进来的：换回用户的', async () => {
+    const { item, file, run } = await ready(), fs = await real(), editor = await fs.open(file, 'r+')
+    vi.mocked(link).mockImplementation(async (from, to) => { if (to === file) { await editor.truncate(0); await editor.write('刚存的手改', 0) } await fs.link(from, to) })
+    // 前面几份内容没变，不会换；只有产品说明走到这里。
+    try { await run('docs') } finally { vi.mocked(link).mockImplementation(fs.link); await editor.close() }
+    expect(await readFile(file, 'utf8')).toBe('刚存的手改')
+    expect(item.approved!.kept).toEqual(['产品说明.md'])
+  })
+
+  it('换成以后才存进旧文件的：旧文件留着，找得回来', async () => {
+    const { dot, file, run } = await ready(), fs = await real(), editor = await fs.open(file, 'r+')
+    await run('docs')
+    await editor.truncate(0); await editor.write('晚到的手改', 0); await editor.close()
+    expect(await readFile(file, 'utf8')).toContain('第二版目标')
+    const old = (await readdir(dot)).filter(name => name.startsWith('monitor-replaced-') && name.endsWith('产品说明.md'))
+    expect(await Promise.all(old.map(name => readFile(join(dot, name), 'utf8')))).toEqual(['晚到的手改'])
+  })
+
+  it('挪开以后进程就没了：重来时先把原文件放回去，不拿新的顶上', async () => {
+    const { item, dot, file, run } = await ready()
+    await writeFile(file, '刚存的手改')
+    await rename(file, join(dot, 'monitor-old-产品说明.md'))
+    await run('docs')
+    expect(await readFile(file, 'utf8')).toBe('刚存的手改')
+    expect(item.approved!.kept).toEqual(['产品说明.md'])
+  })
+
+  it('登记到上级清单时也一样：按改完的再登记，断掉的先放回去', async () => {
+    const { dot, file, run } = await ready('README.md'), fs = await real()
+    vi.mocked(rename).mockImplementationOnce(async (from, to) => { await fs.appendFile(from, '| 刚加的 | 手改 |\n'); await fs.rename(from, to) })
+    await run('list')
+    const text = await readFile(file, 'utf8')
+    expect(text).toContain('刚加的'); expect(text).toContain('资料册')
+    await rename(file, join(dot, 'monitor-old-README.md'))
+    await run('list')
+    expect(await readFile(file, 'utf8')).toBe(text)
+  })
 })

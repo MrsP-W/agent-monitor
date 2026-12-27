@@ -1120,6 +1120,11 @@ it('读得出 7.4.0 和更早的记录：已开工的算交接过，没建完的
   expect([validCase(fresh, fresh.id), fresh.build.done]).toEqual([true, 2])
   const asking = { ...committeeCase('asking'), research: { question: '有没有现成的', deep: false, state: 'draft' } }
   expect([validCase(asking, asking.id), asking.stage]).toEqual([true, 'confirming'])
+  // 没有草稿、草稿坏了的，回去重新拟。
+  for (const research of [undefined, { question: '', deep: false, state: 'draft' }]) {
+    const item = { ...committeeCase('asking'), research }
+    expect([validCase(item, item.id), item.stage]).toEqual([true, 'scoping'])
+  }
 })
 
 it('旧版已结项的项目改立项书再批准，原来的验收记录和结项时间还在', async () => {

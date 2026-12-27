@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, chmod, link, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import { withFileLock, writeFileAtomic } from '../shared/atomic-write/index.ts'
+import { basename, dirname, join } from 'node:path'
+import { withFileLock } from '../shared/atomic-write/index.ts'
 import { agentNames, costText, effortNames, handoffFiles, milestoneDate, projectRole, schedule, type Bot, type BotKind, type BuildProblem, type BuildStep, type CommitteeCase } from '../shared/committee.ts'
 import { posts, reviewerFor } from '../shared/room-posts.ts'
 import { commands, environment, GitError, hasIdentity } from './changes.ts'
@@ -132,10 +132,10 @@ const info = (path: string) => lstat(path).catch(error => {
 })
 
 /** 文件已有改动时保留原文，也不把改动包含在首次提交中。 */
-async function createFile(path: string, content: string) {
-  const temp = join(dirname(path), '.git', 'monitor-' + randomUUID())
+async function createFile(path: string, content: string, dot = join(dirname(path), '.git'), mode = 0o644) {
+  const temp = join(dot, 'monitor-' + randomUUID())
   try {
-    await writeFile(temp, content, { flag: 'wx' })
+    await writeFile(temp, content, { flag: 'wx', mode })
     try {
       await link(temp, path)
       return true
@@ -148,16 +148,26 @@ async function createFile(path: string, content: string) {
   }
 }
 
-/** 把 before 换成 content。先把原文件挪开再核对，核对以后、换上以前刚存进去的字不会被盖掉；对不上就放回去。 */
-async function replaceFile(path: string, before: string, content: string) {
-  const old = join(dirname(path), '.git', 'monitor-' + randomUUID())
+// 换下来的原文件一直留在项目的 .git 里，不删：编辑器可能还开着它，晚一点存进去的字也找得回来。
+const held = (path: string, dot: string) => join(dot, 'monitor-old-' + basename(path))
+const shelf = (path: string, dot: string) => join(dot, `monitor-replaced-${Date.now()}-${basename(path)}`)
+
+/** 上次换到一半断掉的，把挪开的原文件放回去，再重新比对。 */
+async function putBack(path: string, dot: string) {
+  const old = held(path, dot)
+  if (await info(old)) await rename(old, await info(path) ? shelf(path, dot) : path)
+}
+
+/** 把 before 换成 content。先挪开原文件，换好以后再核对一遍；换的时候有人改过，就留他改的。 */
+async function replaceFile(path: string, dot: string, before: string, content: string, mode?: number) {
+  const old = held(path, dot)
   await rename(path, old)
   let done = false
-  try { done = await readFile(old, 'utf8') === before && await createFile(path, content) }
+  try { done = await readFile(old, 'utf8') === before && await createFile(path, content, dot, mode) && await readFile(old, 'utf8') === before }
   finally {
-    // 放不回去，是又有人新写了一份：留他新写的。
-    if (!done) await link(old, path).catch(error => { if (error.code !== 'EEXIST') throw error })
-    await rm(old, { force: true })
+    // 原来的位置上又有人新写了一份，就留新的，挪开的那份存在旁边。
+    const now = done ? undefined : await readFile(path, 'utf8').catch(() => undefined)
+    await rename(old, done || now !== undefined && now !== content ? shelf(path, dot) : path)
   }
   return done
 }
@@ -201,19 +211,21 @@ async function writeDocuments(home: string, approval: Approval, files: Record<st
   const journal = join(dir, '.git', 'monitor-written')
   const digest = (name: string, content: string) => createHash('sha256').update(name + '\0' + content).digest('hex')
   const lines = (await readFile(journal, 'utf8').catch(() => '')).split('\n'), written = new Map(lines.map(line => [line.slice(65), line.slice(0, 64)]))
-  // 7.4.0 和更早的只记摘要，不记文件名。
-  const ours = (name: string, now: string) => written.has(name) ? written.get(name) === digest(name, now) : lines.includes(digest(name, now))
+  // 7.4.0 和更早的只记摘要，每次按这个顺序记四份；只认最后一次，对不齐就都当用户改过。
+  const former = lines.filter(line => line.length === 64), order = ['.gitignore', 'AGENTS.md', 'CLAUDE.md', handoffFiles.product]
+  if (former.length % order.length === 0) for (const [i, line] of former.slice(-order.length).entries()) if (!written.has(order[i]!)) written.set(order[i]!, line)
   const wrote = async (name: string, content: string) => { await appendFile(journal, `${digest(name, content)} ${name}\n`); paths.push(name) }
   const paths: string[] = [], kept = (approval.kept ?? []).filter(name => !Object.hasOwn(files, name))
   for (const [name, content] of Object.entries(files)) {
     const path = join(dir, name)
+    await putBack(path, join(dir, '.git'))
     if (await createFile(path, content)) { await wrote(name, content); continue }
     // 交给 Claude 以后进度归它写，随时可能在改，不再替换。
     if (name === handoffFiles.progress && approval.handoff) continue
     const now = (await info(path))?.isFile() ? await readFile(path, 'utf8') : undefined
     // 退回后改过立项书再批准，上次写的那份要换成新的。用户改过的，不论提交没有，都保留。
     // 已经一样的，是写进去以后没来得及记下。
-    if (now !== undefined && (now === content || ours(name, now) && await replaceFile(path, now, content))) await wrote(name, content)
+    if (now !== undefined && (now === content || written.get(name) === digest(name, now) && await replaceFile(path, join(dir, '.git'), now, content))) await wrote(name, content)
     else if (!ongoing.includes(name)) kept.push(name)
   }
   if (kept.length) approval.kept = kept
@@ -288,7 +300,7 @@ function addRow(text: string, name: string, goal: string) {
 }
 
 async function projectList({ name, dir }: Approval, goal: string) {
-  const path = join(dirname(dir), 'README.md')
+  const path = join(dirname(dir), 'README.md'), dot = join(dir, '.git')
   const read = async () => {
     const file = await lstat(path).catch(() => undefined)
     if (!file?.isFile()) return
@@ -296,15 +308,19 @@ async function projectList({ name, dir }: Approval, goal: string) {
     try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(path)) }
     catch { return }
     const next = addRow(text, name, goal)
-    if (text !== next) return { next, mode: file.mode & 0o777 }
+    if (text !== next) return { text, next, mode: file.mode & 0o777 }
   }
+  await putBack(path, dot)
   // 不需要登记时不写锁文件。取得锁后以最新内容重新定位表格并去重。
   if (!await read()) return
   await withFileLock(path, async () => {
-    const update = await read()
-    if (!update) return
-    await writeFileAtomic(path, update.next, { mode: update.mode })
-    await chmod(path, update.mode)
+    // 换的时候刚好有人改过，就按他改完的再登记。
+    for (let tries = 0; tries < 5; tries++) {
+      const update = await read()
+      if (!update) return
+      if (await replaceFile(path, dot, update.text, update.next, update.mode)) { await chmod(path, update.mode); return }
+    }
+    throw new BuildError('other', '上级文件夹的 README.md 一直在改动，没能登记这个项目。等它改完再点「继续创建」')
   })
 }
 
