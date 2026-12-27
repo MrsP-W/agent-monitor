@@ -28,7 +28,11 @@ export async function writeWidgetQuota(home: string, observedAt: number) {
 
 export async function standaloneFixture(home: string, watch?: (path: string, options: object, change: (event: string, name: string) => void) => EventEmitter & { close(): void },
   fsOverrides?: Partial<typeof import('node:fs')>,
-  fixtureOptions?: { loginItem?: Partial<{ openAtLogin: boolean; wasOpenedAtLogin: boolean; status: 'not-registered' | 'enabled' | 'requires-approval' | 'not-found' }>; trayError?: boolean }) {
+  fixtureOptions?: {
+    loginItem?: Partial<{ openAtLogin: boolean; wasOpenedAtLogin: boolean; status: 'not-registered' | 'enabled' | 'requires-approval' | 'not-found' }>
+    trayError?: boolean
+    consoleError?: (...args: unknown[]) => void
+  }) {
   // 同一目录再次启动时模块可能已被加载。原地覆盖会让 Linux 上的进程崩溃，先删再复制换成新文件。
   const addon = join(home, 'codex-session-tree.node')
   await rm(addon, { force: true })
@@ -65,7 +69,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
   const app = new EventEmitter()
   const quit = vi.fn()
   const contents = Object.assign(new EventEmitter(), {
-    mainFrame: { url: '' }, isDestroyed: () => false, setWindowOpenHandler() {},
+    mainFrame: { url: '' }, isDestroyed: () => false, setWindowOpenHandler() {}, getType: () => 'window',
     send: (name: string, ...values: unknown[]) => renderer.emit(name, {}, ...values),
   })
   const event = { sender: contents, senderFrame: contents.mainFrame }
@@ -143,7 +147,11 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
       show() { notifications.push(this); notify(this.options) }
     },
   }
-  const load = (filename: string) => {
+  const createSandboxEnv = () => ({
+    sandboxProcess: Object.assign(new EventEmitter(), { env: {}, argv: [], platform: process.platform, getuid: process.getuid }),
+    sandboxConsole: Object.assign(Object.create(console), { error: fixtureOptions?.consoleError ?? console.error.bind(console) }) as Console,
+  })
+  const load = (filename: string, sharedEnv?: ReturnType<typeof createSandboxEnv>) => {
     const req = (id: string) => {
       if (id === './codexbar-recovery.ts') return { CodexBarRecovery: class extends CodexBarRecovery {
         constructor(notify: ConstructorParameters<typeof CodexBarRecovery>[0], enabled: () => boolean) {
@@ -164,15 +172,24 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
       if (id === 'node:os') return { ...require(id), homedir: () => home }
       return require(id)
     }
+    const env = sharedEnv ?? createSandboxEnv()
     runInNewContext(readFileSync(join(home, filename), 'utf8'), {
-      require: req, __dirname: home, process: { env: {}, argv: [], platform: process.platform, getuid: process.getuid }, Buffer, URL, crypto: globalThis.crypto, TextEncoder, TextDecoder, AbortController,
-      document: pageDocument, Event, window: pageWindow, Date, performance, setTimeout, clearTimeout, setInterval, clearInterval, console,
+      require: req, __dirname: home, process: env.sandboxProcess, Buffer, URL, structuredClone, crypto: globalThis.crypto, TextEncoder, TextDecoder, AbortController,
+      document: pageDocument, Event, window: pageWindow, Date, performance, setTimeout, clearTimeout, setInterval, clearInterval, console: env.sandboxConsole,
     })
+    return env
   }
-  load('main.cjs')
+  const mainEnv = load('main.cjs')
   await ready.promise
   load('preload.cjs')
-  return { installations, window, app, powerMonitor, chooseRoot, explainFetch, blocked, pageDocument, pageWindow, bridge, invoke, title, menu: electron.Menu.buildFromTemplate, getLoginItemSettings, setLoginItemSettings, openExternal, openPath, getPathForFile, handlers, event, notify, codexBarRun, notifications, tray, quit, dispose: () => { window.emit('closed'); app.emit('before-quit') } }
+  return {
+    installations, window, app, powerMonitor, chooseRoot, explainFetch, blocked, pageDocument, pageWindow, bridge, invoke, title,
+    menu: electron.Menu.buildFromTemplate, getLoginItemSettings, setLoginItemSettings, openExternal, openPath, getPathForFile,
+    handlers, event, notify, codexBarRun, notifications, tray, quit,
+    sandboxProcess: mainEnv.sandboxProcess, sandboxConsole: mainEnv.sandboxConsole,
+    reloadMain: (reuseEnv = false) => load('main.cjs', reuseEnv ? mainEnv : undefined),
+    dispose: () => { window.emit('closed'); app.emit('before-quit', { preventDefault() {} }); app.emit('quit') },
+  }
 }
 
 /** 独立监控实例复用设置窗口实际保存的目录授权。 */

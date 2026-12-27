@@ -60,7 +60,7 @@ it('shows both windows of every provider, with what is missing said plainly', ()
   expect(row('codex', 'week').textContent).toContain('5 天 20 小时后重置')
   expect(row('claude', 'fiveHour').textContent).toContain('43%')
   expect(row('claude', 'fiveHour').textContent).toContain('46 分后重置')
-  expect(row('claude', 'week').textContent).toContain('本周剩 83%6 天 0 小时后重置')
+  expect(row('claude', 'week').textContent).toContain('本周剩 83%6 天后重置')
   expect(row('antigravity', 'fiveHour').textContent).toBe('5 小时已过重置时间，等新数据')
   expect(row('antigravity', 'week').textContent).toBe('本周未提供')
   expect(card('claude').textContent).toContain('2 运行')
@@ -75,26 +75,27 @@ it('draws the remaining share and the time left in the window on one gauge', () 
   expect(gauge.querySelector('b')!.title).toBe('本窗口剩余时间')
 })
 
-it('Codex 的充值额度紧跟本周窗口，快照断更时仍显示取整的余额', () => {
+it('Codex 的剩余点数紧跟本周窗口，快照断更时仍显示取整的点数', () => {
   const { card } = mount({ codex: { creditsRemaining: 12_345.75, quotas: [
     quota(20, 10080, DAY, now - HOUR), quota(50, 60, HOUR, now - HOUR),
   ] } })
   const codex = card('codex')
   const balance = codex.querySelector('[data-window="week"]')!.nextElementSibling!
-  expect([...balance.children].map(element => element.textContent)).toEqual(['额度', '12,346'])
+  expect(balance.hasAttribute('data-credits')).toBe(true)
+  expect([...balance.children].map(element => element.textContent)).toEqual(['附加点数', '12,346'])
   expect(balance.nextElementSibling?.getAttribute('data-window')).toBe('other:60')
-  expect(codex.getAttribute('aria-label')).toContain('充值额度余额 12,346')
+  expect(codex.getAttribute('aria-label')).toContain('剩余附加点数 12,346（额外充值余额）')
   expect(codex.hasAttribute('data-stale')).toBe(true)
 })
 
-it('真实零余额显示为 0，缺失余额时整行消失', () => {
+it('真实零点数显示为 0，缺失点数时整行消失', () => {
   const { card, view } = mount({ codex: { creditsRemaining: 0 } })
-  expect(within(card('codex')).getByText('额度').nextElementSibling?.textContent).toBe('0')
-  for (const agent of ['antigravity', 'claude'] as const) expect(within(card(agent)).queryByText('额度')).toBeNull()
+  expect(within(card('codex')).getByText('附加点数').nextElementSibling?.textContent).toBe('0')
+  for (const agent of ['antigravity', 'claude'] as const) expect(within(card(agent)).queryByText('附加点数')).toBeNull()
   view.rerender(<UsageRail usage={{ codex: { state: 'ok' } }} t={t} now={now} agents={dispatchSources} running={idle} filter="all" onFilter={() => {}} />)
-  expect(within(card('codex')).queryByText('额度')).toBeNull()
+  expect(within(card('codex')).queryByText('附加点数')).toBeNull()
   expect(within(card('codex')).queryByText('0')).toBeNull()
-  expect(card('codex').getAttribute('aria-label')).not.toContain('充值额度余额')
+  expect(card('codex').getAttribute('aria-label')).not.toContain('剩余附加点数')
 })
 
 it.each([
@@ -115,7 +116,7 @@ it('warns when a quota will run out before its reset and says roughly when', () 
   expect(card('claude').querySelector('[data-window="fiveHour"]')!.textContent).not.toContain('用完')
   expect(card('claude').querySelector('[data-window="week"]')!.textContent).toContain('▲ 预计今天 21:20 用完')
   expect(card('claude').getAttribute('aria-label')).toBe(
-    'Claude Code，5 小时额度剩余 40%，2 小时 0 分后重置，本周额度剩余 10%，6 天 0 小时后重置，预计今天 21:20 用完，0 个会话运行中')
+    'Claude Code，5 小时额度剩余 40%，2 小时后重置，本周额度剩余 10%，6 天后重置，预计今天 21:20 用完，0 个会话运行中')
 })
 
 it('names a later day in the warning and says so when nothing is left', () => {
@@ -130,7 +131,7 @@ it('reads each card as a filter button with its quotas, warning and running coun
   const onFilter = vi.fn()
   const usage: MonitorUsageSnapshot = { codex: { quotas: [quota(10, 10080, 6 * DAY)] } }
   const { view, card } = mount(usage, { onFilter, running: { codex: 1, claude: 0, antigravity: 0 } })
-  expect(card('codex').getAttribute('aria-label')).toBe('Codex，5 小时额度未提供，本周额度剩余 90%，6 天 0 小时后重置，1 个会话运行中')
+  expect(card('codex').getAttribute('aria-label')).toBe('Codex，5 小时额度未提供，本周额度剩余 90%，6 天后重置，1 个会话运行中')
   expect(card('codex').getAttribute('aria-pressed')).toBe('false')
   expect(card('codex').hasAttribute('aria-expanded')).toBe(false)
   fireEvent.click(card('codex'))
@@ -163,32 +164,37 @@ it('charts thirty days ending today and says where a shorter record starts', () 
       daily: Array.from({ length: 30 }, (_, index) => ({ dayKey: dayKey(now - (29 - index) * DAY), tokens: 12_345_678 })) },
     claude: { daily },
   })
-  expect(card('claude').textContent).toContain(`${first.getMonth() + 1}/${first.getDate()} 起今日 400万`)
+  expect(card('claude').textContent).toContain(`${first.getMonth() + 1}/${first.getDate()} 起今日用量 400万`)
   expect([...card('claude').querySelectorAll('rect')].map(bar => bar.getAttribute('data-day')).slice(23))
     .toEqual(['past', 'past', 'none', 'past', 'none', 'none', 'today'])
-  expect(card('codex').textContent).toContain('近 30 天今日 1234.6万')
-  expect(card('codex').textContent).toContain('30 天 123.5亿 · 估算 $1,234')
+  expect(card('codex').textContent).toContain('近 30 天今日用量 1234.5万')
+  expect(card('codex').textContent).toContain('30 天用量 123.45亿 · 折算 $1,234')
   expect(card('codex').getAttribute('aria-label')).toBe(
-    'Codex，5 小时额度未提供，本周额度未提供，今日 1234.6万，30 天 123.5亿，估算 $1,234，近 30 天有 30 天记录，单日最高 1234.6万 tokens，0 个会话运行中')
-  expect(card('antigravity').textContent).toContain('暂无每日记录今日 —')
+    'Codex，5 小时额度未提供，本周额度未提供，今日用量 1234.5万（AI 读写内容的计量数，越大用得越多），30 天用量 123.45亿（AI 读写内容的计量数，越大用得越多），按公开单价折算 $1,234（不是实际账单），近 30 天有 30 天记录，单日最高用量 1234.5万（AI 读写内容的计量数，越大用得越多），0 个会话运行中')
+  expect(card('antigravity').textContent).toContain('暂无每日记录今日用量 —')
   expect(card('antigravity').querySelectorAll('rect[data-day="none"]')).toHaveLength(30)
 })
 
-it('adds up today across providers, and shows the update time', () => {
+it('adds up today across enabled providers only, and shows the update time', () => {
   const today = dayKey(now)
-  const { view, panel } = mount({
+  const sample: MonitorUsageSnapshot = {
     widgetUpdatedAt: now - 4 * MINUTE,
     codex: { daily: [{ dayKey: today, tokens: 12_345_678, costUSD: 25.25 }] },
     antigravity: { daily: [{ dayKey: dayKey(now - DAY), tokens: 9, costUSD: 9 }], todayTokens: 40_000_000, todayKey: today },
     claude: { daily: [{ dayKey: today, tokens: 300_000_000, costUSD: 100.5 }] },
-  }, { agents: ['codex'] })
-  // Claude Code and Antigravity have no card here and still count. Antigravity's local figure is a lower bound without a cost.
-  expect(panel.getByText('今日小计').nextElementSibling!.textContent).toBe('≥3.5亿 · $126')
-  expect(view.container.querySelector('[data-usage-missing]')!.textContent).toBe('缺 Antigravity')
-  expect(panel.getByText('18:40 更新')).toBeTruthy()
-  expect(panel.getByText('18:40 · 4 分前')).toBeTruthy()
-  expect(panel.getByText('CodexBar').getAttribute('data-state')).toBe('on')
-  expect(view.container.querySelector('[data-usage-stale]')).toBeNull()
+  }
+  const all = mount(sample)
+  expect(all.panel.getByText('今日小计').nextElementSibling!.textContent).toBe('≥3.52亿 · $126')
+  expect(all.view.container.querySelector('[data-usage-missing]')!.textContent).toBe('缺 Antigravity')
+  expect(all.panel.getByText('18:40 更新')).toBeTruthy()
+  expect(all.panel.getByText('18:40 · 4 分前')).toBeTruthy()
+  expect(all.panel.getByText('来源：CodexBar').getAttribute('data-state')).toBe('on')
+  expect(all.view.container.querySelector('[data-usage-stale]')).toBeNull()
+  cleanup()
+  // 关掉的助手不计入左栏今日合计。
+  const one = mount(sample, { agents: ['codex'] })
+  expect(one.panel.getByText('今日合计').nextElementSibling!.textContent).toBe('1234.5万 · $25.25')
+  expect(one.view.container.querySelector('[data-usage-missing]')).toBeNull()
 })
 
 it('flags a snapshot older than thirty minutes and stops projecting from it', () => {
@@ -200,7 +206,7 @@ it('flags a snapshot older than thirty minutes and stops projecting from it', ()
   view.rerender(<UsageRail usage={usage} t={t} now={now + 1} agents={dispatchSources} running={idle} filter="all" onFilter={() => {}} />)
   expect(view.container.querySelector('[data-usage-stale]')!.textContent).toBe('! 额度数据停在今天 18:14，已 30 分没更新。请确认 CodexBar 在运行。')
   expect(panel.getByText('数据已过期')).toBeTruthy()
-  expect(panel.getByText('CodexBar').getAttribute('data-state')).toBe('off')
+  expect(panel.getByText('来源：CodexBar').getAttribute('data-state')).toBe('off')
   expect(card('claude').hasAttribute('data-stale')).toBe(true)
   expect(view.getByRole('img', { name: 'Claude Code 最低剩余 10%，数据已过期' }).hasAttribute('data-stale')).toBe(true)
   expect(card('claude').textContent).toContain('10%')
@@ -212,7 +218,7 @@ it('names the source that gave the newest reading and does not blame CodexBar fo
   const log = (observedAt: number) => ({ source: 'codex-log', observedAt, usedPercent: 40, windowMinutes: 10080, resetsAt: now + DAY }) as const
   // CodexBar stopped at ten, a local log read a quota four minutes ago: the time shown is the log's.
   const fresh = mount({ widgetUpdatedAt: now - 9 * HOUR, codex: { quotas: [log(now - 4 * MINUTE)] } })
-  expect(fresh.panel.getByText('本地日志')).toBeTruthy()
+  expect(fresh.panel.getByText('来源：本地记录')).toBeTruthy()
   expect(fresh.view.container.querySelector('[data-usage-stale]')).toBeNull()
   cleanup()
   // No CodexBar at all and an hour-old log: stale, without telling the reader to check CodexBar.
@@ -235,7 +241,7 @@ it('calls today a total only when every provider has both figures, and ignores a
   const late = mount({ codex: { daily: [row] }, antigravity: { daily: [row] }, claude: { todayTokens: 5, todayKey: dayKey(now - DAY) } })
   expect(late.panel.getByText('今日小计').nextElementSibling!.textContent).toBe('200万 · $4.00')
   expect(late.view.container.querySelector('[data-usage-missing]')!.textContent).toBe('缺 Claude Code')
-  expect(late.card('claude').textContent).toContain('今日 —')
+  expect(late.card('claude').textContent).toContain('今日用量 —')
   expect(usageToday({ todayTokens: 5, todayKey: today, daily: [{ dayKey: today, costUSD: 3 }] }, now)).toEqual({ tokens: 5, partial: true, costUSD: 3 })
   expect(usageToday({ todayTokens: 5, todayKey: today, daily: [row] }, now)).toEqual({ tokens: 1_000_000, partial: false, costUSD: 2 })
   cleanup()
@@ -247,9 +253,9 @@ it('calls today a total only when every provider has both figures, and ignores a
 
 it('keeps a local lower bound marked on the card and beside the thirty-day total it sits with', () => {
   const { card } = mount({ claude: { tokens: 9_000_000, tokenScope: 'last30days', todayTokens: 1_250_000, todayKey: dayKey(now) } })
-  expect(card('claude').textContent).toContain('今日 ≥125万')
-  expect(card('claude').textContent).toContain('30 天 900万')
-  expect(card('claude').getAttribute('aria-label')).toContain('今日 ≥125万，30 天 900万')
+  expect(card('claude').textContent).toContain('今日用量 ≥125万')
+  expect(card('claude').textContent).toContain('30 天用量 900万')
+  expect(card('claude').getAttribute('aria-label')).toContain('今日用量 ≥125万（AI 读写内容的计量数，越大用得越多），30 天用量 900万（AI 读写内容的计量数，越大用得越多）')
 })
 
 it('charts cost when no day has tokens, shows a cost-only today, and tells a zero day from a missing one', () => {
@@ -261,11 +267,11 @@ it('charts cost when no day has tokens, shows a cost-only today, and tells a zer
   const first = new Date(now - 2 * DAY); const since = `${first.getMonth() + 1}/${first.getDate()}`
   expect(tail('codex')).toEqual(['zero', 'none', 'today'])
   expect(card('codex').textContent).toContain(`${since} 起 · 按费用今日 $2`)
-  expect(card('codex').getAttribute('aria-label')).toContain('今日 $2.40，近 30 天有 2 天记录，单日最高 $2.40，')
+  expect(card('codex').getAttribute('aria-label')).toContain('今日按公开单价折算 $2.40（不是实际账单），近 30 天有 2 天记录，单日最高按公开单价折算 $2.40（不是实际账单），')
   // Tokens win as soon as one day has them; a day with only a cost is then missing from the chart.
   expect(tail('claude')).toEqual(['zero', 'none', 'today'])
-  expect(card('claude').textContent).toContain(`${since} 起今日 500`)
-  expect(card('claude').getAttribute('aria-label')).toContain('单日最高 500 tokens')
+  expect(card('claude').textContent).toContain(`${since} 起今日用量 500`)
+  expect(card('claude').getAttribute('aria-label')).toContain('单日最高用量 500')
   // Small costs scale to their own peak, and a token day that slid out of the thirty days does not pick the unit.
   const history = dailyHistory([{ dayKey: dayKey(now - 30 * DAY), tokens: 7 }, { dayKey: dayKey(now - DAY), costUSD: 0.02 }, { dayKey: dayKey(now), costUSD: 0.04 }], now)
   expect(history.unit).toBe('cost')
@@ -282,7 +288,7 @@ it('shows a quota of another or unstated window as its own row and counts it in 
   ] } })
   expect([...card('codex').querySelectorAll('[data-window]')].map(row => row.getAttribute('data-window')))
     .toEqual(['fiveHour', 'week', 'other:90', 'other:1440', 'other:unknown'])
-  expect(card('codex').querySelector('[data-window="other:1440"]')!.textContent).toContain('1 天剩 30%6 小时 0 分后重置')
+  expect(card('codex').querySelector('[data-window="other:1440"]')!.textContent).toContain('1 天剩 30%6 小时后重置')
   expect(card('codex').querySelector('[data-window="other:90"]')!.textContent).toContain('90 分钟剩 60%')
   expect(card('codex').querySelector('[data-window="other:unknown"]')!.textContent).toBe('额度剩 7%')
   expect(card('codex').getAttribute('aria-label')).toContain('1 天额度剩余 30%')
@@ -296,7 +302,7 @@ it('dims and labels only the provider whose reading is old, and stops projecting
   const { view, panel, card } = mount({ widgetUpdatedAt: now - MINUTE,
     codex: { quotas: [quota(90, 10080, 6 * DAY, old)] }, claude: { quotas: [quota(90, 10080, 6 * DAY)] } })
   expect(view.container.querySelector('[data-usage-stale]')).toBeNull()
-  expect(panel.getByText('CodexBar').getAttribute('data-state')).toBe('on')
+  expect(panel.getByText('来源：CodexBar').getAttribute('data-state')).toBe('on')
   expect(card('codex').hasAttribute('data-stale')).toBe(true)
   expect(card('codex').textContent).toContain('数据停在今天 18:04')
   expect(card('codex').textContent).not.toContain('用完')
@@ -310,7 +316,7 @@ it('counts a fresh quota from a provider’s own log as data when CodexBar gave 
   const { view, panel, card } = mount({ codex: { quotas: [{ source: 'codex-log', observedAt: now - 2 * MINUTE, usedPercent: 25, windowMinutes: 10080 }] } })
   expect(panel.queryByText('暂无额度数据')).toBeNull()
   expect(panel.getByText('18:42 更新')).toBeTruthy()
-  expect(panel.getByText('本地日志').getAttribute('data-state')).toBe('on')
+  expect(panel.getByText('来源：本地记录').getAttribute('data-state')).toBe('on')
   expect(card('codex').hasAttribute('data-stale')).toBe(false)
   expect(view.container.querySelector('[data-usage-stale]')).toBeNull()
 })
@@ -374,9 +380,9 @@ it.each(['zh-yue', 'en-a', 'zz-ZZ'])('renders tokens and currency in a supported
     cost: { currency: 'USD', amount: 1234, kind: 'estimate', scope: 'last30days' },
   } }, {}, language)
   const locale = language === 'zh-yue' ? Intl.NumberFormat.supportedLocalesOf('yue')[0] : undefined
-  const count = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1, roundingMode: 'floor' }).format(22_888_888_888)
+  const count = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 2, roundingMode: 'floor' }).format(22_888_888_888)
   const price = new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', maximumFractionDigits: 0 }).format(1234)
-  expect(card('codex').textContent).toContain(`30 天 ≥${count} · 估算 ${price}`)
+  expect(card('codex').textContent).toContain(`30 天用量 ≥${count} · 折算 ${price}`)
 })
 
 it('prefers a thirty-day widget total to the same source log without adding them', async () => {
@@ -594,9 +600,9 @@ it.each([30 * MINUTE, 30 * MINUTE + 1])('新日志和其他助手的新快照不
     quotas: [{ ...quota(10, 300, HOUR), source: 'codex-log' }] } })
   const codex = card('codex')
   const balance = codex.querySelector('[data-window="week"]')!.nextElementSibling!
-  expect(balance.textContent).toContain('额度0')
+  expect(balance.textContent).toContain('附加点数0')
   expect(balance.textContent!.includes('数据停在')).toBe(age > 30 * MINUTE)
-  expect(codex.getAttribute('aria-label')!.includes('充值额度余额 0，数据停在')).toBe(age > 30 * MINUTE)
+  expect(codex.getAttribute('aria-label')!.includes('剩余附加点数 0（额外充值余额），数据停在')).toBe(age > 30 * MINUTE)
   expect(codex.hasAttribute('data-stale')).toBe(false)
 })
 
@@ -612,7 +618,7 @@ it('没装 CodexBar 时可打开下载页，有本地用量时保留读数和一
   fireEvent.click(view.getByRole('link', { name: '去下载 CodexBar' }))
   expect(open).toHaveBeenCalledExactlyOnceWith('https://github.com/steipete/CodexBar')
   view.rerender(rail({ widgetState: 'not-installed', claude: { tokens: 73 } }))
-  expect(view.getByText('全期 73')).toBeTruthy()
+  expect(view.container.textContent).toContain('全期用量 73')
   expect(view.getByRole('link', { name: '装上 CodexBar 可看剩余额度' })).toBeTruthy()
   expect(view.queryByText(zh['monitor.usageError'])).toBeNull()
   view.rerender(rail({ claude: { quotas: [quota(50, 300, HOUR, now - HOUR)] } }))
@@ -630,7 +636,7 @@ it('已有 CodexBar 更新时间时刷新仍显示正在读取额度和上次时
 it('未启用助手的本地用量和读取错误不影响安装提示', () => {
   const { view } = mount({ widgetState: 'not-installed', claude: { tokens: 73, state: 'error' } }, { agents: ['codex'] })
   expect(view.getByText('没装 CodexBar')).toBeTruthy()
-  expect(view.queryByText('全期 73')).toBeNull()
+  expect(view.container.textContent).not.toContain('全期用量 73')
   expect(view.queryByText('读取失败')).toBeNull()
   expect(view.queryByText(zh['monitor.codexBarLocal'])).toBeNull()
 })
@@ -703,4 +709,22 @@ it('没有 API 额度数据时整组不出现，没装 CodexBar 也照样显示�
   expect(apiCard(odd.view, 'openai').textContent).not.toContain('$100 /')
   expect(apiCard(odd.view, 'openai').textContent).not.toMatch(/剩余\$100/u)
   expect(apiCard(odd.view, 'anthropic').textContent).toContain('剩余$0 / $10')
+})
+
+it('窗口不在前面时，还在读取的额度读到就显示，读到以后停在这一次', () => {
+  document.documentElement.dataset.foreground = 'false'
+  try {
+    let usage: MonitorUsageSnapshot = { widgetState: 'pending' }
+    const rail = () => <UsageRail useMonitor={selector => selector({ running: 0, sessions: [], usage })} t={t} now={now}
+      agents={dispatchSources} running={idle} filter="all" onFilter={() => {}} />
+    const view = render(rail())
+    const week = () => view.container.querySelector('button[data-agent="codex"] [data-window="week"]')!.textContent
+    expect(week()).toContain(zh['monitor.usageReading'])
+    usage = { codex: { quotas: [quota(51, 10080, 5 * DAY)] } }
+    view.rerender(rail())
+    expect(week()).toContain('49%')
+    usage = { codex: { quotas: [quota(60, 10080, 5 * DAY)] } }
+    view.rerender(rail())
+    expect(week()).toContain('49%')
+  } finally { delete document.documentElement.dataset.foreground }
 })

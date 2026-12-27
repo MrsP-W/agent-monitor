@@ -5,7 +5,7 @@ import type { BackupItem } from '../shared/project.ts'
 import { record } from './committee-proposal.ts'
 import { DraftStore } from './draft-store.ts'
 import { groupId, ProjectStore } from './project-store.ts'
-import { hasCopy, putRecord, quietDown, readIndex, readRecord, type GroupIndex } from './record-quiet.ts'
+import { hasCopy, putRecord, quietDown, readIndex, readRecord, readRoom, type GroupIndex } from './record-quiet.ts'
 
 type Kind = BackupItem['kind']
 /** 每种留最近几份。 */
@@ -20,14 +20,23 @@ export interface RecordRules {
   committee(value: unknown, id: string): boolean
 }
 
-const covered = ['groups', 'committee', 'projects', 'drafts', 'reminders.json']
-/** 整份恢复只换这几样：线上是哪一版不会跟着倒退，上线记录和没发的话也就不跟着倒退。 */
-const returning = ['groups', 'committee', 'reminders.json']
+// phone-orders.json 不进备份，恢复旧记录不能让已经办过的手机指令再做一遍。
+const covered = ['groups', 'rooms', 'committee', 'projects', 'drafts', 'reminders.json']
+/** 整份恢复只换立项：群已经停用，界面上看不到，不能跟着倒退；提醒过几次也不倒退。 */
+const returning = ['committee']
+/** 能不能用要连群一起查：坏了的那几天，最后一份好的不能被轮换清掉。 */
+const checked = ['groups', 'rooms', 'committee', 'reminders.json']
 const indexId = 'groups/groups.json', noteId = 'restored.json'
+const registry = (id: string) => id === indexId || /^rooms\/[a-f0-9-]{36}\/room\.json$/u.test(id)
 /** 恢复时现在多出来的附件也留着：草稿和没送到的话不倒退，它们带的附件不能没了。没有记录提到的，哪里也不显示。 */
-const attached = ['groups/files', 'committee/drafts']
+const attached = ['committee/drafts']
 /** 登记读不出来会用旁边的上一份，所以两份算一份：要取一起取，要查一起查。 */
 const together = (only: string) => only === indexId ? [indexId, indexId + '.bak'] : [only]
+
+async function roomLabel(root: string, id: string) {
+  const data = id !== indexId && await readRecord(join(root, id))
+  return record(data) && record(data.room) && typeof data.room.name === 'string' ? `「${data.room.name}」群的登记` : '群的登记'
+}
 
 interface Manifest {
   version: 1
@@ -132,12 +141,13 @@ async function listing(root: string, dir = ''): Promise<Manifest['files']> {
 }
 /**
  * 对话最后一行没写完的，裁掉那半行。写完了只差换行的留着，读的时候也认它。
+ * 直接派活单用的那份分工不存，恢复以后那件活不会接着跑。
  * 分工文件的锁不能跟着存：里面记着当时监控台的编号，恢复以后碰上别的程序用了同一个编号，就一直打不开。
  */
 async function tidy(root: string) {
   const dir = join(root, 'groups')
   for (const name of await readdir(dir).catch(() => [])) {
-    if (name.endsWith('.lock')) await rm(join(dir, name))
+    if (name.endsWith('.lock') || name.endsWith('.lent-roles.json')) await rm(join(dir, name))
     if (!name.endsWith('.jsonl')) continue
     const bytes = await readFile(join(dir, name)), end = bytes.lastIndexOf(10) + 1
     if (end === bytes.length) continue
@@ -271,8 +281,11 @@ export class RecordBackup {
       throw error
     }
     const olds = (await this.names()).filter(item => item.kind === kind).slice(keep[kind]), spared = new Set([spare])
-    // 坏着的那份天天照样存，不能把它最后一份好的挤掉。
-    if (olds.length) for (const item of broken) spared.add((await this.newest(item.id))?.id)
+    if (olds.length) {
+      for (const item of broken) spared.add((await this.newest(item.id))?.id)
+      // 各群的登记交替损坏时，能单独取回这个群的备份未必能整包恢复。
+      if (broken.some(item => registry(item.id))) spared.add((await this.newest())?.id)
+    }
     for (const old of olds) {
       if (spared.has(old.id)) continue
       // 先改名再删：删到一半退出，也不会留下一份看着完整、其实缺文件的。清不掉的下次再清。
@@ -282,7 +295,7 @@ export class RecordBackup {
     return broken
   }
 
-  /** 按各份记录正式的读法读一遍，交回读不出来的。附件、用量和对话里的坏行，正式的读法本来就不当成整份坏了。 */
+  /** 旧对话允许跳过坏行。新群的消息按批保存，有一批补不回来就报告这个群。 */
   private async unreadable(root: string, ids: readonly string[]) {
     const bad: { id: string; what: string }[] = [], { rules } = this.options
     const index = await readIndex(root), keys = new Map(Object.keys(index ?? {}).map(key => [groupId(key), key]))
@@ -291,10 +304,19 @@ export class RecordBackup {
       const key = keys.get(hash), entry = key === undefined ? undefined : index![key]
       return entry ? `「${entry.thing?.title ?? entry.added ?? basename(entry.dir)}」的` : ''
     }
+    const registrations = new Set(ids)
     for (const id of ids) {
+      const key = /^rooms\/([a-f0-9-]{36})\//u.exec(id)?.[1]
+      if (key) registrations.add(`rooms/${key}/room.json`)
+    }
+    for (const id of registrations) {
       const [part, name, file] = id.split('/') as [string, string?, string?], path = join(root, id)
       const no = (what: string) => bad.push({ id, what })
       if (id === indexId) { if (!index) no('群的登记') }
+      else if (registry(id)) {
+        try { await readRoom(join(root, 'rooms'), name!) }
+        catch { no(await roomLabel(root, id)) }
+      }
       else if (id === 'groups/automations.json') { if (!rules.automations(await readRecord(path))) no('自动开工的安排') }
       else if (part === 'groups' && file === undefined && name!.endsWith('.acceptance.json')) { if (!rules.acceptance(await readRecord(path))) no(called(name!.slice(0, 24)) + '验收标准') }
       else if (part === 'committee' && file === 'case.json') { if (!rules.committee(await readRecord(path), name!)) no('一份立项书') }
@@ -308,15 +330,15 @@ export class RecordBackup {
   private async trouble(id: string, only?: string): Promise<string | undefined> {
     const manifest = await this.manifest(id), root = join(this.dir, id)
     if (typeof manifest === 'string') return manifest
-    const ids = only !== undefined ? together(only).filter(file => Object.hasOwn(manifest.files, file)) : Object.keys(manifest.files).filter(file => returning.includes(file.split('/')[0]!))
+    const ids = only !== undefined ? together(only).filter(file => Object.hasOwn(manifest.files, file)) : Object.keys(manifest.files).filter(file => checked.includes(file.split('/')[0]!))
     if (only !== undefined && !ids.length) return '里面没有这一份'
     for (const file of ids) {
       const now = await digest(join(root, file)).catch(() => undefined)
       if (!now) return '里面少了文件'
       if (now.sha256 !== manifest.files[file]!.sha256) return '里面的文件和当时存的不一样'
     }
-    const bad = (await this.unreadable(root, only !== undefined ? [only] : ids)).find(item => only !== undefined || item.id === indexId || !manifest.broken?.includes(item.id))
-    return bad && `里面${bad.what}读不出来`
+    const bad = (await this.unreadable(root, only !== undefined ? [only] : ids)).filter(item => only !== undefined || registry(item.id) || !manifest.broken?.includes(item.id))
+    if (bad.length) return `里面${bad.map(item => item.what).join('、')}读不出来`
   }
 
   /** 列出来时只看文件在不在、大小对不对；真要用时才逐个比内容。 */
@@ -328,14 +350,18 @@ export class RecordBackup {
         const info = await lstat(join(this.dir, id, file)).catch(() => undefined)
         if (info?.size !== size) return { id, kind, at: manifest.at, bad: info ? '里面的文件和当时存的不一样' : '里面少了文件' }
       }
-      if (manifest.broken?.includes(indexId)) return { id, kind, at: manifest.at, bad: '里面群的登记读不出来' }
+      const broken = manifest.broken?.filter(registry)
+      if (broken?.length) {
+        const names = await Promise.all(broken.map(file => roomLabel(join(this.dir, id), file)))
+        return { id, kind, at: manifest.at, bad: '里面' + names.join('、') + '读不出来' }
+      }
       return { id, kind, at: manifest.at }
     }))
     return { items, ...(this.failure !== undefined && { failed: this.failure }) }
   }
 
-  /** 能取回这一份的最近一份备份；id 是它在应用数据目录里的位置，和 BrokenRecord 的 id 一样。 */
-  async newest(only: string): Promise<{ id: string; at: number } | undefined> {
+  /** 最近能恢复的备份。传入记录路径只查这一份，省略时查整包。 */
+  async newest(only?: string): Promise<{ id: string; at: number } | undefined> {
     for (const { id } of await this.names()) {
       if (await this.trouble(id, only) !== undefined) continue
       const manifest = await this.manifest(id)
@@ -400,10 +426,13 @@ export class RecordBackup {
       if (await there(join(next, id))) swap.put.push(id)
       else if (await there(this.live(id))) swap.drop.push(id)
     }
-    if (only === undefined || only === indexId) {
+    if (only === undefined) {
+      await putRecord(join(next, noteId), await this.lost(manifest.at))
+      swap.put.push(noteId)
+    } else if (only === indexId) {
       const index = await readIndex(next)
       if (!index && together(indexId).some(id => Object.hasOwn(manifest.files, id))) throw new Refused('这份备份不能用，里面群的登记读不出来')
-      await putRecord(join(next, noteId), await this.compare(index ?? {}, manifest, only === undefined))
+      await putRecord(join(next, noteId), await this.compare(index ?? {}, manifest))
       swap.put.push(noteId)
     }
     return swap
@@ -440,22 +469,29 @@ export class RecordBackup {
     }
   }
 
-  /** 登记里显示成项目的，加上批准了、群还没建好的：文件夹 → 名字。 */
+  /** 按文件夹合并旧登记和已批准的立项，退回修改中的项目仍保留原目录。 */
   private async projects(root: string, index: GroupIndex) {
-    const found = new Map(Object.values(index).flatMap(entry => entry.models && !entry.thing ? [[entry.dir, entry.added ?? basename(entry.dir)] as const] : []))
+    const found = new Map(Object.values(index).flatMap(entry => entry.models && !entry.thing && !entry.removing ? [[entry.dir, entry.added ?? basename(entry.dir)] as const] : []))
     for (const name of await readdir(join(root, 'committee')).catch(() => [])) {
-      const item = await readRecord(join(root, 'committee', name, 'case.json')), approved = record(item) && item.stage === 'building' && item.approved
+      const item = await readRecord(join(root, 'committee', name, 'case.json')), approved = record(item) && item.approved
       if (record(approved) && typeof approved.dir === 'string' && typeof approved.name === 'string' && !found.has(approved.dir)) found.set(approved.dir, approved.name)
     }
     return found
   }
 
-  /** 对不上的只列出来，不删任何副本。标题从换下来的登记里找，两边都没有的只能写编号。 */
-  private async compare(next: GroupIndex, { at: to, skipped = [] }: Manifest, whole: boolean): Promise<Note> {
+  /** 整份恢复没动群，只写明哪些项目那时还没立项。上次恢复时跳过去的几段照旧。 */
+  private async lost(to: number): Promise<Note> {
+    const kept = await this.projects(join(this.work, 'new'), {}), elsewhere: string[] = []
+    for (const [dir, name] of await this.projects(this.options.root, {})) if (!kept.has(dir)) elsewhere.push(`${name}：那时还没有这个项目，现在看不到它了；项目文件夹${await there(dir) ? '还在' : '也不在了'}`)
+    return { version: 1, to, groups: (await this.note())?.groups ?? {}, elsewhere, skipped: await this.skipped() }
+  }
+
+  /** 只取回登记时用。对不上的只列出来，不删任何副本。标题从换下来的登记里找，两边都没有的只能写编号。 */
+  private async compare(next: GroupIndex, { at: to }: Manifest): Promise<Note> {
     const { root: live, copies } = this.options, before = await readIndex(live) ?? {}
     // 只取回登记时，对话没有倒退，没有新跳过去的。
-    const note: Note = { version: 1, to, groups: {}, elsewhere: [], skipped: whole ? [...skipped, { from: to, to: this.options.now() }] : await this.skipped() }
-    const kept = await this.projects(whole ? join(this.work, 'new') : live, next)
+    const note: Note = { version: 1, to, groups: {}, elsewhere: [], skipped: await this.skipped() }
+    const kept = await this.projects(live, next)
     for (const [dir, name] of await this.projects(live, before)) if (!kept.has(dir)) note.elsewhere.push(`${name}：那时还没有这个项目，现在看不到它了；项目文件夹${await there(dir) ? '还在' : '也不在了'}`)
     for (const [key, entry] of Object.entries(next)) if (entry.models && !entry.thing) note.groups[groupId(key)] = { gone: [], extra: [] }
     const list = (which: keyof Mismatch, title: string, parent: string | undefined, project: string) => {

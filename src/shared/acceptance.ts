@@ -26,17 +26,3 @@ export type Criterion = { id: string; text: string; /** 对应立项书里的哪
   /** retry：不是看不出，是当时没人能核对，下次收尾再核对一次。 */
   | { state: 'unsure'; why: string; retry?: true }
 )
-/** 挂在 GroupTask 上。doer 是动手做的那几家，它们自己说做到了不算。 */
-export interface Acceptance { items: Criterion[]; doer: Exclude<Checker, 'monitor' | 'me'>[]; checkedAt?: number }
-
-/** 有问题的排最前：没做到，再是没法核对，其余照原来的先后。 */
-export function acceptOrder(items: readonly Criterion[]): Criterion[] {
-  const rank = (item: Criterion) => item.state === 'unmet' ? 0 : item.state === 'unsure' ? 1 : 2
-  return items.map((item, index) => ({ item, index })).sort((a, b) => rank(a.item) - rank(b.item) || a.index - b.index).map(({ item }) => item)
-}
-/** 各有几条。pending 是还没核对和正在核对的；started 表示已经有核对过的，没有就还在开工前。 */
-export function acceptCount(items: readonly Criterion[]) {
-  const of = (...states: Criterion['state'][]) => items.filter(item => states.includes(item.state)).length
-  const met = of('met'), unmet = of('unmet'), unsure = of('unsure'), pending = of('open', 'checking')
-  return { total: items.length, met, unmet, unsure, pending, started: items.some(item => item.state !== 'open') }
-}

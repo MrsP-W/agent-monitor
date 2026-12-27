@@ -1,8 +1,8 @@
 .editor {
   composes: settingsGroup from './WorkbenchShell.module.css';
-  /* 宽屏时标签一列、输入一列；说明文字、按钮和操作行都缩进到输入列。窄屏单列时缩进归零。 */
-  --model-label: 220px;
-  --model-gap: 16px;
+  /* 标签一列、输入一列，输入框最宽 360；说明文字、按钮和操作行都缩进到输入列。窄屏单列时缩进归零。 */
+  --model-label: 124px;
+  --model-gap: 10px;
   --model-indent: calc(var(--model-label) + var(--model-gap));
   padding-block-end: 12px;
   min-width: 0;
@@ -21,15 +21,16 @@
 .group { min-width: 0; padding-block: 10px; }
 .group + .group { border-top: 1px solid var(--dsh-monitor-edge); padding-block-start: 14px; }
 .editor :is(.group, .form) > p { margin: 0; }
-.editor label { display: grid; grid-template-columns: var(--model-label) minmax(0, 1fr); align-items: center; gap: 5px var(--model-gap); min-width: 0; }
+.editor label { display: grid; grid-template-columns: var(--model-label) minmax(0, 360px); align-items: center; gap: 5px var(--model-gap); min-width: 0; }
 .editor label:has(textarea) { align-items: start; }
 @media (max-width: 900px) {
   .editor { --model-indent: 0px; }
-  .editor label { grid-template-columns: minmax(0, 1fr); }
+  .editor label { grid-template-columns: minmax(0, 360px); }
 }
 .editor input, .editor select, .editor textarea {
   box-sizing: border-box;
-  max-width: 100%;
+  width: 100%;
+  max-width: 360px;
   min-width: 0;
   min-height: 32px;
   padding: 6px 9px;
@@ -53,7 +54,7 @@
 .button { composes: settingsButton from './WorkbenchShell.module.css'; }
 .editor p .button { margin-inline-start: 8px; }
 /* 字段说明紧跟它说明的输入框，并对齐到输入列。 */
-.editor .fields > p, .editor .fieldNote { margin: -6px 0 0 var(--model-indent); font-size: 12px; }
+.editor .fields > p, .editor .fieldNote { max-width: 360px; margin: -6px 0 0 var(--model-indent); font-size: 12px; }
 .fields > .button { justify-self: start; margin-inline-start: var(--model-indent); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-inline-start: var(--model-indent); }
 /* Holds the editor's place while the first read is in flight, so the page below does not jump. */

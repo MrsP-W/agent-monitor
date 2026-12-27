@@ -160,15 +160,21 @@ type Run = NonNullable<ReturnType<typeof observedCommand>>
 // 工具提示可能排在日志后面。只认提示行的开头，测试名称、断言和日志里的普通文字不算。
 const interrupted = /^(?:<persisted-output>|\[?Request interrupted by user\b|(?:Error: )?(?:Permission (?:to use Bash|denied)|User denied|The user doesn't want to proceed|This tool use was rejected))/iu
 const background = /^(?:Error: )?(?:This |The |Shell |Bash )?Command (?:(?:is )?running in background\b|did not complete within [\d. a-z]+ timeout\b|(?:(?:was|has been|is being) )?(?:moved to the background|manually backgrounded|interrupted by user|timed out)\b)/iu
-const summary = /^(?:tests?(?: files| suites)?:?\s+\d|test result:|\d+\s+(?:tests?\s+)?(?:passed|failed|skipped|errors?|failures?)\b|(?:fail|failed|errors?|failures?)[ :]+\d|(?:共 *)?\d+ *(?:项|条|个)?(?:测试)?(?:通过|失败)|(?:通过|失败)[：: ]*\d)/iu
-const failures = /(?:^|\s)[1-9]\d*\s+(?:tests?\s+)?(?:failed|failures?|errors?)\b|\b(?:fail|failed|errors?|failures?)[ :\t]+[1-9]\d*\b|(?<!\d)[1-9]\d* *(?:项|个|条)?(?:测试)?失败|失败[：: ]*[1-9]/iu
+const summary = /^(?:tests?(?: files| suites)?:?\s+\d|test result:|\d+\s+(?:tests?\s+)?(?:passed|passing|completed|failed|failing|skipped|errors?|failures?)\b|(?:fail|failed|errors?|failures?)[ :]+\d|(?:共 *)?\d+ *(?:项|条|个)?(?:测试)?(?:通过|失败)|(?:通过|失败)[：: ]*\d)/iu
+const failures = /(?:^|\s)[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?|errors?)\b|\b(?:fail|failed|errors?|failures?)[ :\t]+[1-9]\d*\b|(?<!\d)[1-9]\d* *(?:项|个|条)?(?:测试)?失败|失败[：: ]*[1-9]/iu
+
+/** 没让跑、被时限或信号中断的，说明不了过没过。 */
+export function cutShort(output: string) {
+  const exit = Number(/^Exit code (\d+)\b/u.exec(output)?.[1] ?? 0)
+  return exit === 124 || exit > 128 || interrupted.test(output) || background.test(output)
+}
 
 /** 条数只用来否定通过，不能替代前台退出状态。 */
 export function observedOutcome(run: Run, output: string, error: boolean): boolean | undefined {
   const exit = Number(/^Exit code (\d+)\b/u.exec(output)?.[1] ?? 0)
   // 被时限或信号中断只说明没跑完。
   if (run.excluded || error && !exit || exit === 124 || exit > 128) return
-  let failed = false, empty = false, ran = false, tests = 0, skipped = 0
+  let failed = false, empty = false, ran = false, tests = 0, skipped = 0, done = 0, left = 0
   for (const raw of output.split(/[\r\n]/u)) {
     // 汇总和工具提示都很短，超长的行只看开头。
     const text = raw.slice(0, 500).trim()
@@ -180,15 +186,19 @@ export function observedOutcome(run: Run, output: string, error: boolean): boole
       else skipped += Number(count[2])
     }
     if (summary.test(line) && failures.test(line)) failed = true
-    if (/^(?:No (?:test files|tests) (?:found|ran)\b|collected 0 items?\b|running 0 tests?\b|tests?:?\s+(?:no tests|0(?:\s+(?:total|passed)\b|$))|(?:pass|passed) 0$|0 (?:tests? )?passed\b)/iu.test(line) ||
+    // 「跑完 12 条」里可能有跳过的，甚至全是跳过的。
+    done += Number(/^(?:ran )?(\d+) tests?(?: completed\b| in\b|$)/iu.exec(line)?.[1] ?? /^ran (\d+) tests?\b/iu.exec(line)?.[1] ?? 0)
+    if (!count) left += Number(/\b(\d+) (?:skipped|pending|todo)\b|\bskipped=(\d+)/iu.exec(line)?.slice(1).find(Boolean) ?? 0)
+    if (/^(?:No (?:test files|tests) (?:found|ran|to run)\b|collected 0 items?\b|running 0 tests?\b|ran 0 tests?\b|tests?:?\s+(?:no tests|0(?:\s+(?:total|passed|passing)\b|$))|(?:pass|passed) 0$|0 (?:tests? )?(?:passed|passing)\b|0 tests? completed\b)/iu.test(line) ||
         /^(?:\?|ok)\s.*\[(?:no test files|no tests to run)\]$/u.test(line) ||
         /^(?:Tests?:?\s+)?\d+\s+(?:skipped|pending|todo)\b/iu.test(line) ||
         /^test result: .*\b0 passed;/u.test(line)) empty = true
-    if (/^(?:pass [1-9]\d*$|(?:Tests?:?\s+|test result: .*?\s|\d+ skipped[, |]+)?[1-9]\d* passed\b|ok\s+\S+\s+(?:[\d.]+s|\(cached\))$)/iu.test(line)) ran = true
+    if (/^(?:pass [1-9]\d*$|(?:Tests?:?\s+(?:\d+ (?:skipped|todo|pending)[, |]+)*|test result: .*?\s|\d+ skipped[, |]+)?[1-9]\d* (?:tests? )?(?:passed|passing)\b|ok\s+\S+\s+(?:[\d.]+s|\(cached\))$)/iu.test(line)) ran = true
   }
   if (failed) return false
   if (!run.plain) return
   if (exit) return false
-  if ((empty || tests > 0 && skipped >= tests) && !ran) return
+  if (done > left) ran = true
+  if ((empty || tests > 0 && skipped >= tests || done > 0) && !ran) return
   return true
 }

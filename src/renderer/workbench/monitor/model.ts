@@ -43,6 +43,8 @@ export interface MonitorStep {
   readonly note?: string
   /** Step lifecycle. */
   readonly status: MonitorStatus
+  /** 这一步导致该轮会话出错停下；会话后续重新开工后仍保留此标记，不再算进「过程中报错」。 */
+  readonly terminalError?: true
 }
 
 /** A file written or edited during the session. */
@@ -278,7 +280,7 @@ export interface MonitorBridge {
   onAttentionFocus?(listener: (item: SessionFocus) => void): () => void
   health?(): Promise<DiscoveryHealth | null>
   projectUsage?(): Promise<import('../../../shared/project-usage.ts').ProjectUsage | null>
-  /** 项目群；没有这项能力的宿主不提供。 */
+  /** 立项和默认分工；没有这项能力的宿主不提供。 */
   dispatch?: import('../../../shared/dispatch.ts').DispatchBridge
   processes?(): Promise<GenerationProcesses | null>
   /** JSONL logs worth tailing. */

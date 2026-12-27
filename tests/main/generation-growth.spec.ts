@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, open, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, open, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -34,6 +34,13 @@ afterEach(async () => {
   changed.mockReset()
   await rm(home, { recursive: true, force: true })
 })
+
+function useTrayBaseline() {
+  monitor.close()
+  monitor = new GenerationMonitor(undefined, {}, home, undefined, [], undefined, {
+    needsBaseline: () => true, awaitingBaseline: () => true, observeLogs() {}, observeFailed() {},
+  })
+}
 
 async function edit(offset: number, value = 'b') {
   const file = await open(path, 'r+')
@@ -170,16 +177,14 @@ it('旧截止时间仍在排队时，再次增长的补验按最近一次全文�
 })
 
 it('托盘首轮基线暂缓时全文核对中段新卡，跨追加的半行保留原偏移', async () => {
-  monitor.close()
-  monitor = new GenerationMonitor(undefined, {}, home, undefined, undefined, undefined, {
-    needsBaseline: () => true, awaitingBaseline: () => true, observeLogs() {}, observeFailed() {},
-  })
+  useTrayBaseline()
+  const bytes = await countReads()
   await edit(middle, '\n旧卡\n')
   await appendFile(path, '\n半行')
   await monitor.windowFiles()
   const start = initialSize + 1
   const id = 'claude:' + path
-  const bytes = await countReads()
+  expect(bytes()).toBe(initialSize + Buffer.byteLength('\n半行'))
   await edit(middle + 1, '新卡')
   await appendFile(path, '\n新行')
   await monitor.windowFiles()
@@ -191,7 +196,7 @@ it('托盘首轮基线暂缓时全文核对中段新卡，跨追加的半行保�
   await monitor.windowFiles()
   expect(await monitor.initialRecordChanged(id, next, '')).toBe(true)
   const initialPrefix = initialSize + Buffer.byteLength('\n半行')
-  expect(bytes()).toBe(initialPrefix + 2 * (initialSize + Buffer.byteLength('\n半行\n新行')) + Buffer.byteLength('后半\n'))
+  expect(bytes()).toBe(2 * initialPrefix + 2 * (initialSize + Buffer.byteLength('\n半行\n新行')) + Buffer.byteLength('后半\n'))
 })
 
 it('核验期间继续追加时只再核对首尾，仍按清单边界发布摘要', async () => {
@@ -411,4 +416,149 @@ it('持续增长不会把整份复核一再往后推：期限按上次全文核�
   await vi.advanceTimersByTimeAsync(5000)
   await vi.waitFor(() => expect(monitor.discovered.get(path)?.verification?.pending).toBe(false))
   expect(bytes()).toBe(size + 3 * chunk.length)
+})
+
+it('三份大日志并行首扫只读一遍，旧题横跨分片且末行无换行仍按字节位置区分', async () => {
+  useTrayBaseline()
+  const paths = [path, path + '.b.jsonl', path + '.c.jsonl']
+  const at = Date.now()
+  const row = (text: string) => JSON.stringify({ type: 'assistant', timestamp: at, message: { content: [
+    { type: 'tool_use', id: 'q', name: 'AskUserQuestion', input: { questions: [{ question: text }] } },
+  ] } })
+  const prefix = ' '.repeat(initialSize - 1) + '\n'
+  const padding = ' '.repeat(256 * 1024 - row('旧题').indexOf('旧') - 1)
+  const original = prefix + padding + row('旧题')
+  await Promise.all(paths.map(file => writeFile(file, original)))
+  const bytes = await countReads()
+  const parse = vi.spyOn(JSON, 'parse')
+  const listing = await monitor.windowFiles()
+  const parsedQuestions = parse.mock.calls.filter(([line]) => line.includes('旧题')).length
+  parse.mockRestore()
+  expect(listing).toHaveLength(3)
+  expect(parsedQuestions).toBe(0)
+  expect(bytes()).toBe(3 * Buffer.byteLength(original))
+  for (const file of paths) expect(monitor.discovered.get(file)!.initialRecords!.cards.keys).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(250)
+  await vi.waitFor(() => {
+    for (const file of paths) expect(monitor.discovered.get(file)!.initialRecords!.cards.keys).toBeDefined()
+  }, { timeout: 5000 })
+  expect(bytes()).toBe(6 * Buffer.byteLength(original))
+  const keys = paths.map(file => [...monitor.discovered.get(file)!.initialRecords!.cards.keys!])
+  expect(keys[0]).toHaveLength(1)
+  expect(keys[1]).toEqual(keys[0])
+  expect(keys[2]).toEqual(keys[0])
+  expect(JSON.parse(keys[0]![0]!)[0]).toBe('question:byte:' + initialSize + ':0')
+  await writeFile(path, prefix + padding + row('新题'))
+  await monitor.windowFiles()
+  expect(await monitor.initialRecordChanged('claude:' + path, initialSize, keys[0]![0]!)).toBe(false)
+  expect(await monitor.initialRecordChanged('claude:' + path, initialSize, '新题')).toBe(true)
+})
+
+it('冷日志首尾相同且未交付分片，补验前中段改写后追加仍能区分新旧题', async () => {
+  useTrayBaseline()
+  const other = path + '.copy.jsonl'
+  const cold = new Date(Date.now() - 48 * 3600_000)
+  const pad = ' '.repeat(edge - 1) + '\n'
+  const log = (question: string) => pad + JSON.stringify({ type: 'assistant', message: { content: [
+    { type: 'tool_use', id: 'q', name: 'AskUserQuestion', input: { questions: [{ question }] } },
+  ] } }) + '\n' + pad
+  for (const file of [path, other]) {
+    await writeFile(file, log(file === path ? '甲' : '乙'))
+    await utimes(file, cold, cold)
+  }
+  expect(await monitor.windowFiles()).toHaveLength(2)
+  for (const file of [path, other]) {
+    expect(monitor.discovered.get(file)?.verification?.slices.size).toBe(0)
+    await writeFile(file, log('乙') + '{}\n')
+  }
+  await monitor.windowFiles()
+  expect(await monitor.initialRecordChanged('claude:' + path, edge, '')).toBe(true)
+  expect(monitor.discovered.get(path)?.initialRecords?.cards.keys).toEqual(new Set())
+  expect(await monitor.initialRecordChanged('claude:' + other, edge, '')).toBe(false)
+  expect(monitor.discovered.get(path)?.cursorRevision).toBe(1)
+  expect(monitor.discovered.get(other)?.cursorRevision).toBeUndefined()
+})
+
+it('后台读完第一块后下一块被等长改写，整份旧卡结果作废且不再读第二遍', async () => {
+  useTrayBaseline()
+  const block = 256 * 1024
+  const row = JSON.stringify({ type: 'assistant', timestamp: Date.now(), message: { content: [
+    { type: 'tool_use', id: 'q', name: 'AskUserQuestion', input: { questions: [{ question: '甲' }] } },
+  ] } })
+  const original = ' '.repeat(block - 1) + '\n' + row
+  await writeFile(path, original)
+  await monitor.windowFiles()
+  const cards = monitor.discovered.get(path)!.initialRecords!.cards
+  let edited = false
+  const bytes = await countReads(async () => {
+    if (edited) return
+    edited = true
+    await edit(block + row.indexOf('甲'), '乙')
+  })
+  await vi.advanceTimersByTimeAsync(250)
+  await cards.reading
+  expect(cards.keys).toEqual(new Set())
+  expect(bytes()).toBe(Buffer.byteLength(original))
+})
+
+it('旧卡读取失败后版本一变即可重读，不等满一分钟', async () => {
+  useTrayBaseline()
+  await writeFile(path, '{}\n')
+  await monitor.windowFiles()
+  const cards = monitor.discovered.get(path)!.initialRecords!.cards
+  let fail = true
+  const bytes = await countReads(async () => {
+    if (fail) throw new Error('模拟旧卡读取失败')
+  })
+  await vi.advanceTimersByTimeAsync(250)
+  await cards.reading
+  expect(cards.keys).toBeUndefined()
+  fail = false
+  await vi.advanceTimersByTimeAsync(1500)
+  expect(bytes()).toBe(3)
+  await appendFile(path, '{}\n')
+  await monitor.windowFiles()
+  await vi.advanceTimersByTimeAsync(250)
+  await cards.reading
+  expect(cards.keys).toEqual(new Set())
+  expect(bytes()).toBe(3 + 6 + 3)
+})
+
+it('首扫分批复用读盘缓冲区，同一批不能共用，摘要与每份日志一致', async () => {
+  const bodies = Array.from({ length: 48 }, (_, i) => String(i).repeat(140_000) + '\n')
+  const paths = bodies.map((_, i) => path + i + '.jsonl')
+  await Promise.all(paths.map((file, i) => writeFile(file, bodies[i]!)))
+  const handle = await open(path)
+  const proto = Object.getPrototypeOf(handle)
+  await handle.close()
+  const read = proto.read
+  const buffers = new Set<ArrayBufferLike>()
+  vi.spyOn(proto, 'read').mockImplementation(function (this: unknown, buffer: Buffer, ...args) {
+    buffers.add(buffer.buffer)
+    return read.call(this, buffer, ...args)
+  })
+  await monitor.windowFiles()
+  for (const [i, file] of paths.entries()) {
+    expect(monitor.discovered.get(file)?.digest).toEqual(createHash('sha256').update(bodies[i]!).digest())
+  }
+  expect(buffers.size).toBeLessThanOrEqual(12)
+})
+
+it('首扫按顺序收存完整行摘要，插入和删除换行后仍按原字节偏移核对', async () => {
+  useTrayBaseline()
+  const rows = Array.from({ length: 4100 }, (_, i) => 'line-' + String(i).padStart(5, '0'))
+  await writeFile(path, rows.join('\n'))
+  await monitor.windowFiles()
+  const original = monitor.discovered.get(path)!.initialRecords!.original
+  expect(original.size).toBe(rows.length)
+  expect(original.blocks).toHaveLength(5)
+  expect(original.blocks.join('').length).toBe(rows.length * 44)
+  rows[1023] = 'line\n01023'
+  rows[2047] = 'line-02047 line-02048'
+  rows.splice(2048, 1)
+  rows[4098] = 'line-04100'
+  await writeFile(path, rows.join('\n'))
+  await monitor.windowFiles()
+  expect(monitor.discovered.get(path)!.initialRecords!.changed)
+    .toEqual(new Set([1023 * 11, 1023 * 11 + 5, 2047 * 11, 4099 * 11]))
 })

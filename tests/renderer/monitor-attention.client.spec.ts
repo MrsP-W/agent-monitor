@@ -61,7 +61,7 @@ it('combines deck questions and actual resume timeouts, and clears recovered tas
   const points = stuckPoints(sessions, requests.waitingMessages, requests.owners, [], {}, {}, 2)
   const task: ChatTask = { taskId: 't', requestId: 'r', phase: 'unknown', error: 'timeout', startedAt: 1, endedAt: 2,
     agent: 'claude', mode: 'resume', sessionId: sessions[0]!.id }
-  expect(sessionIssues(sessions, points, [task], 2).map(i => i.issue.label)).toEqual(['续跑超时', '等你回答'])
+  expect(sessionIssues(sessions, points, [task], 2).map(i => i.issue.label)).toEqual(['等你回答', '续跑超时'])
   expect(sessionIssues([{ ...sessions[0]!, successAt: 3 }], [], [task], 3)).toEqual([])
   expect(sessionIssues(sessions, [], [{ ...task, error: 'launch', exitCode: 1 }], 3)[0]?.issue.label).toBe('续跑失败')
   const { error: _error, ...withoutTimeout } = task
@@ -172,7 +172,7 @@ it.each(['antigravity', 'antigravity-cli', 'claude'] as const)('%s 一次性回�
     expect(issues()).toEqual([manual.id])
   }
   add(batch, 22_000, false, '待你处理：需要登录')
-  expect(issues()).toEqual([batch.id, manual.id])
+  expect(issues()).toEqual([manual.id, batch.id])
 })
 
 it.each([

@@ -4,8 +4,8 @@ import type { Nodes } from 'mdast'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { classifyUserText } from '../vendor/agent-timeline/claude.mjs'
 import type { MonitorAgent } from './model.ts'
-import { antigravitySystemTags, codexDirective, codexNotifications, codexReplyTags, heartbeatMessageTag,
-  hiddenCodexPrompt, internalTagNames, isInternal, openPagePayload, pastedContent, questionReplyEnvelope, userRequest } from './prompt-tags.ts'
+import { antigravitySystemTags, codexContextPrefix, codexContextTags, codexDirective, codexNotifications, codexReplyTags, heartbeatMessageTag,
+  hiddenCodexPrompt, internalTagNames, isInternal, openPagePayload, pastedContent, questionReply, questionReplyTag, userRequest } from './prompt-tags.ts'
 
 export type FoldedNote = {
   kind: 'continued' | 'system' | 'notification' | 'memory' | 'receipt' | 'handoff' | 'attached'
@@ -16,7 +16,7 @@ export type Injected = FoldedNote & {
   /** 去掉注入内容后的可见正文，可能为空。 */
   body: string
   additional?: FoldedNote[]
-  /** 明确包在提问或粘贴块内的正文也可能是系统标签的示例。 */
+  /** 明确包在提问、回答或粘贴块内的正文也可能是系统标签的示例。 */
   wrapped?: true
   /** 含粘贴块时优先用块外提问命名，回答拍板题的用那道题命名。 */
   prompt?: string
@@ -24,10 +24,10 @@ export type Injected = FoldedNote & {
 
 /**
  * 监控台替总指挥加在话前面的几样，写法和次序照 src/main/groups.ts 的 send 和 say：额度提醒、分工有变、立项要求、换新对话的交接，
- * 再是这句选了什么、说的是哪件事、现有标准。剩下的才是他说的话。那边改了写法，tests/main 里拿真送出去的话核对的几条会不通过。
+ * 再是这句是否来自手机、选了什么、说的是哪件事、点到哪几个岗位、现有标准。剩下的才是他说的话。那边改了写法，tests/main 里拿真送出去的话核对的几条会不通过。
  */
 const ROWS = String.raw`(?:无|- [^\n]*(?:\n- [^\n]*)*)`
-const REMARK = String.raw`（(?:这句选的是「[^\n]*|这是新的一件事，前面的事没说停就照旧。|这句接着说「[^\n]*」这件事。|这件事的现有标准，要改要删时照抄编号和原文：(?:\n\d+\. [^\n]*)+\n)）`
+const REMARK = String.raw`（(?:这句是总指挥从手机上发来的，[^\n]*|这句选的是「[^\n]*|这是新的一件事，前面的事没说停就照旧。|这句接着说「[^\n]*」这件事。|这句点了名，那部分活只交给点到的岗位：\n${ROWS}\n|这件事的现有标准，要改要删时照抄编号和原文：(?:\n\d+\. [^\n]*)+\n)）`
 const LEAD = new RegExp(String.raw`^(?:（额度：[^\n]*）\n)?(?:岗位分工已更新。以这份分工为准，替代立项时的安排：\n${ROWS}\n\n)?`
   + String.raw`(?:(?:本项目以「产品说明\.md」为依据。\n岗位分工\n${ROWS}\n本期不做\n${ROWS}\n\n)?`
   + String.raw`(?:这是同一个群，换了一段新对话。以前同意过的事不等于这次也同意[^]*?\n完整群记录在 [^\n]*，只有要查细节时才读。\n\n)?总指挥现在说：\n)?`
@@ -53,8 +53,9 @@ function displaySystemTag(name: string, source?: Source): boolean {
 
 function injectedTag(name: string, source?: Source | 'codex-assistant'): boolean {
   if (source === 'codex-assistant') return codexReplyTags.has(name)
+  if (source === 'codex' && (codexContextTags.has(name) || name === questionReplyTag || name === 'heartbeat')) return true
   return displaySystemTag(name, source) || (source !== 'antigravity-model' &&
-    (claudeTags.has(name) || (source === 'codex' && name === 'heartbeat') || hiddenCodexPrompt(`<${name}>`)))
+    (claudeTags.has(name) || hiddenCodexPrompt(`<${name}>`)))
 }
 
 function startsInjected(text: string): boolean {
@@ -244,21 +245,16 @@ export function splitCodexReply(text: string): Injected | undefined {
 }
 
 function choiceAnswer(content: string): string {
-  try {
-    const items: unknown = JSON.parse(content)
-    if (Array.isArray(items)) {
-      const lines: string[] = []
-      for (const item of items) {
-        const values: unknown[] = Array.isArray(item?.answer) ? item.answer : [item?.answer]
-        const answer = values.flatMap(value => typeof value === 'string' && value.trim() ? [value.trim()] : []).join('、')
-        if (!answer) continue
-        const question = typeof item?.question === 'string' ? item.question.trim() : ''
-        lines.push((question ? `${question} → ${answer}` : answer).replace(/[\r\n]+/gu, ' '))
-      }
-      if (lines.length) return lines.join('\n')
-    }
-  } catch { /* 旧记录可能只留下部分 JSON，保留标签内的原文。 */ }
-  return content.trim()
+  const lines: string[] = []
+  for (const item of questionReply(content) ?? []) {
+    if (!item || typeof item !== 'object' || !('answer' in item)) continue
+    const values: unknown[] = Array.isArray(item.answer) ? item.answer : [item.answer]
+    const answer = values.flatMap(value => typeof value === 'string' && value.trim() ? [value.trim()] : []).join('、')
+    if (!answer) continue
+    const question = 'question' in item && typeof item.question === 'string' ? item.question.trim() : ''
+    lines.push((question ? `${question} → ${answer}` : answer).replace(/[\r\n]+/gu, ' '))
+  }
+  return lines.length ? lines.join('\n') : content
 }
 
 /** 只拆已配对的系统块，显式会话标题也使用这个边界。 */
@@ -268,18 +264,36 @@ function splitSystemBlocks(text: string, source?: Source): Injected | undefined 
   let tail = 0
   let notifications = 0
   let reminders = 0
+  let context = false
+  let answered = false
   for (const { start, end, tag } of injectedBlocks(text, source)) {
     body.push(text.slice(tail, start))
+    tail = end
+    if (source === 'codex' && codexContextTags.has(tag)) {
+      context = true
+      continue
+    }
+    if (source === 'codex' && tag === questionReplyTag) {
+      body.push(choiceAnswer(text.slice(start, end)))
+      answered = true
+      continue
+    }
     blocks.push(text.slice(start, end).trimStart())
     if (codexNotifications.has(tag)) notifications++
     if (tag === 'system-reminder') reminders++
-    tail = end
   }
-  if (!blocks.length) return
+  if (!tail) return
   body.push(text.slice(tail))
   const rest = body.join('')
-  if (source === 'codex' && notifications > 0 && reminders + notifications === blocks.length && !rest.trim()) return { kind: 'notification', body: '', injected: text.trim() }
-  return { kind: 'system', body: rest, injected: blocks.join('\n\n') }
+  const injected = blocks.join('\n\n')
+  if (source === 'codex' && notifications > 0 && reminders + notifications === blocks.length && !rest.trim()) {
+    return { kind: 'notification', body: '', injected: context ? injected : text.trim() }
+  }
+  if (context && !answered) {
+    const request = splitUserRequest(rest)
+    if (request) return { ...request, injected: [request.injected, injected].filter(Boolean).join('\n\n') }
+  }
+  return { kind: 'system', body: rest, injected, ...(answered && { wrapped: true }) }
 }
 
 export function explicitTitleText(text: string, source: MonitorAgent): string {
@@ -427,21 +441,21 @@ export function splitInjected(text: string, source?: Source): Injected | undefin
     if (inner) return { ...inner, ...(inner.injected ? { additional: [note, ...inner.additional ?? []] } : note) }
     return { ...note, body: rest.trim(), ...(rest.startsWith(ASKED) && { prompt: rest.slice(ASKED.length).trim() }) }
   }
-  if (source === 'codex') {
-    const reply = questionReplyEnvelope.exec(text)
-    if (reply) return { kind: 'system', body: choiceAnswer(reply[1]!), injected: '' }
-  }
   const envelope = source === 'claude' ? splitPastes(text)
     : source === 'antigravity' || source === 'codex' ? splitUserRequest(text) : undefined
   if (envelope) return envelope
   const split = splitSystemBlocks(text, source)
-  if (source === 'codex' && openPagePayload.test(split?.body ?? text)) return { kind: 'notification', body: '', injected: text.trim() }
+  if (source === 'codex' && openPagePayload.test(split?.body ?? text)) return { kind: 'notification', body: '', injected: (split?.body ?? text).trim() }
   return split && { ...split, body: split.body.trim() }
 }
 
 /** 一条用户消息里人写的部分；整条都是注入内容时为空。标题和首条提问也从这里取。 */
 export function humanText(text: string, source?: MonitorAgent): string {
   const split = splitInjected(text, source)
+  if (source === 'codex') {
+    if (split?.kind === 'continued' || split?.kind === 'notification') return ''
+    return visibleBody(text, split, hiddenCodexPrompt, source)?.trim() ?? ''
+  }
   return split ? split.prompt ?? split.body : startsInjected(text) ? '' : text.trim()
 }
 
@@ -452,9 +466,11 @@ export function visibleUserText(text: string, hidden: (value: string) => boolean
 
 function visibleBody(text: string, note: Injected | undefined, hidden: (value: string) => boolean, source?: MonitorAgent): string | undefined {
   if (note?.kind === 'continued' || note?.kind === 'notification') return text
-  if (note?.body && (note.wrapped || !note.injected)) return note.body
+  if (note?.body && (note.wrapped || (source !== 'codex' && !note.injected))) return note.body
   if (note?.body === '' && displaySystemTag(LEADING.exec(text)?.[1]?.toLowerCase() ?? '', source)) return text
   const body = note?.body ?? text
+  // 完整块已拆出，余下的上下文标签可能只是用户举例，不能再按旧前缀丢掉整条。
+  if (source === 'codex' && codexContextPrefix.test(body)) return body
   if (!body.trim() || startsInjected(body)) return
   if (!hidden(body)) return body
   if (!body.includes('<command-name>')) return

@@ -4,33 +4,6 @@ import { dirname } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { HarnessError } from '../error/index.ts'
 
-const WINDOWS_TRANSIENT_RENAME_ERRORS: ReadonlySet<string> = new Set(['EACCES', 'EBUSY', 'EPERM'])
-const WINDOWS_RENAME_RETRY_INITIAL_MS = 20
-const WINDOWS_RENAME_RETRY_MAX_MS = 200
-const WINDOWS_RENAME_RETRY_LIMIT = 8
-
-/** Whether Windows reported temporary interference with an atomic replacement. */
-function isTransientWindowsRenameError(error: unknown): boolean {
-  if (process.platform !== 'win32') return false
-  return WINDOWS_TRANSIENT_RENAME_ERRORS.has((error as NodeJS.ErrnoException | null)?.code ?? '')
-}
-
-/** Replace the target after bounded retries for transient Windows interference. */
-async function renameAtomicTemp(temp: string, filename: string): Promise<void> {
-  let delay = WINDOWS_RENAME_RETRY_INITIAL_MS
-  for (let retries = 0;; retries += 1) {
-    try {
-      await rename(temp, filename)
-      return
-    } catch (error) {
-      if (!isTransientWindowsRenameError(error)) throw error
-      if (retries >= WINDOWS_RENAME_RETRY_LIMIT) throw error
-    }
-    await new Promise(resolve => setTimeout(resolve, delay))
-    delay = Math.min(delay * 2, WINDOWS_RENAME_RETRY_MAX_MS)
-  }
-}
-
 /**
  * Filesystem options for {@link writeFileAtomic}; `mode` is required so the
  * permission decision stays visible at every call site.
@@ -54,34 +27,16 @@ export interface WriteFileAtomicOptions {
   flush?: boolean
 }
 
-/**
- * Replace `filename` with `content` in one atomic step, creating parent
- * directories. The content is first written to a random-suffix sibling opened
- * with exclusive create (`wx`): the open refuses to follow a symlink planted
- * at the temp path, and the fresh inode carries `options.mode` through the
- * rename, so replacing a wider-permission file narrows it without a chmod
- * race. The rename also replaces a symlinked target itself instead of writing
- * through to its referent, and the same-directory sibling keeps the rename on
- * one filesystem. Windows replacement retries transient `EACCES`, `EBUSY`,
- * and `EPERM` failures for a bounded interval while the complete temp file
- * remains the rename source. On any remaining failure the temp file is
- * removed and the failure rethrown. Crash durability is opt-in through
- * `options.flush`.
- * @param filename - final path receiving the content.
- * @param content - complete next file content.
- * @param options - permission bits for the replacement inode.
- */
+// 临时文件与目标同目录，才能原子替换。独占创建时就设好权限，避免跟随符号链接或短暂暴露内容。
 export async function writeFileAtomic(filename: string, content: string | Uint8Array, options: WriteFileAtomicOptions): Promise<void> {
   await mkdir(dirname(filename), {
     recursive: true,
     ...options.dirMode === undefined ? {} : { mode: options.dirMode },
   })
-  // TODO(settings-atomic-durability): Use a replacement that preserves
-  // owner-only permissions on Windows.
   const temp = `${filename}.${randomBytes(6).toString('hex')}.tmp`
   try {
     await writeFile(temp, content, { mode: options.mode, flag: 'wx', ...options.flush && { flush: true } })
-    await renameAtomicTemp(temp, filename)
+    await rename(temp, filename)
   } catch (error) {
     await rm(temp, { force: true })
     throw error
@@ -129,7 +84,6 @@ async function readLockRecord(lockPath: string): Promise<string | undefined> {
   try {
     return await readFile(lockPath, 'utf8')
   } catch (error) {
-    // A lock that vanished, or that Windows is still deleting, proves nothing about a holder.
     void error
     return undefined
   }
@@ -152,7 +106,6 @@ async function takeOverExitedLock(lockPath: string): Promise<boolean> {
   try {
     await writeFile(claim, `${process.pid}\n`, { mode: 0o600, flag: 'wx' })
   } catch (error) {
-    // Another contender owns the claim for this record, or Windows still deletes the claim it released.
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'EEXIST' || code === 'EPERM') return false
     throw error
@@ -162,7 +115,6 @@ async function takeOverExitedLock(lockPath: string): Promise<boolean> {
     try {
       await rm(lockPath, { force: true })
     } catch (error) {
-      // Windows can refuse the removal while other software briefly holds the file; the next attempt retries.
       void error
       return false
     }
@@ -227,31 +179,7 @@ export class FileLockError extends HarnessError {
   }
 }
 
-/**
- * Hold the cross-process writer lock for `filename` around one operation. The
- * lock is a `wx`-created sibling (`<filename>.lock`); paired with the
- * rename-based commit of {@link writeFileAtomic}, readers stay lock-free and
- * only writers contend. `EEXIST` is contention directly; an `EPERM` is
- * contention only when a fresh `lstat` confirms the lock path exists, covering
- * Windows exclusive-create behavior. Windows retries one unconfirmed EPERM
- * because the holder can release before the probe; a repeated unconfirmed
- * permission error is rethrown. The lock records its holder's PID. A contender
- * removes the lock and retries at once when no process with that PID exists
- * (`ESRCH`); any other lock, including one whose holder exists under another
- * user (`EPERM`) or whose record is incomplete, is waited for. Contention backs
- * off exponentially and times out after the deadline. A holder whose PID a
- * live process reused keeps its lock until an operator removes it. Takeover
- * proves only that the recorded process exited: an operation that starts other
- * writers must stop them with it or leave its successor a way to find them.
- * PIDs are compared on the contender's host, so writers on other hosts or in
- * other PID namespaces sharing the file are unsupported and could both hold
- * the lock. The parent directory must exist.
- * @param filename - the file whose writers this lock serializes.
- * @param operation - the read-render-commit cycle to run while holding the lock.
- * @param options - acquisition options; omitted waits {@link DEFAULT_LOCK_WAIT_MS}.
- * @returns the operation's result; the lock releases on both outcomes.
- * @throws {FileLockError} `FILE_LOCK_TIMEOUT` when the lock is still held at the deadline.
- */
+// 写入者要锁住从读取到替换的全过程。只有本机确认持锁进程已退出才接管，进程号被复用时宁可超时。
 export async function withFileLock<T>(
   filename: string,
   operation: () => Promise<T>,
@@ -260,20 +188,14 @@ export async function withFileLock<T>(
   const lockPath = `${filename}.lock`
   const deadline = Date.now() + (options?.waitMs ?? DEFAULT_LOCK_WAIT_MS)
   let delay = LOCK_RETRY_INITIAL_MS
-  let retriedUnconfirmedPermissionError = false
   for (;;) {
     options?.signal?.throwIfAborted()
     try {
       await writeFile(lockPath, `${process.pid}\n`, { mode: 0o600, flag: 'wx' })
       break
     } catch (error) {
-      if (!await isLockContention(error, lockPath)) {
-        // Windows can release the competing lock between exclusive create and lstat.
-        if (process.platform !== 'win32'
-          || (error as NodeJS.ErrnoException | null)?.code !== 'EPERM'
-          || retriedUnconfirmedPermissionError) throw error
-        retriedUnconfirmedPermissionError = true
-      } else if (await takeOverExitedLock(lockPath)) continue
+      if (!await isLockContention(error, lockPath)) throw error
+      if (await takeOverExitedLock(lockPath)) continue
     }
     if (Date.now() >= deadline) {
       throw new FileLockError(lockPath)

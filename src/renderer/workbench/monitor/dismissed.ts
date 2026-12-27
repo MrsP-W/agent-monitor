@@ -1,4 +1,5 @@
 import { attentionRecord, physicalIdentity } from '../../../shared/native-decision.ts'
+import type { MonitorSession } from './model.ts'
 import type { StuckPoint } from './stuck.ts'
 
 /** 用户点过「不用处理」的卡点。记在本机，总览、菜单栏和提醒共用，重启后仍有效。 */
@@ -7,7 +8,7 @@ const changed = 'dsh:monitor-dismissed'
 /** 只留最近这么多条。按条数而不按天数清，没有记录时间的卡才不会过几天又冒出来。 */
 const KEEP = 500
 
-type Dismissible = Pick<StuckPoint, 'kind' | 'native' | 'session' | 'decisionId' | 'at' | 'text'>
+type Dismissible = Pick<StuckPoint, 'native' | 'session' | 'decisionId' | 'at' | 'text'> & { kind: StuckPoint['kind'] | 'error' }
 type Saved = ReadonlyMap<string, number | null>
 
 /** 53 位同步摘要，只用来比对题目有没有换，本机不另存一份原文。 */
@@ -28,6 +29,11 @@ function keyOf(point: Dismissible): string {
   const record = attentionRecord(point.decisionId)
   return digest(JSON.stringify([point.session?.id, point.native?.kind ?? point.kind,
     record ? [physicalIdentity(record.identity), record.position] : point.decisionId, point.native?.questions ?? point.text]))
+}
+
+/** 出错停下的会话，按那一次出错来认；以后再出错会重新提醒。 */
+export function failurePoint(session: MonitorSession, issue: NonNullable<MonitorSession['attention']>): Dismissible {
+  return { kind: 'error', session, at: issue.timeRecorded === false || !(issue.at > 0) ? null : issue.at, text: issue.label ?? '', ...(issue.id !== undefined && { decisionId: issue.id }) }
 }
 
 function read(): Saved {

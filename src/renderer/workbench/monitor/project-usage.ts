@@ -1,4 +1,4 @@
-import type { ProjectUsage, SessionUsage } from '../../../shared/project-usage.ts'
+import type { DayUsage, ProjectUsage, SessionUsage } from '../../../shared/project-usage.ts'
 import type { MonitorAgent, MonitorSession } from './model.ts'
 
 export type UsagePeriod = 'today' | 'week'
@@ -87,6 +87,15 @@ export function projectRows(usage: ProjectUsage, catalog: readonly MonitorSessio
   for (const row of rows.values()) row.sessions.sort((a, b) => b.tokens - a.tokens)
   return [...rows.values()].sort((a, b) => b.tokens - a.tokens)
 }
+
+/** 跨项目用得最多的几个会话，带上所在的那一行。 */
+export function topSessions(rows: readonly ProjectRow[], count: number): (ProjectSession & { row: ProjectRow })[] {
+  return rows.flatMap(row => row.sessions.map(session => ({ ...session, row }))).sort((a, b) => b.tokens - a.tokens).slice(0, count)
+}
+
+/** 每天的合计，只算开着的那几家。 */
+export const dayTotals = (days: readonly DayUsage[], agents: readonly MonitorAgent[]) =>
+  days.map(day => ({ day, tokens: agents.reduce((sum, agent) => sum + (day[agent] ?? 0), 0) }))
 
 /** 项目显示最后一级目录名；重名时带上一级。 */
 export function projectNames(rows: readonly ProjectRow[]): ReadonlyMap<string, string> {

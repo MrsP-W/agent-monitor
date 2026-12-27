@@ -21,22 +21,34 @@ export class GroupSpeech {
   private current: Recording | undefined
   private automatic: GroupHeard = 'failed'
 
+  constructor(private readonly onTrouble?: (...parts: unknown[]) => void) {}
+
+  private report(...parts: unknown[]) {
+    try { this.onTrouble?.(...parts) } catch { /* 不影响语音输入。 */ }
+  }
+
   async listen(onHearing: (text: string, done: boolean) => void): Promise<GroupListen> {
     if (this.current) return 'busy'
     this.automatic = 'failed'
     let child: ReturnType<typeof launch>
-    try { child = launch() } catch { return 'failed' }
+    try { child = launch() } catch (error) { this.report('语音助手启动失败', error); return 'failed' }
     const started = Promise.withResolvers<GroupListen>()
     const recording: Recording = { child, heard: Promise.withResolvers(), stopping: false, ended: false, discarded: false }
     this.current = recording
     let ready = false
+    let reported = false
+    const fail = (...parts: unknown[]) => {
+      if (reported) return
+      reported = true
+      this.report(...parts)
+    }
     let status: GroupListen = 'failed'
     let result: GroupHeard = 'failed'
     const lines = createInterface({ input: child.stdout })
     lines.on('line', line => {
       if (recording.discarded) return
       let message: { type?: unknown; text?: unknown } | null
-      try { message = JSON.parse(line) } catch { this.dispose(); return }
+      try { message = JSON.parse(line) } catch (error) { fail('语音助手输出异常', error); this.dispose(); return }
       switch (message?.type) {
         case 'ready':
           ready = true
@@ -47,6 +59,7 @@ export class GroupSpeech {
           status = message.type
           return
         case 'failed':
+          fail('语音助手识别失败')
           return
         case 'partial':
         case 'final':
@@ -55,15 +68,20 @@ export class GroupSpeech {
           else result = { text: message.text }
           return
       }
+      fail('语音助手协议异常', typeof message?.type === 'string' ? message.type : 'unknown')
       this.dispose()
     })
     // 自动停下时管道可能已关闭，以助手最后一行和退出状态为准。
     child.stdin.on('error', () => {})
-    lines.on('error', () => this.dispose())
-    child.on('error', () => { recording.discarded = true })
-    child.once('close', code => {
+    lines.on('error', error => { fail('语音助手输出读取失败', error); this.dispose() })
+    child.on('error', error => { recording.discarded = true; fail('语音助手进程错误', error) })
+    child.once('close', (code, signal) => {
       this.current = undefined
       const clean = !recording.discarded && code === 0
+      if (!recording.discarded) {
+        if (code !== 0) fail('语音助手异常退出', code ?? signal ?? 'unknown')
+        else if (ready && result === 'failed') fail('语音助手录音中断')
+      }
       started.resolve(clean ? status : 'failed')
       const heard = clean ? result : 'failed'
       if (!recording.stopping) {

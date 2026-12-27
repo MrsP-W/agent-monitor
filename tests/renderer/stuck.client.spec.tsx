@@ -3,14 +3,14 @@ import { createHash } from 'node:crypto'
 import { nextStep, nextStepResult } from '../fixtures/claude-next-step.ts'
 import { decisionContent, questionOptions } from '../../src/shared/chat-decision.ts'
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
-import { dismiss } from '../../src/renderer/workbench/monitor/dismissed.ts'
+import { dismiss, failurePoint } from '../../src/renderer/workbench/monitor/dismissed.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ChatBlockReason, ChatBridge, ChatSendResult, ChatTarget, ChatTask } from '../../src/shared/chat.ts'
 import { WorkbenchShell, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { MonitorConversation, MonitorMessage, MonitorSession, MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
 import { createDraft, ingestLines, publishDrafts } from '../../src/renderer/workbench/monitor/parse.ts'
-import { chatSessions, mergedOutput, MAX_SHOWN, nativePoints, nextChatExpiry, RECENT_CHAT_MS, recentOutput, recentSessions, sessionRequests, shownSessions, stuckPoints } from '../../src/renderer/workbench/monitor/stuck.ts'
+import { chatSessions, mergedOutput, MAX_SHOWN, nativePoints, nextChatExpiry, RECENT_CHAT_MS, recentOutput, recentSessions, sessionIssues, sessionRequests, shownSessions, stuckPoints } from '../../src/renderer/workbench/monitor/stuck.ts'
 
 // jsdom has no SubtleCrypto. Use the platform SHA-256 for the same on-click contract.
 beforeEach(() => {
@@ -54,7 +54,7 @@ async function mount(chat: ChatBridge, data = snapshot, openSession = vi.fn(asyn
   await act(async () => {})
   const toggle = shell.container.querySelector<HTMLElement>('[data-monitor-region="stuck"] > button[aria-expanded="false"]')
   if (toggle) await act(async () => fireEvent.click(toggle))
-  return { ...shell, deck: () => within(shell.getByRole('region', { name: '卡点提醒' })),
+  return { ...shell, deck: () => within(shell.getByRole('region', { name: '等你处理' })),
     filter: (name: RegExp) => within(shell.getByRole('group', { name: zh['monitor.filter'] })).getByRole('button', { name }),
     update: (s: MonitorSnapshot) => shell.rerender(props(s)) }
 }
@@ -173,14 +173,14 @@ it('同名消息按时间混排，按来源筛选，卡片和停点跟着切换'
   const shell = await mount(fakeChat().bridge)
   const log = shell.getByRole('log')
   expect([...log.children].map(row => row.getAttribute('data-stream-id'))).toEqual(['build#a', 'notes#a', 'build#q', 'notes#q', 'old#q'])
-  expect(log.querySelector('[data-stream-id="notes#a"] header')?.textContent).toMatch(/Claude Code.*notes.*停在这里等你/u)
+  expect(log.querySelector('[data-stream-id="notes#a"] header')?.textContent).toMatch(/notes.*Claude Code.*等你处理/u)
   expect(shell.deck().getByText('已等 1 分钟')).toBeTruthy()
   fireEvent.click(within(shell.deck().getByText('重试 3 次还是 5 次？').closest('article')!).getByRole('button', { name: '展开原文' }))
   expect(shell.deck().getAllByText('重试 3 次还是 5 次？')).toHaveLength(2)
   expect(shell.deck().getByText('要补上示例吗？')).toBeTruthy()
   fireEvent.click(shell.filter(/^Claude Code 1/u))
   expect([...log.children].map(row => row.getAttribute('data-stream-id'))).toEqual(['notes#a', 'notes#q'])
-  fireEvent.click(shell.deck().getByRole('button', { name: '其他助手还有 1 个卡点 · 看全部' }))
+  fireEvent.click(shell.deck().getByRole('button', { name: '其他助手还有 1 件等你处理 · 看全部' }))
   expect(shell.filter(/^全部 2/u).getAttribute('aria-pressed')).toBe('true')
 })
 
@@ -272,12 +272,12 @@ it('只有回合结束后才把普通问句列为卡点，下一轮提问可以�
   const s = snapshot.sessions[0]!
   const unfinished = { ...s, openTurnStart: 0 }
   const shell = await mount(fakeChat().bridge, { ...snapshot, sessions: [unfinished] })
-  expect(shell.queryByRole('region', { name: '卡点提醒' })).toBeNull()
+  expect(shell.queryByRole('region', { name: '等你处理' })).toBeNull()
   shell.update({ ...snapshot, sessions: [s] })
   expect(shell.deck().getByText('等你回答')).toBeTruthy()
   const body = view(s.id, ...snapshot.conversations![s.id]!.messages, message('later', '这样就完成了。', now))
   shell.update({ ...snapshot, sessions: [s], conversations: { [s.id]: body } })
-  expect(shell.queryByRole('region', { name: '卡点提醒' })).toBeNull()
+  expect(shell.queryByRole('region', { name: '等你处理' })).toBeNull()
   shell.update({ ...snapshot, sessions: [s], conversations: { [s.id]: view(s.id, ...body.messages, message('next', '需要存档吗？', now + 1)) } })
   await act(async () => fireEvent.click(shell.deck().getByRole('button', { name: /展开/u })))
   expect(shell.deck().getByText('需要存档吗？')).toBeTruthy()
@@ -322,13 +322,13 @@ it('同一日志快照跨过 24 小时后，回合末提问和批准一起退出
   expect(shell.filter(/^Claude Code 1/u)).toBeTruthy()
   for (const source of [/^Claude Code 1/u, /^Antigravity 1/u]) {
     fireEvent.click(shell.filter(source)!)
-    expect(within(shell.getByRole('log')).getAllByText('▲ 停在这里等你')).toHaveLength(1)
+    expect(within(shell.getByRole('log')).getAllByText('▲ 等你处理')).toHaveLength(1)
   }
   vi.mocked(Date.now).mockReturnValue(now + 1)
   shell.update(data)
-  expect(shell.queryByRole('region', { name: '卡点提醒' })).toBeNull()
-  expect(shell.container.querySelectorAll('[aria-label$="个卡点"]')).toHaveLength(0)
-  expect(within(shell.getByRole('log')).queryByText('▲ 停在这里等你')).toBeNull()
+  expect(shell.queryByRole('region', { name: '等你处理' })).toBeNull()
+  expect(shell.container.querySelectorAll('[aria-label$="件等你处理"]')).toHaveLength(0)
+  expect(within(shell.getByRole('log')).queryByText('▲ 等你处理')).toBeNull()
   expect(within(shell.getByRole('log')).getByText('要发布吗？')).toBeTruthy()
 })
 
@@ -367,7 +367,7 @@ it('等待回答的长回复被其他会话顶下去后仍显示末尾问题', a
   const log = shell.getByRole('log')
   const row = log.querySelector<HTMLElement>('[data-stream-id="a#wait"]')!
   expect(log.firstElementChild).not.toBe(row)
-  expect(within(row).getByText('▲ 停在这里等你')).toBeTruthy()
+  expect(within(row).getByText('▲ 等你处理')).toBeTruthy()
   expect(within(row).getByText('要发布吗？')).toBeTruthy()
   expect(within(row).getByRole('button', { name: '收起全文' })).toBeTruthy()
 })
@@ -512,13 +512,13 @@ it('卡片从日志消失后只保留进行中状态，终态释放临时状态�
   await act(async () => fireEvent.click(shell.deck().getByRole('button', { name: '3 次' })))
   shell.update({ ...snapshot, conversations: { notes: snapshot.conversations!.notes! } })
   fireEvent.click(shell.deck().getByRole('button', { name: '收起', expanded: true }))
-  expect(shell.deck().getByText(zh['chat.starting'])).toBeTruthy()
-  expect(shell.deck().getByRole('button', { name: /还有 1 个待处理/u })).toBeTruthy()
+  // notes（时间更早、等得更久）排在第一，折叠条显示排第一的待处理项，同时另一条处于进行中不计入「等你处理」条数。
+  expect(shell.deck().getByRole('button', { name: /还有 1 条/u })).toBeTruthy()
   shell.update({ ...snapshot, conversations: {} })
   service.push('sent')
   expect(shell.deck().getByText('已发送，等它继续')).toBeTruthy()
   service.push('done')
-  expect(shell.queryByRole('region', { name: '卡点提醒' })).toBeNull()
+  expect(shell.queryByRole('region', { name: '等你处理' })).toBeNull()
 })
 
 it('同项目两张未答原生卡各自跳回，切到旧会话后显示它自己的卡', async () => {
@@ -530,11 +530,12 @@ it('同项目两张未答原生卡各自跳回，切到旧会话后显示它自�
   const shell = await mount(fakeChat().bridge, { sessions, running: 0 }, open)
   const buttons = shell.deck().getAllByRole('button', { name: '回到原会话' })
   expect(buttons).toHaveLength(2)
+  // 等得更久的 A（now - 1）默认排第一。
   await act(async () => fireEvent.click(buttons[0]!))
-  expect(open).toHaveBeenCalledWith('B', 'approval:B')
-  await act(async () => fireEvent.click(shell.container.querySelector<HTMLElement>('[data-workbench-trace="A:step"]')!))
+  expect(open).toHaveBeenCalledWith('A', 'approval:A')
+  await act(async () => fireEvent.click(shell.container.querySelector<HTMLElement>('[data-workbench-trace="B:step"]')!))
   await act(async () => fireEvent.click(shell.deck().getByRole('button', { name: '回到原会话' })))
-  expect(open).toHaveBeenLastCalledWith('A', 'approval:A')
+  expect(open).toHaveBeenLastCalledWith('B', 'approval:B')
 })
 
 it.each(['/demo/制作台', ''])('Antigravity 从记录取工作目录，只在有目录时显示项目段 %s', async cwd => {
@@ -544,8 +545,8 @@ it.each(['/demo/制作台', ''])('Antigravity 从记录取工作目录，只在�
   expect(s.cwd).toBe(cwd)
   const shell = await mount(fakeChat().bridge, { running: 0, sessions: [s], conversations: { [s.id]: view(s.id, message('a', '已整理', now)) } })
   const footer = shell.getByRole('log').querySelector('article > header')!
-  expect(footer.querySelector('b')?.textContent).toBe('Antigravity')
-  expect(footer.querySelector('span > span:not([data-title])')?.textContent ?? '').toBe(cwd ? '制作台' : '')
+  expect(footer.querySelector('[data-source]')?.textContent).toBe('Antigravity')
+  expect(footer.querySelector('[data-project]')?.textContent ?? '').toBe(cwd ? '制作台' : '')
   expect(footer.textContent).not.toContain('项目未知')
 })
 
@@ -557,7 +558,7 @@ it('无 uuid 的 Claude 问句在输出行离开最新会话后仍沿用同一�
   const shell = await mount(service.bridge, { sessions: [a], running: 0, conversations: {
     notes: view('notes', scanned),
   } })
-  expect(shell.getByRole('log').querySelector('[data-stream-id="notes#notes%3Aassistant%3Abyte%3A127%3A0"]')?.textContent).toContain('停在这里等你')
+  expect(shell.getByRole('log').querySelector('[data-stream-id="notes#notes%3Aassistant%3Abyte%3A127%3A0"]')?.textContent).toContain('等你处理')
   await act(async () => fireEvent.click(shell.deck().getByRole('button', { name: '继续' })))
   expect(service.send.mock.lastCall?.[0].decision.id).toBe(scanned.id)
   const b = session('other', 'claude', now + 1000)
@@ -575,7 +576,7 @@ it.each(['question', 'plan', 'permission'] as const)('原生 %s 只有跳回按�
   })) }
   const open = vi.fn().mockResolvedValue({ ok: false, reason: 'missing-window' })
   const shell = await mount(service.bridge, { running: 0, sessions: [s] }, open)
-  expect(shell.getByRole('button', { name: /等你决定 · 2/u })).toBeTruthy()
+  expect(shell.getByRole('button', { name: /等你处理 · 2/u })).toBeTruthy()
   const cards = shell.container.querySelectorAll(`article[data-kind="${kind}"]`)
   expect(cards).toHaveLength(2)
   for (const article of cards) {
@@ -602,7 +603,7 @@ it('原位改写的旧卡被拒收后，刷新出来的新选项可独立处理'
   }
   const shell = await mount(service.bridge, data('old', '设为 3 次还是 5 次？'))
   await act(async () => fireEvent.click(shell.deck().getByRole('button', { name: '5 次' })))
-  expect(shell.deck().getByText('没发出去：卡点已变化')).toBeTruthy()
+  expect(shell.deck().getByText('没发出去：待处理事项已变化')).toBeTruthy()
   await act(async () => shell.update(data('new', '设为 3 次还是 7 次？')))
   await act(async () => fireEvent.click(shell.deck().getByRole('button', { name: '7 次' })))
   expect(service.send.mock.calls[0]![0].decision.digest).not.toBe(service.send.mock.calls[1]![0].decision.digest)
@@ -629,7 +630,7 @@ it('Codex 跳转有歧义时保留列表中的最后一张卡和来源提示', a
     native: { kind: 'question' as const, questions: [{ question: '第 ' + i + ' 题', header: '', multiSelect: false, options: [] }] },
   })) }
   const shell = await mount(fakeChat().bridge, { sessions: [s], running: 0 }, vi.fn().mockResolvedValue({ ok: false, reason: 'duplicate-session' }))
-  const deck = shell.getByRole('region', { name: '卡点提醒' })
+  const deck = shell.getByRole('region', { name: '等你处理' })
   const cards = Array.from(deck.querySelectorAll('article'))
   const list = cards[0]!.parentElement!
   expect(list.parentElement).toBe(deck)
@@ -639,7 +640,8 @@ it('Codex 跳转有歧义时保留列表中的最后一张卡和来源提示', a
   const last = within(cards.at(-1)!)
   await act(async () => fireEvent.click(last.getByRole('button', { name: '回到原会话' })))
   expect(last.getByRole('alert').textContent).toBe('没找到原窗口，请在 Codex 里打开')
-  expect(last.getByText('第 11 题')).toBeTruthy()
+  // 按等得最久排前，i=0（最新）排在最后一张。
+  expect(last.getByText('第 0 题')).toBeTruthy()
   expect(list.contains(shell.getByRole('log'))).toBe(false)
 })
 
@@ -692,4 +694,15 @@ it('卡片展开原文里的网页链接可点，交给系统浏览器打开', a
   fireEvent.click(view.getByRole('button', { name: '展开原文' }))
   fireEvent.click(view.getByRole('link', { name: '示例书单' }))
   expect(open.mock.calls).toEqual([['https://example.com/demo-books']])
+})
+
+it('「不用处理」只消掉这一次出错，没记时间的重读后仍算同一次，并报给菜单栏', () => {
+  const quota = { id: 'q', at: 5, timeRecorded: false, kind: 'error' as const, label: '额度不足' }
+  const login = { id: 'l', at: 2, kind: 'error' as const, label: '需要登录' }
+  const session: MonitorSession = { id: 'codex:/消掉', title: '任务', agent: 'codex', surface: 'cli', status: 'error',
+    cwd: '/project', prompt: '', startedAt: 1, files: [], steps: [], attentions: [quota, login] }
+  dismiss(failurePoint(session, quota))
+  const reread = { ...session, attentions: [{ ...quota, at: 5000 }, login] }, hidden: (readonly [string, string])[] = []
+  expect(sessionIssues([reread], [], [], 10, hidden).map(({ issue }) => issue.id)).toEqual(['l'])
+  expect(hidden).toEqual([[session.id, 'q']])
 })

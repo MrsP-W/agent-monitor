@@ -68,7 +68,7 @@ async function mount(explain: ExplainBridge | undefined, settings: MonitorSettin
   await act(async () => {})
   const fold = shell.container.querySelector<HTMLElement>('[data-monitor-region="stuck"] > button[aria-expanded="false"]')
   if (fold) await act(async () => fireEvent.click(fold))
-  const card = () => within(shell.getByRole('region', { name: '卡点提醒' }).querySelector<HTMLElement>('article')!)
+  const card = () => within(shell.getByRole('region', { name: '等你处理' }).querySelector<HTMLElement>('article')!)
   const row = () => within(shell.container.querySelector<HTMLElement>('[data-running-session="work"]')!.closest('li')!)
   const click = async (el: HTMLElement) => { await act(async () => { fireEvent.click(el) }) }
   return { shell, card, row, click, update: (data: MonitorSnapshot) => shell.rerender(app(data)) }
@@ -149,7 +149,7 @@ it('卡片点了才解读：先显示正在解读，成功后原样显示纯文�
 
 it.each([
   ['sensitive', '含敏感信息，未发送，请直接看原会话'], ['budget', '本月解读用量已到上限，下月 1 号恢复'], ['network', '连不上解读服务，请检查网络或代理后重试'],
-  ['ownKey', '自己的 OpenAI 密钥未填写或读不到，请到设置里保存密钥'], ['harnessKey', 'Harness 里没有可用的 OpenAI 密钥，可以到设置里改用自己的密钥'],
+  ['ownKey', '自己的 OpenAI 密钥未填写或读不到，请到设置里保存密钥'], ['harnessKey', 'DeepSeek Harness 桌面应用里没有可用的 OpenAI 密钥，可以到设置里改用自己的密钥'],
   ['keyRejected', 'OpenAI 不接受这份密钥，可能已失效或被停用，请换一份'], ['keyChanged', '使用的密钥已更改，请重新解读'],
   ['quota', 'OpenAI 账户额度不足'], ['timeout', '解读超时，请稍后再试'], ['busy', '解读正忙，请几秒后再试'], ['invalid', '解读没能生成，请稍后再试'],
 ] as const)('失败 %s 时卡片和运行行都说人话', async (reason, text) => {
@@ -179,7 +179,7 @@ it('解读入口本身出错时按看不懂处理，再点一次会重试', asyn
 it('没打开时引导去设置页', async () => {
   const { shell, card, click } = await mount(answers({ ok: false, reason: 'off' }))
   await click(card().getByRole('button', { name: '帮我解读' }))
-  expect(card().getByRole('alert').textContent).toContain('“帮我解读”还没开，请先去设置打开')
+  expect(card().getByRole('alert').textContent).toContain('「帮我解读」还没开，请先去设置打开')
   await click(card().getByRole('button', { name: '去设置' }))
   expect(shell.container.querySelector('[data-monitor-region="settings"]')).toBeTruthy()
   expect(shell.getByRole('switch', { name: '帮我解读' })).toBeTruthy()
@@ -384,24 +384,25 @@ it('解读未生成正文时也刷新用量，小于一千的用量显示 <0.1',
   }, settings)
   await click(card().getByRole('button', { name: '帮我解读' }))
   await click(shell.getAllByRole('button', { name: '设置' })[0]!)
-  expect(shell.getByText('已用 <0.1 / 200 万 tokens（每月 1 号清零）')).toBeTruthy()
+  expect(shell.getByText('已用 <0.1万 / 200万')).toBeTruthy()
 })
 it('设置页：开关、放行的项目、敏感词和本月用量', async () => {
   const settings = fakeSettings({ projects: ['/projects/build'], sensitiveWords: ['合同'] })
   const { shell, click } = await mount(undefined, settings)
   await click(shell.getAllByRole('button', { name: '设置' })[0]!)
   const group = within(await shell.findByRole('region', { name: '帮我解读' }))
-  expect(group.getByText('已用 1.2 / 200 万 tokens（每月 1 号清零）')).toBeTruthy()
+  expect(group.getByText('已用 1.2万 / 200万')).toBeTruthy()
   const toggle = group.getByRole<HTMLInputElement>('switch', { name: '帮我解读' })
   expect(toggle.checked).toBe(false)
   await click(toggle)
   expect(settings.setExplain).toHaveBeenCalledExactlyOnceWith(true)
   expect(group.getByRole<HTMLInputElement>('switch', { name: '帮我解读' }).checked).toBe(true)
 
-  await click(group.getByRole('button', { name: '移除 /projects/build' }))
+  expect(group.getByText('build').getAttribute('title')).toBe('/projects/build')
+  await click(group.getByRole('button', { name: '移除 build' }))
   expect(settings.removeExplainProject).toHaveBeenCalledExactlyOnceWith('/projects/build')
-  expect(group.queryByText('/projects/build')).toBeNull()
-  expect(group.getByText('还没有已允许的项目。点“帮我解读”或“在干什么”后按提示允许即可添加')).toBeTruthy()
+  expect(group.queryByText('build')).toBeNull()
+  expect(group.getByText('还没有已允许的项目。点「帮我解读」或「在干什么」后按提示允许即可添加')).toBeTruthy()
 
   const input = group.getByRole<HTMLInputElement>('textbox', { name: '添加敏感词' })
   const add = group.getByRole<HTMLButtonElement>('button', { name: '添加' })
@@ -435,11 +436,11 @@ it.each([false, true])('设置页按安装状态显示来源，只在保存时�
   const group = within(await shell.findByRole('region', {name: '帮我解读'}))
   const own = await group.findByRole<HTMLInputElement>('radio', {name: '自己的 OpenAI 密钥'})
   if (installed) {
-    expect(group.getByRole<HTMLInputElement>('radio', {name: 'Harness 里的密钥'}).checked).toBe(true)
-    expect(group.getByText('Harness 里没有可用的 OpenAI 密钥，可以改用自己的密钥')).toBeTruthy()
+    expect(group.getByRole<HTMLInputElement>('radio', {name: '沿用 DeepSeek Harness 桌面应用已存的密钥'}).checked).toBe(true)
+    expect(group.getByText('DeepSeek Harness 桌面应用里没有可用的 OpenAI 密钥，可以改用自己的密钥')).toBeTruthy()
     await click(own)
   } else {
-    expect(group.queryByRole('radio', {name: 'Harness 里的密钥'})).toBeNull()
+    expect(group.queryByRole('radio', {name: '沿用 DeepSeek Harness 桌面应用已存的密钥'})).toBeNull()
     expect(own.checked).toBe(true)
   }
   const missing = '还没填写密钥，填好后点「保存」'
@@ -481,9 +482,9 @@ it.each([false, true])('设置页按安装状态显示来源，只在保存时�
 })
 
 it.each([
-  ['harness', false, false, false, 'Harness 里没有可用的 OpenAI 密钥，可以改用自己的密钥'],
+  ['harness', false, false, false, 'DeepSeek Harness 桌面应用里没有可用的 OpenAI 密钥，可以改用自己的密钥'],
   ['own', true, true, false, '已保存的密钥读不出来，请重新保存'],
-  ['harness', true, false, true, '正在使用：Harness 里的密钥'],
+  ['harness', true, false, true, '正在使用：DeepSeek Harness 桌面应用已存的密钥'],
 ] as const)('所选来源 %s 与安装状态 %s 对应正确的单选项和提示', async (source, harnessInstalled, ownSaved, readable, message) => {
   const status = {source, harnessInstalled, ownSaved, readable}
   const explainKey = async () => ({ok: true as const, status})
@@ -491,7 +492,7 @@ it.each([
   await click(shell.getAllByRole('button', {name: '设置'})[0]!)
   const group = within(await shell.findByRole('region', {name: '帮我解读'}))
   expect(await group.findByText(message)).toBeTruthy()
-  const harness = group.getByRole<HTMLInputElement>('radio', {name: 'Harness 里的密钥'})
+  const harness = group.getByRole<HTMLInputElement>('radio', {name: '沿用 DeepSeek Harness 桌面应用已存的密钥'})
   expect(harness.checked).toBe(source === 'harness')
   expect(harness.disabled).toBe(!harnessInstalled)
   expect(!!group.queryByText(/正在使用：/)).toBe(readable)
@@ -572,7 +573,7 @@ it('活动在 IPC 之前去重，只保留最近十二步的动作类型', () =>
 it('二审零用量显示 0', async () => {
   const {shell, click} = await mount(undefined, fakeSettings({monthTokens: 0}))
   await click(shell.getAllByRole('button', {name: '设置'})[0]!)
-  expect(shell.getByText('已用 0 / 200 万 tokens（每月 1 号清零）')).toBeTruthy()
+  expect(shell.getByText('已用 0万 / 200万')).toBeTruthy()
 })
 
 it.each(['关闭开关', '增加敏感词'])('三审%s后清除已显示结果并丢弃进行中的响应', async change => {

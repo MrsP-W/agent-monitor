@@ -190,6 +190,8 @@ it('认不出原因时，事件和需要关注里写报错原文，密钥去掉�
   const leaked = page('clone failed https://me:hunter2@example.com/a.git OPENAI_API_KEY=abc123 Authorization: Bearer q1w2e3')
   expect(leaked.row).toContain('会话错误：clone failed https://')
   for (const part of ['hunter2', 'abc123', 'q1w2e3']) expect(leaked.all).not.toContain(part)
+  const flagged = page('This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.')
+  expect(flagged.row).toContain('会话错误：内容被判为可能有网络安全风险，没做完就停了。换个说法重新发一次')
   const known = page('Request timed out while calling the model')
   expect(known.row).toContain('会话超时')
   expect(known.row + known.menu).not.toContain('Request timed out')

@@ -12,6 +12,7 @@ import { isInternal } from '../../src/renderer/workbench/monitor/prompt-tags.ts'
 import { createDraft, ingestLines, publishDrafts } from '../../src/renderer/workbench/monitor/parse.ts'
 import { createConversationCursor, pollConversation } from '../../src/renderer/workbench/monitor/conversation.ts'
 import { groupStream } from '../../src/renderer/workbench/monitor/stream.ts'
+import { searchMonitor } from '../../src/renderer/workbench/monitor/search.ts'
 import type { MonitorMessage, MonitorSession, MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (match, name: string) => String(params?.[name] ?? match))
@@ -118,13 +119,112 @@ async function readTranscript(product: MonitorSession['agent'], rows: object[]) 
 
 const readClaude = (rows: object[]) => readTranscript('claude', rows)
 
+const contextBlocks = [
+  'command_sessions', 'skills_instructions', 'tools', 'environment_context', 'permissions instructions',
+  'multi_agent_mode', 'multi_agent_role', 'turn_aborted', 'app-context', 'app_specific_instructions',
+  'model_instructions', 'recommended_plugins', 'codex_internal_context source="goal"', 'codex_internal_context source="user_goal"',
+].map(open => `<${open}>\n内部续跑说明\n</${open.split(' source=')[0]}>`)
+
+it('Codex 三种用户记录的整段内部说明都不占对话、标题、首问和搜索摘要', async () => {
+  const rows = contextBlocks.flatMap(message => [
+    codexUser(message), { type: 'event_msg', payload: { type: 'user_message', message } },
+    { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', content: message } } },
+  ])
+  const { session, messages } = await readTranscript('codex', [
+    ...rows, { type: 'event_msg', payload: { type: 'thread_name_updated', thread_name: contextBlocks.at(-1) } },
+    codexUser(contextBlocks.join('') + '\n整理书单\n' + contextBlocks[0]),
+    { type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: '查目录', arguments: '{"cmd":"ls"}' } },
+  ])
+  expect(messages.filter(m => m.role === 'user')).toHaveLength(1)
+  expect(session).toMatchObject({ prompt: '整理书单', title: '整理书单' })
+  expect(searchMonitor([session], { [session.id]: messages }, '内部续跑说明')).toEqual([])
+  expect(searchMonitor([session], {}, '整理书单')[0]?.text).toBe('整理书单')
+  const view = mount({ running: 1, sessions: [session], conversations: { [session.id]: { sessionId: session.id, limited: false, messages } } })
+  expect(view.log.querySelector('article[data-role="user"] p')?.textContent).toBe('整理书单')
+  expect(view.container.querySelector('[data-monitor-region="activity"]')?.textContent).toContain('整理书单')
+  expect(view.container.querySelector('[data-monitor-region="events"]')?.textContent).toContain('整理书单')
+  expect(view.container.textContent).not.toContain('内部续跑说明')
+  fireEvent.click(view.getByRole('button', { name: /^1 个会话/u }))
+  fireEvent.click(within(view.getByRole('region', { name: zh['monitor.sessionList'] })).getByRole('button'))
+  fireEvent.click(view.getByRole('button', { name: zh['monitor.sessionDetail'] }))
+  expect(view.container.querySelector('[data-monitor-region="detail-talk"]')?.textContent).toContain('整理书单')
+  expect(view.container.querySelector('[data-monitor-region="detail"]')?.textContent).not.toContain('内部续跑说明')
+})
+
+it.each([
+  '<title>标题</title>', '<worksheet>表</worksheet>', '<stdin>输入</stdin>', '<permissions>正文</permissions>',
+  '<environment_context> 这个标签怎么用', '<permissions instructions>', '<skills_instructions>未闭合',
+  '<environment_context 这段标签没写完', '<tools-extra>自己写的</tools-extra>',
+  '请看 <tools>示例</tools> 和 <app-context>示例</app-context>', '请解释\n```xml\n<tools>不要删</tools>\n```',
+  '<send_user_message_question_reply>[{}]</send_user_message_question_reply>',
+  '<send_user_message_question_reply>\n[尚未写完\n</send_user_message_question_reply>',
+])('Codex 保留标签示例、普通标记和无法解析的回答原文 %s', async text => {
+  const { session, messages } = await readTranscript('codex', [codexUser(text)])
+  expect(session.prompt).toBe(text)
+  if (text.length <= 24 && !text.includes('\n')) expect(session.title).toBe(text)
+  expect(messages).toHaveLength(1)
+  expect(splitInjected(messages[0]!.text, 'codex')?.body ?? messages[0]!.text).toBe(text)
+  const view = mount({ running: 0, sessions: [session], conversations: { [session.id]: { sessionId: session.id, limited: false, messages } } })
+  if (!text.includes('```')) expect(view.log.querySelector('article > div')?.textContent).toBe(text)
+})
+
+it('Codex 连续的内部说明和选择题回答只显示回答，显式标题也取可见部分', async () => {
+  const reply = '<send_user_message_question_reply>[{"answer":["甲","乙"]}]</send_user_message_question_reply>'
+  const text = contextBlocks.at(-1) + '\n' + reply + '\n' + contextBlocks[0]
+  const { session, messages } = await readTranscript('codex', [codexUser(text),
+    { type: 'event_msg', payload: { type: 'thread_name_updated', thread_name: text } }])
+  expect(session).toMatchObject({ title: '甲、乙', prompt: '甲、乙' })
+  expect(splitInjected(messages[0]!.text, 'codex')?.body).toBe('甲、乙')
+})
+
+it('Codex 去掉内部说明后仍跳过项目指令、保留通知和提问的原有边界', async () => {
+  const context = contextBlocks.at(-1)!
+  const heartbeat = '<heartbeat>自动检查</heartbeat>'
+  const { session, messages } = await readTranscript('codex', [
+    codexUser('# AGENTS.md instructions for /demo\n项目指令\n' + context),
+    codexUser(context + heartbeat), codexUser(context + '\n<USER_REQUEST>列出书名</USER_REQUEST>'),
+  ])
+  expect(session).toMatchObject({ prompt: '列出书名', title: '列出书名' })
+  expect(messages).toHaveLength(2)
+  expect(splitInjected(messages[0]!.text, 'codex')).toEqual({ kind: 'notification', body: '', injected: heartbeat })
+  expect(splitInjected(messages[1]!.text, 'codex')?.body).toBe('列出书名')
+})
+
+it('Codex 用户引用内部标签、助手回复和其他助手的同名正文均保留', async () => {
+  const literal = '<tools>示例</tools>'
+  const question = '说明 ' + literal + ' 的用法'
+  const { session, messages } = await readTranscript('codex', [
+    codexUser(question + '\n' + contextBlocks[0] + '\n再举个例子'), codexAssistant(literal),
+  ])
+  expect(session.prompt).toBe(question + '\n\n再举个例子')
+  expect(messages.at(-1)).toMatchObject({ role: 'assistant', text: literal })
+  expect((await readClaude([claudeUser(literal)])).session.prompt).toBe(literal)
+})
+
+it('Codex 目标续跑没有用户发言，仍在运行并累计步骤和用量', () => {
+  const rows = [{ type: 'session_meta', payload: { id: '续跑', title: contextBlocks.at(-1) } },
+    { type: 'event_msg', payload: { type: 'task_started' } }, codexUser(contextBlocks.at(-1)!),
+    { type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: '查目录', arguments: '{"cmd":"ls"}' } },
+    { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 123 } } } }]
+  const draft = createDraft({ product: 'codex', path: '/demo/fixture.jsonl' })
+  const lines = rows.map(row => JSON.stringify({ ...row, timestamp: now }) + '\n')
+  ingestLines(draft, lines.slice(0, 3).join(''), now)
+  expect(publishDrafts([draft], now).running).toBe(1)
+  ingestLines(draft, lines.slice(3).join(''), now)
+  const { sessions, running } = publishDrafts([draft], now)
+  expect(running).toBe(1)
+  expect(sessions[0]).toMatchObject({ status: 'running', prompt: '', title: 'fixture.jsonl', decisionMessage: null })
+  expect(sessions[0]?.steps).toHaveLength(1)
+  expect(draft.usageTokens).toBe(123)
+})
+
 const staff = '- 总负责（Claude Code，模型 fable，可修改本项目）：安排任务\n- 审查（Codex，只读）：核对成果', quota = '（额度：Codex 快到线）\n', now_ = '总指挥现在说：\n'
 const charter = `本项目以「产品说明.md」为依据。\n岗位分工\n${staff}\n本期不做\n- 不做付款\n\n`, renewed = `岗位分工已更新。以这份分工为准，替代立项时的安排：\n${staff}\n\n`
 const brief = '这是同一个群，换了一段新对话。以前同意过的事不等于这次也同意。\n现在这件事的目标：改首页\n总指挥：改首页\n完整群记录在 /群记录，只有要查细节时才读。\n\n'
-const look = '（这句选的是「只看不改」：只查只答，什么都不改。）', fresh = '（这是新的一件事，前面的事没说停就照旧。）', resumed = '（这句接着说「改首页」这件事。）', standards = '（这件事的现有标准，要改要删时照抄编号和原文：\n1. 有店名\n2. 有价目表\n）'
+const look = '（这句选的是「只看不改」：只查只答，什么都不改。）', fresh = '（这是新的一件事，前面的事没说停就照旧。）', resumed = '（这句接着说「改首页」这件事。）', standards = '（这件事的现有标准，要改要删时照抄编号和原文：\n1. 有店名\n2. 有价目表\n）', named = `（这句点了名，那部分活只交给点到的岗位：\n${staff}\n）`
 it.each([
   ['立项要求', charter + now_], ['立项要求、交接', quota + charter + brief + now_], ['分工有变', renewed], ['分工有变、交接', quota + renewed + brief + now_],
-  ['只有额度', quota], ['新的一件', fresh + '\n\n'], ['接着说、现有标准', quota + resumed + '\n' + standards + '\n\n'], ['全都有', quota + renewed + charter + brief + now_ + look + '\n' + resumed + '\n' + standards + '\n\n'],
+  ['只有额度', quota], ['新的一件', fresh + '\n\n'], ['接着说、现有标准', quota + resumed + '\n' + standards + '\n\n'], ['点了名', named + '\n\n'], ['全都有', quota + renewed + charter + brief + now_ + look + '\n' + resumed + '\n' + named + '\n' + standards + '\n\n'],
 ])('监控台加在总指挥的话前面的都收成一行，下面和标题只有他说的话：%s', async (_, lead) => {
   const words = '首页换个颜色\n\n- 用蓝色'
   const { session: read, messages } = await readClaude([claudeUser(lead + words)])
@@ -151,7 +251,7 @@ it('提问可以引用闭合标签，粘贴内容也可以是命令标签的原�
   const literal = '<command-name>/help</command-name>'
   const { session, messages } = await readClaude([claudeUser(`<pasted_content>${literal}</pasted_content>`)])
   expect(session.prompt).toBe(literal)
-  expect(session.title).toBe(literal.slice(0, 24))
+  expect(session.title).toBe(literal.slice(0, 23) + '…')
   expect(messages).toHaveLength(1)
   expect(splitInjected(messages[0]!.text, 'claude')?.body).toBe(literal)
 })
@@ -179,7 +279,7 @@ it('Antigravity 用户的成对 PLAN 保留，模型末问中单独提到 PLAN �
   const view = mount({ running: 0, sessions: [session], conversations: { [session.id]: { sessionId: session.id, limited: false, messages } } })
   expect(view.log.querySelector('article[data-role="user"] p')?.textContent).toBe(user)
   expect(view.log.querySelector('article[data-role="assistant"] p')?.textContent).toBe(question)
-  expect(view.log.querySelector('article[data-role="assistant"] header')?.textContent).toContain('停在这里等你')
+  expect(view.log.querySelector('article[data-role="assistant"] header')?.textContent).toContain('等你处理')
 })
 
 it.each(['claude', 'codex'] as const)('%s 的显式标题只跳过成对系统块，保留提到标签的名称', async agent => {
@@ -188,7 +288,7 @@ it.each(['claude', 'codex'] as const)('%s 的显式标题只跳过成对系统�
   const row = agent === 'claude' ? { type: 'custom-title', customTitle: value }
     : { type: 'event_msg', payload: { type: 'thread_name_updated', thread_name: value } }
   const { session } = await readTranscript(agent, [row, agent === 'claude' ? claudeUser('开始') : codexUser('开始')])
-  expect(session.title).toBe(name.slice(0, 24))
+  expect(session.title).toBe(name.length > 24 ? name.slice(0, 23) + '…' : name)
   expect(session.prompt).toBe('开始')
 })
 
@@ -383,7 +483,7 @@ it.each([
   const view = mount({ running: 0, sessions: [session], conversations: { [session.id]: { sessionId: session.id, limited: false, messages } } })
   const row = view.log.querySelector<HTMLElement>('article[data-role="assistant"]')!
   expect(within(row).getByText('继续吗？')).toBeTruthy()
-  expect(row.querySelector('header')?.textContent?.includes('停在这里等你')).toBe(waiting)
+  expect(row.querySelector('header')?.textContent?.includes('等你处理')).toBe(waiting)
   const deck = view.container.querySelector<HTMLElement>('[data-monitor-region="stuck"]')
   expect(!!deck).toBe(waiting)
   if (deck) {
@@ -687,13 +787,13 @@ it('同一会话连着的消息只在第一条写出处，换了会话才再写�
   } })
   // 最新在上；工具组跟在它所属的消息下面。
   expect([...view.log.children].map(row => row.getAttribute('data-stream-id'))).toEqual(['B#b2', 'A#a2', 'B#b1', 'A#a1', 'A#t', 'A#q'])
-  const source = (id: string) => view.row(id).querySelector('header [data-agent] b')?.textContent
+  const source = (id: string) => view.row(id).querySelector('header [data-source]')?.textContent
   expect(['B#b2', 'A#a2', 'B#b1', 'A#a1', 'A#q'].map(source)).toEqual(['Codex', 'Claude Code', 'Codex', 'Claude Code', undefined])
   expect([...view.log.children].map(row => row.getAttribute('data-edge'))).toEqual(['run', 'run', 'run', 'run', null, null])
-  // 出处在正文上方，每条都留着时间。
+  // 标题行在正文上方，左边是会话名，右边是哪家助手，每条都留着时间。
   const first = view.row('A#a1')
   expect(first.firstElementChild?.tagName).toBe('HEADER')
-  expect([...first.querySelectorAll('header [data-agent] > *')].map(part => part.textContent)).toEqual(['Claude Code', 'A'])
+  expect([...first.querySelectorAll('header [data-title], header [data-source]')].map(part => part.textContent)).toEqual(['A', 'Claude Code'])
   for (const id of ['B#b2', 'A#a1', 'A#q']) expect(view.row(id).querySelector('header time')).toBeTruthy()
   expect(view.row('A#t').querySelector('[data-agent], header, time')).toBeNull()
 })
@@ -709,7 +809,9 @@ it('没关联到会话的运行进程不在对话区重复，调度中心照常�
   const view = mount(one([say('a', 0, '在')], { processes: { codex: [], claude: [], antigravity: [{ pid: 4242, kind: 'cli', busy: true }] } }))
   expect(view.log.textContent).not.toContain('4242')
   expect(view.log.querySelector('[data-stream-running]')).toBeNull()
-  expect(view.container.querySelector('[data-monitor-region="activity"]')?.textContent).toContain('未关联会话 · PID 4242')
+  const activity = view.container.querySelector('[data-monitor-region="activity"]')!
+  expect(activity.textContent).toContain('正在运行 · 还没匹配到对话记录，暂不能点开')
+  expect(activity.querySelector('[data-unlinked]')?.getAttribute('title')).toContain('4242')
 })
 
 const stamp = new Date(now).toISOString()

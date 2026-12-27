@@ -4,17 +4,8 @@ import { join, resolve } from 'node:path'
 /** Directory name for the default DeepSeek Harness home under the OS home. */
 export const DSH_HOME_DIR_NAME = '.dsh'
 
-/** Stable user-facing display form for the default DeepSeek Harness home. */
-export const DEFAULT_DSH_HOME_DISPLAY = `~/${DSH_HOME_DIR_NAME}`
-
 /** Environment variable that overrides the default DeepSeek Harness home. */
 export const DSH_HOME_ENV = 'DSH_HOME'
-
-/** Directory name for the default shared agent configuration root under the OS home. */
-export const AGENTS_HOME_DIR_NAME = '.agents'
-
-/** Stable user-facing display form for the default shared agent configuration root. */
-export const DEFAULT_AGENTS_HOME_DISPLAY = `~/${AGENTS_HOME_DIR_NAME}`
 
 /**
  * Resolve the default DeepSeek Harness home using Node's platform path rules.

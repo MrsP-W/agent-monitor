@@ -33,7 +33,7 @@ function mount(first: MonitorSnapshot, settingsBridge?: MonitorSettingsBridge) {
     show: (next: MonitorSnapshot) => { monitor = next; view.rerender(shell()) },
     pick: (name: string) => fireEvent.click(within(view.getByRole('group', { name: zh['monitor.filter'] })).getByRole('button', { name: new RegExp('^' + name, 'u') })),
     scrollTo: (top: number) => { log().scrollTop = top; fireEvent.scroll(log()) },
-    sources: () => [...log().querySelectorAll('[data-title]')].map(item => item.textContent),
+    sources: () => [...log().querySelectorAll('[data-title]')].map(item => { const next = item.parentElement!.querySelector('[data-started]'); return item.textContent + (next ? ' · ' + next.textContent : '') }),
   }
 }
 
@@ -118,12 +118,16 @@ it('同一项目里有同名会话时，出处后面写明各自什么时候开�
     twin('丁', 4000, at(23, 7), { agent: 'codex' }), session('戊', 5000)))
   expect(sources()).toEqual(['改首页 · 09:05:07 开始', '改首页 · 昨天 09:05 开始', '改首页', '改首页', '任务戊'])
   view.unmount()
+  // 在这个项目的另一份工作副本里做的也算同名：两条出处写的是同一个项目。
+  const copy = mount(snapshot(twin('甲', 1000, at(23, 9), { cwd: '/demo/小店' }), twin('乙', 2000, at(23, 8), { cwd: '/demo/小店/.claude/worktrees/改版' })))
+  expect(copy.sources()).toEqual(['改首页 · 09:05:07 开始', '改首页 · 08:05:07 开始'])
+  copy.view.unmount()
   // 正在运行的那几行也分得清。
   const running = mount({ ...snapshot(twin('甲', 1000, at(23, 9), { status: 'running' }), twin('乙', 2000, at(23, 8), { status: 'running' })), running: 2 })
-  const lines = [...running.log().querySelectorAll('[data-stream-running]')].map(item => item.textContent)
+  const lines = [...running.log().querySelectorAll('[data-stream-running]')].map(item => item.closest('[data-agent]')!.textContent)
   expect(lines).toHaveLength(2)
-  expect(lines[0]).toContain('改首页 · 09:05:07 开始')
-  expect(lines[1]).toContain('改首页 · 08:05:07 开始')
+  expect(lines[0]).toContain('改首页09:05:07 开始')
+  expect(lines[1]).toContain('改首页08:05:07 开始')
 })
 
 it('调度中心和事件列表里的同名会话也写明各自什么时候开始，不重名的不写', () => {
@@ -147,6 +151,73 @@ it('调度中心和事件列表里的同名会话也写明各自什么时候开�
     .toEqual([long + ' · 09:05:07 开始', long + ' · 昨天 09:05 开始', long, long, long + ' · 06:05:07 开始'])
   // 汇总里最先该看的那条，名字太长时截名字，不截时间。
   expect(view.container.querySelector('[data-dispatch-wave] [data-kind="error"]')!.textContent).toMatch(/把首页的按钮放大再把字体换掉顺便改… · 06:05:07 开始 · /u)
+})
+
+it('没人在干活时调度中心列最近的会话，写明几点做完、停下还是出错，点一下打开它的对话；有人在干活时让给正在运行的清单', () => {
+  const at = new Date(); at.setHours(9, 5, 0, 0)
+  const early = { startedAt: at.getTime() - minute, lastRecordedAt: at.getTime() }
+  const list = [session('甲', 0, { ...early, completion: { at: at.getTime() } }), session('乙', 0, { ...early, agent: 'codex' }), session('子', 0, { parentId: '甲', surface: 'subagent' })]
+  const { view, show } = mount(snapshot(...list))
+  const rows = () => [...view.container.querySelectorAll('[data-resting-session]')]
+  expect(rows().map(row => row.textContent)).toEqual(['任务甲小店Claude Code' + '09:05 做完', '任务乙小店Codex' + '09:05 停下'])
+  fireEvent.click(rows()[1]!)
+  expect(view.getByText('只看：任务乙')).toBeTruthy()
+  show(snapshot(...list, session('丙', 0, { status: 'running', openTurnStart: 0, activityAt: Date.now(), steps: [{ id: 's', at: Date.now(), action: 'read', label: '/a.md', status: 'running' }] })))
+  expect(rows()).toEqual([])
+})
+
+it('搜不到东西时事件栏说的是没有符合搜索的，步数图照样写原来的数，不让人以为记录丢了', () => {
+  const { view } = mount(snapshot(session('甲', 0, { steps: [{ id: 's', at: Date.now() - 1000, action: 'read', label: '/a.md', status: 'done' }] })))
+  const chart = () => view.container.querySelector('section[aria-label^="近 30 分钟的活动"]')!.getAttribute('aria-label')
+  const before = chart()
+  expect(before).toContain('Claude Code 1 步')
+  fireEvent.change(view.getByRole('searchbox'), { target: { value: '没有这句' } })
+  expect(view.container.querySelector('[data-monitor-region="events"]')!.textContent).toContain(zh['monitor.noEventMatches'])
+  expect(chart()).toBe(before)
+})
+
+it('名字截短了带省略号；对话的标题行和会话详情地方够，写全第一句话', () => {
+  const said = '把首页和借书页在手机和电脑上的样子都对一遍，顺便看看楼栋选择为什么会跳两次'
+  const long = session('甲', 0, { title: '', prompt: said + '。后面还有别的' })
+  const { view, sources } = mount(snapshot(long))
+  expect(sources()).toEqual([said])
+  expect(view.container.querySelector('[data-resting-session] b')!.textContent).toBe(said.slice(0, 23) + '…')
+})
+
+it('会话详情先列输入、再列文件，下面直接列这个会话最近的对话', () => {
+  const { view } = mount(snapshot(session('甲', 0, { prompt: '看一下首页' })))
+  fireEvent.click(view.container.querySelector('[data-resting-session]')!)
+  fireEvent.click(view.getByRole('button', { name: zh['monitor.sessionDetail'] }))
+  const page = view.container.querySelector('[data-monitor-region="detail"]')!
+  expect([...page.querySelectorAll('h3')].slice(1).map(item => item.textContent)).toEqual(['输入', '文件', '对话', '事件'])
+  expect(page.querySelector('[data-monitor-region="detail-talk"]')!.textContent).toContain('甲说的话')
+})
+
+// 防什么：没改过文件时「文件」照样占一整栏，大窗口里左边从上到下空着。
+it('会话详情里，改过文件才给文件单独一栏；没改过就只占一行', () => {
+  const page = (files: MonitorSession['files']) => {
+    const { view } = mount(snapshot(session('甲', 0, { prompt: '看一下首页', files })))
+    fireEvent.click(view.container.querySelector('[data-resting-session]')!)
+    fireEvent.click(view.getByRole('button', { name: zh['monitor.sessionDetail'] }))
+    const grid = view.container.querySelector('[data-monitor-region="detail"] [data-has-talk]')!, text = grid.querySelector('[data-monitor-region="output"]')!.textContent
+    cleanup()
+    return { own: grid.hasAttribute('data-has-files'), text }
+  }
+  expect(page([])).toEqual({ own: false, text: zh['monitor.outputPane'] + zh['monitor.outputEmpty'] })
+  expect(page([{ path: '/demo/小店/首页.tsx', name: '首页.tsx', content: '欢迎', at: Date.now() }]).own).toBe(true)
+})
+
+it('一句对话都没有时，中间写明，并给出最近那个会话，点了就打开它', () => {
+  const quiet: MonitorSnapshot = { running: 0, ready: true, sessions: [session('旧', 3 * 60 * minute), session('新', 2 * 60 * minute)], conversations: {} }
+  const { view, log } = mount({ ...quiet, conversations: Object.fromEntries(quiet.sessions.map(item => [item.id, { sessionId: item.id, limited: false, messages: [] }])) })
+  const empty = log().querySelector('[data-chat-empty]')!
+  expect(empty.textContent).toBe(zh['monitor.chatEmpty'] + '查看最近会话：任务新')
+  fireEvent.click(within(empty as HTMLElement).getByRole('button'))
+  expect(view.getByRole('button', { name: zh['monitor.sessionDetail'] })).toBeTruthy()
+})
+
+it('界面文字里要填的位置只写一层花括号，写两层会把括号露给用户看', () => {
+  expect(Object.entries(zh).filter(([, text]) => /\{\{|\}\}/u.test(text)).map(([key]) => key)).toEqual([])
 })
 
 it('两份接入指南写的同时跟读上限和要改的位置，和代码一致', () => {

@@ -65,8 +65,8 @@ it('同项目并行原生卡在卡点、需要关注、左栏和托盘上报中�
       await waitFor(() => {
         const issues = report.mock.lastCall?.[0] ?? []
         expect(issues.map(item => item.issueId).sort()).toEqual(ids)
-        expect(view.getByText('需要关注 · ' + ids.length)).toBeTruthy()
-        expect(within(view.getByRole('navigation')).getByRole('button', { name: '等你决定 · ' + ids.length })).toBeTruthy()
+        expect(view.container.querySelector('[data-attention-menu] > summary')?.textContent).toBe('等你处理 · ' + ids.length)
+        expect(within(view.getByRole('navigation')).getByRole('button', { name: '等你处理 · ' + ids.length })).toBeTruthy()
       })
     }
     const offset = Buffer.byteLength(body.split('\n')[0]!) + 1
@@ -77,7 +77,8 @@ it('同项目并行原生卡在卡点、需要关注、左栏和托盘上报中�
     })
     fireEvent.click(view.container.querySelector('[data-monitor-region="stuck"] > button')!)
     expect(view.container.querySelectorAll('article[data-kind="question"]')).toHaveLength(2)
-    const summary = view.getByText('需要关注 · 2')
+    const summary = view.container.querySelector('[data-attention-menu] > summary')!
+    expect(summary.textContent).toBe('等你处理 · 2')
     fireEvent.click(summary)
     const menu = within(summary.closest('details')!)
     expect(menu.getAllByRole('button', { name: /等你选择/u })).toHaveLength(2)
@@ -88,7 +89,7 @@ it('同项目并行原生卡在卡点、需要关注、左栏和托盘上报中�
     body += line({ type: 'user', timestamp: at + 3, message: { content: [{ type: 'tool_result', tool_use_id: 'another' }] } })
     act(() => wake())
     await waitFor(() => expect(report.mock.lastCall?.[0]).toEqual([]))
-    expect(view.queryByText(/需要关注 ·/u)).toBeNull()
+    expect(view.queryByText(/等你处理 ·/u)).toBeNull()
   } finally { stop() }
 })
 
@@ -216,13 +217,13 @@ it('shows database usage while the widget waits and displays its quota on the ne
     expect(reading()).toBe(2)
     expect(card('antigravity').textContent, '额度还没读到时写读取中，不写未提供').toContain('5 小时读取中')
     await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-    expect(card('antigravity').textContent).toContain('全期 73')
+    expect(card('antigravity').textContent).toContain('全期用量 73')
     expect(view.getByText(zh['monitor.codexBarPermission'])).toBeTruthy()
     expect(card('codex').getAttribute('aria-label')).toContain('5 小时额度剩余 80%')
 
     await act(async () => { await vi.advanceTimersByTimeAsync(27_000) })
     expect(usage).toHaveBeenCalledTimes(2)
-    expect(card('antigravity').textContent).toContain('全期 73')
+    expect(card('antigravity').textContent).toContain('全期用量 73')
     expect(card('antigravity').getAttribute('aria-label')).toContain('5 小时额度剩余 75%')
     expect(card('antigravity').querySelector<HTMLElement>('[data-window="fiveHour"] i')!.style.width).toBe('75%')
     expect(reading()).toBe(0)
@@ -263,7 +264,7 @@ it.each(['observed', 'last30days'] as const)('keeps widget readings and updates 
     await advance(0)
     const card = view.container.querySelector<HTMLElement>('button[data-agent="claude"]')!
     expect(card.getAttribute('aria-label')).toContain('本周额度剩余 75%')
-    expect(card.textContent).toContain('30 天 987 · 估算 $19')
+    expect(card.textContent).toContain('30 天用量 987 · 折算 $19')
     for (const databaseTokens of [95, 101]) {
       await advance(30_000)
       const current = store.getSnapshot().usage
@@ -271,13 +272,13 @@ it.each(['observed', 'last30days'] as const)('keeps widget readings and updates 
       expect(current).toMatchObject({ widgetState: 'pending', codex: { quotas }, claude,
         antigravity: { quotas, daily, observedAt, tokenScope, tokens: tokenScope === 'last30days' ? 73 : databaseTokens } })
       expect(current?.antigravity?.todayTokens).toBe(databaseTokens === 95 ? 12 : undefined)
-      expect(card.textContent).toContain('30 天 987 · 估算 $19')
+      expect(card.textContent).toContain('30 天用量 987 · 折算 $19')
       expect(card.getAttribute('aria-label')).toContain('本周额度剩余 75%')
       expect(view.getByText('正在读取额度')).toBeTruthy()
       expect(view.queryByText(zh['monitor.codexBarPermission'])).toBeNull()
     }
     await advance(30_000)
-    expect(card.textContent).toContain('30 天 987 · 估算 $20')
+    expect(card.textContent).toContain('30 天用量 987 · 折算 $20')
     expect(view.queryByText('正在读取额度')).toBeNull()
     expect(store.getSnapshot().usage?.antigravity?.quotas).toBeUndefined()
   } finally { stop(); vi.useRealTimers() }
@@ -622,8 +623,10 @@ it('后台持续采样并冻结显示，聚焦后五个视图同步到最新运�
     foreground(true)
     await advance(0)
     check(1, 1)
-    expect(view.getByRole('log').textContent).not.toContain('PID 21')
-    expect(view.container.querySelector('[data-monitor-region="activity"]')?.textContent).toContain('运行中 · 未关联会话 · PID 21')
+    expect(view.getByRole('log').textContent).not.toContain('编号\u00a021')
+    const activity = view.container.querySelector('[data-monitor-region="activity"]')!
+    expect(activity.textContent).toContain('正在运行 · 还没匹配到对话记录，暂不能点开')
+    expect(activity.querySelector('[data-unlinked]')?.getAttribute('title')).toContain('21')
     vi.setSystemTime(now + 181_000)
     await advance(30_000)
     check(1, 1) // The process still owns this expired log.
@@ -678,7 +681,7 @@ it.each(['失焦', '隐藏'])('%s时仅由主进程唤醒，也能收到新问�
       reported = Promise.withResolvers<void>()
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); await reported.promise })
     }
-    expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1')
+    expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
     expect(host.notify.mock.calls.map(([notice]) => notice)).toEqual([
       expect.objectContaining({ body: '继续处理吗？' }),
       expect.objectContaining({ title: 'Codex 额度只剩 5%' }),

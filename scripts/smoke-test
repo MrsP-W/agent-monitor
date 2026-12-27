@@ -83,9 +83,9 @@ def check(bundle):
     require(package.get('main') == 'main.cjs', 'package.json 的主入口应为 main.cjs')
     require(plist.get('CFBundleIdentifier') == IDENTIFIER, '应用标识错误')
     for key in ('NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
-        require(plist.get(key) == '用于在群里说话转成文字，录音只在本机识别。', f'Info.plist 的 {key} 缺少本机识别说明')
+        require(plist.get(key) == '用于将立项时说的话转成文字，录音只在本机识别。', f'Info.plist 的 {key} 缺少本机识别说明')
     speech = contents / 'MacOS' / 'group-speech'
-    require(speech.is_file() and os.access(speech, os.X_OK), '缺少可执行的群聊语音助手')
+    require(speech.is_file() and os.access(speech, os.X_OK), '缺少可执行的立项语音助手')
     subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(speech)], check=True)
     require(plist.get('CFBundleIconFile') == 'AppIcon.icns' and
             plist.get('CFBundleIconName') == 'AppIcon', 'Info.plist 缺少应用图标设置')
@@ -126,19 +126,16 @@ def check(bundle):
     inventory = json.loads((source / 'tests/fixtures/monitor-ipc.json').read_text())
     channels = set(inventory['requests'])
     events = set(inventory['events'])
-    require((len(channels), len(events)) == (21, 12), 'IPC 清单应包含 21 个请求和 12 个推送')
+    require((len(channels), len(events)) == (21, 11), 'IPC 清单应包含 21 个请求和 11 个推送')
+    require(tuple(len(set(inventory[key])) for key in ('committeeActions', 'projectActions', 'roomActions')) == (21, 5, 0),
+            '调度应保留 21 个委员会动作、5 个项目动作，移除全部群聊动作')
     check_model_schemas(app / 'model-schemas.json')
     require((app / 'model-resolver.cjs').is_file(), '缺少离线模型解析器')
     preload = (app / 'preload.cjs').read_text()
     for code in [main, preload]:
-        for prefix, name in [('committee', '委员会'), ('project', '立项以后')]:
+        for prefix, name in [('committee', '委员会'), ('project', '立项以后'), ('room', '群聊')]:
             actions = set(re.findall(rf"""["']({prefix}-[a-z-]+)["']""", code))
             require(actions == set(inventory[prefix + 'Actions']), f'{name}的调度动作与清单不符，请同步主进程和预加载脚本')
-    preview = json.loads((source / 'scripts/preview-ipc.json').read_text())
-    require(preview['request'] in channels and preview['event'] in events, '清单缺少看效果通道')
-    for action in preview['actions']:
-        require(json.dumps(action) in main and json.dumps(action) in preload, f'缺少看效果动作 {action}')
-    require('did-frame-finish-load' in main and 'agent-monitor.preview' in main, '缺少看效果的页面脚本')
     literal = r"""["']monitor:([a-z-]+)["']"""
     require(set(re.findall(literal, preload)) == channels | events, 'preload.cjs 的 IPC 接口与清单不符')
     require(set(re.findall(r'\bipcMain\.handle\(\s*' + literal, main)) == channels, 'main.cjs 的 IPC 处理程序与清单不符')

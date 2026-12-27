@@ -21,3 +21,14 @@ export class WriteGate {
 
 /** 全应用共用的一个。每一处写记录的最里面一层都用它包住，备份时才停得住。 */
 export const recordWrites = new WriteGate()
+
+/**
+ * 删掉的项目：它的群、名下每件事和那次立项的编号。它们的记录只删不写，在途的活做完了也写不回来。
+ * 要在 recordWrites 最里面那一层看它，看过再写。同一个文件夹重新立项时去掉。
+ */
+export const removedKeys = new Set<string>()
+/** 从现在起不收这几个编号的记录，正在写的先等它写完：等到以后再删，就不会又冒出来。 */
+export async function refuseWrites(keys: readonly string[]) {
+  for (const key of keys) removedKeys.add(key)
+  await recordWrites.still(async () => {})
+}

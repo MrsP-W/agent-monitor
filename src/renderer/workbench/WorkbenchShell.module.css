@@ -990,13 +990,6 @@
   flex-direction: column;
 }
 
-.ioHead {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
 .ioTableWrap {
   min-height: 0;
   overflow: auto;
@@ -1354,7 +1347,6 @@
   font-weight: 500;
 }
 
-.viewSwitch,
 .themeSeg {
   display: flex;
   gap: 2px;
@@ -1363,7 +1355,6 @@
   background: var(--dsh-mon-chrome);
 }
 
-.viewButton,
 .themeButton {
   border: 0;
   border-radius: 999px; corner-shape: round;
@@ -1377,8 +1368,6 @@
   cursor: pointer;
 }
 
-.viewButton[aria-pressed='true'],
-.viewButton[aria-selected='true'],
 .themeButton[aria-pressed='true'] {
   background: var(--dsh-mon-card);
   color: var(--dsw-alias-label-primary);
@@ -1516,6 +1505,7 @@
 .ioTableWrap { flex: 0 1 auto; max-height: 145px; }
 .monitorPreview { display: flex; flex: 1 1 160px; flex-direction: column; min-height: 120px; }
 .previewName { flex: none; color: var(--dsw-alias-label-secondary); font-family: var(--ds-font-family-code); font-size: 12px; }
+.detailPreview > header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; }
 .previewCode { flex: 1; max-height: none; padding: 8px 0; border-radius: var(--dsw-radius-sm); background: var(--dsh-mon-inset); font-family: var(--ds-font-family-code); }
 .previewLine { display: flex; min-width: max-content; white-space: pre; }
 .previewNumber { width: 42px; padding-right: 12px; text-align: right; color: var(--dsw-alias-label-tertiary); user-select: none; }
@@ -1576,8 +1566,7 @@
 .previewCode :global(pre) { white-space: pre; word-break: normal; }
 
 .previewCode { background: var(--dsh-mon-code-bg); }
-.fileState { display: inline-block; margin-right: 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; }
-.fileState[data-working='true'] { color: var(--dsh-mon-accent); }
+.fileState { display: inline-block; margin-right: 8px; color: var(--dsh-mon-accent); font-size: 12px; white-space: nowrap; }
 
 @media (max-width: 460px) { .highlight .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; } }
 
@@ -1672,12 +1661,10 @@
 }
 .shell[data-monitor] .topTitle { font-size: 20px; letter-spacing: -.025em; }
 .shell[data-monitor] .watching, .shell[data-monitor] .cardHint { color: var(--dsh-lookout-muted); }
-.shell[data-monitor] .search, .shell[data-monitor] .viewSwitch, .shell[data-monitor] .themeSeg {
+.shell[data-monitor] .search, .shell[data-monitor] .themeSeg {
   border: 0.5px solid var(--dsh-lookout-edge);
   background: var(--dsh-lookout-control);
 }
-.shell[data-monitor] .viewButton[aria-pressed='true'],
-.shell[data-monitor] .viewButton[aria-selected='true'],
 .shell[data-monitor] .themeButton[aria-pressed='true'] {
   background: var(--dsh-lookout-control-active);
   box-shadow: 0 1px 3px var(--dsh-lookout-line), inset 0 1px var(--dsh-lookout-inset-edge);
@@ -1717,19 +1704,16 @@
 .shell[data-monitor] .chartNote span { border-radius: var(--dsw-radius-sm); background: var(--dsh-lookout-chart); }
 .shell[data-monitor] .session { border-bottom: 1px solid var(--dsh-lookout-grid); }
 .shell[data-monitor] .traceTime { font-family: var(--ds-font-family-code); font-variant-numeric: tabular-nums; }
-.shell[data-monitor] .viewButton:focus-visible,
 .shell[data-monitor] .attentionButton:focus-visible,
 .shell[data-monitor] .backButton:focus-visible, .shell[data-monitor] .traceOpen:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px;
 }
 @media (hover: hover) {
-  .shell[data-monitor] .viewButton:hover,
   .shell[data-monitor] .session:hover,
   .shell[data-monitor] .traceOpen:hover { background: var(--dsh-lookout-hover); }
   .shell[data-monitor] .attentionButton:hover { filter: brightness(1.05); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .shell[data-monitor] .viewButton,
   .shell[data-monitor] .session, .shell[data-monitor] .attentionButton, .shell[data-monitor] .traceOpen { transition: none; }
 }
 @media (max-width: 760px) {
@@ -1764,12 +1748,11 @@
 .shell[data-monitor] .watching, .shell[data-monitor] .cardHint { color: var(--dsh-monitor-muted); }
 .shell[data-monitor] .search { box-sizing: border-box; height: 28px; border: 1px solid var(--dsh-scope-rule); border-radius: 0; background: var(--dsh-scope-bg); color: var(--dsh-monitor-muted); }
 /* 几选一的切换：细框里选中的一格反黑，和项目用量的「今天／近 7 天」一样。 */
-.shell[data-monitor] :is(.viewSwitch, .themeSeg) { gap: 0; padding: 0; border: 1px solid var(--dsh-scope-ink); border-radius: 0; background: var(--dsh-scope-bg); }
-.shell[data-monitor] :is(.viewButton, .themeButton) { padding: 3px 11px; border-radius: 0; font: 12px/20px var(--chat-mono); }
-.shell[data-monitor] :is(.viewButton, .themeButton) + :is(.viewButton, .themeButton) { border-left: 1px solid var(--dsh-scope-ink); }
+.shell[data-monitor] .themeSeg { gap: 0; padding: 0; border: 1px solid var(--dsh-scope-ink); border-radius: 0; background: var(--dsh-scope-bg); }
+.shell[data-monitor] .themeButton { padding: 3px 11px; border-radius: 0; font: 12px/20px var(--chat-mono); }
+.shell[data-monitor] .themeButton + .themeButton { border-left: 1px solid var(--dsh-scope-ink); }
 .shell[data-monitor] .search input { color: var(--dsh-monitor-ink); }
-.shell[data-monitor] .viewButton, .shell[data-monitor] .themeButton { color: var(--dsh-monitor-muted); }
-.shell[data-monitor] .viewButton[aria-pressed='true'], .shell[data-monitor] .viewButton[aria-selected='true'],
+.shell[data-monitor] .themeButton { color: var(--dsh-monitor-muted); }
 .shell[data-monitor] .themeButton[aria-pressed='true'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); font-weight: 600; box-shadow: none; }
 .shell[data-monitor] .board {
   grid-template-columns: minmax(0, 1.07fr) minmax(0, 1fr); grid-template-rows: minmax(355px, 1.2fr) minmax(235px, .8fr);
@@ -1821,7 +1804,7 @@
 .shell[data-monitor] .laneDot[data-lane='running'] { background: var(--dsh-monitor-chart); }
 .shell[data-monitor] .laneDot[data-lane='error'] { background: var(--dsh-monitor-coral); }
 @media (hover: hover) {
-  .shell[data-monitor] .session:hover, .shell[data-monitor] .viewButton:hover { background: var(--dsh-monitor-inset); }
+  .shell[data-monitor] .session:hover { background: var(--dsh-monitor-inset); }
 }
 :global(html[data-platform='darwin']:not([data-fullscreen])) .shell[data-monitor] .workflowHead { padding-top: calc(var(--dsh-frame-top-clearance, 52px) + 8px); }
 @media (max-width: 760px) {
@@ -1858,6 +1841,8 @@
 
 /* The original renderer fills the card; expanding reveals its full desktop layout. */
 .shell[data-monitor] .flowCard { padding: 0; overflow: hidden; border: 1px solid var(--dsh-scope-rule); background: var(--dsh-scope-bg); color: var(--dsh-scope-ink); }
+/* 三块面板的标题栏一样高，标题下的刻度线才在同一条线上。 */
+.flowCard > .cardHead { box-sizing: border-box; height: 50px; padding-block: 0; }
 .shell[data-monitor] .flowCard .cardHeading { color: inherit; font: 600 15px/22px var(--chat-mono); letter-spacing: .08em; }
 .opsExpand, .opsClose { font: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; }
 .opsExpand { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; corner-shape: round; font-size: 20px; line-height: 1; }
@@ -1923,12 +1908,6 @@
 /* The message viewport follows new entries at the top and preserves the visible row while reading. */
 .shell[data-monitor] .conversation { grid-column: 1; grid-row: 2; min-height: 0; position: relative; display: flex; flex-direction: column; padding: 12px 10px 8px; overflow: hidden; }
 .chatViewport { overflow-anchor: none; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 2px; }
-.chatMessage { padding: 6px 0; border-bottom: 0.5px solid var(--dsh-monitor-grid); }
-.chatMessage > footer { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.chatMessage strong { font-size: 12px; color: var(--dsh-monitor-ink); }
-.chatMessage[data-role='assistant'] strong { color: var(--dsh-monitor-coral-ink); }
-.chatMessage time { color: var(--dsh-monitor-muted); font: 12px var(--ds-font-family-code); }
-.chatMessage p { margin: 3px 0 0; color: var(--dsh-monitor-ink); font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chatNote { margin: 7px 0; color: var(--dsh-monitor-muted); font-size: 12px; }
 .chatLatest { position: absolute; right: 14px; top: 8px; border: 0; border-radius: var(--dsw-radius-sm); background: var(--dsh-monitor-raised); color: var(--dsh-monitor-coral-ink); padding: 5px 9px; font: inherit; font-size: 12px; cursor: pointer; }
 .chatLatest:focus-visible, .recentSegments button:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
@@ -1957,8 +1936,7 @@
 .focusNote, .attentionMore { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
 .focusNote button, .attentionMore button { font: inherit; color: inherit; background: var(--dsh-monitor-inset); border: 0; border-radius: var(--dsw-radius-md); padding: 5px 8px; cursor: pointer; }
 .focusNote button:focus-visible, .attentionMore button:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); }
-.focusNote { color: var(--dsh-monitor-muted); font-size: 12px; justify-content: space-between; }
-.chatMessage[data-focus-message='true'] { background: var(--dsh-monitor-inset); }
+.focusNote { color: var(--dsh-monitor-muted); font-size: 12px; justify-content: flex-start; }
 @media (max-width: 760px) { .board[data-calm] .highlight { min-height: 0; } }
 .searchResults { position: absolute; z-index: 20; right: 16px; top: calc(100% - 8px); box-sizing: border-box; width: min(560px, 90%); max-height: min(60vh, 560px); overflow: auto; padding: 4px 12px; border: 1px solid var(--dsh-scope-ink); background: var(--dsh-monitor-raised); box-shadow: var(--dsh-monitor-raised-shadow); scrollbar-width: thin; }
 .searchResults p { margin: 8px 4px; font-size: 12px; color: var(--dsh-monitor-muted); }
@@ -2001,9 +1979,6 @@
 .shell[data-monitor] .highlight .statValue { font-size: 20px; line-height: 24px; }
 .shell[data-monitor] .highlight .statHint { margin-top: 1px; }
 .shell[data-monitor] .conversation { padding: 14px 12px 10px; }
-.chatMessage { padding: 9px 0; }
-.chatMessage p { font-size: 13px; line-height: 1.55; }
-.chatMessage strong { font-weight: 500; }
 .calmRecent { min-width: 0; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: transparent; color: var(--dsh-monitor-ink); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
 .calmRecent:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
 @media (hover: hover) { .calmRecent:hover { color: var(--dsh-monitor-coral-ink); } }
@@ -2058,38 +2033,110 @@
 .shell[data-monitor] .attentionMoreList { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; right: 0; max-height: min(240px, 50vh); overflow-y: auto; padding: 5px; border: 1px solid var(--dsh-scope-ink); border-radius: var(--dsw-radius-md); background: var(--dsh-monitor-raised); box-shadow: var(--dsh-monitor-raised-shadow); }
 .shell[data-monitor] .attentionMoreList button { display: block; width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .shell[data-monitor] .eventCard > .cardHead .attentionMore { position: static; }
+/* 事件区外框负责定位：弹出清单按事件区剩余高度自己滚动，不被外层裁掉。 */
+.shell[data-monitor] .eventCard .attentionMoreList { top: 54px; left: 20px; right: 20px; max-height: min(240px, calc(100% - 62px)); }
 /* ── 纸面 ── 总览各卡片、设置、项目用量、会话详情和弹出清单是同一种底色、细线和直角控件。 */
 .monitorSettings, .projectUsage, .detailPage, .searchResults, .shell[data-monitor] .attentionMoreList {
   --dsh-monitor-raised: var(--dsh-scope-bg); --dsh-monitor-ink: var(--dsh-scope-ink); --dsh-monitor-muted: var(--dsh-scope-dim); --dsh-monitor-edge: var(--dsh-scope-rule);
   --dsh-monitor-inset: color-mix(in srgb, var(--dsh-scope-ink) 9%, var(--dsh-scope-bg)); --dsw-radius-sm: 0px; --dsw-radius-md: 0px;
 }
 /* 卡片标题栏：黑色底线加一排刻度。 */
-.flowCard > .cardHead, .settingsGroup > h3, .harnessSettings > h3, .detailCard > :is(.ioHead, .cardHeading) {
+.flowCard > .cardHead, .settingsGroup > h3, .harnessSettings > h3, .detailCard > .cardHeading {
   flex: none; align-items: center; margin: 0 20px; padding: 12px 0 10px; border-bottom: 1px solid var(--dsh-scope-ink);
   background: repeating-linear-gradient(90deg, var(--dsh-scope-rule) 0 1px, transparent 1px 8px) left bottom / 100% 5px no-repeat;
 }
 
-/* 设置：窗口够宽时分两栏，一组不跨栏断开。 */
-.monitorSettings { flex: 1; min-height: 0; overflow: auto; padding: 0 2px 16px; color: var(--dsh-monitor-ink); }
-.monitorSettings > p { max-width: 1560px; margin: 0 auto 12px; font-size: 13px; line-height: 20px; }
-.settingsColumns { columns: 2 520px; column-gap: 14px; max-width: 1560px; margin-inline: auto; }
+/* 设置：宽了分两栏、三栏、四栏。左右和标题栏对齐，滚动条固定占右边那条空当。 */
+.monitorSettings { composes: moreBelow from './MoreBelow.module.css'; container-type: inline-size; flex: 1; min-height: 0; margin-right: -12px; padding: 0 7px 24px 6px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-width: auto; scrollbar-color: auto; color: var(--dsh-monitor-ink); }
+.monitorSettings::-webkit-scrollbar { width: 11px; }
+.monitorSettings::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 6px; background: color-mix(in srgb, var(--dsh-scope-ink) 32%, transparent) content-box; }
+.monitorSettings > p { margin: 0 0 12px; font-size: 13px; line-height: 20px; }
+.settingsColumns { column-gap: 14px; }
 .settingsColumns > * { break-inside: avoid; }
-.settingsGroup, .harnessSettings { margin: 0 0 14px; padding-bottom: 6px; border: 1px solid var(--dsh-scope-rule); border-radius: var(--dsw-radius-xl); background: var(--dsh-monitor-raised); }
+@container (min-width: 800px) { .settingsColumns { columns: 2; } }
+@container (min-width: 1400px) { .settingsColumns { columns: 3; } }
+@container (min-width: 2000px) { .settingsColumns:has(> [data-column='models']) { columns: 4; } }
+/* 从哪张卡换栏写死：交给浏览器自己配平的话，点开一张长清单，正在点的卡片会跳到另一栏。有没有模型那张卡各一套，几栏的底才差不多齐。 */
+@container (min-width: 800px) and (max-width: 1399.98px) {
+  .settingsColumns:not(:has(> [data-column='models'])) > [data-column='roles'], .settingsColumns:has(> [data-column='models']) > [data-column='explain'] { break-before: column; }
+}
+@container (min-width: 1400px) {
+  .settingsColumns:not(:has(> [data-column='models'])) > :is([data-column='sources'], [data-column='explain']), .settingsColumns > [data-column='models'] { break-before: column; }
+}
+@container (min-width: 1400px) and (max-width: 1999.98px) {
+  .settingsColumns:has(> [data-column='models']) > [data-column='roles'] { break-before: column; }
+}
+@container (min-width: 2000px) {
+  .settingsColumns:has(> [data-column='models']) > :is([data-column='sources'], [data-column='explain']) { break-before: column; }
+}
+.settingsGroup, .harnessSettings { margin: 0 0 14px; padding-bottom: 6px; border: 1px solid var(--dsh-scope-rule); border-radius: var(--dsw-radius-xl); background: var(--dsh-monitor-raised); container-type: inline-size; }
 .settingsGroup > h3, .harnessSettings > h3 { font: 600 15px/22px var(--chat-mono); letter-spacing: .08em; }
 .settingsGroup > .settingsNote, .harnessSettings > :is(p, button) { margin: 10px 20px; }
-.settingRow { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; min-height: 28px; margin-inline: 20px; padding-block: 11px; font-size: 14px; line-height: 20px; }
+.settingsGroup > .settingsNote[data-switch-note] { margin: -4px 20px 10px 94px; }
+.settingsDetail { margin: -4px 20px 10px 94px; color: var(--dsh-monitor-muted); font-size: 12px; line-height: 1.65; }
+.settingsDetail > summary { cursor: pointer; color: var(--dsh-monitor-ink); font-weight: 500; }
+.settingsDetail > summary:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
+.settingsDetail > p { margin: 6px 0 0; max-width: 50em; text-wrap: pretty; }
+.settingRow { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 6px 16px; min-height: 28px; margin-inline: 20px; padding-block: 11px; font-size: 14px; line-height: 20px; }
+.settingRow > span:first-child { flex: 0 1 auto; min-width: 0; }
 .settingRow + .settingRow, .sourceRow + .sourceRow { border-top: 1px dashed var(--dsh-monitor-edge); }
-.settingRow:has(.settingSwitch) { flex-wrap: nowrap; cursor: pointer; }
+/* 所有开关和单选框统一排在文字左边、竖直成一列，不随前面的字长短左右晃。 */
+.settingRow:has(.settingSwitch) { display: grid; grid-template-columns: 40px 22px minmax(0, 1fr); align-items: flex-start; column-gap: 6px; cursor: pointer; }
+.settingRow:has(> input[type='radio']) { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; column-gap: 12px; cursor: pointer; }
+.settingRow:has(:is(.settingSwitch, > input[type='radio'])) > span { min-width: 0; }
 .settingRow small { display: block; margin-top: 1px; color: var(--dsh-monitor-muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
-.settingRow input[type='radio'] { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--dsh-scope-ink); }
-.settingSwitch { flex: none; appearance: none; width: 36px; height: 20px; margin: 0; padding: 2px; box-sizing: border-box; border: 1px solid var(--dsh-monitor-muted); border-radius: 0; background: transparent; cursor: pointer; }
-.settingSwitch::before { content: ''; display: block; width: 14px; height: 14px; background: var(--dsh-monitor-muted); }
-.settingSwitch:checked { background: var(--dsh-monitor-ink); border-color: var(--dsh-monitor-ink); }
-.settingSwitch:checked::before { margin-inline-start: auto; background: var(--dsh-monitor-raised); }
+/* 限宽只给文字本身；带分隔线的整行不限，线才画得到卡片右边。 */
+.monitorSettings :is(small, .settingsNote) { max-width: 50em; text-wrap: pretty; }
+/* 只看不改的清单：每类活用哪个模型、最近几份备份，各行的三列上下对齐。 */
+.settingsFacts { display: grid; grid-template-columns: max-content minmax(0, max-content) minmax(0, 1fr); gap: 8px 16px; margin: 0 20px; padding: 10px 0 12px; border-top: 1px dashed var(--dsh-monitor-edge); list-style: none; font-size: 13px; line-height: 20px; }
+.settingsFacts li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; }
+.settingsFacts li > :last-child { color: var(--dsh-monitor-muted); }
+.settingsFacts .sourceLabel { font-size: 13px; line-height: 20px; }
+/* 恢复备份清单：时间、状态/类型、「恢复到这里」按钮铺满卡片，按钮统一靠右，与状态文字至少隔 14px。 */
+.backupList { composes: moreBelow from './MoreBelow.module.css'; display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: center; column-gap: 14px; max-height: 360px; margin-inline: 20px; padding-bottom: 10px; overflow-y: auto; overscroll-behavior: contain; border-top: 1px dashed var(--dsh-monitor-edge); scrollbar-gutter: stable; }
+.backupList > .settingRow { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; column-gap: 14px; margin-inline: 0; padding-block: 8px; font-size: 13px; }
+.backupList > .settingRow:first-child { border-top: 0; }
+.backupList > [role='alertdialog'] { grid-column: 1 / -1; min-width: 0; max-width: 100%; margin-bottom: 8px; }
+.backupTime { font-family: var(--chat-mono); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.backupState { min-width: 0; color: var(--dsh-monitor-muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.backupState[data-bad] { color: var(--dsh-scope-err); }
+@container (max-width: 330px) {
+  .backupList { grid-template-columns: minmax(0, 1fr) max-content; }
+  .backupList > .settingRow > .backupTime { grid-column: 1; }
+  .backupList > .settingRow > .backupState { grid-column: 1; }
+  .backupList > .settingRow > .settingActions { grid-column: 2; grid-row: 1 / 3; align-self: center; }
+}
+.settingRow input[type='radio'] { flex: none; justify-self: start; width: 15px; height: 15px; margin: 0; accent-color: var(--dsh-scope-ink); }
+.settingSwitch {
+  flex: none; appearance: none; display: flex; align-items: center; width: 40px; height: 22px; margin: 0; padding: 2px; box-sizing: border-box;
+  border: 1.5px solid var(--dsh-monitor-muted); border-radius: 2px;
+  background: color-mix(in srgb, var(--dsh-monitor-muted) 22%, var(--dsh-monitor-raised)); cursor: pointer;
+}
+.settingSwitch::before {
+  content: ''; display: block; width: 15px; height: 15px; margin-inline-start: 0;
+  background: var(--dsh-monitor-raised); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsh-monitor-ink) 38%, transparent);
+}
+.settingSwitch:checked { background: var(--dsh-mon-green); border-color: var(--dsh-mon-green); }
+.settingSwitch:checked::before { margin-inline-start: auto; background: rgb(255, 255, 255); box-shadow: none; }
+.shell[data-theme='night'] .settingSwitch {
+  background: rgb(52, 53, 52); border-color: rgb(164, 164, 160);
+}
+.shell[data-theme='night'] .settingSwitch::before {
+  background: rgb(214, 214, 210); box-shadow: none;
+}
+.shell[data-theme='night'] .settingSwitch:checked { background: var(--dsh-mon-dot); border-color: var(--dsh-mon-dot); }
+.shell[data-theme='night'] .settingSwitch:checked::before { background: rgb(14, 18, 15); }
 .settingSwitch:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
-.settingSwitch:disabled { opacity: .6; cursor: default; }
+.settingSwitch:disabled { opacity: .45; cursor: not-allowed; }
+.settingSwitchState {
+  flex: none; margin-right: 4px; color: var(--dsh-monitor-muted);
+  font: 600 12px/22px var(--chat-mono); user-select: none; white-space: nowrap;
+}
+.settingSwitchState[data-on] { color: var(--dsh-mon-green); }
+.shell[data-theme='night'] .settingSwitchState[data-on] { color: var(--dsh-mon-dot); }
+.settingSwitchState[data-disabled] { opacity: .45; }
 .monitorSettings .themeSeg { flex-wrap: wrap; max-width: 100%; }
-/* 数据来源：每家一行，前面的小方块是检查结果。 */
+/* 数据来源：每家一行，前面的小方块是检查结果；开关在最左，附加说明和进程清单对齐文字左缘。 */
 .sourceRow { margin-inline: 20px; }
 .sourceRow > .settingRow { margin-inline: 0; }
 .sourceRow .sourceLabel { font-size: 13px; line-height: 20px; }
@@ -2098,39 +2145,110 @@
 .shell[data-theme='night'] .sourceState[data-status='ok']::before { background: var(--dsh-mon-dot); }
 .sourceState[data-status='error'] { color: var(--dsh-scope-err); }
 .sourceState[data-status='error']::before { background: var(--dsh-scope-err); }
-.sourceRow > :is(.settingsNote, .sourceProcesses) { margin: -6px 0 11px; }
+.sourceRow > :is(.settingsNote, .sourceProcesses) { margin: -6px 0 11px 74px; }
 .sourceProcesses { color: var(--dsh-monitor-muted); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .sourceProcesses summary:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
 
-.settingActions { display: flex; gap: 8px; }
+/* 说明文字长了自己换行，不许把按钮压出卡片右边。 */
+.settingActions { display: flex; flex: none; gap: 8px; }
 
-/* 会话详情：上面写是谁、什么状态；左边是它收到的内容和改过的文件，右边是它做过的每一步。 */
-.detailPage { flex: 1; min-height: 0; overflow: auto; }
+/* 会话详情：上面写返回、是谁、什么状态；下面分栏撑满高度，对话占最宽。 */
+/* 要起名字：对话那一栏自己也是量宽度的框，不写名字，里面的滚动条认的是它，不是整页。 */
+.detailPage { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; container-type: size; container-name: detail; }
 .detailHeading, .detailCard { border: 1px solid var(--dsh-scope-rule); border-radius: var(--dsw-radius-xl); background: var(--dsh-monitor-raised); color: var(--dsh-monitor-ink); }
-.detailHeading { display: flex; align-items: center; gap: 8px 20px; margin: 12px 0 14px; padding: 12px 20px; }
+.detailHeading { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 12px; padding: 10px 16px; }
+.detailHeading .backButton { flex: none; margin: 0; }
+.detailTitle { flex: 1 1 200px; min-width: 0; }
 .detailHeading p { margin: 0; }
 .detailHeading h3 { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; overflow-wrap: anywhere; }
 .detailHeading > .quietButton { margin-left: auto; }
-.detailStatus { flex: none; align-self: end; margin-bottom: 4px; color: var(--dsh-monitor-muted); font: 500 12px/18px var(--chat-mono); }
+.detailStatus { flex: none; align-self: center; color: var(--dsh-monitor-muted); font: 500 12px/18px var(--chat-mono); }
 .detailStatus[data-lane='running'] { color: var(--dsh-scope-run); }
 .detailStatus[data-lane='error'] { padding: 0 6px; background: var(--dsh-scope-err); color: var(--dsh-scope-bg); }
-.detailGrid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 14px; }
-.detailCard { min-width: 0; min-height: 300px; padding-bottom: 16px; }
-.detailCard > :not(.ioHead, .cardHeading) { margin: 10px 20px 0; }
+.detailGrid { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+.detailSide { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.detailCard { display: flex; flex-direction: column; min-width: 0; padding-bottom: 14px; }
+.detailCard > :not(.cardHeading) { margin: 10px 20px 0; }
 .shell[data-monitor] .detailCard > .cardHeading { font: 600 15px/28px var(--chat-mono); letter-spacing: .08em; }
-.detailTrace { display: grid; grid-template-columns: auto [description] minmax(0, 1fr); column-gap: 16px; list-style: none; padding: 0; font: 13px/20px var(--chat-mono); }
+.detailEmpty { color: var(--dsh-monitor-muted); font-size: 12px; line-height: 20px; }
+.detailTrace { display: grid; grid-template-columns: auto [description] minmax(0, max-content) [command] minmax(max-content, 1fr); column-gap: 12px; list-style: none; padding: 0; font: 13px/20px var(--chat-mono); }
 .detailCard > .detailTrace { margin-top: 0; }
 .detailTrace li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; row-gap: 4px; padding: 6px 0; border-bottom: 1px dashed var(--dsh-scope-rule); }
 .detailTrace li > span { grid-column: description; overflow-wrap: anywhere; }
+.detailTrace .eventCommand { display: contents; }
+.detailTrace .eventCommand > .stuckLink { grid-area: 1 / command; justify-self: start; }
+.detailTrace .eventCommand > .original { grid-column: description / -1; }
 .detailTrace time { color: var(--dsh-monitor-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .shell[data-monitor] .detailPage :is(.quietButton, .backButton) { border: 1px solid var(--dsh-scope-rule); background: var(--dsh-monitor-raised); font-family: var(--chat-mono); }
+.detailPage .ioTable { table-layout: auto; }
 .detailPage .ioTable :is(th, td) { padding: 6px 12px 6px 0; border-bottom: 1px dashed var(--dsh-scope-rule); }
 .detailPage .ioTable th { color: var(--dsh-monitor-muted); }
-/* 没打开文件时表格有多长放多长；打开了就让出地方给下面的内容。 */
-.detailPage .ioTableWrap { max-height: none; }
-.detailPage .ioTableWrap:has(+ .monitorPreview) { max-height: 240px; }
-@media (max-width: 760px) {
-  .detailGrid { grid-template-columns: minmax(0, 1fr); }
+.detailPage .ioTable th:first-child, .detailPage .ioTable td:first-child { width: 1%; white-space: nowrap; }
+.detailPage .ioTable th:nth-child(2), .detailPage .ioTable td:nth-child(2) { width: 1%; max-width: 180px; white-space: nowrap; }
+.detailPage .ioTable th:last-child, .detailPage .ioTable td:last-child { width: 99%; max-width: 0; }
+.detailPage .ioTable .ioFileButton { max-width: 168px; }
+/* 提问和收到的内容折行写出来；文件一行一个，要看内容就点开。 */
+.detailPage [data-input] .ioTable td:last-child { max-width: none; white-space: normal; overflow-wrap: anywhere; }
+.detailPage [data-input] .ioTable td { vertical-align: top; }
+/* 文件很多时在自己里面滚，下面的对话才不会被推到很远；按这一栏自己的宽度换排法，不能挂在会换列数的格子上，否则拉大窗口时浏览器会漏排里面的字。 */
+.detailPage .ioTableWrap { max-height: 360px; container-type: inline-size; container-name: detail-table; }
+.detailPage [data-input] .ioTableWrap { max-height: 220px; }
+/* 这一栏不够宽时不再硬挤三列：时间和文件名排在上面一行，长文件名折行写全，内容排在下面一行。 */
+@container detail-table (max-width: 400px) {
+  /* 表头只是看不见，读屏软件照样念每一列是什么。 */
+  .detailPage .ioTable thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .detailPage .ioTable, .detailPage .ioTable tbody { display: block; }
+  .detailPage .ioTable tbody tr { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 8px; row-gap: 2px; padding: 6px 0; border-bottom: 1px dashed var(--dsh-scope-rule); }
+  .detailPage .ioTable td { display: block; min-width: 0; padding: 0; border-bottom: 0; overflow: visible; text-overflow: clip; }
+  .detailPage .ioTable td:first-child:not([colspan]) { grid-column: 1; grid-row: 1; width: auto; max-width: none; color: var(--dsh-monitor-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .detailPage .ioTable td:nth-child(2) { grid-column: 2; grid-row: 1; width: auto; max-width: none; white-space: normal; overflow-wrap: anywhere; }
+  .detailPage .ioTable .ioFileButton { max-width: 100%; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+  .detailPage .ioTable td:last-child:not([colspan]) { grid-column: 1 / -1; grid-row: 2; width: auto; max-width: none; white-space: normal; overflow-wrap: anywhere; }
+  .detailPage .ioTable td[colspan]:first-child { grid-column: 1 / -1; grid-row: 1; width: auto; max-width: none; white-space: normal; overflow-wrap: anywhere; }
+}
+.detailPreview { margin-top: 0; border-top: 1px solid var(--dsh-scope-rule); }
+.detailPage .previewViewport { flex: none; max-height: min(460px, 55vh); }
+.shell[data-monitor] .detailPage .detailTalk { grid-area: auto; height: auto; max-height: none; border-radius: var(--dsw-radius-xl); background: var(--dsh-monitor-raised); }
+.detailTalk .chatViewport { overflow: visible; }
+/* 放得下两栏时：左边对话，右边从上到下是收到的内容、改过的文件、每一步；打开文件时，文件内容排在对话上面。 */
+@container detail (min-width: 720px) {
+  .detailGrid {
+    flex: 1 1 0; min-height: 0; align-items: stretch; overflow: hidden;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1.7fr) minmax(260px, 1fr);
+  }
+  .detailCard { min-height: 0; overflow: hidden; }
+  .detailSide { grid-area: 1 / 2; min-height: 0; max-height: 60cqh; }
+  .detailSide > [data-monitor-region='output'] { flex: 0 1 auto; }
+  .detailSide > [data-input] { flex: 0 1 auto; min-height: 132px; }
+  .detailSide .ioTableWrap { min-height: 0; }
+  .shell[data-monitor] .detailPage .detailTalk { grid-area: 1 / 1 / -1; min-height: 0; overflow: hidden; }
+  .detailTalk .chatViewport { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+  .detailCard[data-detail-events] { grid-area: 2 / 2; }
+  .detailCard[data-detail-events] .detailTrace { flex: 1 1 0; min-height: 0; overflow-y: auto; align-content: start; scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
+  .detailGrid[data-file-open] { grid-template-rows: minmax(0, 1.25fr) minmax(0, 1fr); }
+  .detailGrid[data-file-open] .detailSide { max-height: none; }
+  .detailPreview { grid-area: 1 / 1; min-height: 0; }
+  .detailPage .detailPreview .previewViewport { flex: 1 1 0; min-height: 0; max-height: none; }
+  .shell[data-monitor] .detailPage .detailGrid[data-file-open] .detailTalk { grid-row: 2; }
+  /* 一句对话都没有：收到的内容和文件放左边，每一步放右边；打开了文件，左边整栏给它。 */
+  .detailGrid:not([data-has-talk], [data-file-open]) { grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1.15fr); }
+  .detailGrid:not([data-has-talk], [data-file-open]) .detailSide { grid-area: 1 / 1; max-height: none; }
+  .detailGrid:not([data-has-talk], [data-file-open]) .detailCard[data-detail-events] { grid-area: 1 / 2; }
+  .detailGrid[data-file-open]:not([data-has-talk]) .detailPreview { grid-row: 1 / -1; }
+}
+/* 更宽、又有改过的文件：文件清单单独占一栏，对话在中间，每一步在右边。 */
+@container detail (min-width: 960px) {
+  .detailGrid[data-has-files][data-has-talk] { grid-template-columns: minmax(240px, .9fr) minmax(0, 1.7fr) minmax(240px, 1fr); }
+  .detailGrid[data-has-files][data-has-talk]:not([data-file-open]) { grid-template-rows: minmax(0, 1fr); }
+  .detailGrid[data-has-files][data-has-talk] .detailSide { grid-area: 1 / 1 / -1; max-height: none; }
+  .detailGrid[data-has-files][data-has-talk] .detailSide > [data-input] { flex: 0 1 auto; max-height: 38%; }
+  .detailGrid[data-has-files][data-has-talk] .detailSide > [data-monitor-region='output'] { flex: 1 1 0; }
+  .detailGrid[data-has-files][data-has-talk] [data-monitor-region='output'] .ioTableWrap { flex: 1 1 0; max-height: none; }
+  .shell[data-monitor] .detailPage .detailGrid[data-has-files][data-has-talk] .detailTalk { grid-area: 1 / 2; }
+  .detailGrid[data-has-files][data-has-talk] .detailCard[data-detail-events] { grid-area: 1 / 3; }
+  .detailGrid[data-has-files][data-has-talk] .detailPreview { grid-area: 1 / 2 / auto / -1; }
+  .shell[data-monitor] .detailPage .detailGrid[data-has-files][data-has-talk][data-file-open] .detailTalk { grid-area: 2 / 2; }
+  .detailGrid[data-has-files][data-has-talk][data-file-open] .detailCard[data-detail-events] { grid-area: 2 / 3; }
 }
 
 @media (max-width: 760px) {
@@ -2180,26 +2298,9 @@
 
 /* Reading surface shares the OPS paper in both themes. */
 .shell[data-monitor] .conversation { background: var(--dsh-flow-paper); color: var(--dsh-flow-ink); border: .5px solid var(--dsh-event-card-edge); border-radius: var(--dsw-radius-lg); padding: 16px; }
-.conversation .chatViewport { padding: 4px 2px; }
-.conversation .chatMessage { border: 0; padding: 10px 0; }
-.conversation .chatMessage[data-role='user'] { background: var(--dsh-event-card-hover); border: .5px solid var(--dsh-event-card-edge); border-radius: var(--dsw-radius-md); padding: 10px 12px; margin: 8px 0; }
-.conversation .chatMessage[data-role='assistant'] { padding: 12px 2px; }
-.toolGroup { border: .5px solid var(--dsh-event-card-edge); border-radius: var(--dsw-radius-md); margin: 5px 0; background: var(--dsh-event-card-hover); font-size: 12px; }
-.toolGroup > summary { cursor: pointer; padding: 9px 11px; }
-.toolGroupTitle { font-weight: 600; color: var(--dsh-flow-ink); }
-.toolGroupPreview { display: block; margin: 6px 0 0 14px; }
-.toolPreviewRow { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 3px 8px; color: var(--dsh-event-card-muted); line-height: 1.5; }
-.toolPreviewRow > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.toolPreviewRow[data-error] > span:last-of-type { color: var(--dsh-flow-focus); }
-.toolPreviewRow small { grid-column: 1 / -1; color: var(--dsh-flow-focus); overflow-wrap: anywhere; }
-.toolGroupBody { border-top: .5px solid var(--dsh-event-card-edge); padding: 3px 11px 9px; }
-.toolItem { padding: 5px 0; }
-.toolItem > summary { cursor: pointer; color: var(--dsh-flow-ink); }
-.toolItem p { color: var(--dsh-event-card-muted); margin: 8px 0 2px; font-size: 12px; }
 .toolItem pre { max-height: 250px; overflow: auto; }
 .toolGroup summary:focus-visible, .toolItem summary:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
 
-.toolItem[data-focus-message='true'] { background: var(--dsh-event-card-hover); }
 /* Keep the monitor title and theme on one line; search expands only when focused. */
 .shell[data-monitor] .workflowHead { flex-wrap: nowrap; min-width: 0; }
 .shell[data-monitor] .topTitle { flex: none; white-space: nowrap; }
@@ -2256,7 +2357,6 @@
 .shell[data-monitor] .listCard { display: flex; flex-direction: column; overflow: hidden; }
 .shell[data-monitor] .listCard > :is(.sessionScroll, .boardColumns) { flex: 1; min-height: 0; overflow: auto; }
 .shell[data-monitor] .listCard .cardHead { gap: 8px; margin-bottom: 10px; }
-.shell[data-monitor] .listCard .cardHead .viewSwitch { margin-left: auto; }
 .chatHead { position: relative; display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; margin-bottom: 10px; }
 .chatHead .cardHeading { flex: none; margin-right: 4px; }
 .shell[data-monitor] .conversation .attentionMore { position: static; margin: 0; }
@@ -2266,14 +2366,6 @@
 @media (hover: hover) { .shell[data-monitor] .attentionMoreList button:hover { background: var(--dsh-monitor-inset); } }
 .focusNote { flex: none; margin: 0 0 8px; }
 
-/* Messages keep clear of the scrollbar and wrap inside the column. */
-.conversation .chatViewport { padding: 0 10px 0 2px; scrollbar-gutter: stable; }
-.conversation .chatMessage { min-width: 0; }
-.conversation .chatMessage > header { align-items: center; margin-bottom: 4px; }
-.conversation .chatMessage strong { font-size: 12px; line-height: 18px; font-weight: 600; }
-.conversation .chatMessage time { flex: none; font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
-.conversation .chatMessage p { margin: 0; font-size: 14px; line-height: 1.6; }
-.conversation .chatMessage + .chatMessage[data-role='assistant'] { border-top: .5px solid var(--dsh-event-card-edge); }
 .chatEnd { flex: none; margin: 8px 0 0; color: var(--dsh-event-card-muted); font-size: 12px; line-height: 16px; text-align: center; }
 /* Live output motion: an arriving entry unrolls line by line under a soft edge, at the height the script sets;
    those behind it wait their turn. A running tool shows one quiet line at the newest end, the top, which drops in. */
@@ -2285,8 +2377,7 @@
 .chatViewport > [data-stream-enter='wait'] { display: none; }
 .streamRunning[data-enter] { animation: streamEnter 220ms ease-out backwards; }
 @keyframes streamEnter { from { opacity: 0; transform: translateY(-6px); } }
-.streamRunning { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 2px; color: var(--dsh-event-card-muted); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
-.streamRunningDot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--dsh-scope-run); animation: streamPulse 1.6s ease-in-out 2; }
+.streamRunningDot { flex: none; width: 7px; height: 7px; border-radius: 50%; corner-shape: round; background: var(--dsh-scope-run); animation: streamPulse 1.6s ease-in-out 2; }
 @keyframes streamPulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) {
   .streamRunning[data-enter], .streamRunningDot { animation: none; }
@@ -2313,7 +2404,7 @@
 .chatMarkdown > div > :first-child { margin-top: 0; }
 .chatMarkdown > div > :last-child { margin-bottom: 0; }
 /* 对话正文和卡片展开原文的段落共用这一条：行高在这里定，两处不会走样。 */
-.conversation .chatMarkdown p { margin: 6px 0; white-space: normal; line-height: 1.6; }
+.conversation .chatMarkdown p { margin: 6px 0; font-size: inherit; white-space: normal; line-height: 1.6; }
 .conversation .chatMarkdown li > p { margin: 2px 0; }
 .chatMarkdown :is(ul, ol) { margin: 6px 0; padding-left: 20px; }
 .conversation .chatMessage .chatMarkdown strong { font-size: inherit; line-height: inherit; font-weight: 600; color: inherit; }
@@ -2327,9 +2418,9 @@
 .settingsBlock > .settingsNote { margin: 2px 0 10px; }
 .settingsBlock > .settingsNote:has(+ .settingRow) { margin-bottom: 2px; }
 .settingRow + .settingsBlock, .settingsBlock + .settingRow, .settingsBlock + .settingsBlock, .sourceRow + .settingsBlock { border-top: 1px dashed var(--dsh-monitor-edge); }
-/* 设置页的单行输入：和卡片同底、靠边框区分，占满按钮左边的宽度。 */
+/* 设置页的单行输入：最宽 360，按钮紧贴在右边不留整列空地。 */
 .settingsInput {
-  box-sizing: border-box; flex: 1; min-width: 0; min-height: 28px; padding: 4px 9px;
+  box-sizing: border-box; flex: 1 1 180px; max-width: 360px; min-width: 0; min-height: 28px; padding: 4px 9px;
   border: 1px solid color-mix(in srgb, var(--dsh-monitor-muted) 60%, var(--dsh-monitor-edge)); border-radius: var(--dsw-radius-sm);
   background: var(--dsh-monitor-raised); color: var(--dsh-monitor-ink); font: inherit; font-size: 13px; line-height: 18px;
 }
@@ -2337,8 +2428,19 @@
 .settingsInput:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
 .settingsInput:disabled { border-color: var(--dsh-monitor-edge); color: var(--dsh-monitor-muted); }
 .settingRow:has(> .settingsInput) { flex-wrap: nowrap; }
-.settingRow:has(> .settingsPath) { flex-wrap: nowrap; }
-.settingRow > .settingsPath { flex: 1; }
+.settingRow:has(> :is(.settingsPath, .settingActions)) { flex-wrap: nowrap; }
+.settingRow > .settingsPath { flex: 0 1 auto; max-width: min(360px, 100%); }
+/* 额外的目录和已允许项目清单：每行铺满卡片宽度，分隔线等长，右侧「移除」统一靠右对齐；条数多时可滚并底部渐隐。 */
+.settingsCompactList { composes: moreBelow from './MoreBelow.module.css'; display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; column-gap: 14px; max-height: 220px; padding-bottom: 6px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
+.settingsCompactList > .settingRow { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; column-gap: 14px; margin-inline: 0; }
+.settingsCompactList > .settingRow > .settingsPath { max-width: 100%; }
+.settingsCompactList + .settingRow { border-top: 1px dashed var(--dsh-monitor-edge); }
+/* 敏感词等短词条：横向自然排开，词多时可滚并底部渐隐，避免把最下面一行硬切掉一半。 */
+.settingsTagList { composes: moreBelow from './MoreBelow.module.css'; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px 10px; max-height: 168px; padding: 6px 2px 12px 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
+.settingsTag { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 3px 4px 3px 10px; border: 1px solid var(--dsh-monitor-edge); border-radius: var(--dsw-radius-sm); background: color-mix(in srgb, var(--dsh-monitor-inset) 30%, var(--dsh-monitor-raised)); font-size: 13px; line-height: 18px; }
+.settingsTag > .settingsPath { max-width: 280px; }
+.settingsTag > .settingsButton { min-height: 24px; padding: 2px 8px; font-size: 12px; line-height: 16px; }
+.settingsTagList + .settingRow { border-top: 1px dashed var(--dsh-monitor-edge); }
 .settingsNote { color: var(--dsh-monitor-muted); font-size: 12px; line-height: 1.65; }
 /* 设置页统一的次要按钮：目录区和模型区共用，按内容宽，不铺满。 */
 .settingsButton {
@@ -2381,7 +2483,7 @@
 }
 .navItem svg { flex: none; width: 16px; height: 16px; }
 .navItem[aria-current='page'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); font-weight: 600; }
-/* 调度里有群在等回话：一个小方块，选中那一项上换成反色才看得见。 */
+/* 有立项在等你处理：一个小方块，选中那一项上换成反色才看得见。 */
 .navMark { flex: none; width: 7px; height: 7px; margin-left: auto; background: var(--dsh-scope-run); }
 .navItem[aria-current='page'] .navMark { background: currentColor; }
 .navItem:focus-visible, .usageToggle:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
@@ -2389,7 +2491,7 @@
 
 .usageRoot { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; width: 100%; }
 .usageMinis, .usageToggle { display: none; }
-.usagePanel { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; }
+.usagePanel { composes: moreBelow from './MoreBelow.module.css'; display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; }
 .usageHead {
   display: flex; flex: none; justify-content: space-between; align-items: baseline; gap: 8px; padding: 0 2px 7px;
   border-bottom: 1px solid var(--dsh-scope-ink);
@@ -2399,17 +2501,19 @@
 .usageNote p { margin: 4px 0; }
 .installLinks { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .installLink { color: inherit; text-decoration: underline; }
-.usageHead b { font-size: 13px; letter-spacing: .08em; }
-.usageHead span { color: var(--dsh-scope-dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usageHead b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; letter-spacing: .08em; }
+.usageHead span { flex: none; color: var(--dsh-scope-dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .usageStale { flex: none; margin: 6px 0 0; padding: 4px 8px; background: var(--dsh-scope-err); color: var(--dsh-scope-bg); font-size: 12px; line-height: 16px; font-weight: 500; }
-.usageCards { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
+.usageCards { composes: moreBelow from './MoreBelow.module.css'; flex: 1 1 auto; min-height: 0; padding-bottom: 10px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
 .usageCard {
-  display: block; width: 100%; padding: 6px 2px 5px 6px; border: 0; border-bottom: 1px dashed var(--dsh-scope-rule); border-radius: 0;
+  box-sizing: border-box; display: block; width: 100%; padding: 6px 4px 5px 6px; border: 0; border-bottom: 1px dashed var(--dsh-scope-rule); border-radius: 0;
   background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer;
 }
 .usageCard[aria-pressed='true'] { background: color-mix(in srgb, var(--dsh-scope-ink) 9%, transparent); box-shadow: inset 2px 0 0 var(--dsh-scope-ink); }
-.usageCard[data-stale] { opacity: .62; }
-.usageCardHead { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 3px; }
+/* 读数过期了变淡，红底那一格不变淡：再淡就看不清了。 */
+.usageCard[data-stale] > :not(.usageQuota[data-level='danger']), .usageCard[data-stale] > .usageQuota[data-level='danger'] > :not(.usageQuotaValue) { opacity: .62; }
+/* 左栏拖到最窄时折到下一行，不被边框切掉。 */
+.usageCardHead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0 6px; margin-bottom: 3px; }
 .usageTag { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; line-height: 18px; font-weight: 600; white-space: nowrap; }
 .usageRun { color: var(--dsh-scope-dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .usageRun[data-on] { color: var(--dsh-scope-run); font-weight: 600; }
@@ -2422,12 +2526,20 @@
 .usageQuotaLabel { color: var(--dsh-scope-dim); }
 .usageGauge { position: relative; height: 9px; background: repeating-linear-gradient(90deg, var(--dsh-scope-rule) 0 1px, transparent 1px 3px); }
 .usageGauge i { display: block; height: 100%; background: repeating-linear-gradient(90deg, var(--usage-fill) 0 2px, transparent 2px 3px); }
-.usageGauge b { position: absolute; top: -3px; bottom: -3px; width: 1px; background: var(--dsh-scope-ink); opacity: .75; }
+.usageGauge b { position: absolute; top: -3px; bottom: -3px; width: 1px; background: var(--dsh-scope-ink); box-shadow: 0 0 0 2px var(--dsh-scope-bg); }
 .usageGauge b::after { content: ''; position: absolute; left: -2px; top: -1px; border: 2.5px solid transparent; border-top-color: var(--dsh-scope-ink); }
 .usageQuotaValue { grid-column: 3; font-size: 12px; line-height: 14px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+/* 点数行是纯文字行，行高与重置/预警行一致，到下面小柱状图的距离才与别的卡片相同。 */
+.usageQuota[data-credits], .usageQuota[data-credits] .usageQuotaValue { line-height: 16px; }
 .usageQuota[data-level='warn'] .usageQuotaValue { color: var(--dsh-scope-run); }
-.usageQuota[data-level='danger'] .usageQuotaValue { background: var(--dsh-scope-err); color: var(--dsh-scope-bg); text-align: center; }
+/* 红底左右各留 4px，负右边距贴齐卡片右缘，让红底里的数字与上下行仍右边对齐；夜间深黑字配亮红底以保持高对比。 */
+.usageQuota[data-level='danger'] .usageQuotaValue { margin-right: -4px; padding-inline: 4px; background: var(--dsh-scope-err); color: var(--dsh-scope-bg); text-align: right; }
 .usageQuotaNote, .usageShort, .usageFailed { grid-column: 2 / 4; color: var(--dsh-scope-dim); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.usageResetWord { white-space: nowrap; }
+.usageAllOff { display: grid; gap: 8px; padding: 10px 4px; color: var(--dsh-scope-dim); font-size: 12px; line-height: 18px; }
+.usageAllOff p { margin: 0; }
+.usageAllOff button { justify-self: start; padding: 3px 10px; border: 1px solid var(--dsh-scope-ink); background: transparent; color: var(--dsh-scope-ink); font: 600 12px/18px var(--chat-mono, 'SF Mono', ui-monospace, Menlo, 'PingFang SC', monospace); cursor: pointer; }
+.usageAllOff button:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
 .usageShort { grid-column: 1 / 4; color: var(--dsh-scope-run); font-weight: 600; text-align: right; }
 .usageQuota[data-level='danger'] .usageShort { color: var(--dsh-scope-err); }
 .usageFailed { display: block; margin-top: 3px; color: var(--dsh-scope-err); }
@@ -2438,19 +2550,37 @@
 .usageBars rect[data-day='none'] { fill: var(--dsh-scope-rule); }
 .usageBars rect[data-day='zero'] { fill: var(--dsh-scope-ink); }
 .usageHistoryLine {
-  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 6px; margin-top: 1px; padding-top: 1px; border-top: 1px solid var(--dsh-scope-rule);
-  color: var(--dsh-scope-dim); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums;
+  display: flex; flex-wrap: nowrap; justify-content: space-between; align-items: baseline; gap: 6px; margin-top: 1px; padding-top: 1px; border-top: 1px solid var(--dsh-scope-rule);
+  color: var(--dsh-scope-dim); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
-.usageHistoryLine span { white-space: nowrap; }
+/* 窄栏里优先缩短标签，数字部分不压缩不截断，完整数值与说明放停留提示。 */
+.usagePeriod { flex: 0 2 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usageTodayGroup { flex: 0 1 auto; display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 3px; min-width: 0; max-width: 100%; }
+.usageMetricLabel { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usageMetricValue { flex: none; white-space: nowrap; }
 .usageHistoryLine em { color: var(--dsh-scope-run); font-style: normal; }
-.usageTotals { display: block; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.usageTotals { display: flex; flex-wrap: nowrap; align-items: baseline; column-gap: 4px; overflow: hidden; white-space: nowrap; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.usageTotalsPart { flex: 0 1 auto; display: inline-flex; align-items: baseline; gap: 3px; min-width: 0; max-width: 100%; }
+.usageTotalsTotal { flex: 0 1 auto; }
+.usageTotalsEstimate { flex: 0 1 auto; }
+.usageTotalsSep { flex: none; color: var(--dsh-scope-dim); }
+/* 窄栏里两段合在一起放不下时先隐藏分隔点和折算金额，保持数字单行且不留孤立分隔点，完整数值与金额放停留提示。 */
+.usagePanel[data-compact-totals] .usageTotals[data-has-total] > .usageTotalsSep,
+.usagePanel[data-compact-totals] .usageTotals[data-has-total] > .usageTotalsEstimate { display: none; }
 /* API 赠送额度：沿用订阅卡的样式，卡片本身不可点。 */
 .usageApiHead { padding: 9px 2px 4px; border-bottom: 1px solid var(--dsh-scope-rule); color: var(--dsh-scope-dim); font-size: 12px; line-height: 16px; letter-spacing: .08em; }
 .usageCard[data-provider] { box-sizing: border-box; cursor: default; }
 .usageCard[data-provider] .usageQuotaValue { white-space: nowrap; }
 .usageApiNote { display: block; margin-top: 3px; color: var(--dsh-scope-dim); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .usageFoot { flex: none; padding: 6px 2px 0; border-top: 1px solid var(--dsh-scope-ink); color: var(--dsh-scope-dim); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.usageFoot div { display: flex; justify-content: space-between; gap: 6px; white-space: nowrap; }
+.usageFoot div { display: flex; flex-wrap: nowrap; justify-content: space-between; align-items: baseline; gap: 6px; white-space: nowrap; }
+.usageFoot div > span:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usageFoot div > b, .usageUpdatedTime { flex: none; white-space: nowrap; }
+.usageFoot div[data-usage-source-row] { flex-wrap: wrap; gap: 2px 6px; white-space: normal; }
+.usageFoot div[data-usage-source-row] > .usageSignal { flex: 0 1 auto; overflow: visible; text-overflow: clip; white-space: nowrap; }
+.usageFoot div > b { display: inline-flex; align-items: baseline; gap: 3px; }
+.usagePanel[data-compact-foot] .usageFoot b[data-has-total] > .usageTotalsSep,
+.usagePanel[data-compact-foot] .usageFoot b[data-has-total] > .usageTotalsEstimate { display: none; }
 .usageFoot b { color: var(--dsh-scope-ink); font-weight: 600; }
 .usageFoot p { margin: 0; text-align: right; }
 .usageSignal::before { content: '■ ' / ''; color: var(--dsh-scope-dim); }
@@ -2481,12 +2611,12 @@
   .usageMini b { padding: 0 3px; border: 1px solid var(--agent-color, var(--dsh-scope-ink)); font-weight: 500; }
   .usageMini[data-level='warn'] span { color: var(--dsh-scope-run); font-weight: 600; }
   .usageMini[data-level='danger'] span { padding: 0 2px; background: var(--dsh-scope-err); color: var(--dsh-scope-bg); }
-  .usageMini[data-stale] { opacity: .62; }
+  .usageMini[data-stale] b, .usageMini[data-stale]:not([data-level='danger']) span { opacity: .62; }
   .usageToggle { display: block; width: 100%; height: 30px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--dsh-scope-dim); font: inherit; font-size: 12px; cursor: pointer; }
   .usageToggle[aria-expanded='true'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); }
   .usagePanel {
     display: none; position: fixed; z-index: 90; top: 88px; left: 74px; box-sizing: border-box; width: min(240px, calc(100vw - 90px)); max-height: calc(100vh - 110px);
-    padding: 12px; overflow-y: auto; border: 1px solid var(--dsh-scope-rule); border-radius: var(--dsw-radius-lg);
+    padding: 12px 12px 18px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--dsh-scope-rule); border-radius: var(--dsw-radius-lg);
     background: var(--dsh-scope-bg); box-shadow: 0 10px 25px rgb(0 0 0 / 25%);
   }
   .usagePanel[data-open] { display: flex; }
@@ -2515,7 +2645,7 @@
 }
 @keyframes eventBand { from { transform: translateY(-70px); } to { transform: translateY(100%); } }
 .shell[data-monitor] .eventCard > .cardHead {
-  position: relative; z-index: 3; flex: none; align-items: center; gap: 12px; margin: 0 20px; padding: 16px 0 12px;
+  position: static; flex: none; align-items: center; gap: 12px; height: 50px; box-sizing: border-box; margin: 0 20px; padding: 0;
   border-bottom: 1px solid var(--dsh-scope-ink);
   background: repeating-linear-gradient(90deg, var(--dsh-scope-rule) 0 1px, transparent 1px 8px) left bottom / 100% 5px no-repeat;
 }
@@ -2528,46 +2658,116 @@
 /* 各家的小色块：同一家在哪都是同一个颜色，旁边总写着名字。 */
 .agentMark { flex: none; width: 8px; height: 8px; background: var(--agent-color, currentColor); }
 /* 正在运行的会话：一行写是哪件事，下面写谁在做、手上是哪一步。 */
-.eventLives { margin: 0; padding: 4px 0; list-style: none; }
-.eventLive { padding: 0 20px; color: var(--dsh-scope-ink); overflow-wrap: anywhere; }
+.eventLives { margin: 0; padding: 4px 0 4px 20px; list-style: none; }
+.eventLives[data-only-more] { padding-block: 2px; }
+.eventLive { box-sizing: border-box; width: var(--list-width, auto); color: var(--dsh-scope-ink); overflow-wrap: anywhere; }
 .eventLive + .eventLive { border-top: 1px dashed var(--dsh-scope-rule); }
 .eventLiveLine { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 6px 0; }
-.eventLiveOpen {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit;
-  font: inherit; text-align: left; cursor: pointer;
+.eventLiveLine > .agentMark { align-self: flex-start; margin-top: 6px; }
+.eventLiveLine > .agentMark + span { flex: 1; min-width: 0; line-height: 20px; word-break: keep-all; }
+/* 第一行是哪件事，第二行先写跑了多久，再写谁在做、手上哪一步；「在干什么」都靠右。几行上下对得齐。 */
+.eventLiveOpen, .eventLiveUnlinked {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 10px; flex: 1 1 0; min-width: 0; padding: 0; border: 0; background: none; color: inherit;
+  font: inherit; text-align: left;
 }
-.eventLiveOpen > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eventLiveOpen { cursor: pointer; }
+.eventLiveUnlinked { grid-template-columns: minmax(0, 1fr); }
+.eventLiveUnlinked > .eventLiveStep { grid-area: 2 / 1; display: flex; align-items: baseline; min-width: 0; }
+.unlinkedReason { flex: 0 0 auto; white-space: nowrap; color: var(--dsh-scope-ink); }
+.unlinkedSource { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsh-scope-dim); }
+.eventLiveOpen > span, .eventLiveUnlinked > .eventLiveName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eventMoreRow { grid-column: 1 / -1; box-sizing: border-box; width: var(--list-width, auto); padding: 4px 0 2px; border-top: 1px dashed var(--dsh-scope-rule); }
+.eventMoreRow:first-child { border-top: 0; padding-top: 2px; }
+.listMoreButton {
+  padding: 2px 8px; border: 1px solid var(--dsh-scope-rule); border-radius: 0; background: transparent; color: var(--dsh-scope-dim);
+  font: 500 12px/18px var(--chat-mono); cursor: pointer;
+}
+.listMoreButton:hover { color: var(--dsh-scope-ink); border-color: var(--dsh-scope-ink); }
+.listMoreButton:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
 .eventLiveOpen:hover .eventLiveName, .eventLiveOpen:focus-visible .eventLiveName { text-decoration: underline; text-underline-offset: 3px; }
 .eventLiveOpen:focus-visible { outline: 1px solid var(--dsh-scope-run); outline-offset: 2px; }
-.eventLiveName { display: flex; gap: 8px; font-size: 13px; line-height: 20px; font-weight: 600; }
+.eventLiveName { grid-column: 1 / -1; display: flex; gap: 8px; font-size: 13px; line-height: 20px; font-weight: 600; }
 .eventLiveName > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* 同名会话各自什么时候开始：名字放不下时先截名字，时间写全。 */
 .startedAt { flex: none; color: var(--dsh-scope-dim); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.eventLiveStep { grid-column: 1 / -1; color: var(--dsh-scope-dim); }
+.eventLiveStep { grid-area: 2 / 2; color: var(--dsh-scope-dim); line-height: 20px; }
 .eventLiveStep b { color: var(--dsh-scope-ink); font-weight: 400; }
-.eventLiveAge { grid-area: 1 / 2; color: var(--dsh-scope-dim); line-height: 20px; font-variant-numeric: tabular-nums; }
-/* 调度中心矮时每行只占一行高：哪件事、手上这一步、多久，谁在做看左边的色块。这样不会切掉半行，也不把波形挤扁。 */
+.eventLiveAge { grid-area: 2 / 1; color: var(--dsh-scope-dim); line-height: 20px; font-variant-numeric: tabular-nums; }
+/* 调度中心矮时只收紧已匹配会话的辅助信息，保留未匹配行的原因说明，免得看不出为什么点不开。 */
 @container (max-height: 360px) {
   .eventLiveLine { padding: 3px 0; }
-  .eventLiveOpen { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) max-content; align-items: baseline; }
-  .eventLiveStep { grid-area: 1 / 2; }
-  .eventLiveStep > span { display: none; }
-  .eventLiveAge { grid-area: 1 / 3; }
+  .eventLiveOpen { grid-template-columns: minmax(0, max-content) minmax(0, max-content) max-content; align-items: baseline; }
+  .eventLiveOpen > .eventLiveName { grid-area: 1 / 1; }
+  .eventLiveOpen > .eventLiveStep { grid-area: 1 / 2; }
+  .eventLiveOpen > .eventLiveStep > span { display: none; }
+  .eventLiveOpen > .eventLiveAge { grid-area: 1 / 3; }
+}
+/* 列窄时名字占满左列并可折行，副标题与时长留在左列放不下就省略，右侧「在干什么」固定在第 3 列绝不重叠。 */
+@container (max-width: 460px) {
+  .eventLiveLine { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; }
+  .eventLiveLine > .eventLiveOpen { grid-area: 1 / 2; grid-template-columns: minmax(0, 1fr); row-gap: 1px; min-width: 0; }
+  .eventLiveLine > .eventLiveOpen:last-child { grid-column: 2 / -1; }
+  .eventLiveOpen > .eventLiveName { grid-area: 1 / 1; flex-wrap: wrap; white-space: normal; }
+  .eventLiveOpen > .eventLiveStep { grid-area: 2 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .eventLiveOpen > .eventLiveAge { grid-area: 3 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .eventLiveLine > .explainButton, .eventLiveLine > .explainUnavailable { grid-area: 1 / 3; align-self: end; }
+  .eventLiveUnlinked { grid-column: 2 / -1; }
+  .eventLiveUnlinked > .eventLiveStep { flex-wrap: wrap; }
+  .unlinkedReason { white-space: normal; }
+}
+/* 面板极矮时收紧「还有 N 个」按钮，确保最小高度下与双提醒同时完整可见。 */
+@container (max-height: 180px) {
+  .listMoreButton { padding: 1px 8px; line-height: 16px; }
+}
+/* 又矮又窄时不写手上这一步，下面的事件里有。 */
+@container (max-height: 360px) and (max-width: 460px) { .eventLiveOpen > .eventLiveStep { display: none; } }
+/* 没人在干活时最近的会话：一行一个，露出几行按面板高度算好，不切掉半行。 */
+.resting { padding: 8px 0 6px 20px; }
+.resting[data-only-more] { padding-block: 4px; }
+.resting[data-only-more] h4 { display: none; }
+.resting > * { box-sizing: border-box; width: var(--list-width, auto); }
+.resting h4 { margin: 0 0 4px; font: inherit; font-weight: 600; }
+.resting ol { margin: 0; padding: 0; list-style: none; }
+.restingRow + .restingRow { border-top: 1px dashed var(--dsh-scope-rule); }
+.restingRow button { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-height: 27px; padding: 3px 0; border: 0; background: none; color: var(--dsh-scope-dim); font: inherit; text-align: left; cursor: pointer; }
+.restingRow > button > :is(b, .restingProject) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.restingRow b { color: var(--dsh-scope-ink); font-size: 13px; font-weight: 600; }
+/* 放不下时先截会话名：项目名只有几个字，截了就看不出是哪个。 */
+.restingProject { flex: none; max-width: 40%; }
+.restingAgent { flex: none; }
+.restingWhen { flex: none; font-variant-numeric: tabular-nums; }
+.restingWhen[data-state='waiting'] { color: var(--dsh-scope-run); font-weight: 600; }
+.restingWhen[data-state='error'] { color: var(--dsh-scope-err); font-weight: 600; }
+.restingRow button:focus-visible { outline: 1px solid var(--dsh-scope-run); outline-offset: 2px; }
+.restingRow button:hover b { text-decoration: underline; text-underline-offset: 3px; }
+@container (min-width: 780px) {
+  .eventLives { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); column-gap: 28px; padding-right: 20px; }
+  .eventLive { width: auto; border-bottom: 1px dashed var(--dsh-scope-rule); }
+  .eventLive + .eventLive { border-top: 0; }
+  .eventMoreRow { width: auto; border-top: 0; }
+  .resting ol { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); column-gap: 28px; }
+  .restingRow { border-bottom: 1px dashed var(--dsh-scope-rule); }
+  .restingRow + .restingRow { border-top: 0; }
+}
+@container (max-width: 460px) {
+  .restingRow button { flex-wrap: wrap; gap: 0 8px; }
+  .restingRow > button > b { flex: 1 1 calc(100% - 16px); white-space: normal; }
+  .restingRow > button > b ~ span:first-of-type { margin-left: 16px; }
 }
 .eventScope { flex: 1; min-width: 20px; height: 22px; overflow: visible; }
 .eventScope path { fill: none; stroke: currentColor; stroke-width: 1; vector-effect: non-scaling-stroke; }
 .eventList {
-  position: relative; z-index: 1; flex: 1; min-height: 0; margin: 0; padding: 0 20px 12px; overflow-y: auto; overscroll-behavior: contain;
+  position: relative; z-index: 1; flex: 1; min-height: 0; margin: 0; --event-pad: 20px; --event-gap: 12px; padding: 0 0 12px var(--event-pad); overflow-y: auto; overscroll-behavior: contain;
   list-style: none; scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent;
 }
 /* 有不是今天的记录时，时间前面多写日期。 */
 .eventList[data-dated] { --event-time: 84px; }
-/* 一条记录一行：时间、是哪个会话、做了什么。同一个会话连着几条时名字只写一次，色块换成一条竖线接下来。
-   面板窄时名字单独占一行，见下面的容器查询。 */
-.eventRow { --event-state: var(--dsh-scope-dim); position: relative; display: grid; grid-template-columns: var(--event-time, 62px) minmax(150px, 34%) 14px [description] minmax(0, 1fr) [command] auto [more] 44px; column-gap: 12px; margin-inline: -10px; padding-inline: 10px; border-bottom: 1px dashed var(--dsh-scope-rule); }
+/* 名字单独占一行，只在换了会话时出现；下面每条记录一行：时间、做了什么，都从最左边排起，步骤文字、「看原命令」「×2」挨在一起。
+   同一个会话连着几条时，色块换成一条竖线接下来。宽度按整栏算，虚线右端和标题下的刻度线对齐，滚动条落在右边留白里。 */
+.eventRow { --event-state: var(--dsh-scope-dim); position: relative; box-sizing: border-box; width: calc(100cqw - 2 * var(--event-pad)); display: grid; grid-template-columns: 8px var(--event-time, 62px) 14px [description] minmax(0, max-content) [command] auto [more] auto minmax(0, 1fr); column-gap: var(--event-gap); border-bottom: 1px dashed var(--dsh-scope-rule); }
 .eventRow:not([data-lead]) { border-bottom-color: color-mix(in srgb, var(--dsh-scope-rule) 60%, transparent); }
-.eventRow[data-status='running'] { --event-state: var(--dsh-scope-run); overflow: clip; overflow-clip-margin: 1px; box-shadow: inset 2px 0 0 var(--dsh-scope-run); }
-.eventRow[data-status='error'] { --event-state: var(--dsh-scope-err); box-shadow: inset 2px 0 0 var(--dsh-scope-err); }
+.eventRow[data-status='running'] { --event-state: var(--dsh-scope-run); overflow: clip; overflow-clip-margin: 1px; }
+.eventRow[data-status='error'] { --event-state: var(--dsh-scope-err); }
 .eventRow[data-status='running']::after {
   content: ''; position: absolute; left: 0; bottom: 0; width: 30%; height: 1px;
   background: linear-gradient(90deg, transparent, var(--dsh-scope-run), transparent); animation: eventSweep 3.2s linear 1;
@@ -2577,33 +2777,37 @@
 .eventOpen { display: grid; grid-area: 1 / 1 / auto / -1; grid-template-columns: subgrid; padding-block: 5px; cursor: pointer; }
 .eventOpen[aria-current='true'] { background: color-mix(in srgb, var(--dsh-scope-ink) 10%, transparent); }
 .eventOpen:focus-visible, .eventMore:focus-visible, .eventRecords button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-.eventTime { grid-area: 1 / 1; color: var(--dsh-scope-dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.eventTime { grid-area: 1 / 2; color: var(--dsh-scope-dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .eventDot { grid-area: 1 / 3; width: 14px; height: 14px; margin-top: 3px; color: var(--event-state); }
 .eventDot svg { display: block; }
 .eventRow[data-status='running'] .eventDot { animation: eventBlink 1s steps(2, jump-none) 2; }
 @keyframes eventBlink { 50% { opacity: .15; } }
-.eventTitle { grid-area: 1 / 2; display: flex; align-items: center; gap: 8px; min-width: 0; }
-/* 多写了开始时间，一行放不下就折到下一行，名字和助手名都不挤掉。 */
-.eventTitle:has(.startedAt) { flex-wrap: wrap; row-gap: 0; align-content: start; }
-.eventTitle:has(.startedAt) .eventSession { max-width: calc(100% - 16px); }
-.eventRow:not([data-lead]) .agentMark { position: absolute; top: -1px; bottom: -1px; width: 2px; height: auto; margin-left: 3px; opacity: .45; }
-.eventSession { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.eventProject { display: none; flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsh-scope-dim); }
-.eventAgent { flex: none; margin-left: auto; color: var(--dsh-scope-dim); font-size: 12px; white-space: nowrap; }
+/* 名字太长就折行写全，项目名先让地方。 */
+.eventTitle { grid-area: 1 / 1 / auto / -1; display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.eventTitle .agentMark { align-self: flex-start; margin: 6px calc(var(--event-gap) - 8px) 0 0; }
+.eventRow:not([data-lead]) .eventTitle { display: contents; }
+.eventRow:not([data-lead]) .agentMark { position: absolute; top: -1px; bottom: -1px; left: 3px; width: 2px; height: auto; margin: 0; opacity: .45; }
+.eventRow:not([data-lead]):is([data-status='running'], [data-status='error']) .agentMark { background: var(--event-state); opacity: 1; }
+.eventRow[data-lead] :is(.eventTime, .eventDot, .eventBody) { grid-row: 2; }
+.eventSession { min-width: 0; overflow-wrap: anywhere; font-weight: 600; text-wrap: pretty; }
+.eventProject { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsh-scope-dim); }
+.eventAgent { flex: none; color: var(--dsh-scope-dim); font-size: 12px; white-space: nowrap; }
 .eventBody { grid-area: 1 / description; display: flex; align-items: baseline; gap: 8px; min-width: 0; white-space: nowrap; }
 .eventDetail { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsh-scope-ink); }
 .eventPlace { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsh-scope-dim); font-size: 12px; }
-.eventState { flex: none; margin-left: auto; color: var(--event-state); font-weight: 500; }
+.eventState { flex: none; color: var(--event-state); font-weight: 500; }
 .eventRow[data-status='running'] .eventState::after { content: '▮' / ''; margin-left: 3px; animation: eventBlink 1s steps(2, jump-none) 2; }
 .eventRow[data-status='error'] .eventState { padding: 0 5px; background: var(--dsh-scope-err); color: var(--dsh-scope-bg); line-height: 18px; }
-/* 同一件事连做几次并成一行：行尾写次数，点开看每一次。 */
-.eventMore { grid-area: 1 / more; align-self: start; justify-self: end; margin-top: 5px; padding: 0 6px; border: 1px solid var(--dsh-scope-rule); background: none; color: inherit; font: 600 12px/18px var(--chat-mono); cursor: pointer; }
+/* 同一件事连做几次并成一行：次数紧跟在步骤文字或「看原命令」后面，点开看每一次。 */
+.eventMore { grid-area: 1 / more; align-self: start; justify-self: start; margin-top: 5px; padding: 0 6px; border: 1px solid var(--dsh-scope-rule); background: none; color: inherit; font: 600 12px/18px var(--chat-mono); cursor: pointer; }
+.eventRow:not(:has(> .eventCommand)) > .eventMore { grid-column: command; }
 .eventMore[aria-expanded='true'] { border-color: var(--dsh-scope-ink); }
-/* 看原命令：会话详情里排在说明下面。事件行里按钮排在次数左边，展开的原文占下面一整行。 */
+/* 看原命令：会话详情里排在说明旁边。事件行里紧跟步骤文字，展开的原文占下面一整行。 */
 .eventCommand { grid-column: description; min-width: 0; color: var(--dsh-scope-ink); }
 .eventRow > .eventCommand { display: contents; }
-.eventRow > .eventCommand > .stuckLink { grid-area: 1 / command; align-self: start; justify-self: end; margin-top: 5px; font: 12px/20px var(--chat-mono); }
+.eventRow > .eventCommand > .stuckLink { grid-area: 1 / command; align-self: start; justify-self: start; margin-top: 5px; font: 12px/20px var(--chat-mono); white-space: nowrap; }
 .eventRow > .eventCommand > .original { grid-column: description / -1; margin-bottom: 8px; }
+.eventRow[data-lead] > .eventMore, .eventRow[data-lead] > .eventCommand > .stuckLink { align-self: end; margin: 0 0 5px; }
 .eventRecords { grid-column: description / -1; min-width: 0; margin: 0 0 6px; padding: 0; list-style: none; color: var(--dsh-scope-dim); font-size: 12px; }
 .eventRecords li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
 .eventRecords li::before { content: '├─' / ''; }
@@ -2612,8 +2816,6 @@
 .eventRecords button span:last-child { color: var(--dsh-scope-ink); }
 .eventRecords button[aria-current='true'] { background: color-mix(in srgb, var(--dsh-scope-ink) 10%, transparent); }
 @media (hover: hover) {
-  .eventRow > .eventCommand > .stuckLink { grid-column: description; padding-left: 10px; background: var(--dsh-scope-bg); opacity: 0; }
-  .eventRow:is(:hover, :focus-within) > .eventCommand > .stuckLink, .eventRow > .eventCommand > .stuckLink[aria-expanded='true'] { opacity: 1; }
   .eventOpen:hover, .eventRecords button:hover { background: color-mix(in srgb, var(--dsh-scope-ink) 6%, transparent); }
   .eventMore:hover { border-color: var(--dsh-scope-ink); }
 }
@@ -2644,34 +2846,32 @@
 }
 @keyframes eventDrop { from { transform: translateY(calc(var(--event-drop) * -1px)); } to { transform: none; } }
 @keyframes eventDropAgain { from { transform: translateY(calc(var(--event-drop) * -1px)); } to { transform: none; } }
-/* 面板宽：给名字多留地方；更宽时名字后面写上项目，放不下就先截项目名。 */
-@container (min-width: 800px) {
-  .eventRow { grid-template-columns: var(--event-time, 62px) minmax(0, 42%) 14px [description] minmax(0, 1fr) [command] auto [more] 44px; }
-}
-@container (min-width: 980px) { .eventProject { display: block; } }
-/* 面板不够宽：名字单独占一行，只在换了会话时出现；下面一行是时间和做了什么。 */
-@container (max-width: 680px) {
-  .eventRow { grid-template-columns: var(--event-time, 62px) 14px [description] minmax(0, 1fr) [command] auto [more] auto; column-gap: 10px; }
-  .eventRow:not([data-lead]) .eventTitle { display: contents; }
-  .eventRow:not([data-lead]) .agentMark { left: 3px; margin: 0; }
-  .eventTitle { grid-area: 1 / 1 / auto / -1; }
-  .eventRow[data-lead] :is(.eventTime, .eventDot, .eventBody) { grid-row: 2; }
-  .eventRow[data-lead] > .eventMore, .eventRow[data-lead] > .eventCommand > .stuckLink { align-self: end; margin: 0 0 5px; }
-  .eventProject { display: block; }
-  .eventDot { grid-column: 2; }
+/* 够宽时「看原命令」平时紧跟步骤文字，鼠标移上去或展开再显出下划线，不盖住任何字，行高也不跳动。 */
+@container (min-width: 461px) {
+  .eventRow > .eventCommand > .stuckLink:not(:hover, :focus-visible, [aria-expanded='true']) { text-decoration: none; }
 }
 @container (max-width: 460px) {
-  .shell[data-monitor] .eventCard > .cardHead { margin: 0 14px; padding-top: 14px; }
   .shell[data-monitor] .eventCard .cardHint { display: none; }
-  .eventList { padding: 0 14px 10px; }
+  .eventList { --event-gap: 8px; }
+  /* 栏窄时标题占满行宽、最多两行省略，不和助手名挤成三四行。 */
+  .eventTitle { flex-wrap: wrap; gap: 2px 8px; }
+  .eventSession { flex: 1 1 calc(100% - 20px); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   /* 地方只够写清是哪件事，项目名不挤进来。 */
   .eventProject { display: none; }
+  /* 栏窄时「看原命令」接在步骤文字下面另起一行，不挤占也不盖字，鼠标移上去整行不跳动。 */
+  .eventRow > .eventMore { grid-column: command; }
+  .eventRow > .eventCommand > .stuckLink, .eventRow[data-lead] > .eventCommand > .stuckLink { grid-area: auto / description / auto / -1; align-self: start; margin: 0 0 5px; }
 }
 @container (max-width: 300px) {
   .eventScope { display: none; }
-  .eventRow { grid-template-columns: 14px [description] minmax(0, 1fr) [command] auto [more] auto; }
-  .eventTime, .eventRow > .eventCommand > .stuckLink { display: none; }
-  .eventDot { grid-column: 1; }
+  .eventRow { grid-template-columns: 8px 14px [description] minmax(0, 1fr) [command] auto [more] auto; }
+  /* 窄栏仍保留每条时间，独立成行不藏掉，同时给步骤和标题留出完整宽度。 */
+  .eventTime { grid-area: 1 / 2 / auto / -1; }
+  .eventDot { grid-area: 2 / 2; }
+  .eventBody { grid-area: 2 / description; }
+  .eventRow[data-lead] .eventTime { grid-area: 2 / 2 / auto / -1; }
+  .eventRow[data-lead] .eventDot { grid-area: 3 / 2; }
+  .eventRow[data-lead] .eventBody { grid-area: 3 / description; }
 }
 /* Reduced motion stops the band, cursor and sweep. RecentEvents then also skips the print-in and the scope trace. */
 @media (prefers-reduced-motion: reduce) {
@@ -2681,10 +2881,8 @@
 /* Waiting on the owner: the rail's count shares the mark's row; the live output names what waits. */
 .railTop { display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 6px; }
 .railTop .mark { flex: none; margin-bottom: 0; }
-.chatWho { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
-.chatWho > span { margin-right: 0; }
 .decisionNote { flex: none; display: flex; align-items: center; margin: 0 0 6px; color: var(--dsh-flow-ink); font-size: 12px; line-height: 18px; }
-.chatMarkdown [data-full-path], .toolPreviewRow [data-full-path] { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+.chatMarkdown [data-full-path] { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
 @media (max-width: 760px) {
   .railTop { flex-direction: column; gap: 4px; margin-bottom: 8px; }
   .railTop .mark { margin: 0 auto; }
@@ -2698,10 +2896,10 @@
   padding: 0; border: 1px solid var(--dsh-scope-rule); background: var(--dsh-scope-bg); color: var(--dsh-scope-ink); container-type: inline-size;
 }
 .shell[data-monitor] .conversation .chatHead {
-  gap: 6px; margin: 0 20px; padding: 13px 0 12px; border-bottom: 1px solid var(--dsh-scope-ink); font-family: var(--chat-mono);
+  gap: 6px; margin: 0 20px; padding: 12px 0 13px; border-bottom: 1px solid var(--dsh-scope-ink); font-family: var(--chat-mono);
   background: repeating-linear-gradient(90deg, var(--dsh-scope-rule) 0 1px, transparent 1px 8px) left bottom / 100% 5px no-repeat;
 }
-.shell[data-monitor] .conversation .cardHeading { color: inherit; font-size: 14px; line-height: 20px; font-weight: 600; letter-spacing: .1em; }
+.shell[data-monitor] .conversation .cardHeading { color: inherit; font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: .08em; }
 .shell[data-monitor] :is(.conversation :is(.quietButton, .attentionMore summary, .focusNote button), .eventCard .attentionMore summary) {
   min-height: 24px; height: 24px; padding-block: 0; border: 1px solid var(--dsh-scope-rule); border-radius: 0; font-family: var(--chat-mono); font-size: 12px; line-height: 22px;
 }
@@ -2714,21 +2912,26 @@
   outline: 2px solid var(--dsh-scope-run); outline-offset: 2px;
 }
 .shell[data-monitor] .conversation :is(.focusNote, .decisionNote, .chatEnd) { margin: 8px 20px 0; color: var(--dsh-scope-dim); font: 12px/18px var(--chat-mono); }
+.shell[data-monitor] .conversation .focusNote { gap: 6px 8px; }
+/* 说明和按钮紧挨着，不把按钮顶到最右边。 */
+.shell[data-monitor] .conversation .focusNote > span { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .shell[data-monitor] .conversation .decisionNote { color: var(--dsh-scope-ink); }
 .shell[data-monitor] .conversation .chatEnd { text-align: left; }
 .shell[data-monitor] .conversation .chatEnd::before { content: '— ' / ''; }
 .shell[data-monitor] .conversation > .chatNote { margin: 8px 20px 0; }
 .shell[data-monitor] .conversation .chatNote { color: var(--dsh-scope-dim); }
-.shell[data-monitor] .conversation .chatViewport { padding: 0 20px 12px; scrollbar-gutter: auto; scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
+/* 内容按整栏的宽度排，不按减去滚动条后的宽度：虚线右端和标题下的刻度线对齐，滚动条落在右边留白里。 */
+.shell[data-monitor] .conversation .chatViewport { --chat-pad: 20px; padding: 0 0 12px var(--chat-pad); scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
+.shell[data-monitor] .conversation .chatViewport[data-empty] { display: flex; flex-direction: column; }
+.shell[data-monitor] .conversation .chatViewport > * { box-sizing: border-box; width: calc(100cqw - 2 * var(--chat-pad)); }
 .shell[data-monitor] .conversation .chatViewport > .chatNote { margin: 14px 0; font: 12px/18px var(--chat-mono); }
-
-.shell[data-monitor] .conversation .chatMessage { margin: 0; padding: 8px 0 4px; border: 0; border-radius: 0; background: none; }
-.shell[data-monitor] .conversation .chatMessage > header { justify-content: flex-start; align-items: center; gap: 8px; margin-bottom: 0; font-family: var(--chat-mono); }
-.shell[data-monitor] .conversation .chatMessage time { color: var(--dsh-scope-dim); font: 12px/18px var(--chat-mono); font-variant-numeric: tabular-nums; }
-.shell[data-monitor] .conversation .chatMessage p { color: var(--dsh-scope-ink); }
-.shell[data-monitor] .conversation .chatMessage[data-role='user'] .chatWho strong { color: var(--dsh-scope-run); font: 600 12px/18px var(--chat-mono); }
-.shell[data-monitor] .conversation .chatMessage + .chatMessage[data-role='assistant'] { border-top: 0; }
-.shell[data-monitor] .conversation .chatMessage[data-focus-message='true'] { background: var(--chat-wash); box-shadow: -8px 0 0 var(--chat-wash), 8px 0 0 var(--chat-wash); }
+.chatEmpty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  margin: auto 0; padding: 28px 16px; color: var(--dsh-scope-dim); font: 12px/20px var(--chat-mono); text-align: center;
+}
+.chatEmpty strong { color: var(--dsh-scope-ink); font-size: 14px; line-height: 22px; font-weight: 600; }
+.chatEmpty p { max-width: 44em; margin: 0; }
+.chatEmpty .installLinks, .chatEmptyActions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 12px; }
 
 .shell[data-monitor] .conversation .chatMarkdown {
   --dsw-alias-label-primary: var(--dsh-scope-ink);
@@ -2743,9 +2946,11 @@
   --dsw-alias-markdown-code-block-banner: var(--chat-wash);
   --dsw-alias-bg-base: var(--dsh-scope-bg);
   --dsw-alias-interactive-bg-hover: var(--chat-wash);
-  margin-top: 6px;
 }
 .shell[data-monitor] .conversation .chatMarkdown > div { color: var(--dsh-scope-ink); line-height: 1.75; }
+.shell[data-monitor] .conversation .chatMarkdown [data-code-block-banner] { justify-content: flex-start; }
+/* 栏宽时字大一号，一行才不会太长。 */
+@container (min-width: 1100px) { .shell[data-monitor] .conversation .chatMessage .chatMarkdown > div { font-size: 15px; } }
 /* 人写的提问和回复同一套正文字体，只靠上方出处行的「你」区分；手打的换行照原样保留。
    列表项只管没有块级子节点的紧凑项：松散列表、嵌套列表里块与块之间的换行符不算手打换行；脚注区不参与。
    硬换行后面本来就跟着一个换行符，同一范围里把 br 藏起来，不多空一行。 */
@@ -2755,35 +2960,33 @@
 .shell[data-monitor] .conversation .streamDetails summary { color: var(--dsh-scope-dim); }
 
 /* Consecutive tool records: one folded line that says how many steps ran and how they ended. */
-.shell[data-monitor] .conversation .toolGroup { margin: 5px 0 8px; border: 0; border-radius: 0; background: none; color: var(--dsh-scope-dim); font: 12px/20px var(--chat-mono); }
 .shell[data-monitor] .conversation .toolGroup > summary { display: block; padding: 0; list-style: none; cursor: pointer; }
 .shell[data-monitor] .conversation .toolGroup summary::-webkit-details-marker { display: none; }
-.shell[data-monitor] .conversation .toolGroup > summary .sourceLabel { margin-right: 10px; color: var(--dsh-scope-ink); font-size: 12px; line-height: 18px; vertical-align: top; }
 .shell[data-monitor] .conversation .toolGroupTitle { color: inherit; font-weight: 400; }
 .shell[data-monitor] .conversation .toolGroupTitle::before { content: '[+] ' / ''; }
 .shell[data-monitor] .conversation .toolGroup[open] > summary .toolGroupTitle::before { content: '[−] ' / ''; }
 .shell[data-monitor] .conversation .toolGroup > summary .stuckFlag { margin-left: 10px; }
 .shell[data-monitor] .conversation .toolGroupTitle b { padding: 0 5px; background: var(--dsh-scope-err); color: var(--dsh-scope-bg); font-weight: 500; }
-.shell[data-monitor] .conversation .toolGroupPreview { margin: 2px 0 0 9px; padding-left: 14px; border-left: 1px solid var(--dsh-scope-rule); }
-.shell[data-monitor] .conversation .toolPreviewRow { color: var(--dsh-scope-dim); line-height: 20px; }
-.shell[data-monitor] .conversation .toolPreviewRow[data-error] > span:last-of-type, .shell[data-monitor] .conversation .toolPreviewRow small { color: var(--dsh-scope-err); }
 .shell[data-monitor] .conversation .toolGroupBody { margin: 6px 0 0 9px; padding: 0 0 0 14px; border-top: 0; border-left: 1px solid var(--dsh-scope-rule); }
 .shell[data-monitor] .conversation .toolItem { padding: 0; }
 .shell[data-monitor] .conversation .toolItem > summary { display: flex; gap: 12px; list-style: none; color: var(--dsh-scope-dim); }
-.shell[data-monitor] .conversation .toolItem > summary > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell[data-monitor] .conversation .toolItem > summary > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shell[data-monitor] .conversation .toolItem > summary > em { flex: none; font-style: normal; }
 .shell[data-monitor] .conversation .toolItem > summary > em[data-error] { color: var(--dsh-scope-err); }
 .shell[data-monitor] .conversation .toolItem [data-full-path] { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
 .shell[data-monitor] .conversation .toolItem[open] > summary { color: var(--dsh-scope-ink); }
-.shell[data-monitor] .conversation .toolItem p { color: var(--dsh-scope-dim); }
+/* 「输入」「返回」和各自的内容写在同一行；够宽时输入在左、返回在右，不让右边空着。 */
+.toolSides { display: grid; gap: 0 24px; padding: 1px 0 6px; }
+.toolSides > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; min-width: 0; }
+.toolSides p { margin: 0; }
+.toolSides :is(pre, small) { grid-column: 2; min-width: 0; }
+.shell[data-monitor] .conversation .toolSides :is(pre, code) { margin: 0; font: inherit; color: var(--dsh-scope-ink); }
+@container (min-width: 720px) { .toolSides { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } .toolSides > div:only-child { grid-column: 1 / -1; } }
 .shell[data-monitor] .conversation .toolItem[data-focus-message='true'] { background: var(--chat-wash); }
-.streamRunningList { display: flex; flex-wrap: wrap; gap: 4px 22px; padding: 10px 0 2px; }
-.shell[data-monitor] .conversation .streamRunning { margin: 0; padding: 0; gap: 7px; color: var(--dsh-scope-run); font: 12px/18px var(--chat-mono); }
-.shell[data-monitor] .conversation .streamRunningDot { width: 7px; height: 7px; }
 
 /* Return to the newest entry without moving the reading position. */
 .shell[data-monitor] .conversation .chatLatest {
-  position: relative; z-index: 2; inset: auto; flex: none; align-self: flex-end; height: 24px; margin: 8px 18px -32px 0; padding: 0 10px;
+  position: relative; z-index: 2; inset: auto; flex: none; align-self: flex-start; height: 24px; margin: 8px 0 0 20px; padding: 0 10px;
   border: 1px solid var(--dsh-scope-ink); border-radius: 0; background: var(--dsh-scope-bg); color: var(--dsh-scope-ink);
   font: 600 12px/22px var(--chat-mono); cursor: pointer;
 }
@@ -2793,17 +2996,17 @@
 }
 @container (max-width: 406px) {
   .shell[data-monitor] .conversation .chatHead { margin: 0 14px; }
-  .shell[data-monitor] .conversation .chatViewport { padding: 0 14px 10px; }
+  .shell[data-monitor] .conversation .chatViewport { --chat-pad: 14px; }
   .shell[data-monitor] .conversation :is(.focusNote, .decisionNote, .chatEnd, .chatNote, .away) { margin-inline: 14px; }
   .shell[data-monitor] .conversation .chatViewport > .chatNote { margin-inline: 0; }
-  .shell[data-monitor] .conversation .chatLatest { margin-right: 14px; }
+  .shell[data-monitor] .conversation .chatLatest { margin-left: 14px; }
 }
 @media (max-width: 760px) {
   .shell[data-monitor] .conversation { height: min(78vh, 640px); max-height: 640px; }
 }
 
 .shell { --chat-mono: 'SF Mono', ui-monospace, Menlo, 'PingFang SC', monospace; --agent-codex: var(--dsh-agent-codex); --agent-claude: var(--dsh-agent-claude); --agent-ag: var(--dsh-agent-ag); }
-.feedFilters, .feedFilters button, .sourceLabel, .stuckCard header, .chatMessage header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.feedFilters, .feedFilters button, .sourceLabel, .stuckCard header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .feedFilters button { padding: 2px 7px; min-height: 24px; border: 1px solid var(--dsh-scope-rule); background: transparent; color: inherit; font: 12px/16px var(--chat-mono); cursor: pointer; }
 .feedFilters button[aria-pressed='true'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); }
 .feedFilters [data-state='running'] .statusDot { background: var(--dsh-mon-green); }
@@ -2813,27 +3016,33 @@
 .feedFilters b { min-width: 15px; font: 600 12px/16px var(--chat-mono); }
 .feedFilters b, .stuckActions button { padding: 0 4px; background: var(--dsh-lookout-amber); color: var(--dsh-lookout-amber-ink); }
 .sourceLabel { display: inline-flex; font: 12px/16px var(--chat-mono); color: var(--dsh-scope-dim); }
-:is(.sourceLabel, .eventRow, .eventLive, .usageCard, .usageMini, .searchResults button, .attentionMoreList button)[data-agent='codex'] { --agent-color: var(--agent-codex); }
-:is(.sourceLabel, .eventRow, .eventLive, .usageCard, .usageMini, .searchResults button, .attentionMoreList button)[data-agent='claude'] { --agent-color: var(--agent-claude); }
-:is(.sourceLabel, .eventRow, .eventLive, .usageCard, .usageMini, .searchResults button, .attentionMoreList button)[data-agent='antigravity'] { --agent-color: var(--agent-ag); }
+:is(.runHead, .sourceLabel, .eventRow, .eventLive, .restingRow, .usageCard, .usageMini, .searchResults button, .attentionMoreList button)[data-agent='codex'] { --agent-color: var(--agent-codex); }
+:is(.runHead, .sourceLabel, .eventRow, .eventLive, .restingRow, .usageCard, .usageMini, .searchResults button, .attentionMoreList button)[data-agent='claude'] { --agent-color: var(--agent-claude); }
+:is(.runHead, .sourceLabel, .eventRow, .eventLive, .restingRow, .usageCard, .usageMini, .searchResults button, .attentionMoreList button)[data-agent='antigravity'] { --agent-color: var(--agent-ag); }
 .sourceLabel b { color: var(--agent-color, currentColor); }
 .sourceLabel > span::before { content: '· ' / ''; }
-/* 会话名常是整句提问，只占一行。 */
-.sourceLabel [data-title] { max-width: 28em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sourceLabel[data-agent]::before { content: ''; width: 8px; height: 8px; background: var(--agent-color); }
 .stuckDeck {
   display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: min(54%, 540px); box-sizing: border-box;
-  overflow: hidden; margin: 0 20px; padding: 12px 0; background: var(--dsh-scope-bg); border-bottom: 1px solid var(--dsh-scope-ink);
+  overflow: hidden; margin: 0 20px; padding: 12px 0; background: var(--dsh-scope-bg); border-bottom: 1px solid var(--dsh-scope-ink); container-type: inline-size;
 }
-.stuckDeck > .stackFold { flex: none; }
+/* 收着时只有一句话那么宽，「展开」「收起」都在左上角同一个地方。 */
+.stuckDeck > .stackFold { flex: none; align-self: flex-start; max-width: 100%; }
+/* 栏宽了就并排放几张；只有一张时不拉满整栏，按钮才不会离文字太远。 */
 .stuckList {
-  min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; grid-auto-rows: max-content;
-  align-content: start; gap: 6px; padding: 4px; scrollbar-width: thin;
+  composes: moreBelow from './MoreBelow.module.css';
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 410px), 1fr)); grid-auto-rows: max-content;
+  align-content: start; align-items: start; gap: 6px; padding: 0; scrollbar-width: thin;
 }
+.stuckList > :only-child:not(:has(> .hubAnswer)) { max-width: 760px; }
 .stuckCard { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 4px 14px; padding: 10px 12px; border: 1px solid var(--dsh-scope-ink); background: color-mix(in srgb, var(--dsh-lookout-amber) 15%, var(--dsh-scope-bg)); }
+/* 点开回答区以后卡片很高，占满整行免得旁边只剩三行、下面留出大片空白；按原顺序往下排，键盘次序不变。 */
+.stuckCard:has(> .hubAnswer) { grid-column: 1 / -1; }
 .stuckCard header, .stuckFlag, .blockReason, .sentLine, .stackFold, .stuckLink { font: 12px/17px var(--chat-mono); }
 .stuckCard header { grid-column: 1; color: var(--dsh-scope-dim); }
 .stuckCard header strong, .stuckFlag { font-weight: 600; color: var(--dsh-scope-run); }
+/* 卡片窄时会话名会折到下一行开头，前面不留一个孤零零的点。 */
+.stuckCard header .sourceLabel > span::before { content: none; }
 .stuckSummary { grid-column: 1; margin: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; font-size: 13px; }
 .stuckActions { grid-column: 2; grid-row: 1 / 3; align-self: center; display: flex; flex-wrap: wrap; justify-content: end; gap: 4px; max-width: 160px; }
 .stuckActions button { border: 1px solid var(--dsh-scope-ink); padding: 6px 14px; font: 600 13px/18px var(--chat-mono); cursor: pointer; overflow-wrap: anywhere; }
@@ -2849,6 +3058,15 @@
 .explainButton[aria-expanded='true'] { border-color: var(--dsh-scope-ink); }
 .explainButton:disabled { color: var(--dsh-scope-dim); border-style: dashed; cursor: default; }
 .explainButton:focus-visible { outline: 2px solid var(--dsh-scope-run); outline-offset: 2px; }
+.explainUnavailable {
+  flex: none; padding: 1px 6px; border: 1px dashed var(--dsh-scope-rule);
+  color: var(--dsh-scope-dim); font: 12px/17px var(--chat-mono, 'SF Mono', ui-monospace, Menlo, 'PingFang SC', monospace); white-space: nowrap; cursor: help;
+}
+.eventErrorNote {
+  position: relative; z-index: 1; flex: none; margin: 8px 20px 0; padding: 6px 10px;
+  border-left: 3px solid var(--dsh-scope-err); background: color-mix(in srgb, var(--dsh-scope-err) 10%, var(--dsh-scope-bg));
+  color: var(--dsh-scope-ink); font-size: 12px; line-height: 18px;
+}
 .explainResult {
   grid-column: 1 / -1; flex: 1 0 100%; box-sizing: border-box; min-width: 0; margin: 4px 0 2px; padding: 6px 10px; border-left: 2px solid var(--dsh-scope-run);
   background: color-mix(in srgb, var(--dsh-scope-ink) 5%, transparent); color: var(--dsh-scope-ink);
@@ -2861,12 +3079,21 @@
 .original[data-command] { font: 12px/1.5 var(--chat-mono, monospace); white-space: pre-wrap; }
 .shell[data-monitor] .conversation .original > .chatMarkdown { margin-top: 0; }
 .originalOptions { margin: 6px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.75; white-space: pre-wrap; }
-.stackFold { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; text-align: start; gap: 6px; margin: 0 0 5px; padding: 5px 10px; border: 1px solid currentColor; border-top: 0; background: color-mix(in srgb, var(--dsh-lookout-amber) 7%, var(--dsh-scope-bg)); color: var(--dsh-scope-ink); cursor: pointer; }
-.stackFold[aria-expanded='true'] { display: block; text-align: end; }
+.stackFold { position: relative; display: grid; grid-template-columns: auto minmax(0, max-content) auto auto; justify-content: start; align-items: center; text-align: start; gap: 6px 12px; margin: 0 0 5px; padding: 5px 10px; border: 1px solid currentColor; border-top: 0; background: color-mix(in srgb, var(--dsh-lookout-amber) 7%, var(--dsh-scope-bg)); color: var(--dsh-scope-ink); cursor: pointer; }
+/* 展开以后只剩「收起」两个字，换成一个小按钮。 */
+.stackFold[aria-expanded='true'] { display: block; border: 1px solid var(--dsh-scope-rule); padding: 2px 8px; background: transparent; }
 .stackFold > .sourceLabel { flex-wrap: nowrap; }
-.stackFold > .sourceLabel, .stackFold > span:last-child { white-space: nowrap; }
+.stackFold > .sourceLabel, .stackFold > .stackMore, .stackFold > .stackToggle { white-space: nowrap; }
 .stackConclusion { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stackFold[aria-expanded='false']::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: -5px; height: 4px; border: 1px solid currentColor; border-top: 0; }
+/* 窄容器里第一行只放完整助手名和「展开」，第二行整行展示问题内容，多件提示放第三行，避免助手名被挤窄。 */
+@container (max-width: 460px) {
+  .stuckDeck > .stackFold[aria-expanded='false'] { width: 100%; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
+  .stackFold[aria-expanded='false'] > .sourceLabel { grid-area: 1 / 1; min-width: 0; overflow: visible; }
+  .stackFold[aria-expanded='false'] > .stackToggle { grid-area: 1 / 2; justify-self: end; }
+  .stackFold[aria-expanded='false'] > .stackConclusion { grid-area: 2 / 1 / auto / -1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stackFold[aria-expanded='false'] > .stackMore { grid-area: 3 / 1 / auto / -1; color: var(--dsh-scope-dim); }
+}
 .sentLine { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding: 7px 12px; color: var(--dsh-scope-run); border: 1px dashed var(--dsh-scope-rule); }
 .conversation button:focus-visible { outline: 2px solid var(--dsh-scope-run); outline-offset: 2px; }
 @container (max-width: 360px) {
@@ -2886,20 +3113,49 @@
 .nativeQuestion ul { margin: 4px 0 8px; padding-inline-start: 1.5em; }
 .nativeQuestion small { color: inherit; opacity: .8; }
 
-/* 对话整理：最新在上。同一会话连着的几行归成一段，段与段之间一条虚线，段首写出处；
+/* 对话整理：最新在上，各种宽度共用一套排法。同一会话连着的几行归成一段，段与段之间一条虚线，段首一行标题；
+   正文从会话名那里排起并占满整栏宽度，左边 20 像素放色块，时间跟在会话名或「你」后面，不顶到最右边。
    段里更早的一轮只留间距、不画线；工具记录、续接摘要这类附带内容只占一行淡色小字。 */
-.shell[data-monitor] .conversation .chatMessage { padding: 6px 0 2px; }
-.shell[data-monitor] .conversation .chatMessage > header { gap: 2px 10px; min-height: 18px; margin: 0 0 1px; }
-.shell[data-monitor] .conversation .chatMessage > header .sourceLabel { color: var(--dsh-scope-ink); font-size: 12px; line-height: 18px; }
-.shell[data-monitor] .conversation .chatMessage > header .sourceLabel b { font-weight: 600; }
-.shell[data-monitor] .conversation .chatMessage[data-role='user'] { padding-bottom: 6px; }
+.shell[data-monitor] .conversation .chatMessage { padding: 3px 0 3px 20px; overflow-wrap: anywhere; }
+.shell[data-monitor] .conversation .chatMessage > header { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin-bottom: 2px; font: 12px/18px var(--chat-mono); }
+.shell[data-monitor] .conversation .chatMessage > header > :is(time, .stuckFlag) { float: none; margin: 0; font-variant-numeric: tabular-nums; }
+.shell[data-monitor] .conversation .chatMessage > header > time { color: var(--dsh-scope-dim); }
+.shell[data-monitor] .conversation .chatMessage > header > .chatWho { flex: none; color: var(--dsh-scope-run); font-weight: 600; }
+.shell[data-monitor] .conversation .chatMessage[data-focus-message='true'] { background: var(--chat-wash); box-shadow: -8px 0 0 var(--chat-wash), 8px 0 0 var(--chat-wash); }
+.shell[data-monitor] .conversation .chatMessage > .stuckLink { display: block; margin: 2px 0 4px; }
+/* 会话名、项目、哪家、在不在执行、几点排在同一层，先后固定、只占一行：名字太长就截断，后面几样不跟着换行。 */
+.runHead { position: relative; display: flex; align-items: baseline; gap: 0 8px; color: var(--dsh-scope-dim); font: 13px/20px var(--chat-mono); }
+.shell[data-monitor] .conversation .chatMessage[data-edge='run'] > header { flex-wrap: nowrap; }
+.runHead > .agentMark { position: absolute; left: -20px; top: 6px; }
+.shell[data-monitor] .conversation .chatMessage > header > .runHead, .runName { display: contents; }
+.toolGroup > summary > .runHead { margin-bottom: 1px; }
+.runTitle { display: flex; align-items: baseline; gap: 0 8px; flex: 0 1 auto; min-width: 0; }
+.runTitle > strong, .runName > [data-project] { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.runTitle > strong { color: var(--dsh-scope-ink); font-weight: 600; }
+.runName > [data-project] { flex-shrink: 0; max-width: 30%; }
+.runAgent, .streamRunning, .shell[data-monitor] .conversation [data-edge='run'] > :is(header, summary) :is(time, .stuckFlag) { flex: none; white-space: nowrap; }
+.runAgent, .runHead > time { font-size: 12px; }
+.runHead > time { font-variant-numeric: tabular-nums; }
+/* 栏窄时名字占第一行，项目、助手、状态和时间在下面自然换行，不把项目名和状态挤成一两个字。 */
+@container (max-width: 640px) {
+  .runHead, .shell[data-monitor] .conversation .chatMessage[data-edge='run'] > header { flex-wrap: wrap; row-gap: 2px; }
+  .runTitle { flex: none; width: 100%; }
+  .runName > [data-project] { flex: 0 1 auto; min-width: min(100%, 5.5em); max-width: 100%; }
+}
+/* 极窄时状态文字仍留出完整空间，放不下再截断，不压成两三个字。 */
+@container (max-width: 380px) {
+  .runHead > .streamRunning, .shell[data-monitor] .conversation .chatMessage > header .streamRunning { flex: 0 1 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .streamRunning > .streamRunningDot { display: inline-block; margin-right: 6px; }
+}
+.streamRunning { display: inline-flex; align-items: baseline; gap: 6px; color: var(--dsh-scope-run); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 在跑、但下面没有它的消息的会话，只有一行标题。 */
+.streamRunningList { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 12px 0 0 20px; }
+.shell[data-monitor] .conversation :is(.toolGroup, .chatInjected) { color: var(--dsh-scope-dim); font: 12px/18px var(--chat-mono); }
+.shell[data-monitor] .conversation .toolGroup { padding: 0 0 4px 20px; }
+.shell[data-monitor] .conversation .chatInjected { margin: 2px 0; }
 .shell[data-monitor] .conversation .chatViewport > [data-edge='turn']:not(:first-child) { margin-top: 14px; }
 .shell[data-monitor] .conversation .chatViewport > [data-edge='run']:not(:first-child) { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--dsh-scope-rule); }
 .shell[data-monitor] .conversation .chatViewport > [data-edge='run']:first-child { padding-top: 12px; }
-.shell[data-monitor] .conversation .chatViewport > .streamRunningList + [data-edge='run'] { margin-top: 0; padding-top: 8px; border-top: 0; }
-.shell[data-monitor] .conversation .chatMessage > .stuckLink { display: block; margin: 2px 0 4px; }
-.shell[data-monitor] .conversation :is(.toolGroup, .chatInjected) { margin: 0 0 4px; color: var(--dsh-scope-dim); font: 12px/18px var(--chat-mono); opacity: .82; }
-.shell[data-monitor] .conversation :is(.toolGroup, .chatInjected)[open] { opacity: 1; }
 .shell[data-monitor] .conversation .chatInjected > summary { list-style: none; cursor: pointer; }
 .shell[data-monitor] .conversation .chatInjected > summary::-webkit-details-marker { display: none; }
 .shell[data-monitor] .conversation .chatInjected > summary::before { content: '[+] ' / ''; }
@@ -2907,49 +3163,8 @@
 .shell[data-monitor] .conversation .chatInjected .streamCode { max-height: 320px; margin: 4px 0 6px 9px; padding-left: 14px; border-left: 1px solid var(--dsh-scope-rule); overflow: auto; color: var(--dsh-scope-dim); }
 .shell[data-monitor] .conversation .chatInjected > summary:focus-visible { outline: 2px solid var(--dsh-scope-run); outline-offset: 2px; }
 @media (hover: hover) {
-  .shell[data-monitor] .conversation :is(.toolGroup, .chatInjected):hover { opacity: 1; }
   .shell[data-monitor] .conversation .chatInjected > summary:hover { color: var(--dsh-scope-ink); }
 }
-/* 很窄时第一行写是谁、哪个项目和几点，事情的标题单独占第二行。 */
-@container (max-width: 430px) {
-  .shell[data-monitor] .conversation .chatMessage > header .sourceLabel { display: contents; }
-  .shell[data-monitor] .conversation .chatMessage > header .sourceLabel::before { flex: none; }
-  .shell[data-monitor] .conversation :is(.chatMessage > header, .toolGroup > summary) .sourceLabel > [data-title] { flex: 0 0 100%; order: 1; max-width: 100%; }
-  .shell[data-monitor] .conversation :is(.chatMessage > header, .toolGroup > summary) .sourceLabel > [data-title]::before { content: none; }
-}
-/* 不宽不窄时都写在一行，放不下就截短标题，几点不会被挤到下一行。 */
-@container (min-width: 430.1px) and (max-width: 859.9px) {
-  .shell[data-monitor] .conversation .chatMessage > header:has(> .sourceLabel) { flex-wrap: nowrap; }
-  .shell[data-monitor] .conversation .chatMessage > header:has(> .sourceLabel) > * { flex: none; }
-  .shell[data-monitor] .conversation .chatMessage > header > .sourceLabel { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; white-space: nowrap; }
-  .shell[data-monitor] .conversation .chatMessage > header > .sourceLabel > * { flex: none; }
-  .shell[data-monitor] .conversation .chatMessage > header > .sourceLabel > span { max-width: 14em; overflow: hidden; text-overflow: ellipsis; }
-  .shell[data-monitor] .conversation .chatMessage > header > .sourceLabel > [data-title] { flex: 0 1 auto; min-width: 4em; max-width: 28em; }
-}
-/* 面板够宽时分两栏：左边三行写是谁、哪件事、哪个项目和几点，右边正文一行不超过六十来个字，不用从头扫到尾。
-   左边的字不撑高这一条，一句话的消息下面直接跟执行记录；整段至少留三行高，不碰到下一段的虚线。 */
-@container (min-width: 860px) {
-  .shell[data-monitor] .conversation .chatMessage { display: grid; grid-template-columns: 204px minmax(0, 880px); align-content: start; column-gap: 28px; }
-  .shell[data-monitor] .conversation .chatMessage > * { grid-column: 2; min-width: 0; }
-  .shell[data-monitor] .conversation .chatMessage > header { grid-column: 1; grid-row: 1 / span 20; align-content: start; gap: 0 8px; height: 0; min-height: 0; }
-  .shell[data-monitor] .conversation .chatMessage:has(> header > .sourceLabel) { min-height: 70px; }
-  .shell[data-monitor] .conversation .chatMessage:has(> header > .sourceLabel):has(+ .toolGroup:not([data-edge])) { min-height: 0; }
-  .shell[data-monitor] .conversation .chatMessage:has(> header > .stuckFlag) { min-height: 88px; }
-  .shell[data-monitor] .conversation .chatMessage > .stuckLink { justify-self: start; }
-  .shell[data-monitor] .conversation .chatMarkdown { margin-top: 0; }
-  .shell[data-monitor] .conversation .toolGroup { position: relative; margin-left: 232px; }
-  .shell[data-monitor] .conversation .toolGroup:has(> summary > .sourceLabel) { min-height: 54px; }
-  .shell[data-monitor] .conversation .chatMessage:has(> header > .sourceLabel) + .toolGroup:not([data-edge]) { margin-bottom: 12px; }
-  .shell[data-monitor] .conversation .toolGroup > summary .sourceLabel { position: absolute; left: -232px; width: 204px; margin: 0; gap: 0 8px; }
-  .shell[data-monitor] .conversation .chatMessage > header .sourceLabel { display: contents; }
-  .shell[data-monitor] .conversation :is(.chatMessage > header, .toolGroup > summary) .sourceLabel::before { flex: none; margin-right: -2px; }
-  .shell[data-monitor] .conversation :is(.chatMessage > header, .toolGroup > summary) .sourceLabel > span { order: 2; flex: 0 1 auto; max-width: 138px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsh-scope-dim); }
-  .shell[data-monitor] .conversation :is(.chatMessage > header, .toolGroup > summary) .sourceLabel > span::before { content: none; }
-  .shell[data-monitor] .conversation :is(.chatMessage > header, .toolGroup > summary) .sourceLabel > [data-title] { order: 1; flex: 0 0 100%; max-width: 100%; color: var(--dsh-scope-ink); }
-  .shell[data-monitor] .conversation .chatMessage > header > time { order: 2; }
-  .shell[data-monitor] .conversation .chatMessage > header > .stuckFlag { order: 3; flex: 0 0 100%; }
-}
-
 /* 模块之间的分隔条：平时看不见，悬停、聚焦或拖动时在间隔正中显出一条细线。窄窗口回到堆叠布局，不显示。
    位置跟着 --mon-rail / --mon-chat / --mon-ops 走，这三个值由 monitor/layout.ts 按窗口收紧后写入。 */
 .paneSplit { display: none; }
@@ -2988,16 +3203,16 @@
 @media (prefers-reduced-motion: no-preference) { .paneSplit::after { transition: opacity 120ms ease-out; } }
 
 /* 离开后的汇总：和卡点同一套字，线更淡、不铺底色，不抢待答卡。 */
-.away { flex: none; margin: 12px 18px 0; border: 1px solid var(--dsh-scope-rule); }
+.away { flex: none; margin: 12px 20px 0; border: 1px solid var(--dsh-scope-rule); }
 .away header {
   display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 7px 8px 10px 12px;
   border-bottom: 1px solid var(--dsh-scope-rule); font: 12px/20px var(--chat-mono); font-variant-numeric: tabular-nums; color: var(--dsh-scope-dim);
   background: repeating-linear-gradient(90deg, var(--dsh-scope-rule) 0 1px, transparent 1px 8px) left bottom / 100% 4px no-repeat;
 }
 .away header strong { color: var(--dsh-scope-ink); font-size: 13px; font-weight: 600; letter-spacing: .06em; }
-.away header button { margin-left: auto; padding: 0 12px; border: 1px solid var(--dsh-scope-ink); background: transparent; color: var(--dsh-scope-ink); font: inherit; line-height: 20px; cursor: pointer; }
-/* 各行共用一组列，状态、助手、时间各自对齐。 */
-.away ul { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content; column-gap: 10px; max-height: 190px; margin: 0; padding: 4px 0; overflow: auto; list-style: none; scrollbar-width: thin; }
+.away header button { padding: 0 12px; border: 1px solid var(--dsh-scope-ink); background: transparent; color: var(--dsh-scope-ink); font: inherit; line-height: 20px; cursor: pointer; }
+/* 各行共用一组列，状态、助手、标题、时间紧挨着对齐，不把时间顶到最右边。 */
+.away ul { display: grid; grid-template-columns: max-content max-content minmax(0, max-content) max-content minmax(0, 1fr); column-gap: 10px; max-height: 190px; margin: 0; padding: 4px 0; overflow: auto; list-style: none; scrollbar-width: thin; }
 .away li, .away li button { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .away li button { align-items: center; padding: 4px 12px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; line-height: 20px; text-align: start; cursor: pointer; }
 .away em { padding: 0 6px; border: 1px solid var(--dsh-scope-rule); color: var(--dsh-scope-dim); font: 600 12px/16px var(--chat-mono); text-align: center; white-space: nowrap; }
@@ -3013,7 +3228,7 @@
   .away li button > time { grid-area: 1 / 3; }
   .away li button > .sourceLabel { grid-area: 2 / 2 / auto / -1; font-size: 12px; line-height: 16px; }
 }
-.away time { color: var(--dsh-scope-dim); font: 12px/20px var(--chat-mono); font-variant-numeric: tabular-nums; text-align: end; }
+.away time { color: var(--dsh-scope-dim); font: 12px/20px var(--chat-mono); font-variant-numeric: tabular-nums; text-align: start; }
 .away > .stuckLink { display: block; margin: 0 12px 8px; }
 /* 标题太长时先截标题，项目名留着。 */
 .away .awayTitle { display: flex; gap: 8px; }
@@ -3024,8 +3239,36 @@
 .away li button:focus-visible, .projectList button:focus-visible { outline-offset: -2px; }
 @media (hover: hover) { .away header button:hover { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); } }
 
-/* 项目用量：和左栏用量面板同一套刻度。一行一个项目，刻度条长按用量，颜色分助手。 */
-.projectUsage { flex: 1; min-width: 0; min-height: 0; padding-bottom: 12px; overflow: auto; border: 1px solid var(--dsh-scope-rule); border-radius: var(--dsw-radius-xl); background: var(--dsh-monitor-raised); color: var(--dsh-monitor-ink); }
+/* 项目用量：和左栏用量面板同一套刻度。上面是近 7 天每天多少，下面左边一行一个项目，右边是用得最多的会话。框收到内容高，放不下时里面滚。 */
+.projectUsage { flex: 0 1 auto; min-width: 0; min-height: 0; overflow: auto; border: 1px solid var(--dsh-scope-rule); border-radius: var(--dsw-radius-xl); background: var(--dsh-monitor-raised); color: var(--dsh-monitor-ink); }
+.projectBody { container-type: inline-size; container-name: usage-body; }
+.projectUsage h3 { margin: 0; font: 600 13px/20px var(--chat-mono); }
+.projectUsage .sourceLabel { align-items: center; flex-wrap: nowrap; gap: 6px; white-space: nowrap; }
+.dayChart { padding: 12px 20px 10px; }
+.dayBars { display: grid; grid-template-columns: repeat(7, minmax(88px, 1fr)); margin-top: 6px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
+.dayBars > div { min-width: 0; padding-bottom: 6px; }
+.dayBars > div:hover { background: color-mix(in srgb, var(--dsh-scope-ink) 6%, transparent); }
+.dayBars > div > span:first-child { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 112px; border-bottom: 1px solid var(--dsh-scope-ink); }
+.dayBars .projectTokens { flex: none; font-size: 12px; line-height: 20px; }
+.dayBars small { display: block; padding-top: 4px; overflow: hidden; color: var(--dsh-scope-dim); font: 12px/18px var(--chat-mono); text-align: center; white-space: nowrap; }
+/* 数字占掉 20 像素，柱子在余下的高度里按比例长，最高那天才不会被压得和别的一样高。 */
+.dayBar { flex: none; display: flex; flex-direction: column; gap: 1px; width: min(72px, 62%); height: calc((100% - 20px) * var(--day-part)); }
+.dayBar i { flex: 1 1 0; min-height: 2px; }
+/* 柱子正下方：颜色和名字一列、数字一列。一天的宽度放不下名字时只留颜色，名字看下面那一行。 */
+.dayParts { display: grid; grid-template-columns: repeat(2, max-content); justify-content: center; column-gap: 10px; padding-top: 4px; color: var(--dsh-scope-dim); font: 12px/18px var(--chat-mono); }
+.dayParts > span { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+.dayParts .projectTokens { color: var(--dsh-monitor-ink); font-weight: 500; line-height: 18px; }
+@container usage-body (max-width: 1240px) {
+  .dayParts { column-gap: 6px; }
+  .dayParts b { display: none; }
+}
+/* 窄容器里近 7 天柱状图始终保持一行 7 根，每列保有最小宽度，放不下时整块横向滚动不裁字。 */
+@container usage-body (max-width: 660px) {
+  .dayChart { padding-inline: 12px; }
+  .dayBars { grid-template-columns: repeat(7, minmax(88px, 1fr)); }
+  .dayBar { width: min(72px, 74%); }
+  .dayParts { column-gap: 4px; }
+}
 .projectHead {
   display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 20px; min-height: 26px; margin: 0 20px; padding: 12px 0 11px;
   border-bottom: 1px solid var(--dsh-scope-ink); font: 12px/18px var(--chat-mono);
@@ -3035,60 +3278,87 @@
 .projectHead [role='group'] button { min-width: 64px; padding: 3px 12px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .projectHead [role='group'] button + button { border-left: 1px solid var(--dsh-scope-ink); }
 .projectHead [role='group'] button[aria-pressed='true'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); font-weight: 600; }
-.projectLegend { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-left: auto; padding-bottom: 4px; }
-.projectUsage .sourceLabel { align-items: center; flex-wrap: nowrap; gap: 6px; white-space: nowrap; }
+.projectLegend { display: flex; flex-wrap: wrap; gap: 2px 16px; padding-bottom: 4px; }
+.projectLegend .projectTokens { color: var(--dsh-monitor-ink); }
 .projectTotal { display: flex; align-items: baseline; gap: 8px; margin: 0; color: var(--dsh-scope-dim); white-space: nowrap; }
 .projectTotal .projectTokens { color: var(--dsh-monitor-ink); font-size: 22px; line-height: 26px; letter-spacing: -.01em; }
 .projectTotal .projectTokens i { font-size: 13px; }
-.projectNote { margin: 10px 20px 8px; color: var(--dsh-scope-dim); font-size: 12px; line-height: 18px; }
+.projectNote { margin: 8px 20px 2px; color: var(--dsh-scope-dim); font-size: 12px; line-height: 18px; }
 .projectNote + .projectNote { margin-top: 0; }
 .projectNote[role='alert'] { color: var(--dsh-scope-err); }
+.projectEmpty { display: grid; justify-items: center; gap: 12px; padding: 32px 20px 36px; }
+.projectEmpty p { margin: 0; font-size: 14px; line-height: 22px; }
+.projectEmpty [role='alert'] { color: var(--dsh-scope-err); }
 .projectTokens { font-family: var(--chat-mono); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: end; }
-.projectTokens i { margin-left: 1px; font-style: normal; font-weight: 400; font-size: .85em; color: var(--dsh-scope-dim); }
-.projectList { margin: 0; padding: 0; list-style: none; }
-.projectList li { position: relative; }
-.projectList li + li::before { content: ''; position: absolute; inset: 0 20px auto; border-top: 1px dashed var(--dsh-monitor-edge); }
+.projectTokens i { margin-left: 1px; font-style: normal; font-weight: 400; font-size: max(12px, .85em); color: var(--dsh-scope-dim); }
+.projectPanes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px 0; }
+.projectPane { min-width: 0; padding-bottom: 10px; container-type: inline-size; container-name: usage-pane; }
+.projectPane > h3 { padding: 12px 20px 6px; }
+/* 名字收到最长那个的宽度，长条占满剩下的，中间和右边都不留空沟。首尾两列把行两边的 20 像素算在里面，鼠标移上去整行才一起变色。 */
+.projectList { display: grid; grid-template-columns: 32px fit-content(45%) minmax(60px, 1fr) 68px 56px; column-gap: 12px; margin: 0; padding: 0; list-style: none; }
+.projectPane + .projectPane .projectList { grid-template-columns: fit-content(55%) minmax(60px, 1fr) 68px 56px; }
+.projectList li { position: relative; display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-content: start; min-width: 0; }
+.projectList li::before { content: ''; position: absolute; inset: 0 20px auto; border-top: 1px dashed var(--dsh-monitor-edge); }
 .projectList li[data-open] { background: color-mix(in srgb, var(--dsh-scope-ink) 4%, transparent); box-shadow: inset 2px 0 0 var(--dsh-scope-ink); }
 .projectList li[data-open]::before, .projectList li[data-open] + li::before { inset-inline: 0; }
 .projectList button { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; line-height: 20px; text-align: start; cursor: pointer; }
-.projectList .projectRow, .projectSessions > :is(button, p) { display: grid; align-items: center; column-gap: 14px; grid-template-columns: 12px minmax(120px, 240px) minmax(60px, 1fr) 72px 36px; padding: 0 20px; }
-.projectList .projectRow { min-height: 44px; padding-block: 8px; }
-.projectRow svg { color: var(--dsh-scope-dim); }
-.projectRow[aria-expanded='true'] svg { transform: rotate(90deg); color: var(--dsh-scope-ink); }
+.projectRow { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; box-sizing: border-box; min-height: 44px; margin: 0; padding: 6px 20px; }
+.projectRow > svg { color: var(--dsh-scope-dim); }
+.projectRow[aria-expanded='true'] > svg { transform: rotate(90deg); color: var(--dsh-scope-ink); }
 .projectRow strong { display: -webkit-box; min-width: 0; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; font-weight: 600; line-height: 18px; }
 .projectRow strong span { color: var(--dsh-scope-dim); font-weight: 400; }
+.projectRow small { display: block; color: var(--dsh-scope-dim); font: 12px/16px var(--chat-mono); }
 .projectShare { color: var(--dsh-scope-dim); font: 12px/20px var(--chat-mono); font-variant-numeric: tabular-nums; text-align: end; }
 /* 底下一排淡刻度是满格，上面按用量点亮；刻度用同一张遮罩，换助手颜色时间隔不乱。 */
 .projectBar { display: block; height: 10px; overflow: hidden; background: repeating-linear-gradient(90deg, var(--dsh-scope-rule) 0 1px, transparent 1px 3px); }
 .projectBar > span { display: flex; min-width: max-content; height: 100%; -webkit-mask-image: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 3px); mask-image: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 3px); }
 /* 再小的用量也留三格，看得出是哪家助手。 */
 .projectBar i { flex: 0 1 0; min-width: 9px; }
-.projectBar i[data-agent='codex'] { background: var(--agent-codex); }
-.projectBar i[data-agent='claude'] { background: var(--agent-claude); }
-.projectBar i[data-agent='antigravity'] { background: var(--agent-ag); }
-.projectSessions { padding: 0 0 10px; }
-.projectSessions > :is(button, p) { min-height: 30px; margin: 0; padding-block: 4px; color: var(--dsh-monitor-ink); }
-.projectSessions > :is(button, p) > :first-child { grid-column: 2 / 4; }
-.projectSessions > button:not(.projectMore) { grid-template-columns: 12px 92px minmax(0, 1fr) 72px 36px; }
-.projectSessions > button:not(.projectMore) > :first-child { grid-column: 2; }
+:is(.projectBar, .dayBar) i[data-agent='codex'] { background: var(--agent-codex); }
+:is(.projectBar, .dayBar) i[data-agent='claude'] { background: var(--agent-claude); }
+:is(.projectBar, .dayBar) i[data-agent='antigravity'] { background: var(--agent-ag); }
+.projectSession { display: block; min-width: 0; }
+/* 会话名最多两行，写不下的移上去看全；pretty 避免折行后末尾孤留单个字。 */
+.projectSessionTitle { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; text-wrap: pretty; font-size: 13px; line-height: 18px; }
+.projectSession > .sourceLabel { display: flex; flex-wrap: wrap; font: 12px/16px var(--chat-mono); }
+/* 几点开始是分清同名会话用的：窄了折行写全，不截。 */
+.projectSession > .sourceLabel > span { white-space: normal; overflow-wrap: anywhere; }
+/* 元信息折行时让分隔圆点跟在前一段后面，不落到下一行开头。 */
+.projectSession > .sourceLabel > span::before { content: none; }
+.projectSession > .sourceLabel > :not(:last-child)::after { content: ' ·' / ''; color: var(--dsh-scope-dim); font-weight: 400; }
+/* 点开的会话：名字和项目名对齐，数字和占比接着上面那两列。 */
+.projectSessions { display: grid; grid-column: 1 / -1; grid-template-columns: fit-content(50%) minmax(60px, 1fr) 68px 56px; column-gap: 12px; padding-bottom: 10px; }
+.projectSessions .projectRow { min-height: 42px; padding: 4px 20px 4px 44px; }
 .projectSessions .projectTokens { font-weight: 500; font-size: 12px; }
 .projectSessions p { color: var(--dsh-scope-dim); font-size: 12px; }
-.projectSessions .projectSplit { display: flex; flex-wrap: wrap; gap: 2px 18px; padding-left: 46px; padding-bottom: 6px; }
-.projectSplit .sourceLabel { font-size: 12px; }
-.projectSplit .projectTokens { color: var(--dsh-monitor-ink); font-size: 12px; }
-.projectSessions .projectMore { display: block; padding: 4px 20px 4px 46px; color: var(--dsh-scope-dim); font: 12px/20px var(--chat-mono); text-decoration: underline; text-underline-offset: 3px; }
+.projectOthers { grid-column: 1 / 3; }
+.projectSessions .projectSplit { display: flex; grid-column: 1 / -1; flex-wrap: wrap; gap: 2px 18px; margin: 0; padding: 0 20px 6px 44px; }
+.projectSplit .projectTokens { color: var(--dsh-monitor-ink); }
+.projectSessions .projectMore { grid-column: 1 / -1; padding: 4px 20px 4px 44px; color: var(--dsh-scope-dim); font: 12px/20px var(--chat-mono); text-decoration: underline; text-underline-offset: 3px; }
 @media (hover: hover) {
-  .projectRow:hover, .projectSessions > button:hover, .away li button:hover { background: color-mix(in srgb, var(--dsh-scope-ink) 6%, transparent); }
-  .projectRow:hover svg, .projectSessions .projectMore:hover { color: var(--dsh-scope-ink); }
+  .projectRow:is(button):hover, .away li button:hover { background: color-mix(in srgb, var(--dsh-scope-ink) 6%, transparent); }
+  .projectRow:hover > svg, .projectSessions .projectMore:hover { color: var(--dsh-scope-ink); }
 }
-@media (prefers-reduced-motion: no-preference) { .projectRow svg { transition: transform 120ms ease-out; } }
-@media (max-width: 760px) {
-  .projectHead { gap: 8px 14px; }
-  .projectList .projectRow, .projectSessions > :is(button, p) { grid-template-columns: 12px minmax(0, 1fr) auto 36px; column-gap: 10px; padding-inline: 12px; }
-  .projectList li + li::before { inset-inline: 12px; }
-  .projectRow .projectBar { grid-row: 2; grid-column: 2 / -1; margin-top: 6px; }
-  .projectSessions > :is(button, p) > :first-child { grid-column: 2; }
-  /* 窄窗口里会话行不留占比那一列，标题多占一点。 */
-  .projectSessions > button:not(.projectMore) { grid-template-columns: 12px max-content minmax(0, 1fr) auto; }
-  .projectSessions :is(.projectSplit, .projectMore) { padding-left: 34px; }
+@media (prefers-reduced-motion: no-preference) { .projectRow > svg { transition: transform 120ms ease-out; } }
+/* 够宽就左右两栏，再宽右边的榜一行放两条、三条。 */
+@container usage-body (min-width: 860px) {
+  .projectPanes:has(> :nth-child(2)) { grid-template-columns: clamp(400px, calc(190px + 22%), 600px) minmax(0, 1fr); }
+  /* 左边点开几十个会话往下滚时，右边停在顶上，不留半页空白；竖线画在左栏上，才一直到底。 */
+  .projectPane + .projectPane { position: sticky; top: 0; align-self: start; }
+  .projectPane:not(:last-child) { border-right: 1px solid var(--dsh-scope-rule); }
+}
+@container usage-pane (min-width: 900px) {
+  .projectPane + .projectPane .projectList:has(> :nth-child(6)) { grid-template-columns: repeat(2, fit-content(27%) minmax(60px, 1fr) 68px 56px); }
+  .projectPane + .projectPane .projectList:has(> :nth-child(6)) > li { grid-column: span 4; }
+}
+@container usage-pane (min-width: 1400px) {
+  .projectPane + .projectPane .projectList:has(> :nth-child(6)) { grid-template-columns: repeat(3, fit-content(18%) minmax(60px, 1fr) 68px 56px); }
+}
+/* 窄了长条排到名字下面，整行都给它。 */
+@container usage-pane (max-width: 380px) {
+  .projectList { grid-template-columns: 32px minmax(0, 1fr) 68px 56px; }
+  .projectPane + .projectPane .projectList, .projectSessions { grid-template-columns: minmax(0, 1fr) 68px 56px; }
+  .projectRow .projectBar { grid-row: 2; grid-column: 1 / -1; margin-top: 6px; }
+  .projectRow > svg ~ .projectBar { grid-column: 2 / -1; }
+  .projectOthers { grid-column: 1; }
 }

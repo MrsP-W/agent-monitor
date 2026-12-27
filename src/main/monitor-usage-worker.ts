@@ -4,8 +4,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parentPort } from 'node:worker_threads'
 import type { LocalUsage } from './ipc.ts'
-import { EffectLogUsage, type EffectUsageRequest, GroupLogUsage, type GroupUsageRequest, LogUsage, originOf, startOfDay, type LogUsageRequest } from './log-usage.ts'
-import type { SessionUsage } from '../shared/project-usage.ts'
+import { addToDay, LogUsage, originOf, startOfDay, weekDays, type LogUsageRequest } from './log-usage.ts'
+import type { DayUsage, SessionUsage } from '../shared/project-usage.ts'
 
 type Item = { tokens: number; at: number; ids: string[] }
 type Field = { n: number; value: number | Uint8Array }
@@ -63,6 +63,7 @@ type Candidate = ReturnType<typeof candidate>
 type Summary = {
   usage: LocalUsage
   sessions: SessionUsage[]
+  days: DayUsage[]
   entries: Candidate[]
   dayStart: number
   sampledAt: number
@@ -70,8 +71,9 @@ type Summary = {
   fileLimitReached: boolean
 }
 let summary: Summary | undefined
-/** 最近一次扫描的逐会话用量，没有日期的记录不算。 */
+/** 最近一次扫描的逐会话用量和近 7 天每天的用量，没有日期的记录不算。 */
 let sessions: SessionUsage[] = []
+let days: DayUsage[] = []
 let undated = false
 
 function sameCandidates(previous: Candidate[], current: Candidate[]): boolean {
@@ -214,6 +216,7 @@ function scan(home: string, now: number, weekOnly = false): LocalUsage {
   if (!failed && previous && previous.fileLimitReached === fileLimitReached && previous.dayStart === dayStart
     && now >= previous.sampledAt && now < previous.nextFutureAt && sameCandidates(previous.entries, entries)) {
     sessions = previous.sessions
+    days = previous.days
     return { ...previous.usage, observedAt: now }
   }
   summary = undefined
@@ -293,6 +296,7 @@ function scan(home: string, now: number, weekOnly = false): LocalUsage {
   let total = 0, count = 0, todayTotal = 0, latest = 0
   let nextFutureAt = Infinity
   const bySession = new Map<string, SessionUsage>()
+  days = weekDays(now)
   undated = false
   for (const { item, file } of records.values()) {
     if (item.at > now) {
@@ -313,6 +317,7 @@ function scan(home: string, now: number, weekOnly = false): LocalUsage {
         let row = bySession.get(id)
         if (!row) bySession.set(id, row = { id, agent: 'antigravity', cwd: details.get(file)!.cwd, today: 0, week: 0 })
         row.week += item.tokens
+        addToDay(days, 'antigravity', item.at, item.tokens)
         if (item.at >= dayStart) row.today += item.tokens
       }
     } else if (item.tokens && details.get(file)!.recent) undated = true
@@ -324,25 +329,15 @@ function scan(home: string, now: number, weekOnly = false): LocalUsage {
     ...(latest > 0 && { latestTokenAt: latest }),
     ...((partial || (failed && success)) && { partial: true }) }
   if (!failed && !retry && entries.every(entry => cache.get(entry.file)?.signature === entry.signature)) {
-    summary = { usage, sessions, entries, dayStart, sampledAt: now, nextFutureAt, fileLimitReached }
+    summary = { usage, sessions, days, entries, dayStart, sampledAt: now, nextFutureAt, fileLimitReached }
   }
   return usage
 }
 
 const logUsage = new LogUsage()
-const groupUsage = new GroupLogUsage()
-const effectUsage = new EffectLogUsage()
 
-parentPort!.on('message', async ({ home, now, logs, antigravity, group, effect }: { group?: GroupUsageRequest; effect?: EffectUsageRequest; home: string; now: number; logs?: LogUsageRequest; antigravity?: boolean }) => {
+parentPort!.on('message', async ({ home, now, logs, antigravity }: { home: string; now: number; logs?: LogUsageRequest; antigravity?: boolean }) => {
   try {
-    if (group) {
-      parentPort!.postMessage(groupUsage.read(group))
-      return
-    }
-    if (effect) {
-      parentPort!.postMessage(effectUsage.read(effect))
-      return
-    }
     if (!logs) {
       parentPort!.postMessage(scan(home, now))
       return
@@ -355,6 +350,7 @@ parentPort!.on('message', async ({ home, now, logs, antigravity, group, effect }
         const cwd = originOf(item.cwd, logs.copies)
         return cwd === item.cwd ? item : { ...item, cwd }
       }))
+      result.days = result.days.map((day, index) => ({ ...day, ...days[index] }))
       result.partial ||= usage.state === 'error' || !!usage.partial || undated
     }
     parentPort!.postMessage(result)

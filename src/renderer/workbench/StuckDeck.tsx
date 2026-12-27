@@ -19,11 +19,10 @@ import type { StuckPoint } from './monitor/stuck.ts'
 import { dismiss } from './monitor/dismissed.ts'
 import css from './WorkbenchShell.module.css'
 
-export function SourceLabel({ session, t, nameOnly, cwd, title }: { title?: string | undefined; cwd?: string | undefined; session?: MonitorSession | undefined; t: WorkbenchText; nameOnly?: boolean }) {
+export function SourceLabel({ session, t, nameOnly, cwd }: { cwd?: string | undefined; session?: MonitorSession | undefined; t: WorkbenchText; nameOnly?: boolean }) {
   const project = cwd?.split(/[/\\]/u).filter(Boolean).at(-1)
   return <span className={css.sourceLabel} data-agent={session?.agent}><b>{session ? t(agentKey(session.agent)) : '自动化中台'}</b>
-    {project && !nameOnly && <span>{project}</span>}
-    {title && title !== project && <span data-title="" title={title}>{title}</span>}</span>
+    {project && !nameOnly && <span>{project}</span>}</span>
 }
 
 type Delivery = { logVersion?: string; requestId: string; phase: ChatTask['phase']; error?: ChatError; delivered?: true; retryable?: true; final?: true }
@@ -215,17 +214,20 @@ function NativeCardBody({ point, ...open }: { point: Extract<StuckPoint, { kind:
 }
 
 function StuckCard({ point, resume, target, hub, t, now, focused, openSession, processes, nativeFocus }: DeckProps & { point: StuckPoint; target?: ChatTarget | undefined; focused?: number | undefined }) {
-  const [answer, setAnswer] = useState(false)
+  const [answer, setAnswer] = useState<boolean>()
   const article = useRef<HTMLElement>(null)
   useEffect(() => {
     if (focused !== undefined) {
       setAnswer(true)
       article.current?.scrollIntoView?.({ block: 'nearest' })
-      if (point.kind === 'native') article.current?.focus({ preventScroll: true })
+      if (point.kind === 'native' || point.kind === 'question') article.current?.focus({ preventScroll: true })
     }
   }, [focused, point.kind])
   const last = resume.delivery(point)
-  const hubRecord = hub?.records[point.key]
+  const hubRecord = hub?.records[point.key], sent = hubRecord?.outcome.state
+  // 回完的留着回执，不能再回答，也就没有展开收起；没送成的重新打开，写着为什么。其余听他的，没动过就看有没有正在送的。
+  const settled = sent === 'done' || sent === 'answered', open = settled || (answer ?? hubRecord !== undefined)
+  useEffect(() => { if (sent === 'failed') setAnswer(true) }, [sent])
   const cwd = point.sourceCwd
   const parts = cwd?.trim() ? cardExplainParts(point) : undefined
   const explain = useExplain(parts ? point.key : undefined,
@@ -234,17 +236,17 @@ function StuckCard({ point, resume, target, hub, t, now, focused, openSession, p
     <SourceLabel session={point.session} t={t} nameOnly /><span>{conclusion(point, { resume, hub, t, now })}</span></div>
   const text = point.kind === 'question' && point.session?.agent === 'codex' ? splitCodexReply(point.text)?.body ?? point.text : point.text
   const terminal = !!point.session && !!processes?.[point.session.agent].some(p => p.terminal && p.sessionId === point.session!.id)
-  return <article ref={article} tabIndex={point.native ? -1 : undefined} className={css.stuckCard} data-kind={point.native?.kind ?? point.kind}>
+  return <article ref={article} tabIndex={point.native || focused !== undefined ? -1 : undefined} className={css.stuckCard} data-kind={point.native?.kind ?? point.kind} data-focused={focused !== undefined ? '' : undefined}>
     <header><strong>▲ {pendingLabel(point, t)}</strong>
-      <SourceLabel session={point.session} cwd={cwd} t={t} />{point.native && point.session && <span className={css.sourceLabel}>· {nativeSessionTitle(point.session)}</span>}<small>{point.at === null ? '等待时间未知' : <MinuteText now={now} format={time => `已等 ${Math.max(0, Math.floor((time - point.at!) / 60_000))} 分钟`} />}</small></header>
+      <SourceLabel session={point.session} cwd={cwd} t={t} />{point.native && point.session && <span className={css.sourceLabel}>{nativeSessionTitle(point.session)}</span>}<small>{point.at === null ? '等待时间未知' : <MinuteText now={now} format={time => `已等 ${Math.max(0, Math.floor((time - point.at!) / 60_000))} 分钟`} />}</small></header>
     {point.kind === 'native' ? <NativeCardBody key={focused} openFailed={focused === undefined ? undefined : nativeFocus?.openFailed} point={point} t={t} openSession={openSession} terminal={terminal} /> : <><p className={css.stuckSummary}>{summaryText(text)}</p>
-    {point.card ? <div className={css.stuckActions}><button type="button" aria-expanded={answer} onClick={() => setAnswer(!answer)}>{answer ? '收起回答' : '继续'}</button></div>
+    {point.card ? !settled && <div className={css.stuckActions}><button type="button" aria-expanded={open} onClick={() => setAnswer(!open)}>{open ? '收起回答' : '去回答'}</button></div>
       : <ResumeButtons point={point} resume={resume} target={target} t={t} openSession={openSession} terminal={terminal} />}
     <OriginalText text={text} options={point.card?.options} /></>}
     {!point.card && <button type="button" className={css.stuckLink} onClick={() => dismiss(point)}>{t('deck.dismiss')}</button>}
     {explain && <button type="button" className={css.explainButton} aria-expanded={explain.open} onClick={explain.toggle}>{t(explain.open ? 'explain.cardClose' : 'explain.card')}</button>}
     {explain?.panel}
-    {point.card && hub && (answer || hubRecord) && <div className={css.hubAnswer}>
+    {point.card && hub && open && <div className={css.hubAnswer}>
       <RequestCard card={point.card} state={hub.cardState} t={t} focused={focused} {...(point.origin && { origin: point.origin })} /></div>}
   </article>
 }
@@ -255,10 +257,21 @@ export function StuckDeck({ points, filter, showAll, ...props }: DeckProps & {
   points: readonly StuckPoint[]; filter: string; showAll: () => void
 }) {
   const [expanded, setExpanded] = useState(false)
+  const handledFocus = useRef<string>()
   const { resume, hub } = props
   const nativeFocus = props.nativeFocus
   const focus = hub?.focus
-  useEffect(() => { if (focus || nativeFocus?.decisionId) setExpanded(true) }, [focus, nativeFocus])
+  useEffect(() => {
+    const nativeMatch = nativeFocus?.decisionId !== undefined && points.some(point => point.decisionId === nativeFocus.decisionId)
+    const hubMatch = focus !== undefined && (!focus.id || points.some(point => point.card?.id === focus.id))
+    const key = nativeMatch ? `native:${nativeFocus.sequence}:${nativeFocus.decisionId}`
+      : hubMatch ? `hub:${focus.sequence}:${focus.id}`
+        : undefined
+    if (key && handledFocus.current !== key) {
+      handledFocus.current = key
+      setExpanded(true)
+    }
+  }, [focus, nativeFocus, points])
   const visible = points.filter(point => filter === 'all' || point.session?.agent === filter)
   const others = points.filter(point => point.session && filter !== 'all' && point.session.agent !== filter && isWaiting(point, resume, hub)).length
   const latest = visible[0]
@@ -289,18 +302,18 @@ export function StuckDeck({ points, filter, showAll, ...props }: DeckProps & {
     return () => { live = false; clearInterval(timer) }
   }, [chat, sessionIds, foreground])
   if (!visible.length && !others) return null
-  return <section className={css.stuckDeck} data-monitor-region="stuck" aria-label="卡点提醒">
+  return <section className={css.stuckDeck} data-monitor-region="stuck" aria-label="等你处理">
     {latest && <button type="button" className={css.stackFold} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {!expanded && <><SourceLabel session={latest.session} t={props.t} nameOnly />
       <span className={css.stackConclusion} title={summary}>{summary}</span></>}
-      <span>{!expanded && visible.length > 1 && props.t(visible.slice(1).every(point => isWaiting(point, resume, hub)
-        && !resume.delivery(point) && !hub?.records[point.key]?.outcome) ? 'deck.morePending' : 'deck.more', { n: visible.length - 1 })}{' '}
-        {props.t(expanded ? 'deck.collapse' : 'deck.expand')}</span>
+      {!expanded && visible.length > 1 && <span className={css.stackMore}>{props.t(visible.slice(1).every(point => isWaiting(point, resume, hub)
+        && !resume.delivery(point) && !hub?.records[point.key]?.outcome) ? 'deck.morePending' : 'deck.more', { n: visible.length - 1 })}</span>}{' '}
+      <span className={css.stackToggle}>{props.t(expanded ? 'deck.collapse' : 'deck.expand')}</span>
     </button>}
     {(shown.length > 0 || others > 0) && <div className={css.stuckList}>
       {shown.map(point => <StuckCard key={point.key} point={point} {...props} target={point.session && targets.get(point.session.id)}
         focused={nativeFocus?.decisionId && point.decisionId === nativeFocus.decisionId ? nativeFocus.sequence : point.card && focus?.id === point.card.id ? focus.sequence : undefined} />)}
-      {!!others && <button type="button" className={css.stuckLink} onClick={showAll}>其他助手还有 {others} 个卡点 · 看全部</button>}
+      {!!others && <button type="button" className={css.stuckLink} onClick={showAll}>其他助手还有 {others} 件等你处理 · 看全部</button>}
     </div>}
   </section>
 }

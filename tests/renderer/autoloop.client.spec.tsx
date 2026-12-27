@@ -50,17 +50,20 @@ it('counts unanswered cards in the rail and the overview, and stays quiet when t
   const view = await mount(hub.bridge)
   expect(view.getByText(zh['autoloop.offline'])).toBeTruthy()
   expect(view.queryByRole('alert')).toBeNull()
-  expect(document.querySelector('[aria-label="卡点提醒"]')).toBeNull()
+  expect(document.querySelector('[aria-label="等你处理"]')).toBeNull()
   hub.push({ serviceId: 'local', running: true, cards: [] })
   expect(view.queryByText(zh['autoloop.offline'])).toBeNull()
   expect(document.querySelector('[data-autoloop-count]')).toBeNull()
   hub.push({ serviceId: 'local', running: true, cards: [ask, notice] })
   const rail = view.getByRole('navigation')
-  expect(within(rail).getByRole('button', { name: '等你决定 · 2' })).toBeTruthy()
-  const banner = document.querySelector<HTMLElement>('[aria-label="卡点提醒"]')!
-  expect(within(banner).getByRole('button', { name: /还有 1 个待处理/ })).toBeTruthy()
+  expect(within(rail).getByRole('button', { name: '等你处理 · 2' })).toBeTruthy()
+  const banner = document.querySelector<HTMLElement>('[aria-label="等你处理"]')!
+  expect(within(banner).getByRole('button', { name: /还有 1 件等你处理/ })).toBeTruthy()
   expect(banner.querySelector('[data-autoloop-card]')).toBeNull()
-  fireEvent.click(within(rail).getByRole('button', { name: '等你决定 · 2' }))
+  fireEvent.click(within(rail).getByRole('button', { name: '等你处理 · 2' }))
+  // 两张卡同一时刻创建，按固定标识排序 id=53 排在 id=98 前，点左栏按钮默认展开卡组并聚焦排第一的 53。
+  expect(banner.querySelector('[data-autoloop-card="53"][data-focused]')).toBeTruthy()
+  fireEvent.click(within(banner).getByRole('button', { name: '去回答' }))
   expect(banner.querySelector('[data-autoloop-card="98"]')).toBeTruthy()
   expect(within(banner).getByRole('button', { name: /先给我看/u }).textContent).toContain(zh['autoloop.recommended'])
   expect(within(banner).getByRole('button', { name: /现在发/u }).textContent).not.toContain(zh['autoloop.recommended'])
@@ -70,7 +73,7 @@ it('opens the overview on the card a notification points at', async () => {
   const hub = fakeBridge({ serviceId: 'local', running: true, cards: [ask, notice] })
   const view = await mount(hub.bridge)
   fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
-  expect(document.querySelector('[aria-label="卡点提醒"]')).toBeNull()
+  expect(document.querySelector('[aria-label="等你处理"]')).toBeNull()
   hub.focus(53)
   expect(document.querySelector('[data-autoloop-card="53"]')?.hasAttribute('data-focused')).toBe(true)
   expect(document.querySelector('[data-autoloop-card="98"][data-focused]')).toBeNull()
@@ -80,10 +83,10 @@ it('在线中台的旧请求仍计入全部，离线快照移走卡片', async (
   vi.spyOn(Date, 'now').mockReturnValue(now + 5 * 24 * 60 * 60_000)
   const hub = fakeBridge({ serviceId: 'local', running: true, cards: [ask] })
   const shell = await mount(hub.bridge)
-  expect(shell.getByRole('region', { name: '卡点提醒' }).textContent).toContain(ask.title)
+  expect(shell.getByRole('region', { name: '等你处理' }).textContent).toContain(ask.title)
   expect(shell.getByRole('button', { name: /^全部 1/u })).toBeTruthy()
   hub.push({ serviceId: null, running: false, cards: [] })
-  expect(shell.queryByRole('region', { name: '卡点提醒' })).toBeNull()
+  expect(shell.queryByRole('region', { name: '等你处理' })).toBeNull()
 })
 
 it('sends nothing until the confirmation, which names the option and the words', async () => {
@@ -134,7 +137,7 @@ it('keeps the result on the card: accepted, answered elsewhere, and why it faile
   // The hub drops an answered card; the result stays until the owner puts it away.
   hub.push({ serviceId: 'local', running: true, cards: cards.slice(1) })
   expect(within(card(1)).getByRole('status').getAttribute('data-state')).toBe('done')
-  expect(within(view.getByRole('navigation')).getByRole('button', { name: '等你决定 · 3' })).toBeTruthy()
+  expect(within(view.getByRole('navigation')).getByRole('button', { name: '等你处理 · 3' })).toBeTruthy()
   await choose(2)
   expect(within(card(2)).getByRole('status').textContent).toContain(zh['autoloop.answeredElsewhere'])
   await choose(3)
@@ -143,7 +146,7 @@ it('keeps the result on the card: accepted, answered elsewhere, and why it faile
   expect((within(card(3)).getByRole('button', { name: /现在发/u }) as HTMLButtonElement).disabled).toBe(false)
   await choose(4)
   expect(within(card(4)).getByRole('status').textContent).toContain('没有这个选项')
-  expect(within(view.getByRole('navigation')).getByRole('button', { name: '等你决定 · 2' })).toBeTruthy()
+  expect(within(view.getByRole('navigation')).getByRole('button', { name: '等你处理 · 2' })).toBeTruthy()
   fireEvent.click(within(card(1)).getByRole('button', { name: zh['autoloop.dismiss'] }))
   expect(card(1)).toBeNull()
 })
@@ -187,7 +190,7 @@ it('reads questions out of a receipt, and matches a hub card by title, body and 
 const session = (id: string, more: Partial<MonitorSession> = {}): MonitorSession => ({ id, agent: 'claude', surface: 'cli', status: 'running', title: '整理好读书周报再问我要不要发', cwd: '/Users/demo/Projects/demo-reading-weekly', startedAt: now, prompt: '', files: [], steps: [], ...more })
 const receipt = (title: string) => '待你处理：要你定一下\n\n```agent-autoloop\n' + JSON.stringify({ ask: [{ title, text: ask.text, options: ask.options, recommend: 1 }] }) + '\n```'
 
-it('同一会话的中台提问只列最新一张，无归属的卡片各自保留', async () => {
+it('同一会话的多张中台提问全部列出，无归属的卡片各自保留', async () => {
   const newer = { ...ask, createdAt: now + 1, id: 12, title: '新问题' }
   const other = { ...ask, id: 13, title: '独立问题' }
   const message = { id: 'a', role: 'assistant' as const, at: now, text: '```agent-autoloop\n' + JSON.stringify({ ask: [ask, newer] }) + '\n```' }
@@ -195,12 +198,14 @@ it('同一会话的中台提问只列最新一张，无归属的卡片各自保�
   const hub = fakeBridge({ running: true, serviceId: 'hub', cards: [ask, newer, other, { ...other, id: 14 }] })
   const view = await mount(hub.bridge, { running: 1, sessions: [source],
     conversations: { [source.id]: { sessionId: source.id, limited: false, messages: [message] } } })
-  const menu = view.getByText('需要关注 · 3').closest('details')!
+  const menu = view.container.querySelector('[data-attention-menu]')!
+  expect(menu.querySelector('summary')!.textContent).toBe('等你处理 · 4')
   fireEvent.click(menu.querySelector('summary')!)
-  expect(within(menu).queryByRole('button', { name: new RegExp(ask.title, 'u') })).toBeNull()
+  expect(within(menu).getByRole('button', { name: new RegExp(ask.title, 'u') })).toBeTruthy()
+  expect(within(menu).getByRole('button', { name: /新问题/u })).toBeTruthy()
   expect(within(menu).getAllByRole('button', { name: /独立问题/u })).toHaveLength(2)
   fireEvent.click(within(menu).getByRole('button', { name: /新问题/u }))
-  expect(view.getByRole('region', { name: '卡点提醒' }).querySelector('[data-autoloop-card="12"][data-focused]')).toBeTruthy()
+  expect(view.getByRole('region', { name: '等你处理' }).querySelector('[data-autoloop-card="12"][data-focused]')).toBeTruthy()
 })
 
 it('shows a question in the conversation as an answerable card when pending and a read-only card otherwise', async () => {
@@ -213,10 +218,10 @@ it('shows a question in the conversation as an answerable card when pending and 
   const hub = fakeBridge({ serviceId: 'local', running: true, cards: [ask] })
   const view = await mount(hub.bridge, monitor)
   const log = view.getByRole('log', { name: zh['monitor.chat'] })
-  expect(log.querySelector('[data-stream-id$="#new"]')?.textContent).toContain('▲ 停在这里等你')
-  expect(log.querySelector('[data-stream-id$="#old"]')?.textContent).not.toContain('▲ 停在这里等你')
+  expect(log.querySelector('[data-stream-id$="#new"]')?.textContent).toContain('▲ 等你处理')
+  expect(log.querySelector('[data-stream-id$="#old"]')?.textContent).not.toContain('▲ 等你处理')
   expect(log.querySelector('input')).toBeNull()
-  fireEvent.click(view.getByRole('button', { name: '继续' }))
+  fireEvent.click(view.getByRole('button', { name: '去回答' }))
   fireEvent.click(view.getByRole('button', { name: /先给我看/u }))
   await act(async () => fireEvent.click(view.getByRole('button', { name: zh['autoloop.confirmSend'] })))
   expect(hub.bridge.answer).toHaveBeenCalledWith(98, 1, undefined, 'local', 1, ask.digest)
@@ -236,10 +241,12 @@ it('marks the pending tool group and reveals its full path', async () => {
   const view = await mount(undefined, monitor)
   expect(view.getByText('▲ 等你选择')).toBeTruthy()
   const tools = view.getByRole('log').querySelector<HTMLElement>('[data-stream-id]')!
-  expect(tools.querySelector('summary')?.textContent).toContain('▲ 停在这里等你')
+  expect(tools.querySelector('summary')?.textContent).toContain('▲ 等你处理')
   // 「全部」里几个会话交错，工具行排在一段最前面时也写明是哪家、哪个会话。
   expect(tools.querySelector('summary [data-agent]')?.getAttribute('data-agent')).toBe('claude')
-  expect(tools.querySelector('footer, time')).toBeNull()
+  // 每段开头都写几点，工具行排在最前面时也一样，取这一组里最晚的。
+  expect(tools.querySelectorAll('time').length).toBe(1)
+  expect(tools.querySelector('summary [data-agent] time')?.textContent).toBe(new Date(now).toLocaleTimeString('zh-CN', { hour12: false }))
   // A tool row shows the file name; the whole path is the hover title.
   const target = tools.querySelector<HTMLElement>('[data-full-path]')!
   expect(target.textContent).toBe('build.ts')
@@ -253,7 +260,7 @@ it('lists a written question in the deck and marks its message', async () => {
   ] } } }
   const view = await mount(undefined, monitor)
   expect(view.getByText('▲ 等你回答')).toBeTruthy()
-  expect(view.getByRole('log').textContent).toContain('▲ 停在这里等你')
+  expect(view.getByRole('log').textContent).toContain('▲ 等你处理')
 })
 
 it('shows a long path by its file name with the full path on hover, and leaves short ones and addresses alone', () => {
@@ -289,17 +296,39 @@ it('正文和有序选项必须唯一匹配，历史提问和后续用户消息�
   const monitor = { running: 1, sessions: [session('claude:/a')], conversations: { ['claude:/a']: { sessionId: 'claude:/a', limited: false, messages } } }
   const hub = fakeBridge({ running: true, serviceId: 'one', cards: [other, ask] })
   const view = await mount(hub.bridge, monitor)
-  expect(view.getByRole('log').querySelector('[data-stream-id$="#old"]')?.textContent).not.toContain('停在这里等你')
-  expect(view.getByRole('log').querySelector('[data-stream-id$="#new"]')?.textContent).toContain('停在这里等你')
+  expect(view.getByRole('log').querySelector('[data-stream-id$="#old"]')?.textContent).not.toContain('等你处理')
+  expect(view.getByRole('log').querySelector('[data-stream-id$="#new"]')?.textContent).toContain('等你处理')
   hub.push({ running: true, serviceId: 'one', cards: [ask, { ...ask, id: 7 }] })
-  expect(view.getByRole('log').textContent).not.toContain('停在这里等你')
+  expect(view.getByRole('log').textContent).not.toContain('等你处理')
   cleanup()
   const later = await mount(hub.bridge, { ...monitor, conversations: { [monitor.conversations['claude:/a'].sessionId]: { ...monitor.conversations['claude:/a'], messages: [
     ...messages, { id: 'u', role: 'user', text: '我已处置', at: now + 1 },
   ] } } })
   hub.push({ running: true, serviceId: 'one', cards: [ask] })
   expect(within(later.getByRole('log')).queryByRole('textbox')).toBeNull()
-  expect(later.getByRole('log').textContent).not.toContain('停在这里等你')
+  expect(later.getByRole('log').textContent).not.toContain('等你处理')
+})
+
+// 防什么：发送失败后点「收起回答」，按钮变回「去回答」，回答区却还开着；已经回完的，还留着一个点了没用的「去回答」。
+it('没送成的写着原因、能收起再打开；回完的只留回执，没有「去回答」', async () => {
+  let reply: AutoloopAnswerResult = { ok: false, reason: 'network' }
+  const hub = fakeBridge({ serviceId: 'local', running: true, cards: [ask] }, async () => reply), view = await mount(hub.bridge)
+  const deck = within(view.getByRole('region', { name: '等你处理' }))
+  const send = async () => {
+    fireEvent.click(deck.getByRole('button', { name: /现在发/u }))
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: zh['autoloop.confirmSend'] })) })
+  }
+  fireEvent.click(deck.getByRole('button', { name: '去回答', expanded: false }))
+  await send()
+  expect(deck.getByRole('status').getAttribute('data-state')).toBe('failed')
+  fireEvent.click(deck.getByRole('button', { name: '收起回答', expanded: true }))
+  expect(deck.queryByRole('textbox')).toBeNull()
+  fireEvent.click(deck.getByRole('button', { name: '去回答', expanded: false }))
+  expect(deck.getByRole('textbox')).toBeTruthy()
+  reply = { ok: true }
+  await send()
+  expect(deck.getByRole('status').getAttribute('data-state')).toBe('done')
+  expect(deck.queryByRole('button', { name: /^(?:去|收起)回答$/u })).toBeNull()
 })
 
 it('已提交的回执保留原卡结果，同内容的新卡只在总览待答', async () => {
@@ -307,11 +336,11 @@ it('已提交的回执保留原卡结果，同内容的新卡只在总览待答'
   const hub = fakeBridge({ running: true, serviceId: 'one', cards: [ask] })
   const view = await mount(hub.bridge, { running: 1, sessions: [session('claude:/a', { decisionMessage: message })],
     conversations: { ['claude:/a']: { sessionId: 'claude:/a', limited: false, messages: [message] } } })
-  fireEvent.click(view.getByRole('button', { name: '继续' }))
+  fireEvent.click(view.getByRole('button', { name: '去回答' }))
   fireEvent.click(view.getByRole('button', { name: /先给我看/u }))
   await act(async () => fireEvent.click(within(view.getByRole('dialog')).getByText(zh['autoloop.confirmSend'])))
   hub.push({ running: true, serviceId: 'one', cards: [{ ...ask, id: 7 }] })
-  expect(view.getByRole('log').textContent).not.toContain('停在这里等你')
+  expect(view.getByRole('log').textContent).not.toContain('等你处理')
   expect(view.getByRole('navigation').querySelector('[data-autoloop-count="1"]')).toBeTruthy()
   fireEvent.click(within(view.getByRole('status')).getByRole('button', { name: zh['autoloop.dismiss'] }))
   expect(view.queryByText(/已回复：先给我看/)).toBeNull()
@@ -323,15 +352,15 @@ it('两个会话的末条回执都指向同一张卡时，只能从总览回答'
   const hub = fakeBridge({ running: true, serviceId: 'one', cards: [ask] })
   const view = await mount(hub.bridge, { running: 2, sessions,
     conversations: { [sessions[0]!.id]: { sessionId: sessions[0]!.id, limited: false, messages: [message] } } })
-  expect(view.getByRole('region', { name: '卡点提醒' }).textContent).toContain('自动化中台')
+  expect(view.getByRole('region', { name: '等你处理' }).textContent).toContain('自动化中台')
   expect(within(view.getByRole('log')).queryByRole('textbox')).toBeNull()
-  expect(view.getByRole('log').textContent).not.toContain('停在这里等你')
+  expect(view.getByRole('log').textContent).not.toContain('等你处理')
   const filters = within(view.getByRole('group', { name: zh['monitor.filter'] }))
   expect(filters.getByRole('button', { name: /^全部 1/u })).toBeTruthy()
   fireEvent.click(filters.getByRole('button', { name: 'Claude Code' }))
-  expect(view.queryByRole('region', { name: '卡点提醒' })).toBeNull()
+  expect(view.queryByRole('region', { name: '等你处理' })).toBeNull()
   hub.focus(ask.id)
-  const banner = document.querySelector<HTMLElement>('[aria-label="卡点提醒"]')!
+  const banner = document.querySelector<HTMLElement>('[aria-label="等你处理"]')!
   expect(within(banner).getByRole('textbox')).toBeTruthy()
 })
 
@@ -355,13 +384,13 @@ it.each([false, true])('旧回执不会在 11 号关闭后改绑同内容的 12 
   const source = session('codex:/a', { agent: 'codex', decisionMessage: message })
   const view = await mount(hub.bridge, { running: 1, sessions: [source],
     conversations: { [source.id]: { sessionId: source.id, limited: false, messages: [message] } } })
-  expect(view.getByRole('log').textContent?.includes('停在这里等你')).toBe(!ambiguous)
+  expect(view.getByRole('log').textContent?.includes('等你处理')).toBe(!ambiguous)
   hub.push({ running: true, serviceId: 'one', cards: [first, second] })
   hub.push({ running: true, serviceId: 'one', cards: [second] })
   expect(within(view.getByRole('log')).queryByRole('textbox')).toBeNull()
-  expect(view.getByRole('log').textContent).not.toContain('停在这里等你')
+  expect(view.getByRole('log').textContent).not.toContain('等你处理')
   hub.focus(12)
-  expect(document.querySelector('[aria-label="卡点提醒"] [data-autoloop-card="12"] input')).toBeTruthy()
+  expect(document.querySelector('[aria-label="等你处理"] [data-autoloop-card="12"] input')).toBeTruthy()
   view.unmount()
   const reopened = await mount(hub.bridge, { running: 1, sessions: [source],
     conversations: { [source.id]: { sessionId: source.id, limited: false, messages: [message] } } })
@@ -377,14 +406,15 @@ it('已隐藏的来源仍参与跨会话判重，可见会话和关注菜单不�
   const view = await mount(hub.bridge, { running: 2, sessions: [source, hidden],
     conversations: { [source.id]: { sessionId: source.id, limited: false, messages: [message] } } }, { get, set: get })
   expect(within(view.getByRole('group', { name: zh['monitor.filter'] })).queryByRole('button', { name: /Codex/ })).toBeNull()
-  expect(view.getByRole('region', { name: '卡点提醒' }).textContent).toContain('自动化中台')
-  expect(view.getByRole('log').textContent).not.toContain('停在这里等你')
-  const menu = view.getByText(zh['monitor.attention'] + ' · 1').closest('details')!
+  expect(view.getByRole('region', { name: '等你处理' }).textContent).toContain('自动化中台')
+  expect(view.getByRole('log').textContent).not.toContain('等你处理')
+  const menu = view.container.querySelector('[data-attention-menu]')!
+  expect(menu.querySelector('summary')!.textContent).toBe(zh['monitor.attention'] + ' · 1')
   fireEvent.click(menu.querySelector('summary')!)
   const item = within(menu).getByRole('button')
   expect(item.textContent).toContain('自动化中台 · ' + ask.title)
   fireEvent.click(item)
-  expect(view.getByRole('region', { name: '卡点提醒' }).querySelector(`[data-autoloop-card="${ask.id}"] input`)).toBeTruthy()
+  expect(view.getByRole('region', { name: '等你处理' }).querySelector(`[data-autoloop-card="${ask.id}"] input`)).toBeTruthy()
 })
 
 it('确认框保留原服务和版本，展示正文并在过期时提示重新确认', async () => {
@@ -489,9 +519,9 @@ it('切走先前会话后，扫描到的回执仍标记待答，卡关闭后两�
   const hub = fakeBridge({ running: true, serviceId: 'one', cards: [ask] })
   const view = await mount(hub.bridge, { running: 2, sessions: [scanned, session('claude:/b')],
     conversations: { [scanned.id]: { sessionId: scanned.id, limited: false, messages: [scanned.decisionMessage!] } } })
-  expect(view.getByRole('region', { name: '卡点提醒' }).textContent).toContain('Claude Code')
+  expect(view.getByRole('region', { name: '等你处理' }).textContent).toContain('Claude Code')
   hub.push({ running: true, serviceId: 'one', cards: [] })
-  expect(view.queryByRole('region', { name: '卡点提醒' })).toBeNull()
+  expect(view.queryByRole('region', { name: '等你处理' })).toBeNull()
   ingestLines(draft, JSON.stringify({ type: 'user', message: { content: '继续工作' } }), now)
   expect(publishDrafts([draft], now).sessions[0]?.decisionMessage).toBeNull()
 })
@@ -523,8 +553,8 @@ it('切走已回答的先前的 Codex 会话后，新会话仍能独占自己的
     useMonitor={select => select(monitor)} autoloopBridge={hub.bridge} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />
   const view = render(ui({ running: 2, sessions: [old, next], conversations: { [conversation.sessionId]: conversation } }))
   await act(async () => {})
-  fireEvent.click(view.getByRole('button', { name: /等你决定.*展开/u }))
-  fireEvent.click(view.getByRole('button', { name: '继续' }))
+  fireEvent.click(view.getByRole('button', { name: /等你处理.*展开/u }))
+  fireEvent.click(view.getByRole('button', { name: '去回答' }))
   fireEvent.click(view.getByRole('button', { name: /先给我看/u }))
   await act(async () => fireEvent.click(within(view.getByRole('dialog')).getByText(zh['autoloop.confirmSend'])))
   fireEvent.click(within(view.getByRole('group', { name: zh['monitor.filter'] })).getByRole('button', { name: /Claude Code/ }))
@@ -532,8 +562,8 @@ it('切走已回答的先前的 Codex 会话后，新会话仍能独占自己的
   view.rerender(ui({ running: 2, sessions: [old, { ...next, decisionMessage: message }],
     conversations: { [next.id]: { sessionId: next.id, limited: false, messages: [message] } } }))
   hub.push({ running: true, serviceId: 'one', cards: [{ ...ask, id: 12, createdAt: now + 1000, digest: 'c'.repeat(64) }] })
-  expect(view.getByRole('region', { name: '卡点提醒' }).textContent).toContain(ask.title)
-  expect(view.getByRole('log').textContent).toContain('停在这里等你')
+  expect(view.getByRole('region', { name: '等你处理' }).textContent).toContain(ask.title)
+  expect(view.getByRole('log').textContent).toContain('等你处理')
 })
 
 it.each([true, false])('通知卡响应丢失后区分确认处理与撤销，已确认为 %s', async acknowledged => {
@@ -615,20 +645,20 @@ it('多项派活回执按每张卡汇总所有候选，重复来源只在全部�
   const hub = fakeBridge({ running: true, serviceId: 'hub', cards: [ask] })
   const view = await mount(hub.bridge, monitor)
   const filter = (name: RegExp) => within(view.getByRole('group', { name: zh['monitor.filter'] })).getByRole('button', { name })
-  expect(view.getByRole('region', { name: '卡点提醒' }).textContent).toContain('自动化中台')
-  expect(view.getByRole('log').textContent).not.toContain('停在这里等你')
+  expect(view.getByRole('region', { name: '等你处理' }).textContent).toContain('自动化中台')
+  expect(view.getByRole('log').textContent).not.toContain('等你处理')
   // 还没关联到会话的中台请求，调度中心在“全部”里也要算进“等你”，和上面两处对得上。
   const waitCell = () => view.container.querySelector('[data-dispatch-wave] [data-kind="wait"]')!
   expect(waitCell().querySelector('b')!.textContent).toBe('1')
-  expect(waitCell().textContent).toContain('来源未确定')
-  expect(waitCell().textContent).toContain('等你决定')
+  expect(waitCell().textContent).toContain('自动化中台')
+  expect(waitCell().textContent).toContain('等你处理')
   fireEvent.click(filter(/^Claude Code/u))
-  expect(view.queryByText('▲ 等你决定')).toBeNull()
+  expect(view.queryByText('▲ 等你处理')).toBeNull()
   expect(waitCell().querySelector('b')!.textContent).toBe('0')
   hub.push({ running: true, serviceId: 'hub', cards: [ask, y] })
   fireEvent.click(filter(/^Codex/u))
-  expect(view.getByRole('region', { name: '卡点提醒' }).textContent).toContain(y.title)
-  expect(view.getByRole('log').querySelector('[data-stream-id="A#a"] header')?.textContent).toContain('▲ 停在这里等你')
+  expect(view.getByRole('region', { name: '等你处理' }).textContent).toContain(y.title)
+  expect(view.getByRole('log').querySelector('[data-stream-id="A#a"] header')?.textContent).toContain('▲ 等你处理')
   expect(filter(/^全部 2/u)).toBeTruthy()
   expect(filter(/^Codex 1/u)).toBeTruthy()
 })
@@ -638,13 +668,13 @@ it.each(['版本', '摘要', '服务', '编号'])('中台草稿跨新卡、折�
   const view = await mount(hub.bridge)
   const filter = (name: RegExp) => within(view.getByRole('group', { name: zh['monitor.filter'] })).getByRole('button', { name })
   const original = () => within(view.getByText(ask.title, { exact: false, selector: 'p' }).closest('article')!)
-  const open = () => fireEvent.click(original().getByRole('button', { name: '继续' }))
+  const open = () => fireEvent.click(original().getByRole('button', { name: '去回答' }))
   open()
   fireEvent.change(original().getByRole('textbox'), { target: { value: '再核对一遍' } })
   fireEvent.click(view.getByRole('button', { name: '收起', expanded: true }))
   hub.push({ running: true, serviceId: 'hub', cards: [ask, { ...notice, createdAt: now + 1 }] })
   expect(view.queryByRole('textbox')).toBeNull()
-  fireEvent.click(view.getByRole('button', { name: /还有 1 个待处理/u }))
+  fireEvent.click(view.getByRole('button', { name: /还有 1 件等你处理/u }))
   open()
   expect((original().getByRole('textbox') as HTMLInputElement).value).toBe('再核对一遍')
   fireEvent.click(filter(/^Codex/u))
@@ -663,7 +693,7 @@ it('服务轮询离线后恢复同一张卡的草稿，在线确认关闭后清�
   const live = { running: true, serviceId: 'hub', cards: [ask] }
   const hub = fakeBridge(live)
   const view = await mount(hub.bridge)
-  const open = () => fireEvent.click(view.getByRole('button', { name: '继续' }))
+  const open = () => fireEvent.click(view.getByRole('button', { name: '去回答' }))
   open()
   fireEvent.change(view.getByRole('textbox'), { target: { value: '未提交的答复' } })
   hub.push({ running: false, serviceId: null, cards: [] })
@@ -689,41 +719,43 @@ it('已观察到跨会话歧义的卡在一方答复、掉线及重开窗口后�
   const second = await mount(hub.bridge, { running: 0, sessions: [{ ...a, decisionMessage: null }, b] })
   const filter = (pattern: RegExp) => within(second.getByRole('group', { name: zh['monitor.filter'] })).getByRole('button', { name: pattern })
   fireEvent.click(filter(/^Claude Code/u))
-  expect(second.queryByText('▲ 等你决定')).toBeNull()
+  expect(second.queryByText('▲ 等你处理')).toBeNull()
   fireEvent.click(filter(/^全部 1/u))
-  expect(second.getByText('▲ 等你决定')).toBeTruthy()
+  expect(second.getByText('▲ 等你处理')).toBeTruthy()
   hub.push({ ...live, cards: [] })
   hub.push(live)
   fireEvent.click(filter(/^Claude Code 1/u))
-  expect(second.getByText('▲ 等你决定')).toBeTruthy()
+  expect(second.getByText('▲ 等你处理')).toBeTruthy()
 })
 
 it.each([
-  [{ ok: true }, '已处理：重新执行'],
-  [{ ok: false, reason: 'answered' }, '已在别处处理'],
-  [{ ok: false, reason: 'rejected', message: '选项过期' }, '没发出去：选项过期'],
-] as const)('折叠后只留最新卡的来源与一句结论 %j', async (result, expected) => {
-  const hub = fakeBridge({ running: true, serviceId: 'hub', cards: [notice, { ...ask, createdAt: now - 1 }] }, async () => result)
+  [{ ok: true }, '自动化中台等你处理还有 1 条 展开 ▾'],
+  [{ ok: false, reason: 'answered' }, '自动化中台等你处理还有 1 条 展开 ▾'],
+  [{ ok: false, reason: 'rejected', message: '选项过期' }, '自动化中台没发出去：选项过期还有 1 件等你处理 展开 ▾'],
+] as const)('折叠后待处理在前、已处理回执排到后面，发送失败则留在首位 %j', async (result, expectedRow) => {
+  // notice 创建更早，按等得最久排第一；处理成功后回执退到仍待处理的 ask 之后，发送失败则继续留在首位。
+  const hub = fakeBridge({ running: true, serviceId: 'hub', cards: [{ ...notice, createdAt: now - 1 }, { ...ask, createdAt: now }] }, async () => result)
   const shell = await mount(hub.bridge)
   hub.focus(notice.id)
   const card = within(document.querySelector<HTMLElement>('[data-autoloop-card="' + notice.id + '"]')!)
   fireEvent.change(card.getByRole('textbox'), { target: { value: '重新执行' } })
   fireEvent.click(card.getByRole('button', { name: zh['autoloop.acknowledge'] }))
   await act(async () => fireEvent.click(within(shell.getByRole('dialog')).getByText(zh['autoloop.confirmSend'])))
-  const deck = within(shell.getByRole('region', { name: '卡点提醒' }))
+  const deck = within(shell.getByRole('region', { name: '等你处理' }))
   fireEvent.click(deck.getByRole('button', { name: '收起', expanded: true }))
   const row = deck.getByRole('button', { name: /展开/u })
-  expect(row.textContent).toBe('自动化中台' + expected + '还有 1 个待处理 展开 ▾')
+  expect(row.textContent).toBe(expectedRow)
   expect(deck.getAllByRole('button')).toHaveLength(1)
 })
 
 it('折叠内含已回复的旧卡时用中性条数', async () => {
-  const hub = fakeBridge({ serviceId: 'hub', running: true, cards: [ask, { ...notice, createdAt: now + 1 }] })
+  // notice 创建更早排第一（等你确认），ask 较晚且已回复排第二，折叠条后半段显示中性「还有 1 条」。
+  const hub = fakeBridge({ serviceId: 'hub', running: true, cards: [{ ...notice, createdAt: now - 1 }, { ...ask, createdAt: now }] })
   const shell = await mount(hub.bridge)
   hub.focus(ask.id)
   fireEvent.click(shell.getByRole('button', { name: /先给我看/u }))
   await act(async () => fireEvent.click(within(shell.getByRole('dialog')).getByText(zh['autoloop.confirmSend'])))
-  const deck = within(shell.getByRole('region', { name: '卡点提醒' }))
+  const deck = within(shell.getByRole('region', { name: '等你处理' }))
   fireEvent.click(deck.getByRole('button', { name: '收起', expanded: true }))
   expect(deck.getByRole('button', { name: /展开/u }).textContent).toBe('自动化中台等你确认还有 1 条 展开 ▾')
 })
@@ -732,7 +764,7 @@ it.each(['同卡', '换版', '换服务', '已结束'])('窗口重载后核对�
   const live = { running: true, serviceId: 'hub', cards: [ask] }
   const hub = fakeBridge(live)
   const first = await mount(hub.bridge)
-  fireEvent.click(first.getByRole('button', { name: '继续' }))
+  fireEvent.click(first.getByRole('button', { name: '去回答' }))
   fireEvent.change(first.getByRole('textbox'), { target: { value: '保留这段未提交文字' } })
   first.unmount()
   hub.push({ running: false, serviceId: null, cards: [] })
@@ -743,7 +775,7 @@ it.each(['同卡', '换版', '换服务', '已结束'])('窗口重载后核对�
   if (scenario === '已结束') hub.push(live)
   const fold = next.container.querySelector<HTMLElement>('[data-monitor-region="stuck"] > button[aria-expanded="false"]')
   if (fold) fireEvent.click(fold)
-  fireEvent.click(next.getByRole('button', { name: '继续' }))
+  fireEvent.click(next.getByRole('button', { name: '去回答' }))
   expect((next.getByRole('textbox') as HTMLInputElement).value).toBe(scenario === '同卡' ? '保留这段未提交文字' : '')
   if (scenario !== '同卡') expect(sessionStorage.getItem('dsh-monitor-autoloop-drafts')).toBeNull()
   expect(hub.bridge.answer).not.toHaveBeenCalled()
@@ -786,4 +818,29 @@ it.each([true, false])('中台已配置为 %s 时，离线标记、隐私说明�
   fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
   expect(view.container.textContent?.includes(zh['monitor.privacyHub'])).toBe(configured)
   expect(view.container.textContent?.includes(zh['monitor.sourcesHubNote'])).toBe(configured)
+})
+
+it('请求卡未展开时按钮叫「去回答」，点开和收起焦点留在原按钮且卡片顺序不变', async () => {
+  const second = { ...notice, id: 99, createdAt: now + 1 }
+  const hub = fakeBridge({ serviceId: 'hub', running: true, cards: [ask, second] })
+  const view = await mount(hub.bridge)
+  const deck = view.getByRole('region', { name: '等你处理' })
+  const cards = () => [...deck.querySelectorAll(':scope > div > article')].map(card => card.querySelector('p')?.textContent)
+  const before = cards()
+  expect(before).toHaveLength(2)
+  expect(within(deck).queryByRole('button', { name: '继续' })).toBeNull()
+  const buttons = within(deck).getAllByRole('button', { name: '去回答', expanded: false })
+  expect(buttons).toHaveLength(2)
+  const target = buttons[0]!
+  target.focus()
+  fireEvent.click(target)
+  expect(target.textContent).toBe('收起回答')
+  expect(target.getAttribute('aria-expanded')).toBe('true')
+  expect(document.activeElement).toBe(target)
+  expect(cards()).toEqual(before)
+  fireEvent.click(target)
+  expect(target.textContent).toBe('去回答')
+  expect(target.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(target)
+  expect(cards()).toEqual(before)
 })

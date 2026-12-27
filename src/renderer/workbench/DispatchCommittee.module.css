@@ -1,24 +1,61 @@
-/* 项目成立委员会：和聊天、分工页同一张卡片。颜色、字体都用调度页根上定的那几个变量，这里只排版。 */
-.body { position: relative; display: flex; flex: 1; flex-direction: column; gap: 18px; min-height: 0; padding: 16px 20px 24px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
-.body > * { flex: none; min-width: 0; }
+/* 立项各步：和分工页同一张卡片。颜色、字体都用调度页根上定的那几个变量，这里只排版。 */
+/* 两栏：左边自己滚，右边是资料，中间一条细线；窄了资料排到下面，整页一起滚。 */
+.desk { composes: moreBelow from './MoreBelow.module.css'; display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) clamp(320px, 30%, 520px); min-height: 0; }
+.desk[data-even] { grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.85fr); }
+.body, .side { composes: moreBelow from './MoreBelow.module.css'; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+/* 滚动条固定留 11 像素，和左右边距一起算，出不出现右边都对齐。 */
+.body { position: relative; flex: 1; padding: 16px 9px 28px 20px; }
+/* 正文按自己的宽度排，由里面这一层来量：量宽度的框直接摆在会换列数的 .desk 上，窗口从小拉大时浏览器会漏排里面的字，左边整片空白。 */
+.flow { display: flex; flex-direction: column; gap: 16px; container-type: inline-size; }
+.side { padding: 16px 9px 28px 20px; border-left: 1px solid var(--edge); }
+:is(.desk, .body, .side)::-webkit-scrollbar { width: 11px; }
+:is(.desk, .body, .side)::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 6px; background: color-mix(in srgb, var(--s-ink) 32%, transparent) content-box; }
+.flow > * { flex: none; min-width: 0; }
+.flow > section { margin-top: 2px; }
+/* 标题旁状态标签：实底和虚线框用一样的高和内边距，虚线框不显挤。 */
+.head > [data-s] { display: inline-flex; align-items: center; justify-content: center; height: 20px; padding: 0 7px; line-height: 16px; }
+/* 一段接一段往下排；宽屏侧栏显式分两列。 */
+.sideCols { display: grid; gap: 0; align-items: start; }
+.sideCol { min-width: 0; }
+.sideCol > section + section, .opinions + section, .sideCol + .sideCol > section:first-child { margin-top: 28px; }
+/* 确认和创建页后面的两段：够宽就并排，各占一列。 */
+.rest { display: grid; gap: 28px; align-items: start; }
+.rest > * { min-width: 0; }
 .wrap { display: flex; flex: 1; flex-direction: column; min-height: 0; margin: 0; }
-.lead { color: var(--ink); font-size: 15px; line-height: 24px; text-wrap: pretty; }
+/* 标题行和进度：做完的打勾，正在这一步的加粗。 */
+.lead { display: grid; gap: 10px; }
+.lead > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.lead > div > span { color: var(--s-dim); font-size: 13px; line-height: 20px; }
+.lead ol { display: flex; flex-wrap: wrap; gap: 6px 10px; margin: 0; padding: 0; list-style: none; }
+.lead li { display: inline-flex; align-items: center; gap: 7px; color: var(--s-dim); font: 12px/18px var(--mono); }
+.lead li + li::before { width: 18px; margin-right: 3px; border-top: 1px solid var(--s-dim); content: ''; }
+.lead li[data-state='done'] { color: var(--s-ink); }
+.lead li[data-state='doing'] { color: var(--s-ink); font-weight: 600; }
 .title { font-size: 17px; line-height: 24px; font-weight: 600; }
-.text { max-width: 660px; color: var(--muted); font-size: 14px; line-height: 22px; text-wrap: pretty; }
-.title + .text { margin-top: -12px; }
-.dim { color: var(--s-dim); font-size: 13px; line-height: 18px; }
+.text { max-width: 48em; color: var(--muted); font-size: 14px; line-height: 22px; text-wrap: pretty; }
+.dim { color: var(--s-dim); font-size: 13px; line-height: 18px; text-wrap: pretty; }
 .lost { color: var(--s-err); font-size: 14px; line-height: 22px; text-wrap: pretty; }
-.alert { margin: 6px 0 0; color: var(--s-err); font-size: 13px; line-height: 18px; }
+.alert { margin: 6px 0 0; color: var(--s-err); font-size: 13px; line-height: 18px; text-wrap: pretty; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 /* 底部固定的一条，和任务细节底部同一种样子。 */
-.foot { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 12px 20px 16px; border-top: 1px solid var(--s-ink); background: var(--raised); }
-.foot > .input { flex: 1 1 240px; }
+.foot { display: flex; flex: none; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; margin: 0; padding: 12px 20px 16px; border-top: 1px solid var(--s-ink); background: var(--raised); }
 .foot > .lost { flex-basis: 100%; margin: 0; }
-.foot .why { flex: 1 1 auto; padding: 4px 0; border: 0; background: transparent; color: var(--s-run); font-size: 13px; line-height: 18px; text-align: end; }
-/* 一行的输入框：和决定记录的搜索框同一种样子。 */
-.body .input, .foot .input { min-width: 0; height: 30px; margin: 0; padding: 0 10px; border: 1px solid var(--s-ink); border-radius: 0; background: var(--ws); color: var(--ink); font: 14px/20px -apple-system, 'PingFang SC', sans-serif; appearance: none; }
+.foot .why { margin-right: 8px; padding: 4px 0; border: 0; background: transparent; color: var(--s-run); font-size: 13px; line-height: 18px; text-align: start; text-decoration: underline; text-underline-offset: 3px; }
+/* 底部写字的框：字多自己长高，宽度上限 360，紧挨提交按钮。 */
+.foot .say { field-sizing: content; width: min(100%, 360px); max-width: 360px; min-width: 0; min-height: 30px; max-height: 128px; margin: 0; padding: 4px 10px; border: 1px solid var(--s-ink); border-radius: 0; background: var(--ws); color: var(--ink); font: 14px/20px -apple-system, 'PingFang SC', sans-serif; resize: none; appearance: none; }
+.foot .say:disabled { border-color: var(--s-rule); }
+.say::placeholder { color: var(--s-dim); }
+.foot > .say { align-self: center; flex: 0 1 360px; }
+.note { display: flex; flex: 0 1 460px; flex-wrap: wrap; align-items: flex-end; gap: 6px 8px; min-width: min(100%, 260px); max-width: 100%; margin: 0; }
+.note > .say { flex: 1 1 200px; width: auto; max-width: 360px; }
+.note > button { flex: none; min-height: 30px; }
+.note > p { flex: 1 0 100%; margin: 0; }
+/* 「取消立项」紧跟在补充按钮旁边，和输入框第一行对齐，不甩到屏幕最右角。 */
+.note + button { align-self: flex-start; min-height: 30px; margin-left: 4px; }
+/* 一行的输入框：和决定记录的搜索框同一种样子，最宽 360。 */
+.body .input { width: min(100%, 360px); max-width: 360px; min-width: 0; height: 30px; margin: 0; padding: 0 10px; border: 1px solid var(--s-ink); border-radius: 0; background: var(--ws); color: var(--ink); font: 14px/20px -apple-system, 'PingFang SC', sans-serif; appearance: none; }
 .input::placeholder { color: var(--s-dim); }
-.body .input:focus-visible, .foot .input:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
+.body .input:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
 .body .input[aria-invalid='true'] { border-color: var(--s-err); }
 
 /* 首页 */
@@ -26,30 +63,35 @@
 .body .idea textarea { field-sizing: content; flex-basis: 100%; order: -1; height: auto; min-height: 78px; max-height: 220px; padding: 4px 6px; }
 .body .idea > button:first-of-type { margin-right: 0; }
 .idea > button[type='submit'] { margin-left: auto; }
-.members { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 20px; }
+/* 想法和提交以后的流程并排。 */
+.start { display: grid; gap: 22px; }
+.start .will li { padding: 6px 0; }
+.members { display: flex; flex-wrap: wrap; gap: 10px 32px; }
 .members li { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .members li > span:last-child { display: grid; min-width: 0; }
 .members b { overflow: hidden; color: var(--c); font: 600 13px/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .members small { color: var(--s-dim); font-size: 12px; line-height: 18px; }
 .members small[data-off] { color: var(--s-run); font-weight: 600; }
-.body .past { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 1px 12px; align-items: center; width: 100%; padding: 9px 6px 10px; border: 0; border-bottom: 1px solid var(--edge); background: transparent; text-align: start; }
-.pastTop { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.pastTop strong { min-width: 0; overflow: hidden; font-size: 14px; line-height: 20px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.past time { color: var(--s-dim); font-size: 12px; }
-.pastText { grid-column: 1 / -1; overflow: hidden; color: var(--muted); font-size: 13px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 单选：方框里填实才是选中，不只靠颜色。 */
 .body input[type='radio'] { flex: none; width: 13px; height: 13px; margin: 0; border: 1px solid var(--s-ink); border-radius: 0; background: transparent; appearance: none; cursor: pointer; }
 .body input[type='radio']:checked { background: var(--s-ink); box-shadow: inset 0 0 0 2px var(--raised); }
 .body input[type='radio']:focus-visible { outline: none; }
+.questions { display: grid; gap: 22px 24px; }
 .question { min-width: 0; margin: 0; padding: 0; border: 0; }
-.question legend { padding: 0 0 8px; font-size: 14px; line-height: 20px; font-weight: 600; }
-.picks { display: flex; flex-wrap: wrap; gap: 8px; }
+.question legend { padding: 0 0 8px; font-size: 14px; line-height: 20px; font-weight: 600; text-wrap: pretty; }
+.picks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.picks > .input { flex: 0 1 360px; width: min(100%, 360px); max-width: 360px; }
+/* 评估前查资料：一句能改的问题，字多自己长高。 */
+.lookup { display: grid; gap: 10px; }
+.lookup h4 { font-size: 14px; line-height: 20px; font-weight: 600; }
+.body .query { field-sizing: content; width: 100%; max-width: 48em; min-width: 0; min-height: 54px; max-height: 220px; margin: 0; padding: 6px 10px; border: 1px solid var(--s-ink); border-radius: 0; background: var(--ws); color: var(--ink); font: 14px/20px -apple-system, 'PingFang SC', sans-serif; resize: none; appearance: none; }
+.lookup .dim { max-width: 52em; text-wrap: pretty; }
+.asking { padding-top: 10px; }
 .pick { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 12px 3px 9px; border: 1px solid var(--s-rule); font-size: 14px; line-height: 20px; cursor: pointer; }
 .pick:has(:checked) { border-color: var(--s-ink); font-weight: 600; }
 .pick:has(:focus-visible), .option:has(:focus-visible) { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
 :global([data-dsh-workbench][data-theme='night']) .pick:not(:has(:checked)) { border-color: color-mix(in srgb, var(--s-ink) 50%, transparent); }
-.picks > .input { flex: 1 1 160px; max-width: 320px; }
 
 /* 开会、建项目：一行一件，右边写到哪了。 */
 .mark { display: inline-grid; flex: none; place-items: center; width: 14px; height: 14px; border: 1px solid var(--s-ink); font-style: normal; }
@@ -57,151 +99,329 @@
 .mark[data-state='doing'] { box-shadow: inset 0 0 0 3px var(--raised); background: var(--s-ink); }
 .mark[data-state='todo'] { border-color: var(--s-dim); border-style: dashed; }
 .mark[data-state='broken'] { border-color: var(--s-err); background: var(--s-err); color: var(--s-bg); }
-.seats, .build { max-width: 660px; margin: 0; padding: 0; border-top: 1px solid var(--s-ink); list-style: none; }
-.seats li { display: grid; grid-template-columns: 32px minmax(0, 1fr) max-content; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--edge); }
-.seats li > span:nth-child(2) { display: grid; min-width: 0; }
-.seats b { color: var(--c); font: 600 13px/18px var(--mono); }
-.seats small { color: var(--s-dim); font-size: 12px; line-height: 18px; }
-.seats em, .build em { display: inline-flex; align-items: center; gap: 7px; color: var(--s-dim); font: normal 12px/18px var(--mono); }
-.seats li:is([data-state='reading'], [data-state='done']) em, .build li:is([data-state='doing'], [data-state='done']) em { color: var(--s-ink); }
-.seats li[data-state='reading'] em, .build li[data-state='doing'] em { font-weight: 600; }
-.build li { display: flex; align-items: center; gap: 10px; min-height: 40px; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 20px; }
-.build li > span { flex: 1; min-width: 0; }
+.build { display: grid; grid-template-columns: 14px minmax(0, max-content) max-content; column-gap: 12px; margin: 0; padding: 0; border-top: 1px solid var(--s-ink); list-style: none; }
+.build em { display: inline-flex; flex: none; align-items: center; color: var(--s-dim); font: normal 12px/18px var(--mono); }
+.build li:is([data-state='doing'], [data-state='done']) em { color: var(--s-ink); }
+.build li[data-state='doing'] em { font-weight: 600; }
+.build li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-height: 40px; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 20px; }
+.build li > span { min-width: 0; }
 .build li[data-state='todo'] > span { color: var(--s-dim); }
 .build li[data-state='broken'] em { color: var(--s-err); font-weight: 600; }
 
-/* 立项书最上面：结论、四个数。 */
-.absent { padding: 7px 12px 8px; border: 1px solid color-mix(in srgb, var(--amber) 55%, transparent); border-left: 3px solid var(--amber); background: color-mix(in srgb, var(--amber) 12%, var(--raised)); font-size: 13px; line-height: 20px; }
+/* 委员意见：没交意见的只占一行并排，名字后面紧跟状态；交回的费用和岗位横排、四段按内容高低排紧。 */
+.views { display: grid; gap: 18px 24px; padding-top: 14px; align-items: start; }
+.views > article { display: grid; gap: 10px; align-content: start; min-width: 0; padding-bottom: 16px; border-bottom: 1px solid var(--edge); }
+.views > article:last-child { padding-bottom: 0; border-bottom: 0; }
+.pendingRow { display: flex; flex-wrap: wrap; gap: 10px 28px; align-items: center; min-width: 0; }
+.pendingRow > article { display: grid; flex: 0 1 auto; min-width: 0; }
+.viewMeta { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 32px; }
+.viewMeta .part ul { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.viewGrid { display: grid; gap: 10px; align-items: start; }
+.viewCol { display: grid; gap: 10px; align-content: start; min-width: 0; }
+.views + p { margin-top: 18px; }
+:is(.views, .opinions) header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; }
+/* 表头靠上排：状态紧跟在名字后面，不顶到最右边；未交回的不画空线。 */
+.views header { align-content: flex-start; padding-bottom: 10px; border-bottom: 1px solid var(--s-rule); }
+.pendingRow header { gap: 4px 8px; padding: 4px 0; border-bottom: 0; }
+.views article[data-state='doing']:not([data-pending]) header { border-bottom-style: dashed; border-bottom-color: var(--s-ink); }
+:is(.views, .opinions) header > span:nth-child(2) { display: grid; flex: 0 1 auto; min-width: 0; }
+:is(.views, .opinions) header b { color: var(--c); font: 600 13px/18px var(--mono); }
+:is(.views, .opinions) header small { color: var(--s-dim); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.views header em { display: inline-flex; align-items: center; gap: 7px; color: var(--s-dim); font: normal 12px/18px var(--mono); white-space: nowrap; }
+.views article:not([data-state='todo']) header em { color: var(--s-ink); }
+.views article[data-state='doing'] header em { font-weight: 600; }
+.points { display: grid; gap: 4px; min-width: 0; margin: 0; padding-left: 1.6em; list-style: decimal; font-size: 14px; line-height: 23px; }
+.points li { padding-left: 2px; overflow-wrap: anywhere; text-wrap: pretty; }
+.points li::marker { color: var(--s-dim); }
+.part { min-width: 0; font-size: 13px; line-height: 21px; }
+.part h4, .brief h4 { margin-bottom: 3px; color: var(--s-dim); font-size: 12px; line-height: 18px; font-weight: 400; }
+.part :is(p, li) { color: var(--muted); overflow-wrap: anywhere; text-wrap: pretty; }
+.part :is(ul, ol) { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.part ul li { position: relative; padding-left: 12px; }
+.part ul li::before { position: absolute; top: 9px; left: 0; width: 4px; height: 4px; background: var(--s-dim); content: ''; }
+.part ol { padding-left: 1.5em; list-style: decimal; }
+
+/* 右边的资料。 */
+.brief h4 { margin: 14px 0 4px; }
+.brief h3 + h4 { margin-top: 10px; }
+.brief .long { max-width: none; }
+.long { min-width: 0; max-width: 48em; font-size: 14px; line-height: 23px; white-space: pre-line; overflow-wrap: anywhere; text-wrap: pretty; }
+.long[data-fold] { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 9; }
+.long + button { margin-top: 4px; }
+/* 查到的资料：先写查的是哪一句，正文收着时底下淡出。 */
+.asked { display: grid; justify-items: start; margin-bottom: 6px; color: var(--muted); }
+.asked .long { font-size: 13px; line-height: 20px; }
+.report { min-width: 0; }
+.report :global(ul):not([class]) { list-style-type: disc; }
+.report[data-fold] { max-height: 230px; overflow: hidden; }
+.report[data-cut] { -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+.report + button { margin-top: 4px; }
+.missed { font-size: 14px; line-height: 22px; text-wrap: pretty; }
+.missed b { font-weight: 600; }
+.missed p { color: var(--muted); }
+.part .long { font-size: inherit; line-height: inherit; }
+.files, .notes, .crew { display: grid; gap: 4px; }
+.files li { display: flex; align-items: flex-start; gap: 7px; font-size: 13px; line-height: 20px; }
+.files svg { margin-top: 3px; color: var(--s-dim); }
+.files span { min-width: 0; overflow-wrap: anywhere; }
+.replies { display: grid; gap: 8px; font-size: 13px; line-height: 20px; text-wrap: pretty; }
+.replies dt { color: var(--muted); }
+.replies dd { font-size: 14px; line-height: 21px; font-weight: 600; overflow-wrap: anywhere; }
+.replies dd[data-none] { color: var(--s-dim); font-weight: 400; }
+.notes { gap: 8px; }
+.notes time { color: var(--s-dim); font-size: 12px; line-height: 18px; }
+.notes p { font-size: 14px; line-height: 22px; white-space: pre-line; overflow-wrap: anywhere; text-wrap: pretty; }
+.dates, .track { margin: 0; padding: 0; list-style: none; }
+.dates li { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 21px; }
+.dates time { font-size: 13px; }
+.crew li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 0 10px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--edge); }
+.crew b { font-size: 14px; line-height: 20px; font-weight: 600; }
+.crew small { grid-column: 2; color: var(--s-dim); font: 12px/18px var(--mono); }
+.brief .figures { border-top: 0; }
+.brief .figures dd { font-size: 16px; line-height: 24px; }
+.brief .figures > div { padding: 8px 10px 9px; }
+.brief .figures > div:first-child { padding-left: 0; }
+.track li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 20px; }
+.track small { color: var(--s-dim); font-size: 12px; line-height: 18px; }
+/* 立项书、确认、创建页右边：各家意见和细项直接铺出来。 */
+.opinions article { margin-top: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--edge); }
+.opinions .points { margin: 9px 0 8px; }
+.opinions .viewMeta { margin-bottom: 10px; gap: 6px 24px; }
+.opinionParts { display: grid; gap: 10px; align-items: start; }
+.opinions .part { margin-top: 0; }
+.summarySplit { display: grid; gap: 14px 24px; margin-top: 14px; align-items: start; }
+.summarySplit > div { min-width: 0; }
+.summarySplit h4 { margin-top: 0; }
+.pair { display: grid; gap: 22px; align-items: start; }
+.pair > * { min-width: 0; }
+.later { margin-top: -6px; max-width: none; }
+
+/* 额度不够：两种选法各一格，写清几点开始、几点出、缺谁。 */
+.ways { display: grid; gap: 16px; }
+.way { display: grid; grid-template-rows: auto 1fr auto; gap: 12px; justify-items: start; padding: 14px 16px 16px; border: 1px solid var(--s-ink); }
+.way h4 { font-size: 15px; line-height: 22px; font-weight: 600; }
+.way dl, .place { display: grid; gap: 6px; align-content: start; font-size: 14px; line-height: 21px; text-wrap: pretty; }
+.way dl > div, .place { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 0 10px; }
+:is(.way, .place) dt { color: var(--s-dim); font-size: 13px; }
+/* 等额度时的时间点：连线只画在相邻两点之间，到最后一个点收住。 */
+.line { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.line li { position: relative; padding: 0 0 14px 20px; }
+.line li:last-child { padding-bottom: 4px; }
+.line li::before { position: absolute; top: 6px; left: 0; width: 9px; height: 9px; border: 1px solid var(--s-ink); background: var(--raised); content: ''; }
+.line li[data-state]::before { background: var(--s-ink); }
+.line li:not(:last-child)::after { position: absolute; top: 15px; bottom: -6px; left: 4px; border-left: 1px solid var(--s-ink); content: ''; }
+.body .line time { font-family: inherit; font-size: 15px; line-height: 22px; font-weight: 600; white-space: normal; }
+.line p { margin-top: 2px; color: var(--muted); font-size: 13px; line-height: 20px; text-wrap: pretty; }
+
+/* 立项书最上面：结论、三个数。 */
+.absent { padding: 7px 12px 8px; border: 1px solid color-mix(in srgb, var(--amber) 55%, transparent); border-left: 3px solid var(--amber); background: color-mix(in srgb, var(--amber) 12%, var(--raised)); font-size: 13px; line-height: 20px; text-wrap: pretty; }
 .top { display: grid; gap: 18px; }
 .verdict { display: grid; justify-items: start; }
 .verdict strong { margin-top: 8px; font-size: 18px; line-height: 27px; font-weight: 600; text-wrap: pretty; }
-.verdict p { max-width: 720px; margin-top: 6px; color: var(--muted); font-size: 14px; line-height: 24px; text-wrap: pretty; }
-/* 三个数一排；风险是一句话，自己占一行，按正文排。 */
-.figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-block: 1px solid var(--s-rule); }
+.verdict p { margin-top: 6px; color: var(--muted); font-size: 14px; line-height: 24px; text-wrap: pretty; }
+/* 日期和费用不从中间断开：三格均分占满本栏，每格至少放得下整个数。 */
+.figures { display: grid; grid-template-columns: repeat(3, minmax(min-content, 1fr)); border-block: 1px solid var(--s-rule); }
 .figures > div { min-width: 0; padding: 11px 16px 12px; }
 .figures > div + div { border-left: 1px solid var(--edge); }
 .figures > div:first-child { padding-left: 0; }
 .figures dt { color: var(--s-dim); font-size: 12px; line-height: 18px; }
-.figures dd { margin-top: 3px; font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.figures > .risk { display: grid; grid-column: 1 / -1; grid-template-columns: max-content minmax(0, 1fr); gap: 0 16px; padding: 9px 0 10px; border-top: 1px solid var(--edge); border-left: 0; }
-.risk dt { line-height: 22px; }
-.risk dd { margin: 0; font-size: 14px; line-height: 22px; }
-.changes { font-size: 14px; line-height: 22px; }
+.figures dd { margin-top: 3px; font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 风险是一句话，跟在理由后面。 */
+.verdict .risk { color: var(--ink); }
+.risk b { margin-right: 12px; color: var(--s-dim); font-size: 13px; font-weight: 400; }
+.changes { font-size: 14px; line-height: 22px; text-wrap: pretty; }
 .changes b { font-size: 14px; font-weight: 600; }
-.changes ul { display: grid; gap: 4px; max-width: 720px; margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
+.changes ul { display: grid; gap: 4px; margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
 
-/* 要他定的那一处：没选时和群里等拍板的问题同一种底色。 */
+/* 要他定的那一处：没选时垫一层底色。 */
 .dispute { min-width: 0; margin: 0; padding: 0 12px 4px; border: 1px solid var(--s-rule); }
 .dispute[data-open] { border-color: var(--s-ink); background: color-mix(in srgb, var(--amber) 15%, var(--raised)); }
-.dispute legend { float: left; width: 100%; padding: 9px 0 7px; font-size: 14px; line-height: 21px; font-weight: 600; }
+.dispute legend { float: left; width: 100%; padding: 9px 0 7px; font-size: 14px; line-height: 21px; font-weight: 600; text-wrap: pretty; }
 .dispute legend b { margin-right: 10px; padding: 0 5px; border: 1px solid var(--s-ink); font: 600 12px/16px var(--mono); vertical-align: 1px; display: inline-block; }
 .dispute[data-open] legend b { border-color: var(--s-run); background: var(--s-run); color: var(--s-bg); }
-.option { display: flex; clear: both; align-items: flex-start; gap: 10px; padding: 8px 0 9px; border-top: 1px solid var(--edge); cursor: pointer; }
+.options { display: grid; clear: both; }
+.option { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 10px 0 11px; border-top: 1px solid var(--edge); cursor: pointer; }
 .dispute[data-open] .option { border-top-color: color-mix(in srgb, var(--s-ink) 16%, transparent); }
 .option:has(:disabled) { cursor: default; }
 .option:has(:disabled):not(:has(:checked)) { color: var(--s-dim); }
-.option input { margin-top: 4px; }
-.option > span { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) max-content; gap: 0 12px; min-width: 0; font-size: 13px; line-height: 20px; }
+.body .option input { margin-top: 4px; }
+.option > span { display: grid; flex: 1; gap: 2px; min-width: 0; font-size: 13px; line-height: 20px; text-wrap: pretty; }
 .option strong { font-size: 14px; line-height: 21px; font-weight: 600; text-wrap: pretty; }
 .option strong > span { margin-left: 8px; vertical-align: 1px; }
-.option strong + span { grid-column: 1 / -1; grid-row: 2; }
+.option .then { display: flex; flex-wrap: wrap; gap: 0 14px; margin-top: 4px; font-weight: 600; }
 .option small { color: var(--s-dim); font: 12px/21px var(--mono); }
+/* 已经批准的收成一行：选了哪个，没选的写在后面。 */
+.settled { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; font-size: 14px; line-height: 22px; text-wrap: pretty; }
+.settled b { padding: 0 5px; border: 1px solid var(--s-ink); font: 600 12px/16px var(--mono); }
+.settled span { color: var(--muted); }
+.settled strong { font-weight: 600; }
+.settled small { color: var(--s-dim); font-size: 12px; line-height: 18px; }
 
 /* 细节：都是一条线隔开的行，不加框。 */
-.scope { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px 18px; padding: 12px 0 0; font-size: 14px; line-height: 23px; }
+.scope { display: grid; gap: 12px 24px; padding-top: 12px; font-size: 14px; line-height: 23px; }
+.scope > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 0 14px; min-width: 0; }
 .scope dt { color: var(--s-dim); font-size: 13px; }
 .scope ul, .criteria ol { display: grid; gap: 2px; }
-.scope dd { min-width: 0; overflow-wrap: anywhere; }
+.scope > div:nth-child(n + 3) ul { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.scope dd { min-width: 0; max-width: 48em; overflow-wrap: anywhere; text-wrap: pretty; }
 :is(.scope, .changes) li { position: relative; padding-left: 12px; }
 :is(.scope, .changes) li::before { position: absolute; top: 9px; left: 0; width: 4px; height: 4px; background: var(--s-ink); content: ''; }
 .steps, .will { margin: 0; padding: 0; list-style: none; }
-.steps > li { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 12px; padding: 12px 0 13px; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 23px; }
-.steps time { color: var(--s-ink); font-size: 13px; line-height: 23px; }
+.steps { display: grid; gap: 0 28px; }
+.steps > li { display: grid; gap: 4px; align-content: start; padding: 12px 0 13px; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 23px; }
+.steps time { color: var(--s-dim); font: 13px/23px var(--mono); }
 .steps strong { font-weight: 600; }
-/* 标签单独一列，正文换行后左边仍对齐。 */
-.steps p, .steps .criteria { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 0 12px; margin-top: 3px; color: var(--muted); overflow-wrap: anywhere; text-wrap: pretty; }
+/* 日期和标签同一列，名称和正文另一列：几个阶段上下看，左右都对齐。 */
+.steps :is(.stepHead, .see, .criteria) { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 0 10px; align-items: baseline; }
+.steps :is(.see, .criteria) { margin-top: 2px; color: var(--muted); overflow-wrap: anywhere; text-wrap: pretty; }
 .steps b { color: var(--s-dim); font-size: 13px; font-weight: 400; }
 .criteria ol { margin: 0; padding: 0; list-style: decimal; }
 .criteria li:only-child { list-style: none; }
 .criteria li:not(:only-child) { margin-inline-start: 1.5em; }
 .bots { margin: 0; }
-.bots li { display: grid; grid-template-columns: 18px minmax(0, 1fr) max-content; gap: 6px 12px; align-items: center; padding: 9px 0 10px; border-bottom: 1px solid var(--edge); }
+.bots li { display: grid; grid-template-columns: 18px minmax(0, 1fr) max-content; gap: 6px 14px; align-items: center; padding: 9px 0 10px; border-bottom: 1px solid var(--edge); }
 .bots h4 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; font-size: 14px; line-height: 20px; font-weight: 600; }
 .bots h4 span { color: var(--s-dim); font-size: 12px; font-weight: 400; }
-.bots li > div > p { color: var(--muted); font-size: 13px; line-height: 19px; }
+.bots li > div > p { color: var(--muted); font-size: 13px; line-height: 19px; text-wrap: pretty; }
 .bots .alert { grid-column: 2 / -1; margin: 0; }
 .botPick { display: grid; grid-template-columns: 168px 118px 26px; gap: 8px; align-items: center; }
+.botPick select { max-width: 360px; }
 .botPick > button { grid-column: 3; }
-/* 开工后的项目不能移除岗位，那一格留给总负责的上限；各行的框对齐。 */
-.bots[data-fixed] .botPick { grid-template-columns: 168px 118px 112px; }
-.bots[data-fixed] .botPick > [data-slot='context'] { grid-column: 3; }
+/* 文档写好以后不能移除岗位，少一格。 */
+.bots[data-fixed] .botPick { grid-template-columns: 168px 118px; }
 /* 「Codex · GPT Astra · 思考 深」：这一行写明现在是谁。 */
 .bots li > div > .who { color: var(--s-ink); font: 12px/19px var(--mono); }
 /* 「已保存」写在刚改的岗位名后面。 */
 .bots h4 > :is([role='status'], [data-changed]) { display: inline-flex; align-self: center; }
 .bots h4 > :is([role='status'], [data-changed]) > span { font: 600 12px/16px var(--mono); }
-/* 上限是什么意思，写在上限那一格下面；不把右边那一栏撑宽。 */
-.bots .limit { grid-column: 3; width: 0; min-width: 100%; color: var(--s-dim); font-size: 12px; line-height: 18px; text-wrap: pretty; }
 .fixed { color: var(--s-dim); font: 12px/18px var(--mono); }
 .spares { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; }
 .bots + .dim { padding-top: 10px; }
-.risks > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 3px 20px; padding: 11px 0 12px; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 23px; text-wrap: pretty; }
+.risks > div { padding: 11px 0 12px; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 23px; text-wrap: pretty; }
 .risks dt { font-weight: 600; }
+.risks :is(dt, dd) { max-width: 48em; }
 .risks dd { color: var(--muted); }
-.body .opinions > button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 0 12px; border: 1px solid var(--edge); background: transparent; color: var(--muted); font-size: 13px; text-align: start; }
-.opinions[data-open] > button svg { transform: rotate(90deg); }
-.opinions li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 21px; }
-.opinions li b { color: var(--c); font: 600 12px/18px var(--mono); }
-
 /* 批准前确认 */
 .name { display: grid; grid-template-columns: max-content minmax(0, 340px); gap: 8px 14px; align-items: center; font-size: 14px; line-height: 21px; }
 .name > :is(label, span) { color: var(--s-dim); font-size: 13px; }
 .name .alert { grid-column: 2; margin: -2px 0 0; }
 .path { font: 13px/20px var(--mono); overflow-wrap: anywhere; }
 .will { counter-reset: will; }
-.will li { display: flex; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 21px; counter-increment: will; }
+.will li { display: flex; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 21px; counter-increment: will; text-wrap: pretty; }
+.will small { display: block; color: var(--s-dim); font-size: 12px; line-height: 18px; }
 .will li::before { color: var(--s-dim); font: 12px/21px var(--mono); content: counter(will); }
 
-/* 群头下面那一条：沿用「群外派的活」那种虚线框。 */
-.strip .stripDate { flex: none; color: var(--s-dim); font-weight: 400; }
-.strip button + button { height: 24px; padding: 0 9px; }
-.stripBody { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 24px; max-height: 190px; padding: 6px 12px 9px; border-top: 1px dashed var(--s-rule); overflow-y: auto; }
-.strip .stripBody :is(ol, ul) { max-height: none; margin: 0; padding: 0; border: 0; list-style: none; overflow: visible; }
-.stripBody li { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 26px; font-size: 13px; line-height: 20px; }
-.stripBody li > span:nth-child(2) { flex: 1; min-width: 0; }
-.stripBody li[data-state='doing'] > span { font-weight: 600; }
-.stripBody time { color: var(--s-dim); font-size: 12px; }
-.stripBody b { font-weight: 600; }
-.stripBody b + span { margin-left: auto; color: var(--s-dim); font: 12px/18px var(--mono); }
+/* 创建中断：先说断在哪、要他做什么，返回立项书的后果写在那颗按钮旁边。 */
+.broken { display: grid; gap: 12px; padding: 12px 14px 14px; border: 1px solid var(--s-err); }
+.broken p { max-width: 48em; font-size: 14px; line-height: 22px; text-wrap: pretty; }
+.broken p:first-child { color: var(--s-err); }
+.broken p + p { margin-top: 6px; font-size: 15px; line-height: 24px; font-weight: 600; }
+.keep { display: flex; align-items: flex-start; gap: 14px; }
+.keep p { max-width: 52em; color: var(--s-dim); font-size: 13px; line-height: 20px; text-wrap: pretty; }
 
-@container (max-width: 700px) {
-  .bots li { grid-template-columns: 18px minmax(0, 1fr); }
-  .bots li > :is(.botPick, .fixed) { grid-column: 2; }
-  .botPick { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 26px; }
-  .bots[data-fixed] .botPick { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .9fr); }
-  .bots .limit { grid-column: 2; width: auto; min-width: 0; }
+/* 交给 Claude：打不开或文档有更新时，那段话和复制按钮放在一起。 */
+.pass { display: grid; gap: 10px; padding: 12px 14px 14px; border: 1px solid var(--s-ink); font-size: 14px; line-height: 22px; text-wrap: pretty; }
+.pass[data-failed] { border-color: var(--s-err); }
+.pass[data-failed] b { color: var(--s-err); }
+.pass p { max-width: 52em; color: var(--muted); }
+.pass blockquote { max-width: 52em; margin: 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--s-rule); overflow-wrap: anywhere; user-select: text; }
+/* 写了哪几份文档：名字一列，写的是什么一列。 */
+.docs > div { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 0 14px; padding: 7px 0; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 21px; }
+.docs dt { font-weight: 600; }
+.docs dd { color: var(--muted); text-wrap: pretty; }
+.keptNote { padding-top: 10px; color: var(--s-run); font-size: 13px; line-height: 20px; text-wrap: pretty; }
+
+/* 够宽才并排；短块收到内容高度，不跨栏拉高留空。 */
+@container (min-width: 420px) {
+  .scope { grid-template-columns: fit-content(52%) minmax(0, 1fr); gap: 12px 32px; }
+  .scope > div:first-child { grid-column: 1 / -1; }
+  .scope > div:nth-child(2) { grid-row: span 2; }
+  .scope > div:not(:first-child) { grid-template-columns: minmax(0, 1fr); align-content: start; gap: 3px; }
 }
-@container (max-width: 440px) {
+@container (min-width: 440px) {
+  /* 创建步骤最多占到 56%，每一步都能一行放下。 */
+  .pair:has(> :nth-child(2)) { grid-template-columns: fit-content(56%) minmax(0, 1fr); gap: 16px 24px; }
+  .summarySplit { grid-template-columns: fit-content(48%) minmax(0, 1fr); gap: 16px 28px; }
+}
+@container (min-width: 460px) {
+  .steps:has(> :nth-child(2)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .risks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; }
+}
+@container (min-width: 500px) {
+  .viewGrid { grid-template-columns: fit-content(48%) minmax(0, 1fr); gap: 12px 28px; }
+}
+@container (min-width: 560px) {
+  .pendingRow[data-n='3'] { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; align-items: start; }
+}
+@container (min-width: 620px) {
+  .ways:has(> :nth-child(2)), .options[data-n='2'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .options[data-n='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .options { column-gap: 24px; }
+  .line { grid-template-columns: repeat(3, minmax(0, max-content)); gap: 0 36px; }
+  .line li { padding: 19px 16px 4px 0; }
+  .line li::before { top: 0; }
+  .line li:not(:last-child)::after { top: 4px; right: -36px; bottom: auto; left: 9px; border-top: 1px solid var(--s-ink); border-left: 0; }
+}
+@container (min-width: 820px) {
+  .lead { grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 8px 20px; }
+  .lead > p { grid-column: 1 / -1; max-width: none; }
+}
+@container (min-width: 740px) {
+  .questions[data-n='2'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .questions[data-n='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .questions:not([data-n='1']) .picks { display: grid; }
+  .questions:not([data-n='1']) .pick { min-height: 34px; }
+  .start { grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 28px; }
+  .body .idea textarea { min-height: 176px; }
+}
+/* 三家并排、旁边真的放不下状态时，三家统一放到名字下面，不一家在旁边、两家在下面；写着几点恢复的一行放不下就折行，不压到旁边那家。 */
+@container (min-width: 560px) and (max-width: 640px) { .pendingRow[data-n='3'] header em { flex-basis: 100%; padding-left: 42px; white-space: normal; } }
+@container (min-width: 800px) { .rest { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* 1920 宽窗口起，右边显式分两列；右栏顶是续接意见卡时，让出和「委员意见」标题一样高的 25px。 */
+@container (min-width: 1180px) {
+  .desk[data-even] { grid-template-columns: minmax(0, 1.18fr) minmax(380px, 1fr); }
+  .desk[data-wide] { grid-template-columns: minmax(480px, .85fr) minmax(600px, 1.15fr); }
+  .desk[data-wide] .sideCols:has(> :nth-child(2)) { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
+  .desk[data-wide] .sideCol + .sideCol > section:first-child { margin-top: 0; }
+  .desk[data-wide] .opinions[data-continued]:first-child { padding-top: 25px; }
+}
+/* 2560 宽窗口：左边也放宽，里面的几段自己分两栏，两边差不多高。 */
+@container (min-width: 1600px) {
+  .desk[data-even] { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
+  .desk[data-wide] { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); }
+}
+@container (max-width: 899px) {
+  .desk { display: block; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .desk > :is(.body, .side) { overflow: visible; }
+  .desk > .side { margin-right: 9px; margin-left: 20px; padding: 26px 0 28px; border-top: 1px solid var(--s-ink); border-left: 0; }
+}
+/* 几步一行放不下时不画连线，免得换行后开头留一截。 */
+@container (max-width: 639px) { .lead li + li::before { display: none; } }
+@container (min-width: 480px) and (max-width: 739px) { .start .will { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; } }
+@container (max-width: 620px) {
+  .bots li:has(.botPick) { grid-template-columns: 18px minmax(0, 1fr); }
+  .bots li > .botPick { grid-column: 2; }
+  .botPick { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 26px; }
   .bots[data-fixed] .botPick { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
-  .bots[data-fixed] .botPick > [data-slot='context'] { grid-column: 1; }
+}
+@container (max-width: 440px) { .members { flex-direction: column; } }
+@container (max-width: 520px) {
+  .bots li { grid-template-columns: 18px minmax(0, 1fr); }
+  .bots li > .fixed { grid-column: 2; }
 }
 @container (max-width: 560px) {
-  .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .figures > div:nth-child(3) { grid-column: 1 / -1; padding-left: 0; border-top: 1px solid var(--edge); border-left: 0; }
-  .members { grid-template-columns: minmax(0, 1fr); }
-  .option > span { grid-template-columns: minmax(0, 1fr); }
-  .scope { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .scope dd { margin-bottom: 10px; }
-  .steps > li, .risks > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .stripBody { grid-template-columns: minmax(0, 1fr); }
-  .strip button:first-child { flex-wrap: wrap; gap: 0 8px; padding-block: 5px; }
-  .strip .stripDate { flex-basis: 100%; padding-left: 18px; font-size: 12px; }
-  .foot .why { flex-basis: 100%; order: -1; text-align: start; }
+  .keep { flex-direction: column; gap: 8px; }
+  .foot .why { flex-basis: 100%; order: -1; }
+  .foot .say { flex-basis: 140px; }
+  .note + button { margin-left: 4px; }
+  .figures > div { padding-inline: 8px; }
+  .figures dd { font-size: 16px; line-height: 24px; }
 }
 @media (max-width: 760px) {
-  .body { padding-inline: 12px; }
+  .body { padding-left: 12px; padding-right: 1px; }
+  .desk > .side { margin-right: 1px; margin-left: 12px; }
   .foot { padding-inline: 12px; }
 }
 @media (hover: hover) {
-  .body .past:hover, .body .opinions > button:hover, .pick:hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
+  .pick:hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
 }

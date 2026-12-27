@@ -1,22 +1,10 @@
-import { stoppedByMe, type BoardItem, type ContextUse, type DispatchRun, type DispatchStep, type GroupInfo, type GroupThing, type GroupTokens, type ThingRef } from '../../../shared/dispatch.ts'
 import { openingSentence } from '../../../shared/sentence.ts'
 import type { WorkbenchKey } from '../locales/workbench.ts'
-import type { MonitorSession } from './model.ts'
-import type { StuckPoint } from './stuck.ts'
 
-/** 调度页：把群里的消息和派活记录整理成页面要画的样子。这里不碰界面，也不取数。 */
+/** 调度页与立项页共用的纯文本与时间格式辅助函数。这里不碰界面，也不取数。 */
 
 export type DispatchText = (key: WorkbenchKey, params?: Record<string, unknown>) => string
 type Text = DispatchText
-
-/** 多久没动静才提醒。 */
-export const STALL_MS = 10 * 60_000
-
-export interface ViewStep { readonly at: number; readonly text: string }
-
-const tail = (path: string) => path.split(/[/\\]/u).findLast(part => part.length > 0) ?? ''
-/** 文件夹名：完整路径的最后一级。 */
-export const folderName = (dir: string) => tail(dir) || dir
 
 /**
  * 成对包着字的记号：`代码`、**粗体**、~~删除线~~，和两边是空格或标点的 _斜体_、*斜体*。
@@ -35,170 +23,6 @@ function cut(text: string, limit: number): string {
 /** 原话的第一句，去掉 Markdown 记号。 */
 export const firstSentence = (text: string, limit = 90): string => cut(opening(plainLines(text)[0] ?? ''), limit)
 
-/** 看得出是什么事：去掉标点至少六个字，也不是停在冒号上。 */
-const telling = (title: string) => !/[：:]$/u.test(title) && Array.from(title.replace(/[^\p{L}\p{N}]/gu, '')).length >= 6
-/** 一件事先拿他的原话当标题：第一句话。看不出是什么事就连这一行一起取，还不够再接下一行。后台起名、页面上先显示的名字都用它。 */
-export function thingTitle(words: string, limit = 20): string {
-  let title = ''
-  for (const line of plainLines(words)) {
-    const before = title && title + ' '
-    title = before + opening(line)
-    if (!telling(title)) title = before + line
-    if (telling(title)) break
-  }
-  return cut(title, limit)
-}
-
-/** 命令只取前两个词，路径只留最后一级。 */
-function commandWords(text: string): string {
-  const words = text.trim().split(/\s+/u).slice(0, 2).map(word => Array.from(word.includes('/') ? tail(word) || word : word).slice(0, 24).join(''))
-  return words.join(' ')
-}
-
-/** 连续的同类步骤合成一句：改了 3 个文件、看代码（5 处）。 */
-function groups(steps: readonly DispatchStep[]) {
-  const merged: { kind: DispatchStep['kind']; at: number; steps: DispatchStep[] }[] = []
-  for (const step of steps) {
-    const last = merged.at(-1)
-    if (last && last.kind === step.kind && (step.kind === 'edit' || step.kind === 'read')) { last.steps.push(step); last.at = step.at }
-    else merged.push({ kind: step.kind, at: step.at, steps: [step] })
-  }
-  return merged
-}
-
-function phrase(group: ReturnType<typeof groups>[number], latest: boolean, t: Text, quote = true): string {
-  const step = group.steps.at(-1)!
-  if (group.kind === 'say') { const said = firstSentence(step.text); return quote ? t('dispatch.step.say', { text: said }) : said }
-  if (group.kind === 'edit') {
-    const files = new Set(group.steps.filter(item => item.ok !== false).map(item => item.text))
-    const only = [...files][0] ?? step.text
-    return files.size > 1 ? t('dispatch.step.edits', { count: files.size }) : t(files.size ? 'dispatch.step.edit' : 'dispatch.step.editFail', { name: tail(only) || only })
-  }
-  if (group.kind === 'read') return group.steps.length > 1 ? t('dispatch.step.reads', { count: group.steps.length }) : t('dispatch.step.read')
-  if (group.kind === 'test') return step.ok === undefined ? t(latest ? 'dispatch.step.testing' : 'dispatch.step.test') : t(step.ok ? 'dispatch.step.testPass' : 'dispatch.step.testFail')
-  const words = commandWords(step.text)
-  return words ? t('dispatch.step.command', { text: words }) : t('dispatch.step.commandBare')
-}
-
-/** 步骤清单的大白话写法，按时间升序。 */
-export function plainSteps(steps: readonly DispatchStep[], t: Text, quote = true, running = true): ViewStep[] {
-  const merged = groups(steps)
-  return merged.map((group, index) => ({ at: group.at, text: phrase(group, running && index === merged.length - 1, t, quote) }))
-}
-
-/** 此刻：优先最近一句原话，后面若已经在跑测试或改了东西，接一小句。 */
-export function nowText(steps: readonly DispatchStep[], t: Text, running = true): string {
-  const merged = groups(steps)
-  if (!merged.length) return ''
-  const said = merged.findLastIndex(group => group.kind === 'say')
-  // 群里只说在干什么，具体跑了哪条命令点开细节看。
-  if (said < 0) return merged.at(-1)!.kind === 'command' ? t('dispatch.step.commandBare') : phrase(merged.at(-1)!, running, t)
-  const sentence = phrase(merged[said]!, false, t, false)
-  const after = merged.findLastIndex((group, index) => index > said && (group.kind === 'test' || group.kind === 'edit'))
-  if (after < 0) return sentence
-  const next = phrase(merged[after]!, running && after === merged.length - 1, t)
-  return `${/[。！？?!；;.…][”’」』"'）)】\]]*$/u.test(sentence) ? sentence : sentence + '。'}${next}`
-}
-
-/** 一件活此刻在做什么：模型写完后脚本在验收或审查时直接这么写。 */
-export const runNow = (run: Pick<DispatchRun, 'gate' | 'steps'>, t: Text) => run.gate ? t(`dispatch.gate.${run.gate}`) : nowText(run.steps, t)
-
-/** 10 分钟没动静才提醒；正在验收、审查，或最后一步是还没结果的测试或命令时，它本来就要等，不算。 */
-export function stalledMinutes(run: Pick<DispatchRun, 'state' | 'gate' | 'lastAt' | 'steps'>, now: number): number | undefined {
-  if (run.state !== 'running' || run.gate || now - run.lastAt < STALL_MS) return undefined
-  const last = run.steps.at(-1)
-  if (last && (last.kind === 'test' || last.kind === 'command') && last.ok === undefined) return undefined
-  return Math.floor((now - run.lastAt) / 60_000)
-}
-
-/** 另一个对话最近这么久内有动静，就算它也在改这个项目。 */
-export const RIVAL_MS = 10 * 60_000
-/** 记录停在半截的对话（跑长命令、等人点允许）这么久内都算还在跑；更久的多半是被强行关掉的，不再提示。 */
-export const RIVAL_RUNNING_MS = 60 * 60_000
-const trimDir = (path: string) => path.length > 1 ? path.replace(/[/\\]+$/u, '') : path
-/** 最近一次动静：没有记录时退回到开始的时间。 */
-export const lastMoveAt = (session: Pick<MonitorSession, 'activityAt' | 'lastRecordedAt' | 'startedAt'>) => session.activityAt || session.lastRecordedAt || session.startedAt
-/**
- * 另外在改这个项目的对话：目录是群的文件夹或在它底下（工作树也算），正在跑或 10 分钟内有动静，按最近动静排在前。
- * 「正在跑」只信 1 小时内的：被强行关掉的对话记录会一直停在跑的状态。
- * 不算群自己用过的每一段 Claude 会话（监控台里它的编号是「claude:日志路径」，日志文件名就是群记的会话编号；一件事做完会换一段新的，旧的那几段也是群自己），
- * 也不算一次性的后台运行和子任务：群派出去的 Codex、Antigravity 活都是这种。
- */
-export function rivalSessions(sessions: readonly MonitorSession[], group: Pick<GroupInfo, 'dir' | 'sessions'>, now: number): MonitorSession[] {
-  const dir = trimDir(group.dir)
-  if (!dir) return []
-  const own = (group.sessions ?? []).filter(Boolean).map(id => `/${id.toLowerCase()}.jsonl`)
-  const mine = (session: MonitorSession) => { const id = session.id.replace(/\\/gu, '/').toLowerCase(); return session.agent === 'claude' && own.some(end => id.endsWith(end)) }
-  const inside = (cwd: string) => { const path = trimDir(cwd); return path === dir || path.startsWith(dir + '/') }
-  return sessions.filter(session => inside(session.verifiedCwd || session.cwd)
-    && now - lastMoveAt(session) <= (session.status === 'running' ? RIVAL_RUNNING_MS : RIVAL_MS)
-    && !session.nonInteractive && session.surface !== 'exec' && session.surface !== 'subagent'
-    && !mine(session))
-    .sort((a, b) => lastMoveAt(b) - lastMoveAt(a))
-}
-
-/** 群的文件夹和它还开着的每份副本里，另外在改的对话：群和这些事自己的会话都不算，同一段只列一次。 */
-export function rivalsIn(sessions: readonly MonitorSession[], places: readonly Pick<GroupInfo, 'dir' | 'sessions'>[], now: number): MonitorSession[] {
-  const own = places.flatMap(place => place.sessions ?? [])
-  return [...new Map(places.flatMap(place => rivalSessions(sessions, { dir: place.dir, sessions: own }, now)).map(session => [session.id, session])).values()].sort((a, b) => lastMoveAt(b) - lastMoveAt(a))
-}
-
-/** 总看板各段的先后：等你拍板、遇到阻碍、正在推进、你点停的、今天交付。 */
-export const boardKinds = ['ask', 'blocked', 'running', 'stopped', 'done'] as const satisfies readonly BoardItem['kind'][]
-
-/** 三家对话里原生的「等你决定」（选择题、计划确认）。project 是归到的群，归不到时为空。 */
-export interface NativeAsk { readonly id: string; readonly project?: string | undefined; readonly at: number; readonly session: MonitorSession; readonly text: string }
-/** 会话目录是群目录或在它底下就归到那个群；有几层嵌套的项目时归到最里面那个。 */
-export function groupOfDir(groups: readonly Pick<GroupInfo, 'key' | 'dir'>[], cwd: string): string | undefined {
-  const path = trimDir(cwd)
-  if (!path) return undefined
-  let best: { key: string; length: number } | undefined
-  for (const group of groups) {
-    const dir = trimDir(group.dir)
-    if (dir && (path === dir || path.startsWith(dir + '/')) && dir.length > (best?.length ?? -1)) best = { key: group.key, length: dir.length }
-  }
-  return best?.key
-}
-/** 总览里数出来的原生待决定（点过「不用处理」的、归属没核实的已经去掉），归到各个群，新的在前。 */
-export function nativeAsks(points: readonly StuckPoint[], groups: readonly Pick<GroupInfo, 'key' | 'dir'>[]): NativeAsk[] {
-  return points.flatMap(point => point.session ? [{ id: `native:${point.key}`, project: groupOfDir(groups, point.session.verifiedCwd || point.session.cwd), at: point.at ?? point.session.activityAt ?? 0, session: point.session, text: point.text }] : [])
-    .filter(ask => ask.project !== undefined)
-    .sort((a, b) => b.at - a.at)
-}
-
-export type BoardRow = { readonly type: 'item'; readonly id: string; readonly at: number; readonly item: BoardItem } | { readonly type: 'native'; readonly id: string; readonly at: number; readonly ask: NativeAsk }
-export interface BoardSection { readonly kind: BoardItem['kind']; readonly rows: readonly BoardRow[] }
-/** 总看板按段排好，空的段不要；原生待决定并进「等你拍板」，和群里的问题一起按时间倒序。其余段照接口给的顺序。 */
-export function boardSections(items: readonly BoardItem[], natives: readonly NativeAsk[] = []): BoardSection[] {
-  return boardKinds.map(kind => {
-    const rows: BoardRow[] = items.filter(item => item.kind === kind).map(item => ({ type: 'item', id: item.id, at: item.at, item }))
-    if (kind === 'ask') { rows.push(...natives.map(ask => ({ type: 'native' as const, id: ask.id, at: ask.at, ask }))); rows.sort((a, b) => b.at - a.at) }
-    return { kind, rows }
-  }).filter(section => section.rows.length > 0)
-}
-/** 每个群有几个等你拍板的问题。 */
-export function askCounts(items: readonly BoardItem[]): ReadonlyMap<string, number> {
-  const counts = new Map<string, number>()
-  for (const item of items) if (item.kind === 'ask') counts.set(item.project, (counts.get(item.project) ?? 0) + 1)
-  return counts
-}
-/** 群外的活：有在跑的默认展开，只剩今天结束的默认收起。 */
-export const outsideOpen = (runs: readonly Pick<DispatchRun, 'state'>[]) => runs.some(run => run.state === 'running')
-/** 「刚刚」「41 分钟前」。 */
-export const agoText = (at: number, now: number, t: Text) => now - at < 60_000 ? t('dispatch.just') : t('dispatch.ago', { span: spanText(now - at, t) })
-
-/** 三家合计花了多少；还没统计出来或是零时为空，不显示。 */
-export function tokenSum(tokens: GroupTokens | undefined): number | undefined {
-  if (!tokens) return undefined
-  const sum = dispatchAgents.reduce((total, agent) => total + (tokens[agent] ?? 0), 0)
-  return sum > 0 ? sum : undefined
-}
-/** 花掉的用量：「1,240 万」「1.2 亿」，不到一万写「不到 1 万」。和上下文大小（countText，「36.3万」）是两种数，写法也分开。 */
-export function tokensText(count: number): string {
-  if (count < 10_000) return '不到 1 万'
-  const wan = Math.round(count / 10_000)
-  return wan >= 10_000 ? `${Math.round(wan / 100) / 100} 亿` : `${wan.toLocaleString('en-US')} 万`
-}
 /** 「gpt-6.3-astra」写成「GPT-6.3 Astra」，「claude-opus-5-5-high」写成「Claude Opus 5.5」。 */
 export function modelName(id: string): string {
   const words = id.replace(/-(?:low|medium|high|xhigh|max)$/u, '').replace(/(\d)-(?=\d)/gu, '$1.').split('-').filter(Boolean)
@@ -231,20 +55,22 @@ export function keepEffort(efforts: readonly string[], prior: string): string {
   return best
 }
 
-/** 「41 分钟」「1 小时 12 分钟」「2 天 23 小时」。 */
+/** 「41 分钟」「1 小时 12 分钟」「2 天 23 小时」；正好整的只写「3 小时」「6 天」。 */
 export function spanText(ms: number, t: Text): string {
   const minutes = Math.max(0, Math.floor(ms / 60_000))
   if (minutes < 1) return t('dispatch.time.under')
   const hours = Math.floor(minutes / 60)
-  if (hours >= 24) return t('dispatch.time.days', { d: Math.floor(hours / 24), h: hours % 24 })
-  return hours ? t('dispatch.time.hours', { h: hours, m: minutes % 60 }) : t('dispatch.time.minutes', { m: minutes })
+  if (hours >= 24) return t(hours % 24 ? 'dispatch.time.days' : 'dispatch.time.wholeDays', { d: Math.floor(hours / 24), h: hours % 24 })
+  return hours ? t(minutes % 60 ? 'dispatch.time.hours' : 'dispatch.time.wholeHours', { h: hours, m: minutes % 60 }) : t('dispatch.time.minutes', { m: minutes })
 }
-/** 群清单里的时间：今天写几点几分，昨天写「昨天」，更早写日期。 */
+
+/** 清单里的时间：今天写几点几分，昨天写「昨天」，更早写日期。 */
 export function dayText(at: number, now: number, t: Text): string {
   const date = new Date(at), today = new Date(now)
   const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime() - new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()) / 86_400_000)
   return days <= 0 ? clockText(at) : days === 1 ? t('dispatch.yesterday') : t('dispatch.date', { m: date.getMonth() + 1, d: date.getDate() })
 }
+
 export function clockText(at: number): string {
   const date = new Date(at)
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
@@ -255,55 +81,17 @@ export function countText(count: number): string {
   if (count < 10_000) return String(Math.max(0, Math.round(count)))
   return `${Math.round(count / 1000) / 10}万`
 }
-/** 用到上限的八成算快到了，过了上限算超了；没设上限（0 或读不到）不提醒。 */
-export function contextLevel(use: Pick<ContextUse, 'used' | 'limit'>): 'near' | 'over' | undefined {
-  if (!use.limit) return undefined
-  return use.used > use.limit ? 'over' : use.used >= use.limit * 0.8 ? 'near' : undefined
+
+/** 今天的只写几点几分，更早的带上日期。 */
+export const stampText = (at: number, now: number, t: Text) => {
+  const day = dayText(at, now, t), clock = clockText(at)
+  return day === clock ? clock : `${day} ${clock}`
 }
 
-/** 另开的事还没收尾：没合回，也没说不要。 */
-export const thingLive = (thing: Pick<GroupThing, 'state'>) => thing.state !== 'merged' && thing.state !== 'dropped'
-export interface GroupFamily {
-  /** 只有群，不含另开的事；busy、waiting 把它各件没收尾的事也算上。顺序照接口给的。 */
-  readonly roots: readonly GroupInfo[]
-  /** 每个群没收尾的事，先开的在前。 */
-  readonly live: ReadonlyMap<string, readonly GroupInfo[]>
-  /** 每个群已合回和不要了的事，后收尾的在前。 */
-  readonly closed: ReadonlyMap<string, readonly GroupInfo[]>
+/** 哪一天的几点：今天、明天、昨天写出来，再远写日期。 */
+export function whenText(at: number, now: number, t: Text): string {
+  const date = new Date(at), today = new Date(now)
+  const days = Math.round((new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86_400_000)
+  const day = days === 0 ? t('dispatch.auto.today') : days === 1 ? t('dispatch.auto.tomorrow') : days === -1 ? t('dispatch.yesterday') : t('dispatch.date', { m: date.getMonth() + 1, d: date.getDate() })
+  return `${day} ${clockText(at)}`
 }
-/** 接口把群和另开的事放在同一个列表里：这里分开，另开的事归到它的群下面。找不到群的事不列。 */
-export function groupFamily(groups: readonly GroupInfo[]): GroupFamily {
-  const live = new Map<string, GroupInfo[]>(), closed = new Map<string, GroupInfo[]>()
-  const keys = new Set(groups.filter(group => !group.thing).map(group => group.key))
-  for (const group of groups) {
-    const thing = group.thing
-    if (!thing || !keys.has(thing.parent)) continue
-    const into = thingLive(thing) ? live : closed
-    into.set(thing.parent, [...into.get(thing.parent) ?? [], group])
-  }
-  for (const list of live.values()) list.sort((a, b) => a.thing!.openedAt - b.thing!.openedAt)
-  for (const list of closed.values()) list.sort((a, b) => (b.thing!.closedAt ?? b.thing!.openedAt) - (a.thing!.closedAt ?? a.thing!.openedAt))
-  const roots = groups.filter(group => !group.thing).map(group => {
-    const mine = live.get(group.key) ?? []
-    const busy = group.busy || mine.some(item => item.busy), waiting = group.waiting || mine.some(item => item.waiting)
-    return busy === group.busy && waiting === group.waiting ? group : { ...group, busy, waiting }
-  })
-  return { roots, live, closed }
-}
-/**
- * 另开的一件事现在的样子：preparing 正在准备；failed 没建成；ask 等你拍板；busy 在干活；done 做完了，可以看改动；stopped 你点了停下；idle 没在干；
- * merged、dropped 已经收尾。做完是按最后一条是不是收尾的总结认的，点停以后没接着干的除外。
- */
-export type ThingLook = 'preparing' | 'failed' | 'ask' | 'busy' | 'done' | 'stopped' | 'idle' | 'merged' | 'dropped'
-export function thingLook(info: Pick<GroupInfo, 'busy' | 'waiting' | 'last' | 'halted'> & { readonly thing: Pick<GroupThing, 'state'> }): ThingLook {
-  if (info.thing.state !== 'open') return info.thing.state
-  return info.waiting ? 'ask' : info.busy ? 'busy' : info.halted ? 'stopped' : info.last?.kind === 'summary' ? 'done' : info.last && stoppedByMe(info.last) ? 'stopped' : 'idle'
-}
-/** 一个群现在同时在干几件：群自己那段对话在干算一件，正在准备的也算。 */
-export const busyThings = (root: Pick<GroupInfo, 'busy'>, live: readonly GroupInfo[]) => (root.busy ? 1 : 0) + live.filter(item => item.thing?.state === 'preparing' || (item.thing?.state === 'open' && item.busy)).length
-/** 总看板、决定记录、每日小结里一条是哪来的：另开的事写成「群名 · 事名」。 */
-export const projectLabel = (item: { readonly projectName: string; readonly thing?: ThingRef | undefined }) => item.thing ? `${item.projectName} · ${item.thing.title}` : item.projectName
-/** 一个问题是哪段对话里的哪条消息：不同的事消息编号可能相同，要连对话一起认。 */
-export const askKey = (item: { readonly project: string; readonly thing?: ThingRef | undefined; readonly source: { readonly id: string } }) => JSON.stringify([item.thing?.key ?? item.project, item.source.id])
-/** 点开一条要去的那段对话：另开的事去它自己的，其余去群里。 */
-export const targetKey = (item: { readonly project: string; readonly thing?: ThingRef | undefined }) => item.thing?.key ?? item.project

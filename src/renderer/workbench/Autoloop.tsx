@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { compareWaitingOrder } from '../../shared/waiting-order.ts'
 import type { WorkbenchKey } from './locales/workbench.ts'
 import type { AutoloopAnswerResult, AutoloopBridge, AutoloopCard, AutoloopSnapshot } from './monitor/model.ts'
 export type { AutoloopBridge, AutoloopCard } from './monitor/model.ts'
@@ -87,12 +88,30 @@ export function useAutoloop(bridge: AutoloopBridge | undefined, t: Text, reveal:
     }
     return retained
   }, [records, current])
-  const waiting = useMemo(() => cards.filter(card => {
+  const sortByWaiting = useCallback((list: readonly OpenCard[]) => [...list].sort((a, b) => compareWaitingOrder(
+    { at: a.createdAt, key: 'autoloop:' + String(a.id).padStart(12, '0') },
+    { at: b.createdAt, key: 'autoloop:' + String(b.id).padStart(12, '0') },
+  )), [])
+  const waiting = useMemo(() => sortByWaiting(cards.filter(card => {
     const state = records[cardKey(card)]?.outcome.state
     return state !== 'done' && state !== 'answered'
-  }), [cards, records])
-  const shown = useMemo(() => [...cards.filter(card => !records[cardKey(card)]?.hidden || waiting.includes(card)), ...Object.entries(records).filter(([key, entry]) => !entry.hidden && !current.has(key)).map(([, entry]) => entry.card)]
-    .sort((a, b) => b.id - a.id), [cards, current, records, waiting])
+  })), [cards, records, sortByWaiting])
+  const shown = useMemo(() => {
+    const waitingSet = new Set(waiting)
+    const visible = [
+      ...cards.filter(card => !records[cardKey(card)]?.hidden || waitingSet.has(card)),
+      ...Object.entries(records).filter(([key, entry]) => !entry.hidden && !current.has(key)).map(([, entry]) => entry.card),
+    ]
+    return visible.sort((a, b) => {
+      const wa = waitingSet.has(a)
+      const wb = waitingSet.has(b)
+      if (wa !== wb) return wa ? -1 : 1
+      return compareWaitingOrder(
+        { at: a.createdAt, key: 'autoloop:' + String(a.id).padStart(12, '0') },
+        { at: b.createdAt, key: 'autoloop:' + String(b.id).padStart(12, '0') },
+      )
+    })
+  }, [cards, current, records, waiting])
   const confirm = async () => {
     if (!bridge || !draft) return
     const { card, choice, text } = draft
@@ -197,8 +216,8 @@ export function RequestCard({ card, t, state, focused, origin }: {
 }
 
 /** The left rail's count; quiet when the hub is not there. */
-export function AutoloopCount({ state, t, onOpen, nativeCount }: { nativeCount: number; state: AutoloopState; t: Text; onOpen: () => void }) {
-  const count = state.count + nativeCount
+export function AutoloopCount({ state, t, onOpen, count: totalCount, nativeCount = 0 }: { count?: number; nativeCount?: number; state: AutoloopState; t: Text; onOpen: () => void }) {
+  const count = totalCount ?? (state.count + nativeCount)
   if (count > 0) return <button type="button" className={css.count} data-autoloop-count={count} onClick={onOpen}>{t('autoloop.count', { n: count })}</button>
   return !state.available || state.running ? null : <span className={css.offline} data-autoloop-offline="">{t('autoloop.offline')}</span>
 }

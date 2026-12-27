@@ -4,7 +4,7 @@ import { equalFields } from './equal.ts'
 import { sessionSource } from '../../../shared/native-decision.ts'
 import type { MonitorAgent, MonitorBridge, MonitorLog, MonitorSnapshot, MonitorSourceHealth } from './model.ts'
 import { EMPTY_MONITOR, MONITOR_FILE_MAX, MONITOR_READ_MAX } from './model.ts'
-import { initialWindow, listedReader, MiddleScan, readWindowLines, type LogText, type WindowLines } from './tail.ts'
+import { initialWindow, lineBreak, listedReader, MiddleScan, readWindowLines, type LogText, type WindowLines } from './tail.ts'
 import type { CodexMessageOccurrences } from './codex-conversation.ts'
 import { CLAUDE_WRAP_UP, observeClaudeTurn, ingestCodexHistoryLine, createDraft, ingestLines, publishDrafts, quotaSampleTime, scopedSessionId, type LogDraft } from './parse.ts'
 
@@ -89,8 +89,9 @@ function ingestHeadMetadata(draft: LogDraft, head: LogText, tailOffset: number, 
   while (start < text.length) {
     const newline = text.indexOf('\n', start)
     // 只处理换行落在上限之内的完整行。
-    const end = bytes.indexOf(10, byteOffset)
-    if (newline < 0 || end < 0 || end >= limit) break
+    if (newline < 0) break
+    const end = lineBreak(bytes, byteOffset, newline - start)
+    if (end < 0 || end >= limit) break
     const line = text.slice(start, newline)
     start = newline + 1
     const offset = byteOffset
@@ -117,16 +118,36 @@ function ingestHeadMetadata(draft: LogDraft, head: LogText, tailOffset: number, 
   return byteOffset
 }
 
+interface DirectoryVersion {
+  byPath: Map<string, MonitorLog>
+  listed: readonly MonitorLog[]
+  health: string
+}
+
 export interface PollCache {
+  directory?: DirectoryVersion
+  summary?: SummaryIndex
   last?: {
-    listed: readonly MonitorLog[]
-    health: string
     selected: { sessionId: string; path: string } | undefined
     snapshot: MonitorSnapshot
     from: number
-    until: number
     continueReading: boolean
   }
+}
+
+// 目录顺序决定失败和待确认列表的顺序。目录结构不变时，只调度变更和上轮未完成的路径。
+function changedLogs(previous: DirectoryVersion | undefined, listed: readonly MonitorLog[], health: string, pending: ReadonlySet<string>) {
+  if (!previous || health !== previous.health || listed.length !== previous.listed.length) return
+  if (previous.listed === listed && !pending.size) return { work: [], reordered: false }
+  const work: MonitorLog[] = []
+  let reordered = false
+  for (const [i, file] of listed.entries()) {
+    const old = previous.byPath.get(file.path)
+    if (!old || file.product !== old.product) return
+    reordered ||= previous.listed[i]!.path !== file.path
+    if (pending.has(file.path) || !equalFields(file, old)) work.push(file)
+  }
+  return { work, reordered }
 }
 
 /**
@@ -147,18 +168,24 @@ export async function pollMonitor(
   const statuses = await bridge.health?.().catch(() => null)
   const healthKey = JSON.stringify(statuses) ?? ''
   const last = cache?.last
-  if (last && now >= last.from && now < last.until && selected === last.selected && healthKey === last.health &&
-    listed.length === last.listed.length && listed.every((file, index) => equalFields(file, last.listed[index]!))) return last.snapshot
+  const previous = cache?.summary
+  const changes = last && previous && now >= last.from && now < previous.until
+    ? changedLogs(cache?.directory, listed, healthKey, previous.pending) : undefined
+  if (last && changes?.work.length === 0 && !changes.reordered && selected === last.selected) return last.snapshot
   const failedInspections = new Set(statuses?.failedSessionIds)
-  const live = new Set(listed.map(file => file.path))
-  for (const [path, cursor] of cursors) {
-    const status = statuses?.[cursor.draft.agent]
-    if (live.has(path)) continue
-    if (status === 'ok' && !failedInspections.has(cursor.draft.id)) cursors.delete(path)
-    else cursor.readFailed = true
+  if (!changes) {
+    const live = new Set(listed.map(file => file.path))
+    for (const [path, cursor] of cursors) {
+      if (live.has(path)) continue
+      if (statuses?.[cursor.draft.agent] === 'ok' && !failedInspections.has(cursor.draft.id)) cursors.delete(path)
+      else cursor.readFailed = true
+    }
   }
   let continueReading = false
-  for (const file of listed) {
+  const work = changes?.work ?? listed
+  // 同轮待补的历史均分时间，避免每份大文件都用满一轮。
+  const sharing = work.reduce((count, file) => count + Number(!!cursors.get(file.path)?.middle), 0)
+  for (const file of work) {
     const reader = listedReader(bridge, file.size)
     const freshCursor = (): LogCursor => ({ offset: 0, observed: file, draft: createDraft(file) })
     let retained = cursors.get(file.path)
@@ -185,12 +212,13 @@ export async function pollMonitor(
       retained.readFailed = true
       continue
     }
+    if (cursor.draft.codexReplies) await cursor.draft.codexReplies.restore()
     const beforeOffset = cursor.offset
     const beforeMiddle = cursor.middle?.scan.position
     const middle = cursor.middle
     if (middle) {
       const scanned = await middle.scan.read(reader, file.path, middle.end, chunk,
-        (line, offset) => ingestMiddleLine(middle.history, line, offset, now, middle.scan.lastMissingOffset), true, () => sourceGap(middle.history)).catch(() => 'failed' as const)
+        (line, offset) => ingestMiddleLine(middle.history, line, offset, now, middle.scan.lastMissingOffset), true, () => sourceGap(middle.history), sharing).catch(() => 'failed' as const)
       if (scanned === 'failed') { retained.readFailed = true; continue }
       const claude = middle.history.agent === 'claude'
       if (scanned === 'complete' || scanned === 'incomplete') {
@@ -201,7 +229,7 @@ export async function pollMonitor(
         }
         if (!claude && scanned === 'complete' && middle.aligned && middle.tailOffset === middle.end) {
           cursor.windowHistory = { start: middle.end, size: tail.size, version: tail.version, header: middle.history.historyHeader,
-            replies: middle.history.codexReplies!.copyForTail() }
+            replies: await middle.history.codexReplies!.copyForTail() }
         }
         // 核对期间窗口可能已经收到回执，追到已发布的位置才替换窗口和托盘状态。
         const split = await readWindowLines(reader, file.path, middle.tailOffset, tail, file.product, middle.history.skippingRecord).catch(() => null)
@@ -275,7 +303,7 @@ export async function pollMonitor(
           }
           if (codex) {
             if (!skippedMiddle && scanned === 'complete' && window.head.aligned) cursor.windowHistory = { start: window.offset, size: window.chunk.size, version: window.chunk.version,
-              header: draft.historyHeader, replies: draft.codexReplies!.copyForTail() }
+              header: draft.historyHeader, replies: await draft.codexReplies!.copyForTail() }
             draft.codexEntryScan = scanned === 'incomplete' ? 'limited' : scanned
             if (scanned === 'pending') delete draft.codexTurnSurface
             if (scanned === 'pending' || scanned === 'limited') sourceGap(draft)
@@ -339,11 +367,23 @@ export async function pollMonitor(
     else delete cursor.readSize
     if (cursor.middle && cursor.middle.scan.position !== beforeMiddle ||
       !split.readToEnd && cursor.offset > beforeOffset && cursor.offset < file.size) continueReading = true
+    if (cursor.draft.terminal && !cursor.middle && !replaying) {
+      if (cursor.draft.codexReplies) await cursor.draft.codexReplies.compact()
+      if (cursor.windowHistory) await cursor.windowHistory.replies.compact()
+      cursor.claudeWindow?.sources.compact()
+      cursor.windowHistory?.replies.sources.compact()
+    }
     cursors.set(file.path, cursor)
   }
-  const drafts = [...cursors.values()].map(cursor => cursor.draft)
-  for (const draft of drafts) {
-    if (selected?.sessionId !== draft.id) continue
+  const summary = changes ? previous! : new SummaryIndex(now)
+  if (changes) {
+    for (const file of work) summary.observe(file.path, cursors.get(file.path)!.draft, now)
+  } else {
+    for (const [path, cursor] of cursors) summary.observe(path, cursor.draft, now)
+  }
+  const drafts = [...summary.drafts.values()]
+  if (selected) for (const draft of drafts) {
+    if (selected.sessionId !== draft.id) continue
     for (const file of draft.files) {
       if (file.path !== selected.path) continue
       const absolute = /^(?:[A-Za-z]:[\\/]|\/)/u.test(file.path)
@@ -357,59 +397,179 @@ export async function pollMonitor(
     }
   }
   const base = drafts.length === 0 ? EMPTY_MONITOR : publishDrafts(drafts, now)
-  const files = listed.map(file => cursors.get(file.path)!)
-  // 读到了文件尾仍可能只收到半行，跳过超长行也要等到它的换行符。
-  const unfinished = files.filter(file => file.readFailed || file.draft.replaying || file.draft.skippingRecord || file.offset < file.observed.size)
-  const failedSessionIds = [...failedInspections, ...unfinished.map(file => file.draft.id)]
-  // 入口待确认只延后问题的通知基线，同会话的错误仍可上报。
-  const pendingQuestionSessionIds = files.filter(({ draft }) =>
-    draft.claudeTurnUnconfirmed || draft.claudeSurfaceUnconfirmed || draft.claudeRecordPending || draft.codexEntryScan === 'limited' || draft.codexEntryScan === 'pending' || draft.published?.session.awaitingCodexMeta).map(file => file.draft.id)
+  for (const draft of drafts) if (draft.terminal) draft.sources.compact()
+  for (const file of work) summary.progress(cursors.get(file.path)!)
+  const failedSessionIds = [...failedInspections, ...summary.ordered(summary.unfinished, listed)]
+  const pendingQuestionSessionIds = summary.ordered(summary.questions, listed)
   const inspectionErrors = new Set(Array.from(failedInspections, sessionSource))
   function sourceHealth(agent: MonitorAgent): MonitorSourceHealth {
-    const own = files.filter(file => file.draft.agent === agent)
-    const failed = inspectionErrors.has(agent) || own.some(file => file.readFailed)
+    const failed = inspectionErrors.has(agent) || summary.errors[agent].size > 0
     const status = statuses?.[agent] ?? 'unchecked'
-    const lastActivity = Math.max(0, ...drafts.filter(draft => draft.agent === agent).map(draft => draft.lastRecordedAt))
+    const lastActivity = summary.activity[agent]
     return { status: failed ? 'error' : status, ...(lastActivity && { lastActivity }),
       ...(failed && { directoryStatus: status }) }
   }
   const health = { codex: sourceHealth('codex'), antigravity: sourceHealth('antigravity'), claude: sourceHealth('claude') }
-  const snapshot = { ...base, health, failedSessionIds, pendingQuestionSessionIds, usage: logUsage(drafts, now) }
+  const snapshot = { ...base, health, failedSessionIds, pendingQuestionSessionIds, usage: summary.usage.snapshot() }
   if (cache) {
-    // 已读完的清单只在内容、选中文件、日期或展示状态到期时重新汇总。
-    const midnight = new Date(now).setHours(24, 0, 0, 0)
-    let until = midnight
-    for (const cursor of files) {
-      if (cursor.readFailed || cursor.middle || cursor.draft.codexEntryScan === 'pending' ||
-        cursor.readSize !== cursor.observed.size || cursor.readStamp !== cursor.observed.stamp) { until = now; break }
-      until = Math.min(until, cursor.draft.published?.until ?? Infinity)
-      for (const item of cursor.draft.claudeUsage.values()) if (item.at > now) until = Math.min(until, item.at)
-    }
-    cache.last = { listed, health: healthKey, selected, snapshot, from: now, until, continueReading }
+    const byPath = changes ? cache.directory!.byPath : new Map<string, MonitorLog>()
+    for (const file of work) byPath.set(file.path, file)
+    cache.directory = { listed, byPath, health: healthKey }
+    cache.summary = summary
+    cache.last = { selected, snapshot, from: now, continueReading }
   }
   return snapshot
 }
 
-export function logUsage(drafts: readonly LogDraft[], now: number) {
-  // Cumulative Codex snapshots are deduplicated by session; streamed Claude messages by message id.
-  const codex = new Map<string, number>()
-  const claude = new Map<string, number>()
-  const today = new Date(now); today.setHours(0, 0, 0, 0)
-  let latestQuota: typeof drafts[number]['quota']
-  for (const draft of drafts) {
-    if (draft.agent === 'codex') {
-      const id = draft.metaId ? scopedSessionId(draft, draft.metaId) : draft.id
-      if (draft.usageTokens !== undefined) codex.set(id, Math.max(codex.get(id) ?? 0, draft.usageTokens))
-      const sampledAt = quotaSampleTime(draft.quota)
-      const latestAt = quotaSampleTime(latestQuota)
-      if (sampledAt !== undefined && (latestAt === undefined || sampledAt > latestAt)) latestQuota = draft.quota
+function flag(set: Set<string>, path: string, active: boolean) {
+  if (active) set.add(path)
+  else set.delete(path)
+}
+
+class SummaryIndex {
+  readonly drafts = new Map<string, LogDraft>()
+  readonly pending = new Set<string>()
+  readonly unfinished = new Set<string>()
+  readonly questions = new Set<string>()
+  readonly errors = { codex: new Set<string>(), claude: new Set<string>(), antigravity: new Set<string>() }
+  readonly activity = { codex: 0, claude: 0, antigravity: 0 }
+  readonly usage: UsageIndex
+  until: number
+
+  constructor(now: number) {
+    this.usage = new UsageIndex(now)
+    this.until = new Date(now).setHours(24, 0, 0, 0)
+  }
+
+  observe(path: string, draft: LogDraft, now: number) {
+    const { agent, lastRecordedAt } = draft
+    const old = this.drafts.get(path)
+    this.drafts.set(path, draft)
+    // 原游标的时间只会向前走，只有替换掉最新的一份时才需要重找最大值。
+    if (old?.lastRecordedAt === this.activity[agent] && lastRecordedAt < this.activity[agent]) {
+      this.activity[agent] = 0
+      for (const other of this.drafts.values()) if (other.agent === agent) this.activity[agent] = Math.max(this.activity[agent], other.lastRecordedAt)
     }
-    if (draft.agent === 'claude') for (const [id, item] of draft.claudeUsage) if (item.at >= today.getTime() && item.at <= now) claude.set(id, Math.max(claude.get(id) ?? 0, item.tokens))
+    this.activity[agent] = Math.max(this.activity[agent], lastRecordedAt)
+    this.usage.update(path, draft, now)
   }
-  const usage: NonNullable<MonitorSnapshot['usage']> = {
-    ...(codex.size || latestQuota ? { codex: { ...(codex.size ? { tokens: [...codex.values()].reduce((a, b) => a + b, 0), tokenScope: 'observed' as const, partial: true } : {}), ...(latestQuota ? { quotas: latestQuota.map(item => ({ ...item, source: 'codex-log' as const })) } : {}) } } : {}),
-    ...(claude.size ? { claude: { todayTokens: [...claude.values()].reduce((a, b) => a + b, 0),
-      todayKey: `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}` } } : {}),
+
+  progress(cursor: LogCursor) {
+    const { observed: file, draft } = cursor
+    this.until = Math.min(this.until, this.usage.until, draft.published?.until ?? Infinity)
+    flag(this.pending, file.path, !!cursor.readFailed || !!cursor.middle || draft.codexEntryScan === 'pending' ||
+      cursor.readSize !== file.size || cursor.readStamp !== file.stamp)
+    flag(this.errors[draft.agent], file.path, !!cursor.readFailed)
+    // 半行即使读到了文件末尾，也要等到换行才算核验完成。
+    flag(this.unfinished, file.path, !!cursor.readFailed || !!draft.replaying || !!draft.skippingRecord || cursor.offset < file.size)
+    flag(this.questions, file.path, !!draft.claudeTurnUnconfirmed || !!draft.claudeSurfaceUnconfirmed ||
+      !!draft.claudeRecordPending || draft.codexEntryScan === 'limited' || draft.codexEntryScan === 'pending' || !!draft.published?.session.awaitingCodexMeta)
   }
-  return usage
+
+  ordered(paths: Set<string>, listed: readonly MonitorLog[]) {
+    return paths.size ? listed.filter(file => paths.has(file.path)).map(file => this.drafts.get(file.path)!.id) : []
+  }
+}
+
+// 同一条消息或会话可能还在别的日志里。撤掉一份时，剩余副本的最大值接替它。
+class TokenTotals {
+  // 大多数消息只出现于一份日志，只有重复时才需要保存多份计数。
+  private readonly copies = new Map<string, number | number[]>()
+  private readonly byPath = new Map<string, Map<string, number>>()
+  private total = 0
+
+  clear(path: string) {
+    const previous = this.byPath.get(path)
+    if (!previous) return
+    for (const [id, tokens] of previous) {
+      const values = this.copies.get(id)!
+      if (typeof values === 'number') {
+        this.total -= values
+        this.copies.delete(id)
+      } else {
+        this.total -= Math.max(...values)
+        values.splice(values.indexOf(tokens), 1)
+        this.total += Math.max(...values)
+        if (values.length === 1) this.copies.set(id, values[0]!)
+      }
+    }
+    previous.clear()
+  }
+
+  add(path: string, id: string, tokens: number) {
+    let entries = this.byPath.get(path)
+    if (!entries) this.byPath.set(path, entries = new Map())
+    entries.set(id, tokens)
+    const old = this.copies.get(id)
+    if (old === undefined) {
+      this.total += tokens
+      this.copies.set(id, tokens)
+    } else {
+      const values = typeof old === 'number' ? [old] : old
+      this.total += Math.max(0, tokens - Math.max(...values))
+      values.push(tokens)
+      this.copies.set(id, values)
+    }
+  }
+
+  get tokens() { return this.copies.size ? this.total : undefined }
+}
+
+class UsageIndex {
+  private readonly codex = new TokenTotals()
+  private readonly claude = new TokenTotals()
+  private readonly quotas = new Map<string, LogDraft['quota']>()
+  private latestQuota: LogDraft['quota']
+  private quotasChanged = false
+  private readonly today: Date
+  until = Infinity
+
+  constructor(now: number) {
+    this.today = new Date(now)
+    this.today.setHours(0, 0, 0, 0)
+  }
+
+  update(path: string, draft: LogDraft, now: number) {
+    if (draft.agent === 'codex') {
+      this.codex.clear(path)
+      const id = draft.metaId ? scopedSessionId(draft, draft.metaId) : draft.id
+      if (draft.usageTokens !== undefined) this.codex.add(path, id, draft.usageTokens)
+      if (this.quotas.get(path) !== draft.quota) this.quotasChanged = true
+      this.quotas.set(path, draft.quota)
+    }
+    if (draft.agent === 'claude') {
+      this.claude.clear(path)
+      for (const [id, item] of draft.claudeUsage) {
+        if (item.at > now) this.until = Math.min(this.until, item.at)
+        else if (item.at >= this.today.getTime()) this.claude.add(path, id, item.tokens)
+      }
+    }
+  }
+
+  snapshot(): NonNullable<MonitorSnapshot['usage']> {
+    if (this.quotasChanged) {
+      this.quotasChanged = false
+      this.latestQuota = undefined
+      for (const quota of this.quotas.values()) {
+        const sampledAt = quotaSampleTime(quota)
+        if (sampledAt !== undefined && sampledAt > (quotaSampleTime(this.latestQuota) ?? -Infinity)) this.latestQuota = quota
+      }
+    }
+    const latestQuota = this.latestQuota
+    const tokens = this.codex.tokens, todayTokens = this.claude.tokens, today = this.today
+    return {
+      ...(tokens !== undefined || latestQuota ? { codex: {
+        ...(tokens !== undefined && { tokens, tokenScope: 'observed' as const, partial: true }),
+        ...(latestQuota && { quotas: latestQuota.map(item => ({ ...item, source: 'codex-log' as const })) }),
+      } } : {}),
+      ...(todayTokens !== undefined && { claude: { todayTokens,
+        todayKey: `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}` } }),
+    }
+  }
+}
+
+export function logUsage(drafts: readonly LogDraft[], now: number) {
+  const usage = new UsageIndex(now)
+  for (const [index, draft] of drafts.entries()) usage.update(String(index), draft, now)
+  return usage.snapshot()
 }

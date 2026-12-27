@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { createDraft, ingestLines, publishDrafts } from '../../src/renderer/workbench/monitor/parse.ts'
-import { commandDescription, recentActivity, recentTotals, RECENT_MS } from '../../src/renderer/workbench/monitor/events.ts'
+import { createEventActivity } from '../../src/renderer/workbench/monitor/event-view.ts'
+import { commandDescription, recentTotals, RECENT_MS } from '../../src/renderer/workbench/monitor/events.ts'
 import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -167,7 +168,8 @@ it.each(['day', 'night'])('keeps the command toggle and wrapping text in the des
       (_, token: string) => shellStyle.getPropertyValue(token)).replace(/\s/gu, '')
     expect(color(original)).toBe(theme === 'day' ? 'rgb(19,19,19)' : 'rgb(236,235,230)')
     expect(color(toggle)).toBe(theme === 'day' ? 'rgb(98,95,89)' : 'rgb(150,147,140)')
-    expect(sheet).toMatch(/@container \(max-width: 680px\)\s*\{[^@]*?\.eventRow\s*\{[^}]*14px \[description\] minmax\(0, 1fr\)/u)
+    // 步骤一律从左边排起，名字单独占一行，步骤文字、「看原命令」「×2」紧挨在一起；栏窄到 460 以内，「看原命令」另起一行。
+    expect(sheet).toMatch(/^\.eventRow \{[^}]*14px \[description\] minmax\(0, max-content\) \[command\] auto \[more\] auto minmax\(0, 1fr\)/mu)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'result.txt' } })
     fireEvent.click(within(screen.getByRole('region', { name: zh['monitor.searchResults'] })).getByRole('button', { name: /文件 ·/u }))
     const detail = within(document.querySelector<HTMLElement>('[data-monitor-region="detail"]')!)
@@ -218,7 +220,7 @@ it('事件标题旁写近 30 分钟做了几步、改了几个文件、出错几
   const step = (id: string, ago: number, more: Partial<MonitorStep> = {}): MonitorStep => ({ id, at: now - ago, action: 'edit', label: 'a.ts', status: 'done', ...more })
   const steps = [step('old', RECENT_MS), step('a', 3000), step('b', 2000), step('c', 1000, { label: 'b.ts' }), step('d', 500, { action: 'read', status: 'error' })]
   const view = mount({ running: 0, sessions: [session('codex', steps)] })
-  expect(document.querySelector('[data-monitor-region="events"] .' + css.cardHint)!.textContent).toBe('出错 1 次 · 近 30 分钟 4 步 · 改了 2 个文件')
+  expect(document.querySelector('[data-monitor-region="events"] .' + css.cardHint)!.textContent).toBe('过程中报错 1 次 · 近 30 分钟 4 步 · 改了 2 个文件')
   view.unmount()
   mount({ running: 0, sessions: [session('codex', [step('old', RECENT_MS)])] })
   expect(document.querySelector('[data-monitor-region="events"] .' + css.cardHint)).toBeNull()
@@ -228,11 +230,12 @@ it('事件标题旁写近 30 分钟做了几步、改了几个文件、出错几
   // 主会话和它开的子代理改同一个文件只算一个，日志写的是相对路径还是完整路径都一样；不同项目里同名的文件分开算。
   const edited = (id: string, cwd: string, label: string) => ({ session: { ...session('codex', []), id, cwd }, step: step(id, 10, { label }) })
   expect(recentTotals([edited('main', '/work/shop', 'src/a.ts'), edited('child', '/work/shop', '/work/shop/src/a.ts'), edited('other', '/work/blog', 'src/a.ts')], now).files).toBe(2)
-  const slots = recentActivity(events, dispatchSources, now)
+  const chart = createEventActivity(), catalog = [session('codex', steps)]
+  const slots = chart(catalog, new Set(['codex']), 'all', dispatchSources, now).activity
   expect(slots).toHaveLength(60)
   expect(slots.reduce((n, slot) => n + slot.counts[0]!, 0)).toBe(4)
   expect(slots.reduce((n, slot) => n + slot.errors, 0)).toBe(1)
-  const later = recentActivity(events, dispatchSources, now + 30_000)
+  const later = chart(catalog, new Set(['codex']), 'all', dispatchSources, now + 30_000).activity
   expect(later.slice(0, -1)).toEqual(slots.slice(1))
 })
 
@@ -622,4 +625,19 @@ it('正在运行的清单在调度中心，事件里不重复列一遍', () => {
   expect(document.querySelectorAll('[data-running-session]')).toHaveLength(1)
   expect(document.querySelector('[data-monitor-region="activity"] [data-running-session]')).not.toBeNull()
   expect(eventItems()).toHaveLength(1)
+})
+
+it('没有新快照时未来记录按时入栏，半小时后只去掉近期计数', () => {
+  const now = 1_800_000_000_000
+  vi.useFakeTimers({ now })
+  const step: MonitorStep = { id: 'future', at: now + 1000, action: 'read', label: 'a.ts', status: 'done' }
+  mount({ running: 0, sessions: [session('codex', [step])] })
+  const hint = () => document.querySelector('[data-monitor-region="events"] .' + css.cardHint)
+  expect(row('codex:future')).toBeNull()
+  act(() => vi.advanceTimersByTime(1000))
+  expect(row('codex:future')).not.toBeNull()
+  expect(hint()).not.toBeNull()
+  act(() => vi.advanceTimersByTime(RECENT_MS))
+  expect(row('codex:future')).not.toBeNull()
+  expect(hint()).toBeNull()
 })

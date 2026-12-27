@@ -23,3 +23,9 @@ it('调度中心的高度一路靠纵向弹性布局撑开：窄窗口里卡片�
   // 窄窗口给波形和数据格留了最小高度。
   expect(shell).toMatch(/@media \(max-width: 760px\) \{[^\n]*\.opsPreview \{ min-height: 3\d\dpx; \}/u)
 })
+
+it('近 30 分钟没有步骤时，步数图放大查看也只占一行', () => {
+  const sheet = read('dispatch/DispatchWave.module.css')
+  expect(sheet).toMatch(/^\.activity\[data-empty\] \{ height: auto;/mu)
+  expect(sheet, '放大时定死的高度要排除 [data-empty]，不然空图照样占一大块').not.toMatch(/\[data-detailed\] \.activity(?!:not\(\[data-empty\]\))[^{]*\{[^}]*height/u)
+})

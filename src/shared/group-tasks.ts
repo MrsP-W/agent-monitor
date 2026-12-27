@@ -1,7 +1,7 @@
-import { haltAgain, openAsks, stoppedByMe, type DispatchRun, type GroupMessage, type GroupTask, type GroupTaskStep } from './dispatch.ts'
+import { haltAgain, openAsks, stoppedByMe, type GroupMessage } from './dispatch.ts'
 import { openingSentence } from './sentence.ts'
 
-/** 把群消息按「一件事」归拢。只看消息和派活记录，旧记录也能归；不存第二份，也不调模型。 */
+/** 把旧群消息按「一件事」归拢，供旧记录备份静默化复用。 */
 
 export interface TaskPart {
   id: string
@@ -10,36 +10,20 @@ export interface TaskPart {
   named: boolean
   messages: GroupMessage[]
   startedAt: number
-  /** 每次开始或被切回来接着做的时间，首项即 startedAt，供 partOf 判断派活归属。 */
+  /** 每次开始或被切回来接着做的时间，首项即 startedAt，供 partOf 判断归属。 */
   activeAt: number[]
   /** 与 activeAt 一一对应的消息序号，同毫秒内按原来先后决定归属。 */
   activeOrder: number[]
 }
 
-export type PartSpan = Pick<TaskPart, 'startedAt'> & {
+type PartSpan = Pick<TaskPart, 'startedAt'> & {
   readonly activeAt?: readonly number[] | undefined
   readonly activeOrder?: readonly number[] | undefined
 }
 
-/**
- * 去掉撤回了的那几句，和撤回这件事本身。算事情、算拍板、交接、总看板都从去掉以后的算起。
- * 撤回以后用同一个编号又发的算数，所以要按写进记录的先后传进来。
- */
-export function kept(messages: readonly GroupMessage[]): GroupMessage[] {
-  const gone = new Set<string>()
-  return messages.toReversed().filter(message => {
-    if (message.withdraws === undefined) return !gone.has(message.id)
-    gone.add(message.withdraws)
-    return false
-  }).reverse()
-}
-
 /** 只忽略空白和句末标点；「1.23」和「12.3」是两回事。 */
 const plain = (text: string) => text.replace(/\s+/gu, '').replace(/[。．.！!？?；;，,、…]+$/u, '')
-export const sameText = (a: string, b: string) => plain(a) === plain(b)
-const same = sameText
-/** 派活时间只记到秒，分工的话也要排队才进群，差这么多以内算同一轮分工派的。 */
-const PLAN_SLACK_MS = 5_000
+const same = (a: string, b: string) => plain(a) === plain(b)
 function opening(message: GroupMessage): string {
   const line = message.text.split('\n').map(item => item.trim()).find(Boolean) ?? message.files?.map(file => file.name).join('、') ?? ''
   const picked = openingSentence(line, /[。！？?!；;]/gu), chars = Array.from(picked)
@@ -76,7 +60,7 @@ const asking = (text: string) => {
 }
 
 /** 出错、停下或没派出去。 */
-export const broken = (message: GroupMessage) => message.kind === 'failed' || message.kind === 'stopped' || message.missed !== undefined
+const broken = (message: GroupMessage) => message.kind === 'failed' || message.kind === 'stopped' || message.missed !== undefined
 
 /** 一小句是不是只让先停着、或只说知道了，没有交代要做什么。 */
 const holdOff = /^(?:(?:(?:那|就|先|都|全|暂时|暂且|我|你们?|这件事?|它|咱们?|今天|剩下的)*|.*先)(?:放|停|搁|等)(?:着|下|一下|一放|一停|一等|一会儿?|会儿?|放|停|等|这儿?|在?这里)?|(?:.*(?:别|不用|不要|不必|先不)|(?:那|就|我|暂时|今天)*不)(?:再|着急|急着)?(?:动|改|做|弄|干|继续|急)(?:了|着|它|这个|这件)?|.*(?:想想|想一想|想一下|想好|考虑(?:考虑|一下|下|好)?)(?:再说|再定)?|(?:.*(?:明天|回头|晚点|改天|以后|过会儿?|等会儿?))?再(?:说|看|定)|算了|不做了|暂停|到此为止|(?:今天)?(?:就|先)?(?:这样|到这儿?|到这里)|知道了?|明白了?|收到|了解|谢谢|辛苦了?|不允许)[了吧啊哈啦呀]*$/u
@@ -191,7 +175,17 @@ function resumed(messages: readonly GroupMessage[], stop: GroupMessage): boolean
 }
 
 /**
- * 还没解决的出错、停下或没派出去：同一家后来又做成了才算解决，Claude 只是答话的不算，见 onlyAnswers。
+ * 帮手没做成以后，Claude 接手做完了没有：总结过，或没分过工、动过手以后说了结果。只说「我来看一下」、什么都没动的不算，他只问了一句、Claude 应的那声也不算，见 onlyAnswers。
+ * 做完以后他又追加了要求也算：那次出错已经过去了，不再翻出来。from 是从第几条看起，since 是什么时候以后说的才算。
+ */
+function takenOver(messages: readonly GroupMessage[], from: number, since = -Infinity, onlyAnswer = onlyAnswers(messages)): boolean {
+  const planned = messages.some(message => message.kind === 'plan')
+  return messages.slice(from).some(reply => reply.from === 'claude' && reply.at > since
+    && (reply.kind === 'summary' ? !reply.idle : !planned && (reply.kind === 'report' ? !reply.idle : reply.kind === 'say' && reply.idle === false)) && !onlyAnswer(reply, from - 1))
+}
+
+/**
+ * 还没解决的出错、停下或没派出去：同一家后来又做成了，或 Claude 接手做完了才算解决，Claude 只是答话的不算，见 onlyAnswers。
  * 真出错的排在总指挥自己点停的前面，不能因为他停了别的就看不见。
  */
 function stuckOn(messages: readonly GroupMessage[]): GroupMessage | undefined {
@@ -200,24 +194,22 @@ function stuckOn(messages: readonly GroupMessage[]): GroupMessage | undefined {
   const left = messages.filter((message, index) => {
     if (!broken(message)) return false
     if (stoppedByMe(message) && message.from === 'claude') return !resumed(messages, message)
+    if (!stoppedByMe(message) && (message.missed ?? message.from) !== 'claude' && takenOver(messages, index + 1, undefined, onlyAnswer)) return false
     return !messages.slice(index + 1).some(later => later.from === (message.missed ?? message.from) && !broken(later) && !onlyAnswer(later, index)
+      // 同一句话里这一家还有另一份的，那份交回不等于没派出去的这份也做了。
+      && (!message.missed || later.direct === undefined || later.direct !== message.origin)
+      && (message.direct === undefined || later.direct !== message.direct || later.run === message.run)
       // 点停的时候这一家还有别的活在跑，那件交回不算这件做成了。
       && (!stoppedByMe(message) || later.run === message.run || sentAfter(later, message.at)))
   })
   return left.findLast(message => !stoppedByMe(message) && !movedOn(messages, message, messages.indexOf(message))) ?? left.findLast(stoppedByMe) ?? left.at(-1)
 }
 
-/** 总指挥点停的那条，后来还没接着做完。 */
-export function haltedOn(messages: readonly GroupMessage[]): GroupMessage | undefined {
-  const stop = stuckOn(messages)
-  return stop && stoppedByMe(stop) && !resumed(messages, stop) ? stop : undefined
-}
-
 /** 最近一句要求之后已经有总结，或没分过工就直接答完了。open 是整个群里还没答的拍板：答的那句可能落在另一件事里。 */
-export function taskClosed(part: Pick<TaskPart, 'messages'>, open: ReadonlySet<string> = openAsks(part.messages)): boolean {
+function taskClosed(part: Pick<TaskPart, 'messages'>, open: ReadonlySet<string> = openAsks(part.messages)): boolean {
   const asked = part.messages.findLastIndex(message => message.from === 'me'), after = part.messages.slice(asked + 1)
   if (part.messages.some(message => open.has(message.id))) return false
-  // 直接派出的活没有 Claude 收尾，等这句话点到的各家都交回。同一件活补发过的看最后一条，旧记录没有名单就看交回的。
+  // 直接派出的活没有 Claude 收尾，等这句话派出去的几份都交回。同一件活补发过的看最后一条，旧记录没有名单就看交回的。
   const said = part.messages[asked]
   const direct = new Map(after.filter(m => m.direct && m.direct === said?.id).map(m => [m.run ?? m.id, m]))
   if (direct.size || said?.directTo) return direct.size >= (said?.directTo?.length ?? 0) && [...direct.values()].every(m => m.kind === 'report')
@@ -229,9 +221,6 @@ export function taskClosed(part: Pick<TaskPart, 'messages'>, open: ReadonlySet<s
   if (summed) return true
   return !part.messages.some(message => message.kind === 'plan') && (answer?.kind === 'report' || answer?.kind === 'say')
 }
-
-/** 对他说「做完了」用这个。taskClosed 只管下一句算不算新的事：他点停以后没再交代、Claude 自己来汇报或总结的，那边算收尾，这里仍是没做完。 */
-export const taskDone = (part: Pick<TaskPart, 'messages'>, open?: ReadonlySet<string>) => taskClosed(part, open) && !haltedOn(part.messages)
 
 /**
  * 按先后归成一件一件的事。
@@ -252,7 +241,7 @@ export function taskParts(messages: readonly GroupMessage[]): TaskPart[] {
       open.delete(message.id)
       open.add(message.id)
       if (message.permit) permits.add(message.id)
-    } else if (message.from === 'me' && !message.query) {
+    } else if (message.from === 'me' && !message.query && message.tap !== 'phone') {
       if (message.answer !== undefined) {
         open.delete(message.answer)
       } else {
@@ -388,7 +377,7 @@ export function taskParts(messages: readonly GroupMessage[]): TaskPart[] {
 }
 
 /** 派活记录落在哪件事里：派出去时正在做的那件。同毫秒按消息原来的先后决定，不按最终数组顺序。 */
-export const partOf = <T extends PartSpan>(parts: readonly T[], at: number, order = Infinity): T | undefined => {
+const partOf = <T extends PartSpan>(parts: readonly T[], at: number, order = Infinity): T | undefined => {
   let picked: T | undefined
   let bestTime = -Infinity
   let bestOrder = -Infinity
@@ -409,63 +398,4 @@ export const partOf = <T extends PartSpan>(parts: readonly T[], at: number, orde
     }
   }
   return picked
-}
-
-/** 状态、进度和提醒不参与开事和切换，归拢时才补上它们。 */
-export function taskOwners(messages: readonly GroupMessage[], parts: readonly TaskPart[], runs: readonly Pick<DispatchRun, 'id' | 'startedAt'>[], origins: Readonly<Record<string, string>> = {}) {
-  const owners: Record<string, string> = Object.create(null)
-  for (const part of parts) for (const message of part.messages) owners[message.id] = part.id
-  for (const [index, message] of messages.entries()) {
-    if (message.quota !== undefined || message.over?.startsWith('day:')) continue
-    if (!owners[message.id]) {
-      const target = message.over?.startsWith('task:') ? message.over.slice(5) : message.owner ?? message.task ?? message.accept
-      const source = message.origin ?? message.direct ?? message.expired
-      const id = target ? owners[target] : source ? owners[source] : partOf(parts, message.at, index)?.id
-      if (id) owners[message.id] = id
-    }
-    if (message.run && owners[message.id]) owners[message.run] = owners[message.id]!
-  }
-  for (const run of runs) {
-    const origin = run.id.startsWith('direct:') ? run.id.split(':')[1] : origins[run.id]
-    const id = origin ? owners[origin] : owners[run.id] ?? partOf(parts, run.startedAt)?.id
-    if (id) owners[run.id] = id
-  }
-  return owners
-}
-
-/** 最近几件事，新的在前。runs 是群里自己派出去的活，speaking 表示 Claude 正在说话或动手。 */
-export function groupTasks(messages: readonly GroupMessage[], runs: readonly (Pick<DispatchRun, 'agent' | 'state' | 'startedAt'> & { id?: string })[], speaking: boolean | string, limit = 20, owners?: Record<string, string>): GroupTask[] {
-  const parts = taskParts(messages), open = openAsks(messages)
-  return (limit <= 0 ? [] : parts.slice(-limit)).map((part): GroupTask => {
-    const current = typeof speaking === 'string' ? part.id === speaking : part === parts.at(-1)
-    const active = runs.filter(run => run.state === 'running' && (owners && run.id ? owners[run.id] === part.id : partOf(parts, run.startedAt) === part))
-    const closed = taskDone(part, open), planned = part.messages.findLastIndex(message => message.kind === 'plan' && message.tasks)
-    /** 上一轮分工派的活，晚交回也不算这一轮做完。 */
-    const thisRound = (began: number | undefined) => began === undefined || began + PLAN_SLACK_MS >= part.messages[planned]!.at
-    // 他点了「都停下」还没接着干，Claude 后来说的话不算它那一份做完了。
-    const halted = haltedOn(part.messages)?.from === 'claude'
-    const steps = (part.messages[planned]?.tasks ?? []).map((task): GroupTaskStep => {
-      const last = part.messages.slice(planned + 1).findLast(message => message.from === task.from && message.kind !== 'say' && message.kind !== 'ask' && message.kind !== 'status' && thisRound(message.began))
-      const state = (task.from === 'claude' ? current && speaking : active.some(run => run.agent === task.from && thisRound(run.startedAt))) ? 'running'
-        : (halted && task.from === 'claude') || (last && stoppedByMe(last)) ? 'stopped' : last?.kind === 'failed' || last?.kind === 'stopped' ? 'failed' : last || closed ? 'done' : 'waiting'
-      return { ...task, state }
-    })
-    const ask = part.messages.findLast(message => open.has(message.id))
-    // 整件事已经做完，就不算还卡着。
-    const failed = closed ? undefined : stuckOn(part.messages)
-    const stuck = ask ?? failed
-    // 点「允许这一次」不是新的要求。
-    const permits = new Set(part.messages.flatMap(message => message.permit ? [message.id] : []))
-    const me = part.messages.filter(message => message.from === 'me' && !(message.answer && permits.has(message.answer))), latest = me.at(-1)!
-    const seen = new Set<string>()
-    const results = part.messages.toReversed().flatMap(message => (message.results ?? []).map(({ target, ...result }, index) => ({ ...result, target, message: message.id, index })))
-      .filter(result => !seen.has(result.target) && seen.add(result.target)).slice(0, 5).map(({ target: _, ...result }) => result)
-    const summary = closed ? part.messages.findLast(message => message.kind === 'summary')?.text : undefined
-    return {
-      id: part.id, goal: part.goal, steps, results, startedAt: part.startedAt, lastAt: Math.max(...part.messages.map(message => message.at)),
-      state: ask ? 'waiting' : active.length || (current && speaking) ? 'running' : closed ? 'done' : failed ? stoppedByMe(failed) ? 'stopped' : 'blocked' : 'idle',
-      ...((me.length > 1 || !same(latest.text, part.goal)) && { latest: { text: latest.text || opening(latest), at: latest.at } }),
-      ...(stuck && { blocked: { text: stuck.text, message: stuck.id } }), ...(summary && { summary }),
-    }
-  }).reverse()
 }

@@ -1,0 +1,56 @@
+/* 调度页：立项清单 · 选中的立项。按这一页自己的宽度分，不看整个窗口；放不下时清单收成抽屉。 */
+.shell { container: cases / inline-size; }
+.shell, .shell * { min-width: 0; }
+.shell ::placeholder { color: var(--s-dim); opacity: 1; }
+:global([data-dsh-workbench][data-theme='night']) .shell { --s-err: rgb(255, 158, 140); color-scheme: dark; }
+.page { position: relative; display: grid; flex: 1; grid-template: minmax(0, 1fr) / var(--list, 230px) minmax(0, 1fr); gap: 12px; min-height: 0; padding: 4px 6px 6px; }
+.page[data-empty] { grid-template-columns: minmax(0, 1fr); }
+.list { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+/* 立项按自己的宽度排，要放在网格里；放进竖排的弹性盒，宽度会算成 0，整页空白。 */
+.case { container: case / size; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; overflow: hidden; }
+.case > [data-committee] { align-self: stretch; }
+/* 高的时候写想法的框跟着变高，下面不空一大截。 */
+@container case (min-height: 700px) { .case > [data-committee='home'] form > textarea { min-height: 34cqh; max-height: 60cqh; } }
+@container case (min-width: 560px) and (max-width: 799px) and (min-height: 560px) and (max-height: 699px) { .case > [data-committee='home'] form > textarea { min-height: calc(100cqh - 420px); } }
+@container case (min-width: 800px) and (min-height: 560px) { .case > [data-committee='home'] form > textarea { min-height: min(100cqh - 270px, 480px); } }
+.split { position: absolute; top: 4px; bottom: 6px; left: calc(var(--list, 230px) + 6px); width: 12px; }
+.page > .shade { display: none; }
+
+.icon { display: grid; flex: none; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; background: transparent; }
+.icon[data-list] { display: none; margin-left: -8px; }
+.icon[data-list]:has(em) { grid-auto-flow: column; gap: 4px; width: auto; padding: 0 6px; }
+.icon em { padding: 0 4px; background: var(--s-run); color: var(--s-bg); font: 600 12px/16px var(--mono); }
+
+.list header { display: flex; flex: none; align-items: center; height: 44px; padding-left: 10px; border-bottom: 1px solid var(--s-ink); }
+.list h2 { flex: 1; font-size: 15px; line-height: 22px; font-weight: 600; }
+.shell .new { display: flex; flex: none; align-items: center; justify-content: center; gap: 6px; height: 36px; margin: 10px 0 2px; padding: 0 10px; border: 1px solid var(--s-ink); background: transparent; font-size: 14px; font-weight: 600; }
+.shell .new[aria-current] { background: var(--s-ink); color: var(--s-bg); }
+.lost { flex: none; padding: 8px 10px 0; color: var(--s-err); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.rows { composes: moreBelow from './MoreBelow.module.css'; flex: 1; min-height: 0; overflow-y: auto; }
+.rows h3 { padding: 14px 10px 4px; color: var(--s-dim); font-size: 12px; line-height: 18px; font-weight: 400; }
+.row { display: grid; gap: 1px; width: 100%; padding: 8px 10px; border: 0; background: transparent; text-align: start; }
+.shell .row[aria-current] { background: var(--raised); box-shadow: inset 0 0 0 1px var(--s-ink); }
+:global([data-dsh-workbench][data-theme='night']) .shell .row[aria-current] { background: var(--bubble); }
+.row b { overflow: hidden; font-size: 14px; line-height: 20px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.row small { color: var(--muted); font-size: 13px; line-height: 19px; text-wrap: pretty; }
+.row small[data-need] { color: var(--s-run); font-weight: 600; }
+.shell :is(.row, .new):focus-visible { outline-offset: -2px; }
+
+/* 放得下时他自己收起来的：让出地方，打开的按钮留在标题前面。 */
+@container cases (min-width: 700px) {
+  .page[data-no-list] { grid-template-columns: minmax(0, 1fr); }
+  .page[data-no-list] :is(.list, .split) { display: none; }
+  .page[data-no-list] .icon[data-list] { display: grid; }
+}
+/* 放不下两栏：清单收成抽屉。 */
+@container cases (max-width: 699px) {
+  .page { grid-template-columns: minmax(0, 1fr); }
+  .list { position: absolute; z-index: 12; inset: 4px auto 6px 6px; visibility: hidden; width: min(320px, calc(100% - 44px)); padding: 0 6px 6px; border: 1px solid var(--s-ink); background: var(--s-bg); }
+  .page[data-drawer] .list { visibility: visible; }
+  .page[data-drawer] > .shade { position: absolute; z-index: 11; inset: 0; display: block; border: 0; background: rgb(0 0 0 / 35%); }
+  .split { display: none; }
+  .icon[data-list] { display: grid; }
+}
+@media (hover: hover) {
+  .shell :is(.row, .icon, .new:not([aria-current])):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
+}

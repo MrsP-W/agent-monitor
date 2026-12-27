@@ -3,7 +3,7 @@ import type { ProjectBridge } from '../../../shared/project.ts'
 
 /** 说话框以外没写完的，存在后台：看改动、看效果、自动开工、立项这几页共用。这里只管存、放回、删，绝不替他发。 */
 export type NotesBridge = Pick<ProjectBridge, 'notes' | 'saveNote'>
-type Kind = 'changes' | 'preview' | 'auto' | 'idea' | 'revise' | 'answers'
+type Kind = 'changes' | 'preview' | 'auto' | 'idea' | 'revise' | 'answers' | 'note'
 export type NotePlace = 'idea' | `${Exclude<Kind, 'idea'>}:${string}`
 /** 一处输入框怎么交出现在写着的、怎么放回上次的。id 是群、事或立项的编号，idea 是空串。 */
 interface Keeper {
@@ -42,6 +42,8 @@ let version = 0, returned = 0
 const views = new Set<() => void>()
 const tell = () => { version++; for (const view of views) view() }
 const watch = (view: () => void) => { views.add(view); return () => { views.delete(view) } }
+/** 上次写了一半的读回来时，他已经写了新的：接在新写的前面。一样的、已经在里面的不重复。 */
+export const joinOld = (old: string | undefined, now: string | undefined) => !old?.trim() || now?.includes(old) ? now ?? '' : now?.trim() ? `${old}\n${now}` : old
 /** 测试之间清掉，也当作重新打开一次。 */
 export function resetNotes() { clearTimeout(memory.timer); memory = blank() }
 

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { ProjectStore } from '../../src/main/project-store.ts'
 import { Reminders, type Notice, type Waiting } from '../../src/main/reminders.ts'
+import { removedKeys } from '../../src/main/write-gate.ts'
 
 let root: string, now: number, on: boolean, front: boolean, shown: (Notice & { at: string })[], reminders: Reminders
 const clock = (at: number) => { const time = new Date(at); return `${time.getDate()}日${String(time.getHours()).padStart(2, '0')}:${String(time.getMinutes()).padStart(2, '0')}` }
@@ -31,9 +32,9 @@ it('晚上 10 点到早上 8 点一条都不弹，攒到 8 点合成一条，点
   const born: [string, number][] = [['甲', time(21, 30)], ['乙', time(22)], ['丙', time(2, 0, 1)], ['丁', time(7, 59, 1)]]
   await walk(time(21), time(9, 30, 1), at => born.filter(([, since]) => at >= since).map(([id]) => wait(id)).reverse())
   expect(times()).toEqual(['5日21:30', '6日08:00', '6日09:00'])
-  expect(shown[1]).toEqual({ title: '有 4 件事等你定', body: '最早的一件 · 甲：等你拍板', key: 'dir:/甲', at: '6日08:00' })
+  expect(shown[1]).toEqual({ title: '有 4 件事等你处理', body: '最早的一件 · 甲：等你拍板', key: 'dir:/甲', at: '6日08:00' })
   // 甲夜里那次算第二次，往后隔 4 小时；另外三件早上才第一次提醒，隔 1 小时。
-  expect(shown[2]!.title).toBe('有 3 件事等你定')
+  expect(shown[2]!.title).toBe('有 3 件事等你处理')
   expect(shown[2]!.key).toBe('dir:/乙')
 })
 
@@ -45,6 +46,17 @@ it('晚上 9 点 59 分照常弹，10 点整就不弹了', async () => {
 it('不在同一刻到时间的，各弹各的', async () => {
   await walk(time(9), time(11), at => [wait('甲'), ...at >= time(9, 30) ? [wait('乙')] : []])
   expect(shown.map(item => [item.at, item.key])).toEqual([['5日09:00', 'dir:/甲'], ['5日09:30', 'dir:/乙'], ['5日10:00', 'dir:/甲'], ['5日10:30', 'dir:/乙']])
+})
+
+it('取名单时项目还在、要弹时已经删了：不弹也不记，别的项目照常', async () => {
+  now = time(9)
+  removedKeys.add('dir:/甲')
+  try {
+    // 总指挥的提问，编号里只有消息编号，靠它是哪个群的认。
+    await reminders.tick([wait('ask:dir:/甲:1'), { ...wait('ask:消息'), key: 'dir:/甲' }, wait('ask:dir:/乙:1')])
+  } finally { removedKeys.clear() }
+  expect(shown.map(item => item.title)).toEqual(['ask:dir:/乙:1：等你拍板'])
+  expect(Object.keys(JSON.parse(await readFile(join(root, 'reminders.json'), 'utf8')).items)).toEqual(['ask:dir:/乙:1'])
 })
 
 it('窗口就在眼前时不弹，时间照算', async () => {
@@ -108,7 +120,22 @@ it('关掉「等你确认时提醒」一条都不弹；再打开，还没定的�
   expect(shown).toEqual([])
   on = true
   await walk(time(20, 1), time(20, 30), () => [wait('甲'), wait('乙')])
-  expect(shown.map(item => [item.at, item.title])).toEqual([['5日20:01', '有 2 件事等你定']])
+  expect(shown.map(item => [item.at, item.title])).toEqual([['5日20:01', '有 2 件事等你处理']])
+})
+
+it('多件同时到期时按实际开始等待时间 at 最早的排第一，时间不明的排最后', async () => {
+  now = time(9)
+  await reminders.tick([
+    wait('未知时间'),
+    wait('较晚开始', { at: time(8, 50) }),
+    wait('最早开始', { at: time(8, 10) }),
+  ])
+  expect(shown).toEqual([{
+    title: '有 3 件事等你处理',
+    body: '最早的一件 · 最早开始：等你拍板',
+    key: 'dir:/最早开始',
+    at: '5日09:00',
+  }])
 })
 
 it('同时叫两遍也只弹一次', async () => {

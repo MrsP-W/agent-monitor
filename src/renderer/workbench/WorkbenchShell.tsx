@@ -25,11 +25,12 @@ import { MarkdownText, type MarkdownLabels } from '../primitives/markdown/Markdo
 import type { SnapshotSelectorHook } from '../../shared/store/contract.ts'
 import type { ActivityFile, ActivityStep, ActivityTrace, WorkbenchView } from './activity.ts'
 import { type MonitorMessage, type MonitorSession, type MonitorSnapshot, type MonitorStep } from './monitor/model.ts'
-import { abbreviateConversation } from './monitor/parse.ts'
+import { abbreviateConversation, isOnlyPath } from './monitor/parse.ts'
 import { searchMonitor, searchSnippet, shownHits } from './monitor/search.ts'
-import { ACTIVITY_SLOT_MS, RECENT_MS, commandDescription, groupRecentEvents, recentActivity, recentTotals, stepCommand } from './monitor/events.ts'
+import { createEventList, createEventActivity } from './monitor/event-view.ts'
+import { commandDescription, stepCommand, type RecordedEvent } from './monitor/events.ts'
 import { runningActivity, type RunningItem } from './monitor/running.ts'
-import { runningToolStep, streamArrival, streamId, streamIdentities, toolSummary, type ToolActivity } from './monitor/stream.ts'
+import { runningToolStep, streamArrival, streamId, streamIdentities, toolsAt, toolSummary, type ToolActivity } from './monitor/stream.ts'
 import {
   MonitorSettings,
   ThemeSwitch,
@@ -43,20 +44,23 @@ import { UsageRail } from './UsageRail.tsx'
 import { PaneSplit } from './PaneSplit.tsx'
 import { DEFAULT_LAYOUT, fitLayout, readLayout, resizePane, writeLayout, type PaneKey, type PaneLayout } from './monitor/layout.ts'
 import type { ChatBridge } from '../../shared/chat.ts'
-import { isWaiting, OriginalText, SourceLabel, StuckDeck, useResume } from './StuckDeck.tsx'
-import { ExplainProvider, useExplain, type ExplainBridge } from './Explain.tsx'
+import { isWaiting, OriginalText, StuckDeck, useResume } from './StuckDeck.tsx'
+import { ExplainProvider, useExplain, useHasExplain, type ExplainBridge } from './Explain.tsx'
 import { activityExplainSnapshot } from './monitor/explain-text.ts'
 import { currentSessionIssues, isMainSession, mainSessionCounts } from './monitor/model.ts'
-import { dismissedSnapshot, subscribeDismissed } from './monitor/dismissed.ts'
+import { dismiss, dismissedSnapshot, failurePoint, subscribeDismissed } from './monitor/dismissed.ts'
 import { awayItems, useAwayPeriod } from './monitor/away.ts'
 import { projectPath } from './monitor/project-usage.ts'
 import { AwaySummary } from './AwaySummary.tsx'
 import { ProjectUsagePage } from './ProjectUsagePage.tsx'
 import { MonitorBackups } from './MonitorBackups.tsx'
+import { committeeFocus } from '../../shared/committee.ts'
 import { DispatchPage } from './DispatchPage.tsx'
+import { openCase, useCommittee } from './DispatchCommittee.tsx'
 import { DefaultRoles } from './DispatchRoles.tsx'
-import { chatSessions, MAX_SHOWN, mergedOutput, streamRowId, sessionIssues, unlistedSessions, nativePoints, nextChatExpiry, RECENT_CHAT_MS, recentOutput, recentSessions, sessionRequests, shownSessions, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
-import { whenText } from './monitor/auto-view.ts'
+import { chatSessions, MAX_SHOWN, mergedOutput, pointSortKey, streamRowId, sessionIssues, unlistedSessions, nextChatExpiry, RECENT_CHAT_MS, recentOutput, recentSessions, sessionRequests, shownSessions, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
+import { compareLatestOrder, compareWaitingOrder } from '../../shared/waiting-order.ts'
+import { whenText } from './monitor/dispatch-view.ts'
 import {
   AutoloopConfirm, AutoloopCount, DecisionMark, useAutoloop,
   type AutoloopBridge, type AutoloopState,
@@ -117,7 +121,7 @@ export type WorkbenchShellProps = {
   reportUsageAlerts?: import('../../shared/usage-alerts.ts').ReportUsageAlerts
   /** 按会话统计今天和近 7 天的用量；缺省时不出现「项目用量」。 */
   projectUsage?: (() => Promise<import('../../shared/project-usage.ts').ProjectUsage | null>) | undefined
-  /** 派活记录和新项目入口；缺省或本机没装派活脚本时不出现「调度」。 */
+  /** 立项、默认分工和记录备份；没有立项能力时不出现「调度」。 */
   dispatch?: import('../../shared/dispatch.ts').DispatchBridge | undefined
   /** Unanswered agent-autoloop cards and the owner's answers, kept by the host process. */
   autoloopBridge?: AutoloopBridge | undefined
@@ -274,10 +278,6 @@ function isLogName(name: string): boolean {
   return /\.jsonl$/iu.test(name) || /^rollout-/iu.test(name)
 }
 
-function isOnlyPath(value: string): boolean {
-  return value !== '' && !/\s/u.test(value) && (value.includes('/') || value.includes('\\'))
-}
-
 /** A display title. Paths, log filenames, tags, and the working-directory slug are not titles. */
 function acceptedTitle(value: string, folder: string): string {
   if (/^\s*<\/?USER_REQUEST>\s*$/u.test(value)) return ''
@@ -302,20 +302,28 @@ function displayName(session: MonitorSession, sessions: readonly MonitorSession[
   return safeToolText(sessionName(session, sessions))
 }
 
-type SessionTitle = { title: string; started?: string }
+/** 地方够宽时用的名字：截短过的，从提问里找回那句话写全。太长的仍然收住，免得标题比正文还长。 */
+function longName(session: MonitorSession, sessions: readonly MonitorSession[]): string {
+  const name = displayName(session, sessions)
+  if (!name.endsWith('…')) return name
+  const said = [session.title, ...session.prompt.slice(0, 4000).split('\n')].map(line => safeToolText(abbreviateConversation(line, 100)))
+  return said.find(line => line.length > name.length && line.startsWith(name.slice(0, -1))) ?? name
+}
+
+export type SessionTitle = { title: string; long: string; started?: string }
 /** 一起列出的几个会话各叫什么。同一个助手在同一项目里有几个同名的，再写上各自什么时候开始；对话、调度中心和事件列表共用。 */
 function sessionTitles(sessions: Iterable<MonitorSession>, catalog: readonly MonitorSession[], t: WorkbenchText): ReadonlyMap<string, SessionTitle> {
   const named = [...new Map([...sessions].map(session => [session.id, session])).values()].map(session => {
     const title = displayName(session, catalog)
-    return { session, title, key: JSON.stringify([session.agent, session.cwd, title]) }
+    return { session, title, key: JSON.stringify([session.agent, projectPath(session.cwd), title]) }
   })
   const seen = new Map<string, number>()
   for (const { key } of named) seen.set(key, (seen.get(key) ?? 0) + 1)
   return new Map(named.map(({ session, title, key }) => [session.id,
-    { title, ...(session.startedAt > 0 && seen.get(key)! > 1 && { started: t('monitor.startedAt', { time: messageClock(session.startedAt, t) }) }) }]))
+    { title, long: longName(session, catalog), ...(session.startedAt > 0 && seen.get(key)! > 1 && { started: t('monitor.startedAt', { time: messageClock(session.startedAt, t) }) }) }]))
 }
-/** 名字和开始时间写成一句。 */
-const fullTitle = ({ title, started }: SessionTitle, t: WorkbenchText) => started ? t('monitor.titleStarted', { title, started }) : title
+/** 写全的名字和开始时间合成一句。 */
+const fullTitle = ({ long, started }: SessionTitle, t: WorkbenchText) => started ? t('monitor.titleStarted', { title: long, started }) : long
 
 /**
  * Short conversation name. A subagent with only a directory slug uses its parent's name.
@@ -343,8 +351,11 @@ function labelName(label: string): string {
 }
 
 /** Compact event title shared by the overview, session trace and attention menu. 助手写的说明和脚本名都可能带敏感内容，在这里统一去掉。 */
+const stepLabels = new WeakMap<MonitorStep, string>()
 function stepLabel(step: MonitorStep): string {
-  return safeToolText(describeStep(step))
+  let label = stepLabels.get(step)
+  if (label === undefined) stepLabels.set(step, label = safeToolText(describeStep(step)))
+  return label
 }
 
 function describeStep(step: MonitorStep): string {
@@ -389,9 +400,6 @@ function laneKey(lane: SessionLane): WorkbenchKey {
   return 'monitor.lane.expired'
 }
 
-/** 多久看一次有没有群在等回话。 */
-export const DISPATCH_NAV_MS = 15_000
-
 function originKey(surface: MonitorSession['surface']): WorkbenchKey {
   if (surface === 'exec' || surface === 'cli') return 'monitor.origin.exec'
   if (surface === 'app') return 'monitor.origin.ide'
@@ -421,6 +429,11 @@ function detailTime(at: number, now: number, t: WorkbenchText, { recorded = true
   if (!recorded || !Number.isFinite(at) || at <= 0) return t('monitor.timeMissing')
   return seconds && new Date(at).toDateString() === new Date(now).toDateString() ? eventClock(at) : activityTime(at, now, t)
 }
+
+/** 没人在干活时，调度中心最多列几个最近的会话。实际露出几行由样式按面板高度定。 */
+const RESTING_MAX = 8
+/** 会话详情里直接列出最近这么多条对话，更早的点「查看相关对话」。 */
+const DETAIL_TALK_MAX = 20
 
 /** 会话清单每次多列这么多。 */
 const PICKER_STEP = 100
@@ -496,7 +509,8 @@ interface TableRow {
   name: string
   path: string
   content: string
-  status?: 'monitor.fileWorking' | 'monitor.fileRecorded'
+  /** 正在往里写。写完的不标。 */
+  working?: boolean
 }
 
 function previewText(text: string): string {
@@ -504,15 +518,17 @@ function previewText(text: string): string {
   return line.length > 96 ? `${line.slice(0, 96)}…` : line
 }
 
-/** One input or output table. Only the selected page is mounted. */
+/** 会话详情里的一张表：它收到的内容，或它改过的文件。 */
 function IoTable({
-  rows, now, empty, t, onOpenFile, selectedPath, openable,
+  rows, head, now, empty, t, onOpenFile, selectedPath, openable,
 }: {
   rows: readonly TableRow[]
+  /** 中间那一栏写的是什么：哪个文件，或者这段内容从哪来。 */
+  head: 'monitor.col.file' | 'monitor.col.from'
   now: number
   empty: string
   t: WorkbenchText
-  onOpenFile: (path: string) => void
+  onOpenFile: (path: string | undefined) => void
   selectedPath: string | undefined
   openable: readonly string[]
 }) {
@@ -522,7 +538,7 @@ function IoTable({
         <thead>
           <tr>
             <th>{t('monitor.col.time')}</th>
-            <th>{t('monitor.col.file')}</th>
+            <th>{t(head)}</th>
             <th>{t('monitor.col.text')}</th>
           </tr>
         </thead>
@@ -541,7 +557,7 @@ function IoTable({
                   </button>
                 )}
               </td>
-              <td>{row.status !== undefined && <span className={css.fileState} data-working={row.status === 'monitor.fileWorking'}>{t(row.status)}</span>}{row.content !== '' ? previewText(row.content) : row.status === undefined ? t('monitor.elapsed.none') : ''}</td>
+              <td>{row.working && <span className={css.fileState}>{t('monitor.fileWorking')}</span>}{row.content !== '' ? previewText(row.content) : row.working ? '' : t('monitor.elapsed.none')}</td>
             </tr>
           ))}
         </tbody>
@@ -559,7 +575,7 @@ function SourceStatusBar({ runningState, agents, filter, onSelect, t, waiting }:
       const count = waiting.filter(point => agent === 'all' || point.session?.agent === agent).length
       return <button key={agent} type="button" data-state={running ? 'running' : 'idle'} aria-pressed={filter === agent} onClick={() => onSelect(agent)}>
         {agent !== 'all' && <i className={css.statusDot} aria-hidden="true" />}{agent === 'all' ? t('monitor.all') : t(agentKey(agent))}
-        {count > 0 && <> <b aria-label={`${count} 个卡点`}>{count}</b></>}</button>
+        {count > 0 && <> <b aria-label={`${count} 件等你处理`}>{count}</b></>}</button>
     })}
   </div>
 }
@@ -586,9 +602,98 @@ export function useLocalInstallations(readInstallations: import('../../main/ipc.
   return { installations, refreshInstallations }
 }
 
-function ActivityFlow({ sessions, catalog, ready, now, night, focusedAgent, runningState, waiting, issues, unlinked, filter, scope, onFocus, t }: {
+/** 按调度中心和清单各行的实际测量高度，计算能完整放下的条数以及是否需要收起波形；放不下整行时预留「还有 N 个」按钮高度，很矮时允许为 0（仅显示剩余按钮），保证提醒、按钮与底栏不被裁切。 */
+function measureFittedList(wave: HTMLElement, list: HTMLElement, total: number, currentLimit: number): { limit: number; hideCanvas: boolean } | null {
+  const waveRect = wave.getBoundingClientRect()
+  if (waveRect.height <= 0) return null
+  const elementHeight = (el: Element | null): number => {
+    if (!el) return 0
+    if (typeof window.getComputedStyle === 'function' && window.getComputedStyle(el).display === 'none') return 0
+    return Math.max(0, el.getBoundingClientRect().height)
+  }
+  const urgentH = elementHeight(wave.querySelector('[data-dispatch-urgent]'))
+  const activityH = elementHeight(wave.querySelector('[data-dispatch-activity]'))
+  const footH = elementHeight(wave.querySelector('[data-dispatch-foot]'))
+  const canvasEl = wave.querySelector('canvas')
+  const canvasStyle = canvasEl && typeof window.getComputedStyle === 'function' ? window.getComputedStyle(canvasEl) : undefined
+  const hiddenByAttr = wave.hasAttribute('data-hide-canvas')
+  const cssCanvasHidden = !canvasEl || (!hiddenByAttr && canvasStyle?.display === 'none') || (waveRect.height <= 150 && urgentH > 0)
+  const canvasMinCss = !hiddenByAttr ? (canvasStyle?.minHeight ?? '') : ''
+  const parsedCanvasMin = /^[\d.]+px$/u.test(canvasMinCss) ? parseFloat(canvasMinCss) : NaN
+  const naturalCanvasMinH = cssCanvasHidden ? 0
+    : Number.isFinite(parsedCanvasMin) && parsedCanvasMin >= 0 ? parsedCanvasMin
+      : waveRect.height <= 220 ? 0 : Math.min(120, Math.floor(waveRect.height * 0.4))
+  const listsEl = wave.querySelector('[data-dispatch-lists]')
+  const listsStyle = listsEl && typeof window.getComputedStyle === 'function' ? window.getComputedStyle(listsEl) : undefined
+  const borderTop = parseFloat(listsStyle?.borderTopWidth ?? '')
+  const borderBottom = parseFloat(listsStyle?.borderBottomWidth ?? '')
+  const listsBorder = (Number.isFinite(borderTop) ? borderTop : 1) + (Number.isFinite(borderBottom) ? borderBottom : 0)
+
+  const listStyle = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(list) : undefined
+  const padTop = parseFloat(listStyle?.paddingTop ?? '')
+  const padBottom = parseFloat(listStyle?.paddingBottom ?? '')
+  const listPadY = (Number.isFinite(padTop) ? padTop : 4) + (Number.isFinite(padBottom) ? padBottom : 4)
+  const heading = list.querySelector(':scope > h4')
+  const headingMargin = heading && typeof window.getComputedStyle === 'function' ? parseFloat(window.getComputedStyle(heading).marginBottom) : 0
+  const headingH = heading ? elementHeight(heading) + (Number.isFinite(headingMargin) ? headingMargin : 0) : 0
+  const chromeH = listPadY + headingH
+
+  const rows = [...list.querySelectorAll<HTMLElement>('[data-list-row]')]
+  if (rows.length === 0) return null
+  const rects = rows.map(row => row.getBoundingClientRect())
+  if (rects.every(rect => rect.height <= 0)) return null
+
+  const lines: { count: number; top: number; bottom: number }[] = []
+  for (const rect of rects) {
+    const last = lines.at(-1)
+    if (last && Math.abs(rect.top - last.top) < 2) {
+      last.count += 1
+      last.bottom = Math.max(last.bottom, rect.bottom)
+    } else {
+      lines.push({ count: 1, top: rect.top, bottom: rect.bottom })
+    }
+  }
+  let lastOpenIndex = -1
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i]!.querySelector('[aria-expanded="true"]') !== null) { lastOpenIndex = i; break }
+  }
+  const hasExpanded = lastOpenIndex >= 0
+  const floor = hasExpanded ? lastOpenIndex + 1 : 0
+  const allH = lines.at(-1)!.bottom - lines[0]!.top
+  const moreEl = list.querySelector<HTMLElement>('[data-list-more]')
+  const measuredMore = moreEl ? moreEl.getBoundingClientRect().height : 0
+  const moreH = measuredMore > 0 ? measuredMore : 30
+
+  // 提醒、按钮或已展开解读放不下时直接收起波形，避免底栏或按钮被裁掉，也给展开内容留出可滚动高度。
+  const minListNeed = hasExpanded
+    ? listsBorder + chromeH + Math.min(allH, 120)
+    : listsBorder + chromeH + Math.min(allH, moreH)
+  const budgetWithCanvas = waveRect.height - urgentH - naturalCanvasMinH - activityH - footH
+  const hideCanvas = cssCanvasHidden || budgetWithCanvas + 0.5 < minListNeed
+
+  const rawRemaining = Math.max(0, waveRect.height - urgentH - (hideCanvas ? 0 : naturalCanvasMinH) - activityH - footH)
+  const capByShare = hideCanvas ? rawRemaining : Math.floor(waveRect.height * 0.45)
+  const available = Math.min(capByShare, rawRemaining) - listsBorder
+
+  if (currentLimit >= total && chromeH + allH <= available + 0.5) return { limit: total, hideCanvas }
+  if (currentLimit < total && chromeH + allH + moreH <= available + 0.5) return { limit: Math.max(floor, currentLimit), hideCanvas }
+
+  const prefixCounts: number[] = []
+  let acc = 0
+  for (const line of lines) { acc += line.count; prefixCounts.push(acc) }
+  for (let k = lines.length; k >= 1; k--) {
+    const count = prefixCounts[k - 1]!
+    if (count >= total) continue
+    const usedH = lines[k - 1]!.bottom - lines[0]!.top
+    if (chromeH + usedH + moreH <= available + 0.5) return { limit: Math.max(floor, count), hideCanvas }
+  }
+  return { limit: floor, hideCanvas }
+}
+
+function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAgent, runningState, waiting, issues, unlinked, filter, scope, onFocus, onOpenSession, onOpenCard, t }: {
   sessions: readonly MonitorSession[]
   catalog: readonly MonitorSession[]
+  agents: readonly MonitorSession['agent'][]
   ready: boolean
   now: number
   night: boolean
@@ -596,20 +701,29 @@ function ActivityFlow({ sessions, catalog, ready, now, night, focusedAgent, runn
   focusedAgent: MonitorSession['agent'] | undefined
   /** 还在等使用者批准或回答的卡点。 */
   waiting: readonly StuckPoint[]
-  /** 和“需要关注”菜单同一份清单，出错只认这里面的错误项。 */
+  /** 和「等你处理」菜单同一份清单，出错只认这里面的错误项。 */
   issues: ReturnType<typeof sessionIssues>
-  /** 是否把没关联到会话的中台请求算进“等你”：只有“全部”视图算。 */
+  /** 是否把没关联到会话的中台请求算进「等你处理」：只有「全部」视图算。 */
   unlinked: boolean
   filter: MonitorBoardProps['filter']
   onFocus: MonitorBoardProps['onFocus']
+  onOpenSession: MonitorBoardProps['onOpenSession']
+  onOpenCard?: ((id: number) => void) | undefined
   /** 筛选和搜索的范围，变了的那一轮不冒尖峰。 */
   scope: string
   t: WorkbenchText
 }) {
   const expandButton = useRef<HTMLButtonElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const frameRef = useRef<HTMLDivElement>(null)
+  const runningListRef = useRef<HTMLOListElement>(null)
+  const restingListRef = useRef<HTMLElement>(null)
   const wasExpanded = useRef(false)
   const [expanded, setExpanded] = useState(false)
+  const [layoutMetrics, setLayoutMetrics] = useState({ width: 0, height: 0, chrome: '0:0:0' })
+  const [mutationTick, setMutationTick] = useState(0)
+  const [fit, setFit] = useState<{ key: string; limit: number; hideCanvas: boolean } | null>(null)
+  const rowHeightsRef = useRef(new WeakMap<Element, number>())
   const visible = useVisible()
   const foreground = useForeground()
   useLayoutEffect(() => {
@@ -624,82 +738,222 @@ function ActivityFlow({ sessions, catalog, ready, now, night, focusedAgent, runn
   }, [expanded])
   const [checkedAt, setCheckedAt] = useState(now)
   const at = Math.max(checkedAt, now)
-  // 记录从全部已启用来源里取，再按当前筛选分出要显示的：被筛选挡住的也要进“已见”基线。
-  const recordedAll = useMemo(() => catalog.flatMap(session => session.steps.map(step => ({ session, step })))
-    .filter(({ step }) => step.atRecorded !== false && Number.isFinite(step.at) && step.at > 0)
-    .sort((a, b) => b.step.at - a.step.at), [catalog])
   const counts = useMemo(() => mainSessionCounts(catalog), [catalog])
   const shownIds = useMemo(() => new Set(sessions.map(session => session.id)), [sessions])
-  const recorded = useMemo(() => recordedAll.filter(({ session }) => shownIds.has(session.id)), [recordedAll, shownIds])
-  const recent = recorded.filter(({ step }) => step.at <= at && at - step.at < RECENT_MS)
+  // 步数图只跟着已启用的助手和筛选变，不跟着搜索变：搜不到东西不等于没人干过活。
+  const [eventActivity] = useState(createEventActivity)
+  const { recent, count, fresh: arrivals, activity, next: boundaryAt, last } = useMemo(
+    () => eventActivity(catalog, shownIds, filter, agents, at), [eventActivity, catalog, shownIds, filter, agents, at])
   useEffect(() => {
     if (!foreground) return
-    let next = Infinity
-    for (const { step } of recorded) {
-      const boundary = step.at > at ? step.at : step.at + RECENT_MS
-      if (boundary > at) next = Math.min(next, boundary)
-    }
+    let next = boundaryAt
     for (const session of sessions) {
       const boundary = 60 * MINUTE_MS + 1 - activityAge(session, at)
       if (boundary > 0) next = Math.min(next, at + boundary)
     }
-    // 活动图里还有东西时，每过一格左移一次。
-    if (recent.length) next = Math.min(next, (Math.floor(at / ACTIVITY_SLOT_MS) + 1) * ACTIVITY_SLOT_MS)
     if (!Number.isFinite(next)) return
     const timer = setTimeout(() => setCheckedAt(Date.now()), Math.min(next - at, 2_147_483_647))
     return () => clearTimeout(timer)
-  }, [foreground, recorded, recent.length, sessions, at])
-  const activity = recentActivity(recent, dispatchSources, at)
-  // 正在干活的按哪家排，同一家里刚有动静的在前。
-  const running = runningState.items.filter(item => item.session ? shownIds.has(item.session.id) : unlinked || item.agent === filter)
-    .sort((a, b) => dispatchSources.indexOf(a.agent) - dispatchSources.indexOf(b.agent) || (b.session?.activityAt ?? 0) - (a.session?.activityAt ?? 0))
+  }, [foreground, boundaryAt, sessions, at])
+  // 正在干活的只留已启用的助手，按启用顺序排，同一家里刚有动静的在前。
+  const enabledRunning = runningState.items.filter(item => agents.includes(item.agent))
+  const running = enabledRunning.filter(item => item.session ? shownIds.has(item.session.id) : unlinked || item.agent === filter)
+    .sort((a, b) => agents.indexOf(a.agent) - agents.indexOf(b.agent) || (b.session?.activityAt ?? 0) - (a.session?.activityAt ?? 0))
+  // 没人在干活时，波形下面列最近的会话，点一下就看它的对话；最近的步骤下面的事件栏已经写了。
+  const rested = !running.length
+  const resting = useMemo(() => !rested ? [] : sessions.filter(isMainSession)
+    .map(session => ({ session, at: session.completion?.at ?? session.lastRecordedAt ?? session.startedAt })).sort((a, b) => b.at - a.at).slice(0, RESTING_MAX), [rested, sessions])
   const errored = erroredSessions(issues, runningState.ids)
-  const toEvent = ({ session, step }: (typeof recordedAll)[number]): DispatchEvent => ({
-    key: `${session.id}\u0000${step.id}\u0000${step.status}\u0000${step.at}`, at: step.at, source: dispatchSources.indexOf(session.agent),
+  const toEvent = ({ session, step }: RecordedEvent): DispatchEvent => ({
+    key: `${session.id}\u0000${step.id}\u0000${step.status}\u0000${step.at}`, at: step.at, source: agents.indexOf(session.agent),
     // 命令原文不进画面：有说明写说明，没有就写在做哪类事；文件只留文件名，并和别处一样脱敏。
     text: stepLabel(step).slice(0, 36),
     status: step.status === 'error' ? 'error' : step.status === 'running' ? 'running' : 'done',
   })
-  const fresh: (DispatchEvent & { shown: boolean })[] = []
-  for (const item of recordedAll) {
-    if (item.step.at > at) continue
-    if (at - item.step.at >= MINUTE_MS) break
-    fresh.push({ ...toEvent(item), shown: shownIds.has(item.session.id) })
-  }
+  const fresh = arrivals.map(item => ({ ...toEvent(item), shown: shownIds.has(item.session.id) }))
   const loose = { codex: 0, antigravity: 0, claude: 0 }
-  for (const item of runningState.items) if (!item.session) loose[item.agent]++
-  const last: Partial<Record<MonitorSession['agent'], number>> = {}
-  // 从新到旧排着，三家都找到就不用再往下翻。
-  for (const { session, step } of recordedAll) {
-    if (step.at <= at) last[session.agent] ??= step.at
-    if (Object.keys(last).length === dispatchSources.length) break
-  }
-  const titles = sessionTitles([...running.flatMap(item => item.session ?? []), ...waiting.flatMap(point => point.session && shownIds.has(point.session.id) ? point.session : []),
+  for (const item of enabledRunning) if (!item.session) loose[item.agent]++
+  const titles = sessionTitles([...running.flatMap(item => item.session ?? []), ...resting.map(item => item.session), ...waiting.flatMap(point => point.session && shownIds.has(point.session.id) ? point.session : []),
     ...errored.flatMap(({ session }) => shownIds.has(session.id) ? session : [])], catalog, t)
   const model = dispatchModel({
-    order: dispatchSources,
+    order: agents,
     names: { codex: t(agentKey('codex')), antigravity: t(agentKey('antigravity')), claude: t(agentKey('claude')) },
-    catalog, counts, sessions, running: runningState.counts, loose, last, active: runningState.items.length, focused: focusedAgent, scope, unlinked,
+    catalog, counts, sessions, running: runningState.counts, loose, last, active: enabledRunning.length, focused: focusedAgent, scope, unlinked,
     title: session => titles.get(session.id)!.title, started: session => titles.get(session.id)!.started,
     errored,
     // 每条等待用卡片上同样的说法：原生的批准、选择、确认计划各是各的，其余是回答、决定或确认。
     waiting: waiting.map(point => ({
-      session: point.session, at: point.at,
+      key: pointSortKey(point), session: point.session, at: point.at,
       label: point.kind === 'native' ? nativeLabels[point.native.kind] : t(point.kind === 'request' ? (point.card?.kind === 'notice' ? 'deck.notice' : 'deck.ask') : 'deck.question'),
       ...(!point.session && { title: safeToolText(point.card?.title ?? point.text) }),
     })),
-    eventCount: recent.length, events: recent.slice(0, 30).map(toEvent), fresh,
+    eventCount: count, events: recent.map(toEvent), fresh,
   })
-  return <article className={`${css.chartCard} ${css.flowCard}`} data-monitor-region="activity" data-recorded-events={recent.length}>
+  const hasWaitNotice = model.sources.some(source => source.waiting) || !!model.unlinked
+  const hasErrorNotice = model.sources.some(source => source.error)
+  const urgentSig = `${hasWaitNotice ? 1 : 0}:${hasErrorNotice ? 1 : 0}`
+  const hasActivity = count > 0
+  useLayoutEffect(() => {
+    const el = frameRef.current
+    if (!el || typeof ResizeObserver !== 'function') return
+    const heightOf = (selector: string) => {
+      const node = el.querySelector(selector)
+      if (!node) return 0
+      if (typeof window.getComputedStyle === 'function' && window.getComputedStyle(node).display === 'none') return 0
+      return Math.round(Math.max(0, node.getBoundingClientRect().height))
+    }
+    const measure = () => {
+      const { width, height } = el.getBoundingClientRect()
+      const chrome = `${heightOf('[data-dispatch-urgent]')}:${heightOf('[data-dispatch-activity]')}:${heightOf('[data-dispatch-foot]')}`
+      setLayoutMetrics(current =>
+        current.width === width && current.height === height && current.chrome === chrome
+          ? current : { width, height, chrome })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    for (const selector of ['[data-dispatch-urgent]', '[data-dispatch-activity]', '[data-dispatch-foot]']) {
+      const node = el.querySelector(selector)
+      if (node) observer.observe(node)
+    }
+    return () => observer.disconnect()
+  }, [expanded, urgentSig, hasActivity])
+  const listKind = running.length > 0 ? 'running' : resting.length > 0 ? 'resting' : 'none'
+  const listTotal = listKind === 'running' ? running.length : listKind === 'resting' ? resting.length : 0
+  const itemSig = listKind === 'running'
+    ? running.map(item => `${item.session?.id ?? `p:${item.pid}`}:${item.session ? titles.get(item.session.id)?.title ?? '' : item.title ?? ''}`).join('\n')
+    : resting.map(item => `${item.session.id}:${titles.get(item.session.id)?.title ?? ''}`).join('\n')
+  const measureKey = `${listKind}|${itemSig}|${Math.round(layoutMetrics.width)}x${Math.round(layoutMetrics.height)}|${urgentSig}|${layoutMetrics.chrome}|${hasActivity ? 1 : 0}|${mutationTick}`
+  const activeLimit = expanded || listTotal === 0 ? listTotal : (fit && fit.key === measureKey ? fit.limit : listTotal)
+  const hideCanvas = !expanded && listTotal > 0 && fit?.key === measureKey && fit.hideCanvas
+  useLayoutEffect(() => {
+    const el = listKind === 'running' ? runningListRef.current : listKind === 'resting' ? restingListRef.current : null
+    if (expanded || !el || typeof ResizeObserver !== 'function') return
+    const targets = [...el.querySelectorAll<HTMLElement>('[data-list-row], [data-list-more]')]
+    if (targets.length === 0) return
+    for (const node of targets) {
+      const h = Math.round(node.getBoundingClientRect().height)
+      if (h > 0 && !rowHeightsRef.current.has(node)) rowHeightsRef.current.set(node, h)
+    }
+    const observer = new ResizeObserver(entries => {
+      let changed = false
+      for (const entry of entries) {
+        const h = Math.round(entry.target.getBoundingClientRect().height)
+        if (h <= 0) continue
+        const prev = rowHeightsRef.current.get(entry.target)
+        if (prev !== undefined && prev !== h) changed = true
+        rowHeightsRef.current.set(entry.target, h)
+      }
+      if (changed) setMutationTick(n => n + 1)
+    })
+    for (const node of targets) observer.observe(node)
+    return () => observer.disconnect()
+  }, [expanded, listKind, itemSig, activeLimit])
+  useEffect(() => {
+    const el = listKind === 'running' ? runningListRef.current : listKind === 'resting' ? restingListRef.current : null
+    if (expanded || !el || typeof MutationObserver !== 'function') return
+    const observer = new MutationObserver(records => {
+      const relevant = records.some(record =>
+        record.type === 'attributes' || (record.target instanceof Element && record.target.closest('[data-list-row]') !== null))
+      if (relevant) setMutationTick(n => n + 1)
+    })
+    observer.observe(el, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-expanded'] })
+    return () => observer.disconnect()
+  }, [expanded, listKind])
+  useLayoutEffect(() => {
+    if (expanded || listTotal === 0) return
+    const wave = frameRef.current?.querySelector<HTMLElement>('[data-dispatch-wave]')
+    const list = listKind === 'running' ? runningListRef.current : listKind === 'resting' ? restingListRef.current : null
+    if (!wave || !list) return
+    const measured = measureFittedList(wave, list, listTotal, activeLimit)
+    if (measured === null) return
+    setFit(current => current && current.key === measureKey && current.limit === measured.limit && current.hideCanvas === measured.hideCanvas
+      ? current : { key: measureKey, ...measured })
+  }, [expanded, listKind, listTotal, activeLimit, measureKey])
+  const runningLimit = listKind === 'running' ? activeLimit : 0
+  const shownRunning = running.slice(0, runningLimit)
+  const hiddenRunning = running.length - shownRunning.length
+  const restingLimit = listKind === 'resting' ? activeLimit : 0
+  const shownResting = resting.slice(0, restingLimit)
+  const hiddenResting = resting.length - shownResting.length
+  const capped = !expanded && fit?.key === measureKey
+  /** 红条指的那一次出错，点开和「不用处理」都按它来。 */
+  const issueTime = (issue: (typeof issues)[number]['issue']) => issue.at > 0 && issue.timeRecorded !== false ? issue.at : null
+  const findError = (notice: { sessionId?: string; targetKey?: string }) => {
+    const errors = issues.filter(({ session, issue }) => issue.kind === 'error' && session.id === notice.sessionId)
+    return errors.find(({ issue }) => (issue.id ?? issue.stepId ?? String(issue.at)) === notice.targetKey)
+      ?? errors.sort((a, b) => compareLatestOrder({ at: issueTime(a.issue), key: a.issue.id ?? a.issue.stepId ?? '' }, { at: issueTime(b.issue), key: b.issue.id ?? b.issue.stepId ?? '' }))[0]
+  }
+  const selectNotice = (kind: 'wait' | 'error', notice: { sessionId?: string; targetKey?: string }) => {
+    setExpanded(false)
+    if (kind === 'wait') {
+      const point = (notice.targetKey ? waiting.find(item => pointSortKey(item) === notice.targetKey || item.key === notice.targetKey) : undefined)
+        ?? (notice.sessionId
+          ? waiting.filter(item => item.session?.id === notice.sessionId).sort((a, b) => compareWaitingOrder({ at: a.at, key: pointSortKey(a) }, { at: b.at, key: pointSortKey(b) }))[0]
+          : waiting.filter(item => !item.session && item.card).sort((a, b) => compareWaitingOrder({ at: a.at, key: pointSortKey(a) }, { at: b.at, key: pointSortKey(b) }))[0])
+      if (point?.card) { onOpenCard?.(point.card.id); return }
+      if (point?.kind === 'native') {
+        const issueHit = issues.find(({ session, issue }) => issue.kind === 'approval' && session.id === point.session.id && issue.id === point.decisionId)
+        const issue = issueHit?.issue ?? point.approval
+        const session = issueHit?.session ?? point.session
+        const step = issue ? (session.steps.find(candidate => candidate.id === issue.stepId) ?? issue.step) : undefined
+        onFocus(issue ? { ...session, attention: issue } : session, step, undefined, undefined, { decisionId: point.decisionId })
+        return
+      }
+      if (point?.session) {
+        const card = point.decisionId ? { decisionId: point.decisionId } : undefined
+        if (point.messageId) { onFocus(point.session, undefined, point.messageId, point.at ?? undefined, card); return }
+        const issueHit = issues.find(({ session, issue }) => issue.kind === 'approval' && session.id === point.session!.id && (!point.decisionId || issue.id === point.decisionId))
+        if (issueHit) {
+          const step = issueHit.session.steps.find(candidate => candidate.id === issueHit.issue.stepId) ?? issueHit.issue.step
+          const native = issueHit.issue.id ? { decisionId: issueHit.issue.id } : card
+          onFocus({ ...issueHit.session, attention: issueHit.issue }, step, undefined, undefined, native)
+          return
+        }
+        onFocus(point.session, undefined, undefined, point.at ?? undefined, card)
+        return
+      }
+      if (!notice.sessionId) return
+      const issueHit = issues.filter(({ session, issue }) => issue.kind === 'approval' && session.id === notice.sessionId)
+        .sort((a, b) => compareWaitingOrder({ at: issueTime(a.issue), key: a.issue.id ?? '' }, { at: issueTime(b.issue), key: b.issue.id ?? '' }))[0]
+      if (issueHit) {
+        const step = issueHit.session.steps.find(candidate => candidate.id === issueHit.issue.stepId) ?? issueHit.issue.step
+        const native = issueHit.issue.id ? { decisionId: issueHit.issue.id } : undefined
+        onFocus({ ...issueHit.session, attention: issueHit.issue }, step, undefined, undefined, native)
+        return
+      }
+      const target = catalog.find(item => item.id === notice.sessionId)
+      if (target) onFocus(target)
+      return
+    }
+    const errHit = findError(notice)
+    if (errHit) {
+      const step = errHit.session.steps.find(candidate => candidate.id === errHit.issue.stepId) ?? errHit.issue.step
+      onFocus({ ...errHit.session, attention: errHit.issue }, step, undefined, undefined, undefined, true)
+      return
+    }
+    const target = catalog.find(item => item.id === notice.sessionId)
+    if (target) onFocus(target, undefined, undefined, undefined, undefined, true)
+  }
+  return <article className={`${css.chartCard} ${css.flowCard}`} data-monitor-region="activity" data-recorded-events={count}>
     <div className={css.cardHead}><h3 className={css.cardHeading}>调度中心</h3>
       <button ref={expandButton} type="button" className={css.opsExpand} aria-label="放大查看" title="放大查看" onClick={() => setExpanded(true)}><span aria-hidden="true">↗</span></button>
     </div>
     <div className={css.opsPreview}>
-      <div className={expanded ? css.opsOverlay : css.opsFrame} data-window-drag-exclude={expanded ? '' : undefined} role={expanded ? 'dialog' : undefined} aria-label={expanded ? '调度中心放大视图' : undefined}>
+      <div ref={frameRef} className={expanded ? css.opsOverlay : css.opsFrame} data-window-drag-exclude={expanded ? '' : undefined} role={expanded ? 'dialog' : undefined} aria-label={expanded ? '调度中心放大视图' : undefined}>
         {expanded && <button ref={closeButton} type="button" className={css.opsClose} onClick={() => setExpanded(false)}>返回监控</button>}
-        <DispatchWave model={model} activity={activity} detailed={expanded} night={night} visible={visible} foreground={foreground} ready={ready}>
-          {running.length > 0 && <ol className={css.eventLives} aria-label={t('monitor.runningNow')}>{running.map(item => <RunningRow key={item.session?.id ?? item.pid} item={item}
-            name={item.session && titles.get(item.session.id)} now={now} t={t} onFocus={(session, at) => { setExpanded(false); onFocus(session, undefined, undefined, at) }} />)}</ol>}
+        <DispatchWave model={model} activity={activity} detailed={expanded} hideCanvas={hideCanvas} night={night} visible={visible} foreground={foreground} ready={ready} onSelectNotice={selectNotice}
+          onDismissError={notice => { const hit = findError(notice); if (hit) dismiss(failurePoint(hit.session, hit.issue)) }}>
+          {running.length > 0 && <ol ref={runningListRef} className={css.eventLives} data-capped={capped ? '' : undefined} data-only-more={capped && shownRunning.length === 0 && hiddenRunning > 0 ? '' : undefined} aria-label={t('monitor.runningNow')}>{shownRunning.map(item => <RunningRow key={item.session?.id ?? item.pid} item={item}
+            name={item.session && titles.get(item.session.id)} now={now} t={t} onFocus={(session, at) => { setExpanded(false); onFocus(session, undefined, undefined, at) }} />)}
+            {hiddenRunning > 0 && <li className={css.eventMoreRow} data-list-more=""><button type="button" className={css.listMoreButton} onClick={() => setExpanded(true)}>{t(shownRunning.length === 0 ? 'monitor.viewSessions' : 'monitor.moreItems', { n: hiddenRunning })}</button></li>}
+          </ol>}
+          {resting.length > 0 && <section ref={restingListRef} className={css.resting} data-capped={capped ? '' : undefined} data-only-more={capped && shownResting.length === 0 && hiddenResting > 0 ? '' : undefined} aria-label={t('monitor.recentSessions')}><h4>{t('monitor.recentSessions')}</h4>
+            <ol>{shownResting.map(({ session, at }) => <RestingRow key={session.id} session={session} name={titles.get(session.id)!} at={at} now={now} t={t}
+              issue={waiting.some(point => point.session?.id === session.id) ? 'waiting' : errored.some(item => item.session.id === session.id) ? 'error' : undefined}
+              onOpen={() => { setExpanded(false); onOpenSession(session) }} />)}
+              {hiddenResting > 0 && <li className={css.eventMoreRow} data-list-more=""><button type="button" className={css.listMoreButton} onClick={() => setExpanded(true)}>{t(shownResting.length === 0 ? 'monitor.viewSessions' : 'monitor.moreItems', { n: hiddenResting })}</button></li>}
+            </ol></section>}
         </DispatchWave>
       </div>
     </div>
@@ -707,13 +961,15 @@ function ActivityFlow({ sessions, catalog, ready, now, night, focusedAgent, runn
 }
 
 type ReadingAnchor = { id: string; offset: number }
-type TrayOrigin = Pick<MonitorBoardProps, 'page' | 'filter' | 'ioPage'> & { query: string; monitorId: string | undefined; selectedPath: string | undefined }
+type TrayOrigin = Pick<MonitorBoardProps, 'page' | 'filter'> & { query: string; monitorId: string | undefined; selectedPath: string | undefined }
 type NativeCardFocus = { decisionId: string; openFailed?: true }
 type ConversationFocus = Partial<NativeCardFocus> & {
   sequence: number
   sessionId: string
   stepId?: string
   messageId?: string
+  /** 从「出错停下」或关注清单定位出错项时带上原因；对应步骤不在事件列表里时，事件栏据此给出明确说明。 */
+  error?: string
   at: number
   /** 从会话清单或搜索打开整个会话，停在最新一条，不定位到某个时间。 */
   whole?: true
@@ -804,8 +1060,10 @@ function ToolItem({ item, t, focusSequence }: { item: ToolActivity; t: Workbench
       <span>{item.call?.toolName || item.result?.toolName || t('monitor.streamTool')}<ToolTarget call={item.call} /></span>
       <em data-error={item.result?.status === 'error' || item.call?.status === 'error' ? '' : undefined}>{toolState(item, t)}</em>
     </summary>
-    {open && item.call?.text && <><p>{t('monitor.streamInput')}</p><StreamBody text={item.call.text} t={t} code /></>}
-    {open && item.result && <><p>{t('monitor.streamResult')}</p><StreamBody text={item.result.text || t('monitor.streamNoBody')} t={t} code /></>}
+    {open && <div className={css.toolSides}>
+      {item.call?.text && <div><p>{t('monitor.streamInput')}</p><StreamBody text={item.call.text} t={t} code /></div>}
+      {item.result && <div><p>{t('monitor.streamResult')}</p><StreamBody text={item.result.text || t('monitor.streamNoBody')} t={t} code /></div>}
+    </div>}
   </details>
 }
 
@@ -833,24 +1091,70 @@ function paintStreamReveal(reveal: StreamReveal, progress: number) {
   }
 }
 
-/** The running line drops in at the top when it appears in a stream already on screen. Its step number then changes in place. */
-function RunningLine({ enter, children }: { enter: boolean; children: ReactNode }) {
+/** 「正在执行」出现在已经打开的对话里时落下来一次，之后只换步数。 */
+function RunningMark({ enter, children }: { enter: boolean; children: ReactNode }) {
   const [entered] = useState(enter)
-  return <p data-stream-running="" data-enter={entered ? '' : undefined} className={css.streamRunning}>
+  return <span data-stream-running="" data-enter={entered ? '' : undefined} className={css.streamRunning}>
     <span className={css.streamRunningDot} aria-hidden="true" />{children}
-  </p>
+  </span>
 }
 
-type ToolGroupProps = {
+type RunHeadProps = {
+  /** 不传表示只看一个会话，上面已经写了是哪个，这里改写助手名。 */
+  title?: string | undefined
+  /** 同一项目里有同名的会话时，写明这一个什么时候开始。名字截断时它也要写全。 */
+  started?: string | undefined
+  /** 正在执行时写到第几步。 */
+  running?: string | undefined
+  /** 刚开始执行，要落下来一次。只在出现的那一刻读，所以不参与“变没变”的比较。 */
+  enter?: boolean | undefined
+}
+/** 一段对话开头的一行，先后固定：哪件事、哪个项目、哪家助手、在不在执行。名字太长就截断，鼠标停上去看全称。 */
+function RunHead({ session, title, started, running, enter = false, t, children }: RunHeadProps & { session: MonitorSession; t: WorkbenchText; children?: ReactNode }) {
+  const project = pathTail(projectPath(session.cwd)), agent = t(agentKey(session.agent))
+  return <span className={css.runHead} data-agent={session.agent}>
+    <i className={css.agentMark} aria-hidden="true" />
+    <span className={css.runName}>
+      {title !== undefined && <span className={css.runTitle}><strong data-title="" title={title}>{title}</strong>
+        {started && <span className={css.startedAt} data-started="">{started}</span>}</span>}
+      {project !== '' && project !== title && <span data-project="" title={project}>{project}</span>}
+    </span>
+    <span className={css.runAgent} data-source="">{agent}</span>
+    {running && <RunningMark enter={enter}>{running}</RunningMark>}
+    {children}
+  </span>
+}
+
+/** 最新在上时，同一会话连着的几行算一段：段首留出间隔，段里第一行写标题。几个会话交错时，工具行也可能排在一段的最前面。 */
+function streamRuns(ordered: ReturnType<typeof mergedOutput>, sessions: readonly MonitorSession[]) {
+  const edges = new Map<string, StreamEdge>()
+  /** 每个会话排在最上面的那一行，「正在执行」写在它的标题里。 */
+  const heads = new Map<string, string>()
+  const latest = new Map<string, string>()
+  let top: string | undefined
+  let session: string | undefined
+  // 一轮里用户那条排在最下面，它下方的下一条消息就是更早的一轮。
+  let asked = false
+  for (const row of ordered) {
+    if (row.sessionId !== session) { session = row.sessionId; asked = false; edges.set(row.id, 'run'); heads.set(row.sessionId, heads.get(row.sessionId) ?? row.id) }
+    if (row.entry.kind !== 'message') continue
+    if (messageNote(row.entry.message, sessions.find(item => item.id === row.sessionId)!.agent)?.body === '') continue
+    top ??= row.id
+    if (asked && !edges.has(row.id)) edges.set(row.id, 'turn')
+    asked = row.entry.message.role === 'user'
+    if (!latest.has(row.sessionId)) latest.set(row.sessionId, row.id)
+  }
+  return { edges, heads, latest, top }
+}
+
+type ToolGroupProps = Omit<RunHeadProps, 'title'> & {
   items: readonly ToolActivity[]
   t: WorkbenchText
   focus: ConversationFocus | undefined
   streamId: string
   /** Call ids of questions the owner has not answered. */
   flagged: boolean
-  /** 这一行是否是某个会话一段连续内容的第一行。 */
-  start: boolean
-  /** 这一行排在一段最前面时，写出是哪个会话。 */
+  /** 这一行是某个会话一段连续内容的第一行时，写出是哪个会话。 */
   from?: MonitorSession | undefined
   title?: string | undefined
 }
@@ -859,13 +1163,13 @@ type StreamEdge = 'run' | 'turn' | undefined
 
 /** Grouping rebuilds the item list on every read; the records inside keep their identity. */
 function sameToolGroup(before: ToolGroupProps, after: ToolGroupProps): boolean {
-  return before.t === after.t && before.focus === after.focus && before.streamId === after.streamId && before.flagged === after.flagged && before.start === after.start &&
-    before.title === after.title && before.from?.id === after.from?.id && before.from?.cwd === after.from?.cwd &&
+  return before.t === after.t && before.focus === after.focus && before.streamId === after.streamId && before.flagged === after.flagged &&
+    before.title === after.title && before.started === after.started && before.running === after.running && before.from?.id === after.from?.id && before.from?.cwd === after.from?.cwd &&
     before.items.length === after.items.length &&
     before.items.every((item, index) => item.call === after.items[index]!.call && item.result === after.items[index]!.result)
 }
 
-const ToolGroup = memo(function ToolGroup({ items, t, focus, streamId, flagged, start, from, title }: ToolGroupProps) {
+const ToolGroup = memo(function ToolGroup({ items, t, focus, streamId, flagged, from, title, started, running, enter }: ToolGroupProps) {
   const group = useRef<HTMLDetailsElement>(null)
   useLayoutEffect(() => {
     const target = group.current?.querySelector<HTMLDetailsElement>('[data-focus-message="true"]')
@@ -875,10 +1179,11 @@ const ToolGroup = memo(function ToolGroup({ items, t, focus, streamId, flagged, 
   const failures = items.filter(failed).length
   const state = items.some(item => (item.result?.status ?? item.call?.status) === 'running') ? 'status.active'
     : items.some(item => !item.result && !failed(item) && item.call?.status !== 'done') ? 'monitor.streamAwaiting' : 'monitor.streamReturned'
-  return <details className={css.toolGroup} ref={group} data-stream-id={streamId} data-edge={start ? 'run' : undefined}>
-    <summary>{from && <SourceLabel session={from} cwd={from.cwd} title={title} t={t} />}<span className={css.toolGroupTitle}>{t('monitor.streamSteps', { count: items.length })} · {failures > 0
+  const at = toolsAt(items)
+  return <details className={css.toolGroup} ref={group} data-stream-id={streamId} data-edge={from ? 'run' : undefined}>
+    <summary>{from && <RunHead session={from} title={title} started={started} running={running} enter={enter} t={t}><time>{at === null ? t('monitor.timeMissing') : messageClock(at, t)}</time></RunHead>}<span className={css.toolGroupTitle}>{t('monitor.streamSteps', { count: items.length })} · {failures > 0
       ? <b data-error="">{t('monitor.streamFailed', { count: failures })}</b> : t(state)}</span>
-      {flagged && <b className={css.stuckFlag}>▲ 停在这里等你</b>}
+      {flagged && <b className={css.stuckFlag}>▲ 等你处理</b>}
     </summary>
     <div className={css.toolGroupBody}>{items.map((item, index) =>
       <ToolItem key={item.call?.id ?? item.result?.id ?? index} item={item} t={t}
@@ -919,10 +1224,10 @@ function messageNote(message: MonitorMessage, agent: MonitorSession['agent']) {
   return injectedNotes.get(message)
 }
 
-const ChatMessage = memo(function ChatMessage({ message, session, rowId, waiting, focused, t, head, title, edge, live, isAnchor }: {
+const ChatMessage = memo(function ChatMessage({ message, session, rowId, waiting, focused, t, title, started, running, enter, edge, live, isAnchor }: RunHeadProps & {
   message: MonitorMessage; session: MonitorSession; rowId: string; waiting: boolean; focused: boolean; t: WorkbenchText
-  /** 一段里第一条消息写出处，同一会话接着的消息只写时间。 */
-  edge: StreamEdge; head: boolean; title: string | undefined
+  /** 一段里第一条消息写标题行，同一会话接着的消息只写时间。 */
+  edge: StreamEdge
   /** 对话区最顶上的一条，或正在运行的会话最新的一条：保持完整。 */
   live: boolean; isAnchor: (id: string) => boolean
 }) {
@@ -943,10 +1248,10 @@ const ChatMessage = memo(function ChatMessage({ message, session, rowId, waiting
   const time = message.at === null ? t('monitor.timeMissing') : messageClock(message.at, t)
   return <article className={css.chatMessage} data-stream-id={rowId} data-role={message.role} data-edge={edge}
     data-injected={note && text === '' ? note.kind : undefined} data-focus-message={focused ? 'true' : undefined}>
-    <header>{head && <SourceLabel session={session} cwd={session?.cwd} title={title} t={t} />}
-      {user && text !== '' && <span className={css.chatWho}><strong>{t('monitor.chatUser')}</strong></span>}
+    <header>{edge === 'run' && <RunHead session={session} title={title} started={started} running={running} enter={enter} t={t} />}
+      {user && text !== '' && <strong className={css.chatWho}>{t('monitor.chatUser')}</strong>}
       <time>{time}</time>
-      {waiting && <b className={css.stuckFlag}>▲ 停在这里等你</b>}</header>
+      {waiting && <b className={css.stuckFlag}>▲ 等你处理</b>}</header>
     {note && isLead(note) && <InjectedNote note={note} t={t} />}
     {note?.additional?.filter(isLead).map((part, index) => <InjectedNote key={'h' + index} note={part} t={t} />)}
     {text !== '' && <StreamBody text={text} t={t} human={user} limit={folded ? cut : Infinity} folded={folded} />}
@@ -957,7 +1262,7 @@ const ChatMessage = memo(function ChatMessage({ message, session, rowId, waiting
     {note?.additional?.filter(part => !isLead(part)).map((part, index) => <InjectedNote key={index} note={part} t={t} />)}
   </article>
 }, (a, b) => a.message === b.message && a.session.id === b.session.id && a.session.cwd === b.session.cwd && a.session.agent === b.session.agent
-  && a.rowId === b.rowId && a.t === b.t && a.waiting === b.waiting && a.focused === b.focused && a.head === b.head && a.title === b.title && a.edge === b.edge && a.live === b.live && a.isAnchor === b.isAnchor)
+  && a.rowId === b.rowId && a.t === b.t && a.waiting === b.waiting && a.focused === b.focused && a.title === b.title && a.started === b.started && a.running === b.running && a.edge === b.edge && a.live === b.live && a.isAnchor === b.isAnchor)
 
 const receiptBindingsKey = 'dsh-monitor-autoloop-bindings'
 
@@ -993,11 +1298,11 @@ type Reading = {
   unseen: Map<string, number>
   paused: Map<string, Map<string, ReturnType<typeof streamIdentities>>>
   /** 「全部」停在最上面时，最后一次列出的范围；往下翻着看时照它留。 */
-  timeline?: { since: number; held: ReadonlySet<string> }
+  timeline?: { since: number; held: Set<string>; sessions: Set<string> }
 }
-function ConversationPanel({ onHold, runningState, catalog, shown, unlisted, opening, filter, conversations, focus, onClearFocus, onOpenDetail, restore, onRestored, onFilter, t, now, agents,
-  autoloop, chat, openSession, processes, reading, points, resume, noAssistants, notice }: Pick<MonitorBoardProps, 'onHold' | 'runningState' | 'catalog' | 'shown' | 'unlisted' | 'opening' | 'filter' | 'conversations' | 'focus' | 'onClearFocus' | 'onOpenDetail' | 'restore' | 'onRestored' | 'onFilter' | 't' | 'now' | 'agents' | 'autoloop' | 'chat' | 'openSession' | 'processes' | 'noAssistants'> & {
-  reading: Reading; points: readonly StuckPoint[]; resume: ReturnType<typeof useResume>; notice?: ReactNode
+function ConversationPanel({ available, onHold, runningState, catalog, shown, unlisted, opening, filter, conversations, focus, onClearFocus, onOpenDetail, onOpenSession, onOpenSettings, restore, onRestored, onFilter, t, now, agents,
+  autoloop, chat, openSession, processes, reading, points, resume, noAssistants, notice }: Pick<MonitorBoardProps, 'onHold' | 'runningState' | 'catalog' | 'shown' | 'unlisted' | 'opening' | 'filter' | 'conversations' | 'focus' | 'onClearFocus' | 'onOpenDetail' | 'onOpenSession' | 'onOpenSettings' | 'restore' | 'onRestored' | 'onFilter' | 't' | 'now' | 'agents' | 'autoloop' | 'chat' | 'openSession' | 'processes' | 'noAssistants'> & {
+  available: ReadonlySet<string>; reading: Reading; points: readonly StuckPoint[]; resume: ReturnType<typeof useResume>; notice?: ReactNode
 }) {
   const selectedId = focus ? focus.sessionId : filter
   const visible = useMemo(() => focus ? catalog.filter(s => s.id === focus.sessionId) : shown, [catalog, shown, focus])
@@ -1013,7 +1318,7 @@ function ConversationPanel({ onHold, runningState, catalog, shown, unlisted, ope
   // 时间一直在走，留下的还是那几条时沿用上一份，免得整栏重画。
   const entries = useMemo(() => latest, [merged, timeline, latest[0]?.id, latest.length])
   useLayoutEffect(() => {
-    if (timeline && trailing) reading.timeline = { since, held: new Set(entries.map(row => row.id)) }
+    if (timeline && trailing) reading.timeline = { since, held: new Set(entries.map(row => row.id)), sessions: new Set(entries.map(row => row.sessionId)) }
   }, [timeline, trailing, entries])
   // 只看一家时也一样：往下翻着看，列出的会话就先不退。
   const holding = !(reading.positions.get(filter)?.following ?? true)
@@ -1045,33 +1350,24 @@ function ConversationPanel({ onHold, runningState, catalog, shown, unlisted, ope
   // 没关联到会话的进程只在事件区列出，这里不重复。
   const running = runningState.items.filter((item): item is Extract<RunningItem, { session: MonitorSession }> =>
     item.session !== undefined && (focus ? item.session.id === focus.sessionId : filter === 'all' || item.agent === filter))
-  /** 最新在上时，同一会话连着的几行算一段：段首留出间隔，段里第一条消息写出处。 */
-  const runs = useMemo(() => {
-    const edges = new Map<string, StreamEdge>()
-    const heads = new Set<string>()
-    const latest = new Map<string, string>()
-    let top: string | undefined
-    let session: string | undefined
-    let unnamed = false
-    // 一轮里用户那条排在最下面，它下方的下一条消息就是更早的一轮。
-    let asked = false
-    for (const row of ordered) {
-      if (row.sessionId !== session) { session = row.sessionId; unnamed = true; asked = false; edges.set(row.id, 'run') }
-      // 几个会话交错时，工具行也可能排在一段的最前面，由它标出处。
-      if (row.entry.kind !== 'message') { if (unnamed && !focus) { heads.add(row.id); unnamed = false } continue }
-      if (unnamed) { heads.add(row.id); unnamed = false }
-      if (messageNote(row.entry.message, visible.find(item => item.id === row.sessionId)!.agent)?.body === '') continue
-      top ??= row.id
-      if (asked && !edges.has(row.id)) edges.set(row.id, 'turn')
-      asked = row.entry.message.role === 'user'
-      if (!latest.has(row.sessionId)) latest.set(row.sessionId, row.id)
-    }
-    return { edges, heads, latest, top }
-  }, [ordered, visible, focus])
-  const listed = useMemo(() => new Set(entries.map(row => row.sessionId)), [entries])
+  const runs = useMemo(() => streamRuns(ordered, visible), [ordered, visible])
+  /** 在跑、但下面没有它的消息，只能在最上面单独写一行的会话。 */
+  const silent = running.filter(item => !runs.heads.has(item.session.id))
   /** 同一项目常有几个会话同时在跑，交错时光写项目名分不清。 */
-  const titles = useMemo(() => new Map([...sessionTitles([...visible, ...running.map(item => item.session)], catalog, t)].map(([id, entry]) => [id, fullTitle(entry, t)])), [visible, running.map(item => item.session.id).join('\n'), catalog, t])
-  const titleOf = (session: MonitorSession) => focus ? undefined : titles.get(session.id)
+  const titles = useMemo(() => sessionTitles([...visible, ...running.map(item => item.session)], catalog, t), [visible, running.map(item => item.session.id).join('\n'), catalog, t])
+  const runningLabel = (session: MonitorSession) => {
+    const step = runningToolStep(session)
+    return step === undefined ? t('monitor.executing') : t('monitor.streamRunning', { step })
+  }
+  /** 上一次画出来时在跑的会话。接着跑的换到新的一行时不再落一次。 */
+  const ran = useRef<ReadonlySet<string>>(new Set())
+  useLayoutEffect(() => { ran.current = new Set(running.map(item => item.session.id)) })
+  const starting = (id: string) => animated && known.current?.sessionId === loaded && !ran.current.has(id)
+  const nameOf = (id: string) => focus?.whole ? {} : { title: titles.get(id)?.long, started: titles.get(id)?.started }
+  const headOf = (id: string, session: MonitorSession) => {
+    const live = runs.heads.get(session.id) === id ? running.find(item => item.session.id === session.id)?.session : undefined
+    return { ...nameOf(session.id), running: live && runningLabel(live), enter: !!live && starting(session.id) }
+  }
   const viewport = useRef<HTMLDivElement>(null)
   const positions = reading.positions
   const isAnchor = useCallback((id: string) => {
@@ -1192,7 +1488,7 @@ function ConversationPanel({ onHold, runningState, catalog, shown, unlisted, ope
     if (!focus || focus.whole || !activeConversation || (!exact && (outside || noTime)) || positioned.current === focus) return
     const el = viewport.current
     const first = el?.querySelector('[data-focus-message="true"]')
-    if (el && first && 'scrollIntoView' in first) {
+    if (el && first && typeof first.scrollIntoView === 'function') {
       gliding.current = false
       finishReveal()
       first.scrollIntoView({ block: 'start' })
@@ -1219,6 +1515,7 @@ function ConversationPanel({ onHold, runningState, catalog, shown, unlisted, ope
     const baseline = continuing ? previous.identities : reading.paused.get(loaded)
     // 刚从别的会话返回时，有的会话还没重新读到，先留着它上次的记录，读到后才数得出新来几条。
     const identities = new Map(baseline)
+    for (const id of identities.keys()) if (!available.has(id)) identities.delete(id)
     const arrival = { count: 0, fadeIds: [] as string[] }
     for (const view of views) {
       const rowIds = new Set(entries.filter(row => row.sessionId === view.sessionId).map(row => streamId(row.entry)))
@@ -1257,7 +1554,7 @@ function ConversationPanel({ onHold, runningState, catalog, shown, unlisted, ope
         run()
       }
     }
-  }, [views, entries, loaded, animated])
+  }, [views, entries, loaded, animated, available])
   /** Watches the height of every entry on screen. */
   const rowSizes = useRef<ResizeObserver>()
   /** Save where the reader is. Away from the newest end, what is still unrolling above shows whole and the row being read stays put. */
@@ -1313,6 +1610,12 @@ function ConversationPanel({ onHold, runningState, catalog, shown, unlisted, ope
     gliding.current = false
     record(el, selectedId)
   }
+  const empty = !entries.length && !silent.length
+  const latestSession = useMemo(() => {
+    if (!empty || focus || filter !== 'all') return undefined
+    return catalog.filter(isMainSession)
+      .sort((a, b) => (b.lastRecordedAt ?? b.startedAt) - (a.lastRecordedAt ?? a.startedAt))[0]
+  }, [empty, focus, filter, catalog])
   return <section className={css.conversation} data-monitor-region="conversation">
     <div className={css.chatHead}>
       <h3 className={css.cardHeading}>{t('monitor.chat')}</h3>
@@ -1322,7 +1625,7 @@ function ConversationPanel({ onHold, runningState, catalog, shown, unlisted, ope
     <StuckDeck nativeFocus={focus} openSession={openSession} processes={processes} points={focus ? points.filter(point => point.session?.id === focus.sessionId) : points} resume={resume} chat={chat} hub={autoloop} filter={filter} t={t} now={now} showAll={() => onFilter('all')} />
     {opening && <div className={css.focusNote}><span role="status">{t(opening.missing ? 'monitor.openingMissing' : 'monitor.opening')}</span>
       <button type="button" onClick={opening.onStop}>{t(opening.missing ? 'monitor.returnToOrigin' : 'monitor.openingStop')}</button></div>}
-    {focus && <div className={css.focusNote}><span>{!activeConversation ? t(selectedReadError ? 'monitor.chatError' : 'monitor.chatLoading') : focus.whole ? t('monitor.focusSession', { title: displayName(current!, catalog) }) : focus.messageId && !exact ? t('monitor.focusOutside') : exact ? t('monitor.focused') : outside ? t('monitor.focusOutside') : noTime || timed.length === 0 ? t('monitor.focusNoTime') : !user || !assistant ? t('monitor.focusPartial') : t('monitor.focused')}</span>{focus.whole && current && <button type="button" onClick={() => onOpenDetail(current)}>{t('monitor.sessionDetail')}</button>}<button type="button" aria-label={t(focus.trayOrigin ? 'monitor.returnToOrigin' : 'monitor.returnAll')} onClick={onClearFocus}>{t(focus.trayOrigin ? 'monitor.returnToOrigin' : focus.whole ? 'monitor.returnAll' : 'monitor.showAll')}</button></div>}
+    {focus && <div className={css.focusNote}><span title={focus.whole && current ? longName(current, catalog) : undefined}>{!activeConversation ? t(selectedReadError ? 'monitor.chatError' : 'monitor.chatLoading') : focus.whole ? t('monitor.focusSession', { title: displayName(current!, catalog) }) : focus.messageId && !exact ? t('monitor.focusOutside') : exact ? t('monitor.focused') : outside ? t('monitor.focusOutside') : t(noTime || timed.length === 0 ? 'monitor.focusNoTime' : 'monitor.focused')}</span>{focus.whole && current && <button type="button" onClick={() => onOpenDetail(current)}>{t('monitor.sessionDetail')}</button>}<button type="button" onClick={onClearFocus}>{t(focus.trayOrigin ? 'monitor.returnToOrigin' : 'monitor.returnAll')}</button></div>}
     {selectedReadError && entries.length > 0 && <p className={css.chatNote} role="status">{t('monitor.chatStale')}</p>}
     {!following && <button type="button" className={css.chatLatest} onClick={() => {
       const el = viewport.current
@@ -1334,7 +1637,7 @@ function ConversationPanel({ onHold, runningState, catalog, shown, unlisted, ope
         setFollow(true)
       }
     }}>{unseen > 0 ? t('monitor.chatUnseen', { count: unseen }) : t('monitor.chatLatest')} ↑</button>}
-    <div className={css.chatViewport} ref={viewport} role="log" tabIndex={0} aria-label={t('monitor.chat')}
+    <div className={css.chatViewport} ref={viewport} role="log" tabIndex={0} aria-label={t('monitor.chat')} data-empty={empty ? '' : undefined}
       onWheel={event => { if (event.deltaY && !event.ctrlKey) takeOver(event.currentTarget) }}
       onTouchMove={event => takeOver(event.currentTarget)}
       onPointerDown={event => {
@@ -1358,37 +1661,68 @@ function ConversationPanel({ onHold, runningState, catalog, shown, unlisted, ope
         if (!views.length || !selectedId || restoring) return
         record(el, selectedId)
       }}>
-      {running.length > 0 && <div className={css.streamRunningList}>{running.map(item => {
-        const step = runningToolStep(item.session)
-        const label = step === undefined ? t('monitor.executing') : t('monitor.streamRunning', { step })
-        return <RunningLine key={item.session.id} enter={animated && known.current?.sessionId === loaded}>
-          {running.length > 1 || !listed.has(item.session.id) ? titles.get(item.session.id) + ' · ' + label : label}
-        </RunningLine>
-      })}</div>}
+      {silent.length > 0 && <div className={css.streamRunningList}>{silent.map(({ session }) =>
+        <RunHead key={session.id} session={session} {...nameOf(session.id)} running={runningLabel(session)} enter={starting(session.id)} t={t} />)}</div>}
       {ordered.map(({ sessionId, entry, id }) => {
         const session = visible.find(item => item.id === sessionId)!
+        const head = runs.edges.get(id) === 'run' ? headOf(id, session) : undefined
         if (entry.kind === 'tools') {
           const flagged = entry.items.some(item => item.call?.callId && waitingCalls.has(streamRowId(sessionId, item.call.callId)))
-          return <ToolGroup key={id} streamId={id} items={entry.items} t={t} focus={focus} flagged={flagged} start={runs.edges.get(id) === 'run'} from={runs.heads.has(id) ? session : undefined} title={runs.heads.has(id) ? titleOf(session) : undefined} />
+          return <ToolGroup key={id} streamId={id} items={entry.items} t={t} focus={focus} flagged={flagged} from={head && session} {...head} />
         }
         const message = entry.message
         return <ChatMessage key={id} rowId={id} session={session} message={message} t={t}
-          isAnchor={isAnchor} waiting={waitingMessages.has(id)} edge={runs.edges.get(id)} head={runs.heads.has(id)} title={runs.heads.has(id) ? titleOf(session) : undefined}
+          isAnchor={isAnchor} waiting={waitingMessages.has(id)} edge={runs.edges.get(id)} {...head}
           live={id === runs.top || (runs.latest.get(sessionId) === id && runningState.ids.has(sessionId))}
           focused={!!focus && (message.id === exact?.id || message.id === user?.id || message.id === assistant?.id
             || (focusedNotification !== undefined && message.notificationOffset === focusedNotification))} />
       })}
-      {!entries.length && (noAssistants ? <div className={css.chatNote}>
-        <strong>{t('monitor.onboardingTitle')}</strong><p>{t('monitor.onboardingBody')}</p>
-        <div className={css.installLinks}>
-          <InstallLink href="https://github.com/openai/codex">{t('monitor.installCodex')}</InstallLink>
-          <InstallLink href="https://claude.com/claude-code">{t('monitor.installClaude')}</InstallLink>
-          <InstallLink href="https://antigravity.google">{t('monitor.installAntigravity')}</InstallLink>
-        </div>
-      </div> : <p className={css.chatNote}>{t(selectedReadError ? 'monitor.chatError' : visible.length && !views.length ? 'monitor.chatLoading' : 'monitor.chatEmpty')}</p>)}
+      {empty && <div className={css.chatEmpty} data-chat-empty="">
+        {noAssistants ? <>
+          <strong>{t('monitor.onboardingTitle')}</strong>
+          <p>{t('monitor.onboardingBody')}</p>
+          <div className={css.installLinks}>
+            <InstallLink href="https://github.com/openai/codex">{t('monitor.installCodex')}</InstallLink>
+            <InstallLink href="https://claude.com/claude-code">{t('monitor.installClaude')}</InstallLink>
+            <InstallLink href="https://antigravity.google">{t('monitor.installAntigravity')}</InstallLink>
+          </div>
+        </> : agents.length === 0 ? <>
+          <p>{t('monitor.sourcesOff')}</p>
+          <div className={css.chatEmptyActions}>
+            <button type="button" className={css.quietButton} onClick={onOpenSettings}>{t('explain.openSettings')}</button>
+          </div>
+        </> : <>
+          <p>{t(selectedReadError ? 'monitor.chatError' : visible.length && !views.length ? 'monitor.chatLoading' : 'monitor.chatEmpty')}</p>
+          {!selectedReadError && !(visible.length && !views.length) && <div className={css.chatEmptyActions}>
+            {focus ? <button type="button" className={css.quietButton} onClick={onClearFocus}>{t(focus.trayOrigin ? 'monitor.returnToOrigin' : 'monitor.returnAll')}</button>
+              : filter !== 'all' ? <button type="button" className={css.quietButton} onClick={() => onFilter('all')}>{t('monitor.returnAll')}</button>
+              : latestSession ? <button type="button" className={css.quietButton} onClick={() => onOpenSession(latestSession)}>{t('monitor.openLatestSession', { title: displayName(latestSession, catalog) })}</button>
+              : <button type="button" className={css.quietButton} onClick={onOpenSettings}>{t('explain.openSettings')}</button>}
+          </div>}
+        </>}
+      </div>}
       {views.some(view => view.limited) && <p className={css.chatEnd}>{t('monitor.chatLimited')}</p>}
       {!focus && unlisted > 0 && <p className={css.chatEnd}>{t('monitor.chatUnlisted', { count: unlisted })}</p>}
     </div>
+  </section>
+}
+
+/** 窗口矮时，点开的文件在一屏之外，滚到看得见的地方。 */
+const showPreview = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest' })
+
+const noAnchor = () => false
+
+/** 会话详情里最近的对话：写法和总览的对话栏一样，不用跳过去就能看。 */
+function DetailTalk({ session, view, t }: { session: MonitorSession; view: NonNullable<MonitorSnapshot['conversations']>[string] | undefined; t: WorkbenchText }) {
+  const ordered = useMemo(() => view ? newestFirst(mergedOutput([view])).slice(0, DETAIL_TALK_MAX) : [], [view])
+  const runs = useMemo(() => streamRuns(ordered, [session]), [ordered, session])
+  if (!ordered.length) return null
+  return <section className={`${css.conversation} ${css.detailTalk}`} aria-label={t('monitor.chat')} data-monitor-region="detail-talk">
+    <div className={css.chatHead}><h3 className={css.cardHeading}>{t('monitor.chat')}</h3></div>
+    <div className={css.chatViewport}>{ordered.map(({ entry, id }) => entry.kind === 'tools'
+      ? <ToolGroup key={id} streamId={id} items={entry.items} t={t} focus={undefined} flagged={false} />
+      : <ChatMessage key={id} rowId={id} session={session} message={entry.message} t={t} isAnchor={noAnchor} waiting={false} focused={false}
+        edge={runs.edges.get(id) === 'turn' ? 'turn' : undefined} live={id === runs.top} />)}</div>
   </section>
 }
 
@@ -1396,7 +1730,8 @@ function unlinkedLabel(item: Extract<RunningItem, { pid: number }>, t: Workbench
   const project = item.cwd ? pathTail(item.cwd) : ''
   const title = item.title ? safeToolText(item.title) : ''
   return [t(agentKey(item.agent)), project, title && title !== project ? title : '',
-    title ? t('monitor.lane.running') : t('monitor.unlinkedRun'), 'PID ' + item.pid].filter(Boolean).join(' · ')
+    // 点号跟着前一段、编号跟着「进程」走，换行时不会落到下一行开头；不管有没有标题都写清暂不能点开的原因。
+    t('monitor.unlinkedNote'), t('monitor.process', { id: item.pid })].filter(Boolean).join('\u00a0· ')
 }
 
 const runningKeys = new WeakMap<MonitorSnapshot, string>()
@@ -1435,38 +1770,75 @@ function outputAgo(last: number, at: number, t: WorkbenchText) {
 /** 调度中心里的一行运行中会话：哪件事、哪个 Agent、哪个项目、手上这一步、多久前有输出；关联到会话的可点开。 */
 function RunningRow({ item, name, now, t, onFocus }: { item: RunningItem; name: SessionTitle | undefined; now: number; t: WorkbenchText
   onFocus: (session: MonitorSession, at?: number) => void }) {
-  if (!item.session) return <li className={css.eventLive} data-agent={item.agent} data-event-state="running"><div className={css.eventLiveLine}><i className={css.agentMark} aria-hidden="true" />{unlinkedLabel(item, t)}</div></li>
-  const session = item.session
-  const { title, started } = name!
+  if (!item.session) {
+    const project = item.cwd ? pathTail(item.cwd) : ''
+    const title = item.title ? safeToolText(item.title) : ''
+    const heading = [title || project || t(agentKey(item.agent)), title && project && project !== title ? project : ''].filter(Boolean).join(' · ')
+    const source = [t(agentKey(item.agent)), project && project !== heading ? project : ''].filter(Boolean).join(' · ')
+    return <li className={css.eventLive} data-list-row="" data-agent={item.agent} data-event-state="running" data-unlinked="" title={unlinkedLabel(item, t)}>
+      <div className={css.eventLiveLine}>
+        <i className={css.agentMark} aria-hidden="true" />
+        <div className={css.eventLiveUnlinked}>
+          <span className={css.eventLiveName}><span>{heading}</span></span>
+          <span className={css.eventLiveStep} data-unlinked-step="">
+            <span className={css.unlinkedReason}>{t('monitor.unlinkedNote')}</span>
+            {source && <span className={css.unlinkedSource}> · {source}</span>}
+          </span>
+        </div>
+      </div>
+    </li>
+  }
+  return <LinkedRunningRow item={item} session={item.session} name={name!} now={now} t={t} onFocus={onFocus} />
+}
+
+/** 已关联到会话的运行行；目录尚未核实时不显示不可点的灰色按钮，原因放到行悬停提示里。 */
+function LinkedRunningRow({ item, session, name, now, t, onFocus }: { item: RunningItem; session: MonitorSession; name: SessionTitle; now: number; t: WorkbenchText
+  onFocus: (session: MonitorSession, at?: number) => void }) {
+  const { title, long, started } = name
   const project = pathTail(session.cwd)
   const agent = t(agentKey(item.agent))
   const source = [agent, project !== title ? project : ''].filter(Boolean).join(' · ')
   const last = session.activityAt || session.lastRecordedAt
   const step = session.steps.at(-1)
-  return <li className={css.eventLive} data-agent={item.agent} data-event-state="running">
+  const hasExplain = useHasExplain()
+  const explainState: { reason: 'unverifiedCwd' | 'noActivity' } = { reason: 'unverifiedCwd' }
+  const explain = useExplain('activity:' + session.id, views => {
+    const { cwd, parts, lastActivityAt, unavailable } = activityExplainSnapshot(session, views?.[session.id], Date.now())
+    if (unavailable) explainState.reason = unavailable
+    return { request: { kind: 'activity', cwd, parts }, lastActivityAt }
+  }, t)
+  const unverifiedHint = !explain && hasExplain && explainState.reason === 'unverifiedCwd' ? t('explain.activityUnavailableHelp') : undefined
+  return <li className={css.eventLive} data-list-row="" data-agent={item.agent} data-event-state="running" title={unverifiedHint}>
     <div className={css.eventLiveLine}>
       <i className={css.agentMark} aria-hidden="true" />
-      <button type="button" className={css.eventLiveOpen} data-running-session={session.id} onClick={() => onFocus(session, last)}>
-        <span className={css.eventLiveName}><span>{title}</span>{started && <span className={css.startedAt}>{started}</span>}</span>
+      <button type="button" className={css.eventLiveOpen} data-running-session={session.id} title={unverifiedHint} onClick={() => onFocus(session, last)}>
+        <span className={css.eventLiveName}><span title={long}>{title}</span>{started && <span className={css.startedAt}>{started}</span>}</span>
         <span className={css.eventLiveStep}><span>{source}{step && ' · '}</span>{step && <b>{stepLabel(step)}</b>}</span>
         <span className={css.eventLiveAge}>{last && last <= now ? <MinuteText now={now} format={at => runText(turnStartedAt(session), last, at, t)} /> : t('monitor.lane.running')}</span>
       </button>
-      <ActivityExplain session={session} t={t} />
+      {explain ? <>
+        <button type="button" className={css.explainButton} aria-expanded={explain.open} onClick={explain.toggle}>{t(explain.open ? 'explain.activityClose' : 'explain.activity')}</button>
+        {explain.panel}
+      </> : hasExplain && explainState.reason === 'noActivity' ? (
+        <span className={css.explainUnavailable} data-explain-unavailable="noActivity" title={t('explain.activityNoDataHelp')}>{t('explain.activityNoData')}</span>
+      ) : null}
     </div>
   </li>
 }
 
-/** 运行行右侧的「在干什么」和它下面的结果区。按钮在整行的跳转按钮之外，点它不跳转。 */
-function ActivityExplain({ session, t }: { session: MonitorSession; t: WorkbenchText }) {
-  const explain = useExplain('activity:' + session.id, views => {
-    const {cwd, parts, lastActivityAt} = activityExplainSnapshot(session, views?.[session.id], Date.now())
-    return {request: {kind: 'activity', cwd, parts}, lastActivityAt}
-  }, t)
-  if (!explain) return null
-  return <>
-    <button type="button" className={css.explainButton} aria-expanded={explain.open} onClick={explain.toggle}>{t(explain.open ? 'explain.activityClose' : 'explain.activity')}</button>
-    {explain.panel}
-  </>
+/** 调度中心里的一行歇着的会话：哪件事、哪个项目、哪一家、几点做完或停下。点开看它的对话。 */
+function RestingRow({ session, name, at, now, issue, t, onOpen }: { session: MonitorSession; name: SessionTitle; at: number; now: number
+  issue: 'waiting' | 'error' | undefined; t: WorkbenchText; onOpen: () => void }) {
+  const project = pathTail(projectPath(session.cwd))
+  return <li className={css.restingRow} data-list-row="" data-agent={session.agent}><button type="button" data-resting-session={session.id} onClick={onOpen}>
+    <i className={css.agentMark} aria-hidden="true" />
+    <b title={name.long}>{name.title}</b>
+    {name.started && <span className={css.startedAt}>{name.started}</span>}
+    {project !== '' && project !== name.title && <span className={css.restingProject}>{project}</span>}
+    <span className={css.restingAgent}>{t(agentKey(session.agent))}</span>
+    <span className={css.restingWhen} data-state={issue}>{issue ? t(`monitor.sessionState.${issue}`)
+      : at > 0 && t(session.completion ? 'monitor.recentDone' : 'monitor.recentStopped', { time: activityTime(at, now, t) })}</span>
+  </button></li>
 }
 
 type MonitorBoardProps = {
@@ -1496,10 +1868,10 @@ type MonitorBoardProps = {
   now: number
   night: boolean
   conversations: MonitorSnapshot['conversations']
-  ioPage: 'input' | 'output'
-  onIoPage: (page: 'input' | 'output') => void
   processes: MonitorSnapshot['processes']
   ready: boolean
+  /** 正在搜索：事件栏空着是被搜索筛掉的，不是没有记录。 */
+  searching: boolean
   health: MonitorSnapshot['health']
   focus: ConversationFocus | undefined
   restore: ConversationRestore | undefined
@@ -1510,7 +1882,7 @@ type MonitorBoardProps = {
   widgetUpdatedAt: number | undefined
   openHarness?: (() => Promise<boolean>) | undefined
   renderModelSettings?: (() => ReactNode) | undefined
-  onFocus: (session: MonitorSession, step?: MonitorStep, messageId?: string, messageAt?: number, native?: NativeCardFocus) => void
+  onFocus: (session: MonitorSession, step?: MonitorStep, messageId?: string, messageAt?: number, native?: NativeCardFocus, errorNotice?: boolean) => void
   /** Unanswered agent-autoloop cards; absent where the host has no hub connection. */
   autoloop?: AutoloopState | undefined
   /** Sends text to a session; absent where the host cannot. */
@@ -1520,13 +1892,17 @@ type MonitorBoardProps = {
   onOpenSession: (session: MonitorSession) => void
   onOpenSettings: () => void
   projectUsage?: WorkbenchShellProps['projectUsage']
-  /** 已确认装了派活脚本时才有。 */
-  dispatch?: { bridge: NonNullable<WorkbenchShellProps['dispatch']>; initial: import('../../shared/dispatch.ts').GroupsSnapshot } | undefined
+  dispatch?: { bridge: NonNullable<WorkbenchShellProps['dispatch']>; cases: import('../../shared/committee.ts').CommitteeSnapshot | undefined } | undefined
   usage: MonitorSnapshot['usage']
   onOpenDetail: (session: MonitorSession) => void
   onFilter: (next: 'all' | 'codex' | 'antigravity' | 'claude', showConversation?: boolean) => void
-  onOpenFile: (path: string) => void
+  onOpenFile: (path: string | undefined) => void
   onBack: () => void
+  /** 与左栏共用的待处理清单与恢复状态，避免重复计算、保证各处排序一致。 */
+  requests: ReturnType<typeof useSessionRequests>
+  resume: ReturnType<typeof useResume>
+  points: readonly StuckPoint[]
+  activeWaiting: readonly StuckPoint[]
 }
 
 const SCOPE_SAMPLES = 90
@@ -1634,6 +2010,8 @@ function EventRecords({ items, selected, onSelect, t }: {
   t: WorkbenchText
 }) {
   const [open, setOpen] = useState(false)
+  const hasSelected = selected !== undefined && items.some(item => item.id === selected)
+  useLayoutEffect(() => { if (hasSelected) setOpen(true) }, [hasSelected])
   return <>
     <button type="button" className={css.eventMore} aria-expanded={open} aria-label={t(open ? 'monitor.eventCollapse' : 'monitor.eventExpand', { n: items.length })}
       onClick={() => setOpen(!open)}>×{items.length}</button>
@@ -1644,18 +2022,22 @@ function EventRecords({ items, selected, onSelect, t }: {
   </>
 }
 
-function RecentEvents({ sessions, catalog, runningState, now, t, focus, onFocus, scope, ready, attentionMenu }: Pick<MonitorBoardProps,
-  'sessions' | 'catalog' | 'runningState' | 'now' | 't' | 'focus' | 'onFocus' | 'ready'> & { scope: string; attentionMenu: ReactNode }) {
-  const { timed, latest } = useMemo(() => {
-    const timed = sessions.flatMap(session => session.steps.map(step => ({ session, step })))
-      .filter(({ step }) => Number.isFinite(step.at) && step.at > 0)
-    return { timed, latest: timed.reduce((at, { step }) => Math.max(at, step.at), 0) }
-  }, [sessions])
-  // A clock tick changes the event list only when a recorded timestamp crosses into view.
-  const through = latest <= now ? latest : timed.reduce((at, { step }) => step.at <= now ? Math.max(at, step.at) : at, 0)
-  const recorded = useMemo(() => through === latest ? timed : timed.filter(({ step }) => step.at <= through), [timed, latest, through])
-  const today = new Date(now).toDateString()
-  const groups = useMemo(() => groupRecentEvents(recorded, 40), [recorded])
+function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, onFocus, scope, searching, ready, attentionMenu }: Pick<MonitorBoardProps,
+  'sessions' | 'catalog' | 'runningState' | 'now' | 't' | 'focus' | 'onFocus' | 'ready' | 'searching'> & { scope: string; attentionMenu: ReactNode; /** 正在看的会话还有没消掉的出错。 */ failed: boolean }) {
+  const [eventList] = useState(createEventList)
+  // 导航清单相同时不再带动整页刷新，事件入栏、计数过期和跨日改由事件栏自己按时更新。
+  const [checkedAt, setCheckedAt] = useState(now)
+  const at = Math.max(now, checkedAt)
+  const { groups, totals, next } = useMemo(() => eventList(sessions, at), [eventList, sessions, at])
+  const foreground = useForeground()
+  useEffect(() => {
+    if (!foreground) return
+    const due = groups.length ? Math.min(next, new Date(at).setHours(24, 0, 0, 0)) : next
+    if (!Number.isFinite(due)) return
+    const timer = setTimeout(() => setCheckedAt(Date.now()), Math.min(due - at, 2_147_483_647))
+    return () => clearTimeout(timer)
+  }, [at, groups, next, foreground])
+  const today = new Date(at).toDateString()
   const titles = useMemo(() => sessionTitles(groups.map(({ records }) => records[0].session), catalog, t), [groups, catalog, t, today])
   const rows = useMemo(() => groups.map(({ key, records }, index) => {
     const [{ session, step }] = records
@@ -1678,7 +2060,6 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, onFocus,
   }), [groups, titles, t, today])
   // 有不是今天的，时间那一列要多写日期，整列一起放宽，各行才对得齐。
   const dated = rows.some(row => row.time !== undefined && new Date(row.at).toDateString() !== today)
-  const totals = recentTotals(recorded, now)
   // Only steps that arrive while the list is on screen move it. The first list after the monitor is ready, and a change of
   // source filter or search (`scope`), swap in quietly and restart the comparison.
   const reduced = useReducedMotion()
@@ -1736,13 +2117,30 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, onFocus,
     if (row.currentStep && row.status === 'running' && runningState.ids.has(row.sessionId) && !liveRows.has(row.sessionId)) liveRows.set(row.sessionId, row.id)
   }
   const selected = focus?.stepId ? `${focus.sessionId}:${focus.stepId}` : undefined
-  const select = (id: string) => { const found = recorded.find(({ session, step }) => `${session.id}:${step.id}` === id); if (found) onFocus(found.session, found.step) }
+  const selectedFound = selected !== undefined && rows.some(row => row.id === selected || row.records?.some(item => item.id === selected))
+  const scrolledSequence = useRef<number>()
+  useEffect(() => {
+    if (!focus || !selected || !selectedFound || scrolledSequence.current === focus.sequence) return
+    const el = list.current
+    if (!el) return
+    const target = [...el.querySelectorAll<HTMLElement>('[data-workbench-trace]')].find(node => node.dataset.workbenchTrace === selected)
+    if (!target) return
+    scrolledSequence.current = focus.sequence
+    target.scrollIntoView?.({ block: 'nearest' })
+  }, [focus, selected, selectedFound, rows])
+  const select = (id: string) => {
+    for (const { records } of groups) {
+      const found = records.find(({ session, step }) => `${session.id}:${step.id}` === id)
+      if (found) return onFocus(found.session, found.step)
+    }
+  }
   return (
     <section className={css.eventCard} data-monitor-region="events">
       {pulse > 0 && rows.length > 0 && !reduced && <i key={pulse} className={css.eventBand} aria-hidden="true" />}
       <div className={css.cardHead}><h3 className={css.cardHeading}>{t('monitor.events')}</h3><ScopeLine pulse={pulse} still={reduced || !rows.length} />
-        {totals.steps > 0 && <p className={css.cardHint}>{totals.errors > 0 && <><b>{t('monitor.eventErrors', { n: totals.errors })}</b> · </>}{t('monitor.eventSteps', { n: totals.steps })}{totals.files > 0 && <span> · {t('monitor.eventFiles', { n: totals.files })}</span>}</p>}{attentionMenu}</div>
-      {rows.length === 0 ? <p className={css.empty}>{t('monitor.noEvents')}</p> : <ol ref={list} className={css.eventList} data-dated={dated ? '' : undefined} aria-label={t('monitor.events')} style={drops.px.size ? { '--event-drop-ms': drops.ms } as CSSProperties : undefined}>
+        {totals.steps > 0 && <p className={css.cardHint}>{totals.errors > 0 && <><b title={t('monitor.eventErrorsHelp')}>{t('monitor.eventErrors', { n: totals.errors })}</b> · </>}{t('monitor.eventSteps', { n: totals.steps })}{totals.files > 0 && <span> · {t('monitor.eventFiles', { n: totals.files })}</span>}</p>}{attentionMenu}</div>
+      {failed && focus?.error && <p className={css.eventErrorNote} role="status" data-event-error-missing="">{t('monitor.eventErrorMissing', { reason: focus.error })}</p>}
+      {rows.length === 0 ? <p className={css.empty}>{t(searching ? 'monitor.noEventMatches' : 'monitor.noEvents')}</p> : <ol ref={list} className={css.eventList} data-dated={dated ? '' : undefined} aria-label={t('monitor.events')} style={drops.px.size ? { '--event-drop-ms': drops.ms } as CSSProperties : undefined}>
         {rows.map(row => {
           const status = row.status === 'running' && liveRows.get(row.sessionId) !== row.id ? 'done' : row.status
           const drop = drops.px.get(row.key)
@@ -1754,7 +2152,7 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, onFocus,
             <span className={css.eventTitle}>
               <i className={css.agentMark} aria-hidden="true" />
               {row.lead && <>
-                <span className={css.eventSession}>{row.name.title}</span>
+                <span className={css.eventSession} title={row.name.long}>{row.name.title}</span>
                 {row.name.started && <span className={css.startedAt}>{row.name.started}</span>}
                 {row.project !== '' && row.project !== row.name.title && <span className={css.eventProject}>{row.project}</span>}
                 <span className={css.eventAgent} data-event-source="">{t(agentKey(row.agent))}</span>
@@ -1776,47 +2174,85 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, onFocus,
   )
 }
 
-function AttentionMenu({ attentionItems, cards, openCard, catalog, t, onFocus }: Pick<MonitorBoardProps, 'catalog' | 't' | 'onFocus'> &
-  { attentionItems: ReturnType<typeof sessionIssues>; cards: readonly StuckPoint[]; openCard: (id: number) => void }) {
+function AttentionMenu({ waiting, attentionItems, openCard, catalog, t, onFocus }: Pick<MonitorBoardProps, 'catalog' | 't' | 'onFocus'> &
+  { waiting: readonly StuckPoint[]; attentionItems: ReturnType<typeof sessionIssues>; openCard: (id: number) => void }) {
   const titleCounts = new Map<string, number>()
-  const rows = attentionItems.map(({ session, issue }) => {
+  const approvalByKey = new Map<string, (typeof attentionItems)[number]>()
+  for (const row of attentionItems) {
+    if (row.issue.kind !== 'approval') continue
+    approvalByKey.set(row.session.id + '\u0000' + (row.issue.id ?? ''), row)
+  }
+  const waitRows = waiting.map(point => {
+    if (point.card) {
+      const title = `${point.session ? t(agentKey(point.session.agent)) : '自动化中台'} · ${safeToolText(point.card.title)}`
+      return { kind: 'card' as const, point, title }
+    }
+    const session = point.session!
+    const matched = approvalByKey.get(session.id + '\u0000' + (point.decisionId ?? ''))
+    const issue = matched?.issue ?? point.approval
+    const step = issue ? (session.steps.find(candidate => candidate.id === issue.stepId) ?? issue.step) : undefined
+    const label = issue?.label ?? (issue?.native ? nativeLabels[issue.native.kind] : point.kind === 'question' ? t('deck.question') : t('monitor.attention'))
+    const title = `${displayName(session, catalog)} · ${label}`
+    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1)
+    return { kind: 'session' as const, point, session, issue, step, title }
+  })
+  const errorRows = attentionItems.filter(({ issue }) => issue.kind === 'error').map(({ session, issue }) => {
     const step = session.steps.find(candidate => candidate.id === issue.stepId) ?? issue.step
     // 认不出原因的报错，步骤的说明里带着原文。
-    const label = issue.kind === 'error' && step?.note ? stepLabel(step) : issue.label ?? (step ? stepLabel(step) : t(issue.kind === 'approval' ? 'monitor.pendingApproval' : 'monitor.latestError'))
+    const label = step?.note ? stepLabel(step) : issue.label ?? (step ? stepLabel(step) : t('monitor.latestError'))
     const title = `${displayName(session, catalog)} · ${label}`
     titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1)
     return { session, issue, step, title }
   })
-  // Stuck points arrive newest first. An unowned hub request has only its own card identity.
-  const owners = new Set<string>()
-  const menuCards = cards.filter(({ session }) => {
-    if (!session) return true
-    if (owners.has(session.id)) return false
-    owners.add(session.id)
-    return true
-  })
-  const count = rows.length + menuCards.length
-  return count > 0 ? <details className={css.attentionMore} onKeyDown={(event) => { if (isEscape(event)) { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus() } }}>
-    <summary>{t('monitor.attention')} · {count}</summary>
-    <div className={css.attentionMoreList}>{rows.map(({ session, issue, step, title }, index) => {
-      let caption = title
-      if (titleCounts.get(title)! > 1) {
-        const stamp = issue.at > 0 && issue.timeRecorded !== false ? messageClock(issue.at, t) : t('monitor.issueOrdinal', { n: index + 1 })
-        caption = `${stamp} · ${title}`
-      }
-      const native = issue.native && issue.id ? { decisionId: issue.id } : undefined
-      return <button type="button" key={`${session.id}:${issue.id ?? index}`} data-agent={session.agent} title={caption} onClick={(event) => { event.currentTarget.closest('details')?.removeAttribute('open'); onFocus({ ...session, attention: issue }, step, undefined, undefined, native) }}>{issue.kind === 'approval' && <DecisionMark label={t('autoloop.waiting')} />}{caption}</button>
-    })}{menuCards.map(({ card, key, session }) => <button type="button" key={key} data-agent={session?.agent} onClick={event => {
+  const waitNodes: ReactNode[] = waitRows.map((row, index) => {
+    if (row.kind === 'card') {
+      const { card, key, session } = row.point
+      return <button type="button" key={key} data-agent={session?.agent} title={row.title} onClick={event => {
+        event.currentTarget.closest('details')?.removeAttribute('open')
+        openCard(card!.id)
+      }}><DecisionMark label={t(card?.kind === 'notice' ? 'deck.notice' : 'deck.ask')} />{row.title}</button>
+    }
+    const { point, session, issue, step, title } = row
+    let caption = title
+    if (titleCounts.get(title)! > 1) {
+      const stamp = point.at !== null && point.at > 0 ? messageClock(point.at, t) : t('monitor.issueOrdinal', { n: index + 1 })
+      caption = `${stamp} · ${title}`
+    }
+    const native = point.decisionId ? { decisionId: point.decisionId } : undefined
+    return <button type="button" key={point.key} data-agent={session.agent} title={caption} onClick={event => {
       event.currentTarget.closest('details')?.removeAttribute('open')
-      openCard(card!.id)
-    }}><DecisionMark label={t(card?.kind === 'notice' ? 'deck.notice' : 'deck.ask')} />{session ? t(agentKey(session.agent)) : '自动化中台'} · {safeToolText(card!.title)}</button>)}</div>
-  </details> : null
+      if (issue) onFocus({ ...session, attention: issue }, step, undefined, undefined, native, false)
+      else onFocus(session, undefined, point.messageId, point.at ?? undefined, native, false)
+    }}>{caption}</button>
+  })
+  const errorNodes: ReactNode[] = errorRows.map(({ session, issue, step, title }, index) => {
+    let caption = title
+    if (titleCounts.get(title)! > 1) {
+      const stamp = issue.at > 0 && issue.timeRecorded !== false ? messageClock(issue.at, t) : t('monitor.issueOrdinal', { n: index + 1 })
+      caption = `${stamp} · ${title}`
+    }
+    return <button type="button" key={`err:${session.id}:${issue.id ?? index}`} data-agent={session.agent} title={caption} onClick={event => {
+      event.currentTarget.closest('details')?.removeAttribute('open')
+      onFocus({ ...session, attention: issue }, step, undefined, undefined, undefined, true)
+    }}>{caption}</button>
+  })
+  const waitCount = waitNodes.length
+  const errorCount = errorNodes.length
+  if (waitCount === 0 && errorCount === 0) return null
+  const summaryLabel = waitCount > 0 && errorCount > 0
+    ? `${t('monitor.attention')} · ${waitCount} · ${t('monitor.sessionState.error')} ${errorCount}`
+    : waitCount > 0 ? `${t('monitor.attention')} · ${waitCount}` : `${t('monitor.sessionState.error')} · ${errorCount}`
+  return <details className={css.attentionMore} data-attention-menu="" onKeyDown={(event) => { if (isEscape(event)) { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus() } }}>
+    <summary>{summaryLabel}</summary>
+    <div className={css.attentionMoreList}>{waitNodes}{errorNodes}</div>
+  </details>
 }
 
 function MonitorBoard({
   t, sessions, catalog, shown, unlisted, opening, onHold, selected, filter, page, file, now, night, conversations, runningState,
-  ioPage, onIoPage, processes, focus, ready, restore, health, onFilter, onOpenFile, onBack, onFocus, onClearFocus, onOpenSession, onOpenSettings, onOpenDetail, onRestored, preferences,
-  noAssistants, agents, allSessions, resumeTasks, widgetUpdatedAt, openHarness, renderModelSettings, eventScope, autoloop, chat, openSession, layout, onLayout, projectUsage, dispatch, usage,
+  processes, focus, ready, restore, health, onFilter, onOpenFile, onBack, onFocus, onClearFocus, onOpenSession, onOpenSettings, onOpenDetail, onRestored, preferences,
+  noAssistants, agents, allSessions, resumeTasks, widgetUpdatedAt, openHarness, renderModelSettings, eventScope, searching, autoloop, chat, openSession, layout, onLayout, projectUsage, dispatch, usage,
+  requests, resume, points, activeWaiting,
 }: MonitorBoardProps) {
   const board = useRef<HTMLDivElement>(null)
   const [boardSize, setBoardSize] = useState({ width: 0, height: 0 })
@@ -1834,18 +2270,23 @@ function MonitorBoard({
     return () => observer.disconnect()
   }, [overview])
   const reading = useRef<Reading>({ unseen: new Map(), paused: new Map(), positions: new Map() })
-  const requests = useSessionRequests({ allSessions, conversations, autoloop })
-  const resume = useResume(chat)
-  const dismissed = useSyncExternalStore(subscribeDismissed, dismissedSnapshot)
-  const points = useMemo(() => stuckPoints(allSessions, requests.waitingMessages, requests.owners, autoloop?.shown ?? [], conversations ?? {}, autoloop?.records, now)
-    .filter(point => !point.session || agents.includes(point.session.agent)), [allSessions, requests, autoloop?.shown, autoloop?.records, conversations, now, agents, dismissed])
-  const retained: StuckPoint[] = Object.entries(resume.attempts).flatMap(([key, { sessionId, at }]) => {
-    const session = catalog.find(item => item.id === sessionId)
-    return session && !points.some(point => point.key === key) ? [{ key, session, kind: 'question', at, text: '' }] : []
-  })
+  const available = useMemo(() => new Set(allSessions.map(session => session.id)), [allSessions])
+  useLayoutEffect(() => {
+    // 搜索、切换助手或暂时停止跟读都要保留阅读位置，只有离开完整清单才清掉。
+    const { positions, unseen, paused, timeline } = reading.current
+    if (timeline) for (const id of timeline.sessions) {
+      if (available.has(id)) continue
+      timeline.sessions.delete(id)
+      const prefix = streamRowId(id, '')
+      for (const key of timeline.held) if (key.startsWith(prefix)) timeline.held.delete(key)
+    }
+    for (const rows of paused.values()) for (const id of rows.keys()) if (!available.has(id)) rows.delete(id)
+    for (const map of [positions, unseen, paused]) for (const id of map.keys()) {
+      if (id !== 'all' && !dispatchSources.some(agent => agent === id) && !available.has(id)) map.delete(id)
+    }
+  }, [available])
   const [harnessError, setHarnessError] = useState(false)
   const away = useAwayPeriod()
-  const openFile = (path: string) => { onOpenFile(path); onIoPage('output') }
   // 默认分工是设置里的一页：离开设置就收起，回到设置时键盘的位置放回入口上。
   const [defaultRoles, setDefaultRoles] = useState(false)
   useEffect(() => { if (page !== 'settings') setDefaultRoles(false) }, [page])
@@ -1855,23 +2296,22 @@ function MonitorBoard({
     leftRoles.current = false
     document.querySelector<HTMLElement>('[data-default-roles]')?.focus({ preventScroll: true })
   }, [defaultRoles])
-  const canDefaultRoles = dispatch?.initial.roles === true
-  if (page === 'settings' && defaultRoles && dispatch && canDefaultRoles) {
+  if (page === 'settings' && defaultRoles && dispatch) {
     return <DefaultRoles bridge={dispatch.bridge} t={t} onBack={() => { leftRoles.current = true; setDefaultRoles(false) }} />
   }
   if (page === 'settings') {
     return <MonitorSettings t={t} preferences={preferences} sessions={allSessions} health={health} processes={processes} time={at => activityTime(at, now, t)}
-      widgetUpdatedAt={widgetUpdatedAt} now={now} autoloopConfigured={!!autoloop} onDefaultRoles={canDefaultRoles ? () => setDefaultRoles(true) : undefined}
-      backups={dispatch?.bridge.project && dispatch.initial.registry !== 'halted' && <MonitorBackups bridge={dispatch.bridge.project} t={t} now={now} />}>
-      {renderModelSettings ? renderModelSettings() : openHarness && <div className={css.harnessSettings}>
+      widgetUpdatedAt={widgetUpdatedAt} now={now} autoloopConfigured={!!autoloop} defaultRoles={dispatch ? { read: dispatch.bridge.roles, onOpen: () => setDefaultRoles(true) } : undefined}
+      backups={dispatch?.bridge.project && <MonitorBackups bridge={dispatch.bridge.project} t={t} now={now} />}>
+      {renderModelSettings ? <div data-column="models">{renderModelSettings()}</div> : openHarness && <div className={css.harnessSettings}>
         <h3>{t('monitor.harnessModels')}</h3><p className={css.settingsNote}>{t('monitor.harnessHelp')}</p>
         <button type="button" className={css.settingsButton} onClick={() => { void openHarness().then(ok => setHarnessError(!ok), () => setHarnessError(true)) }}>{t('monitor.harnessOpen')}</button>
         {harnessError && <p role="alert">{t('monitor.harnessUnavailable')}</p>}
       </div>}
     </MonitorSettings>
   }
-  if (page === 'dispatch' && dispatch) return <DispatchPage bridge={dispatch.bridge} initial={dispatch.initial} t={t} sessions={catalog} titleOf={session => displayName(session, catalog)} onOpenSession={onOpenSession} />
-  if (page === 'usage' && projectUsage) return <ProjectUsagePage read={projectUsage} catalog={catalog} agents={agents} t={t} nameOf={session => displayName(session, catalog)} onOpen={onOpenSession} />
+  if (page === 'dispatch' && dispatch?.bridge.committee) return <DispatchPage bridge={dispatch.bridge.committee} voice={dispatch.bridge} snapshot={dispatch.cases} t={t} />
+  if (page === 'usage' && projectUsage) return <ProjectUsagePage read={projectUsage} catalog={catalog} agents={agents} t={t} titlesOf={sessions => sessionTitles(sessions, catalog, t)} onOpen={onOpenSession} />
   if (selected !== undefined) {
     const inputRows: TableRow[] = []
     if (selected.prompt !== '') {
@@ -1897,33 +2337,45 @@ function MonitorBoard({
       name: item.name || labelName(item.path),
       path: item.path,
       content: item.content,
-      status: selected.steps.findLast(step => step.label === item.path && (step.action === 'write' || step.action === 'edit'))?.status === 'running'
-        && now >= item.at && now - item.at < 20_000 ? 'monitor.fileWorking' : 'monitor.fileRecorded',
+      working: selected.steps.findLast(step => step.label === item.path && (step.action === 'write' || step.action === 'edit'))?.status === 'running'
+        && now >= item.at && now - item.at < 20_000,
     }))
+    const detailView = conversations?.[selected.id]
+    const hasTalk = detailView ? mergedOutput([detailView]).length > 0 : false
     const lane = laneOf(selected, now, runningState.ids)
+    const table = (rows: readonly TableRow[], head: 'monitor.col.file' | 'monitor.col.from', empty: WorkbenchKey) =>
+      <IoTable rows={rows} head={head} now={now} empty={t(empty)} t={t} onOpenFile={onOpenFile} selectedPath={file?.path} openable={selected.files.map(item => item.path)} />
     return (
       <div className={css.detailPage} data-monitor-region="detail">
-        <button type="button" className={css.backButton} onClick={onBack}>← {t('monitor.back')}</button>
         <div className={css.detailHeading}>
-          <div><p className={css.cardHint}>{t(agentKey(selected.agent))} · {t(originKey(selected.surface))}</p>
-            <h3>{displayName(selected, catalog)}</h3></div>
+          <button type="button" className={css.backButton} onClick={onBack}>← {t('monitor.back')}</button>
+          <div className={css.detailTitle}><p className={css.cardHint}>{t(agentKey(selected.agent))} · {t(originKey(selected.surface))}</p>
+            <h3>{longName(selected, catalog)}</h3></div>
           <span className={css.detailStatus} data-lane={lane}>{t(laneKey(lane))}</span>
           <button type="button" className={css.quietButton} onClick={() => onOpenSession(selected)}>{t('monitor.focusOpen')}</button>
         </div>
-        <div className={css.detailGrid}>
-          <article className={css.detailCard} data-monitor-region="output" aria-label={t('editor.label')}>
-            <div className={css.ioHead}><div className={css.viewSwitch} role="tablist" aria-label={`${t('monitor.input')}/${t('monitor.outputPane')}`}>
-              <button type="button" role="tab" className={css.viewButton} aria-selected={ioPage === 'input'} onClick={() => onIoPage('input')}>{t('monitor.input')}</button>
-              <button type="button" role="tab" className={css.viewButton} aria-selected={ioPage === 'output'} onClick={() => onIoPage('output')}>{t('monitor.outputPane')}</button>
-            </div></div>
-            <IoTable rows={ioPage === 'input' ? inputRows : outputRows} now={now} empty={t(ioPage === 'input' ? 'monitor.inputEmpty' : 'monitor.outputEmpty')} t={t} onOpenFile={openFile} selectedPath={file?.path} openable={(selected.files ?? []).map(item => item.path)} />
-            {file !== null && ioPage === 'output' && <section className={css.monitorPreview} aria-label={t('monitor.preview')}>
-              <p className={css.previewName}>{file.crumbs.slice(-2).join(' / ')}</p>
-              <div className={css.previewViewport} role="region" aria-label={t('monitor.preview')}>
-                <CodeBlock className={css.previewCode} code={file.lines.join('\n')} lang={fileName(file).split('.').at(-1)?.toLowerCase()} lineNumbers showHeader={false} copyLabel="" copiedLabel="" />
-              </div></section>}
-          </article>
-          <article className={css.detailCard}><h3 className={css.cardHeading}>{t('monitor.events')}</h3>
+        <div className={css.detailGrid} data-file-open={file !== null ? '' : undefined} data-has-talk={hasTalk ? '' : undefined} data-has-files={outputRows.length ? '' : undefined}>
+          <div className={css.detailSide}>
+            <article className={css.detailCard} aria-label={t('monitor.input')} data-input=""><h3 className={css.cardHeading}>{t('monitor.input')}</h3>
+              {table(inputRows, 'monitor.col.from', 'monitor.inputEmpty')}
+            </article>
+            <article className={css.detailCard} data-monitor-region="output" aria-label={t('editor.label')}><h3 className={css.cardHeading}>{t('monitor.outputPane')}</h3>
+              {outputRows.length === 0 ? <p className={css.detailEmpty}>{t('monitor.outputEmpty')}</p> : table(outputRows, 'monitor.col.file', 'monitor.outputEmpty')}
+            </article>
+          </div>
+          {file !== null && <section key={file.path} ref={showPreview} className={`${css.detailCard} ${css.monitorPreview} ${css.detailPreview}`} aria-label={t('monitor.preview')}>
+            <header><p className={css.previewName}>{file.crumbs.slice(-2).join(' / ')}</p>
+              <button type="button" className={css.quietButton} aria-label={t('monitor.previewClose')} onClick={event => {
+                // 收起以后焦点回到清单里那个文件，用键盘的人不会丢了位置。
+                event.currentTarget.closest('[data-monitor-region="detail"]')?.querySelector<HTMLElement>('[data-workbench-open-file][aria-pressed="true"]')?.focus()
+                onOpenFile(undefined)
+              }}>{t('deck.collapse')}</button></header>
+            <div className={css.previewViewport} role="region" aria-label={t('monitor.preview')}>
+              <CodeBlock className={css.previewCode} code={file.lines.join('\n')} lang={fileName(file).split('.').at(-1)?.toLowerCase()} lineNumbers showHeader={false} copyLabel="" copiedLabel="" />
+            </div>
+          </section>}
+          <DetailTalk session={selected} view={detailView} t={t} />
+          <article className={css.detailCard} data-detail-events=""><h3 className={css.cardHeading}>{t('monitor.events')}</h3>
             <ol className={css.detailTrace}>{newest(selected.steps).map(step => {
               const command = stepCommand(step)
               return <li key={step.id}><time>{detailTime(step.at, now, t, { recorded: step.atRecorded !== false, seconds: true })}</time>
@@ -1936,9 +2388,9 @@ function MonitorBoard({
       </div>
     )
   }
-  // 调度中心和“需要关注”菜单用同一份等待和出错清单，两处的数才对得上。
-  const activeWaiting = points.filter(point => isWaiting(point, resume, autoloop))
-  const attentionItems = sessionIssues(sessions, activeWaiting, resumeTasks ?? [], now)
+  // 调度中心和「等你处理」菜单用同一份等待和出错清单，两处的数才对得上。
+  const visibleWaiting = activeWaiting.filter(point => point.session ? sessions.includes(point.session) : filter === 'all')
+  const attentionItems = sessionIssues(sessions, visibleWaiting, resumeTasks ?? [], now)
   // 汇总按全部已启用的助手算，不受筛选和搜索影响。
   const awayRows = away.period && !focus ? awayItems(away.period, catalog, activeWaiting, sessionIssues(catalog, activeWaiting, resumeTasks ?? [], now), requests.waitingMessages, resumeTasks, now) : []
   const box = { shell: 0, boardWidth: boardSize.width, boardHeight: boardSize.height }
@@ -1950,23 +2402,23 @@ function MonitorBoard({
     <>
       <div className={css.board} data-monitor-region="overview" ref={board} data-sized={sized ? '' : undefined}
         style={sized ? { '--mon-chat': `${fit.chat.value}px`, '--mon-ops': `${fit.ops.value}px` } as CSSProperties : undefined}>
-        <ActivityFlow runningState={runningState} sessions={sessions} catalog={catalog} ready={ready} now={now} night={night} t={t}
-          waiting={activeWaiting} issues={attentionItems} unlinked={filter === 'all'} filter={filter} onFocus={onFocus} scope={eventScope ?? ''}
+        <ActivityFlow runningState={runningState} sessions={sessions} catalog={catalog} agents={agents} ready={ready} now={now} night={night} t={t}
+          waiting={activeWaiting} issues={attentionItems} unlinked={filter === 'all'} filter={filter} onFocus={onFocus} onOpenSession={onOpenSession}
+          onOpenCard={autoloop ? id => autoloop.reveal(id) : undefined} scope={eventScope ?? ''}
           focusedAgent={focus ? catalog.find(item => item.id === focus.sessionId)?.agent : undefined} />
-        <ConversationPanel notice={<>
+        <ConversationPanel available={available} notice={<>
           {!focus && (filter === 'all' || filter === 'codex') && agents.includes('codex') && !!preferences.invalidHomes?.length && <div className={css.focusNote}>
             <span>{t('monitor.codexHomeLost')}</span><button type="button" onClick={onOpenSettings}>{t('explain.openSettings')}</button></div>}
           {away.period && !focus && <AwaySummary period={away.period} items={awayRows} shown={away.shown} t={t} time={at => activityTime(at, now, t)}
           nameOf={session => displayName(session, catalog)} projectOf={session => pathTail(projectPath(session.completion?.sourceCwd || session.cwd))} onDismiss={away.dismiss}
           onOpen={({ session, point }) => { if (session) onOpenSession(session); else if (point?.card) autoloop?.reveal(point.card.id) }} />}
         </>} noAssistants={noAssistants} onHold={onHold} runningState={runningState} catalog={catalog} shown={shown} unlisted={unlisted} opening={opening} filter={filter} conversations={conversations} focus={focus} restore={restore} onRestored={onRestored}
-          onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
-          reading={reading.current} points={retained.length ? [...points, ...retained].sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity)) : points} resume={resume} />
+          onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
+          reading={reading.current} points={points} resume={resume} />
         <RecentEvents runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
+          waiting={visibleWaiting}
           attentionItems={attentionItems}
-          cards={points.filter(point => point.card?.kind === 'ask' && autoloop?.waiting.includes(point.card)
-            && (point.session ? sessions.includes(point.session) : filter === 'all'))}
-          openCard={id => autoloop?.reveal(id)} />} sessions={sessions} catalog={catalog} now={now} t={t} focus={focus} onFocus={onFocus} scope={eventScope} ready={ready} />
+          openCard={id => autoloop?.reveal(id)} />} sessions={sessions} catalog={catalog} now={now} t={t} focus={focus} failed={attentionItems.some(({ session, issue }) => issue.kind === 'error' && session.id === focus?.sessionId)} onFocus={onFocus} scope={eventScope} searching={searching} ready={ready} />
         {split('chat', 'x', 'resize.chat')}
         {split('ops', 'y', 'resize.ops')}
       </div>
@@ -2002,7 +2454,7 @@ export function WorkbenchShell({
   type SessionFocus = import('../../shared/native-decision.ts').SessionFocus
   const focusSequence = useRef(0)
   // 左上角的计数也跟着「不用处理」更新。
-  useSyncExternalStore(subscribeDismissed, dismissedSnapshot)
+  const dismissed = useSyncExternalStore(subscribeDismissed, dismissedSnapshot)
   /** 点通知或菜单条目要去的地方。会话的记录还没读到时先等着：origin 是来之前在看哪里，missing 表示清单里没有它。 */
   const [trayFocus, setTrayFocus] = useState<{ id: number; sequence: number } | { session: SessionFocus; sequence: number; origin?: TrayOrigin; missing?: true }>()
   /** 使用者自己去了别处，就不再等那个会话。 */
@@ -2032,7 +2484,6 @@ export function WorkbenchShell({
   const [filesOpen, setFilesOpen] = useState(false)
   const [selectedPath, setSelectedPath] = useState<string | undefined>(undefined)
   const [chosenFilter, setFilter] = useState<'all' | 'codex' | 'antigravity' | 'claude'>('all')
-  const [ioPage, setIoPage] = useState<MonitorBoardProps['ioPage']>('output')
   const [monitorId, setMonitorId] = useState<string | undefined>(undefined)
   const [focus, setFocus] = useState<ConversationFocus | undefined>()
   const [restore, setRestore] = useState<ConversationRestore | undefined>()
@@ -2050,25 +2501,12 @@ export function WorkbenchShell({
   const filter = chosenFilter !== 'all' && !agents.includes(chosenFilter) ? 'all' : chosenFilter
   const activity = useActivity(view => view)
   const foreground = useForeground()
-  // 没装派活脚本时 groups() 是 null，左栏不出现「调度」。窗口在前面时不管在哪一页都每 15 秒看一次，有群等回话就在左栏标出来。
-  const [dispatchSeen, setDispatchSeen] = useState<import('../../shared/dispatch.ts').GroupsSnapshot | null>()
-  const dispatchFocus = useRef<number>()
-  useEffect(() => {
-    if (!dispatch || !foreground) return
-    let live = true
-    const load = () => { void dispatch.groups().then(next => {
-      if (!live) return
-      setDispatchSeen(next)
-      // 点了群的系统通知：直接打开这一页，页面自己切到那个群。
-      if (next?.focus && next.focus.at !== dispatchFocus.current) { dispatchFocus.current = next.focus.at; goTo('dispatch') }
-    }, () => {}) }
-    load()
-    const timer = setInterval(load, DISPATCH_NAV_MS)
-    return () => { live = false; clearInterval(timer) }
-  }, [dispatch, foreground])
-  const dispatchWaiting = !!dispatchSeen?.groups.some(group => group.waiting)
-  const dispatchOn = useMemo(() => dispatch && dispatchSeen ? { bridge: dispatch, initial: dispatchSeen } : undefined, [dispatch, dispatchSeen])
-  useEffect(() => { if (page === 'dispatch' && !dispatchOn) setPage('overview') }, [page, dispatchOn])
+  const cases = useCommittee(dispatch?.committee)
+  // 点了系统提醒：是立项的就直接打开那一份。
+  useEffect(() => dispatch?.onFocus?.(key => { if (key.startsWith(committeeFocus)) openCase(key.slice(committeeFocus.length)); goTo('dispatch') }), [dispatch])
+  const canDispatch = dispatch?.committee !== undefined && cases !== null, dispatchWaiting = !!cases?.waiting.length
+  const dispatchOn = useMemo(() => dispatch && { bridge: dispatch, cases: cases ?? undefined }, [dispatch, cases])
+  useEffect(() => { if (page === 'dispatch' && !canDispatch) setPage('overview') }, [page, canDispatch])
   const lastPresented = useRef<MonitorSnapshot>()
   const monitor = useMonitor?.(view => {
     const previous = lastPresented.current
@@ -2101,6 +2539,40 @@ export function WorkbenchShell({
     return () => clearTimeout(timer)
   }, [monitor, foreground, timeNow])
   const catalog = useMemo(() => monitor?.sessions.filter(session => agents.includes(session.agent)) ?? [], [monitor?.sessions, agents])
+  const allSessions = monitor?.sessions ?? []
+  const activeAutoloop = autoloop.available ? autoloop : undefined
+  const requests = useSessionRequests({ allSessions, conversations: monitor?.conversations, autoloop: activeAutoloop })
+  const resume = useResume(chatBridge)
+  const rawPoints = useMemo(() => stuckPoints(allSessions, requests.waitingMessages, requests.owners, activeAutoloop?.shown ?? [], monitor?.conversations ?? {}, activeAutoloop?.records, timeNow)
+    .filter(point => !point.session || agents.includes(point.session.agent)), [allSessions, requests, activeAutoloop?.shown, activeAutoloop?.records, monitor?.conversations, timeNow, agents, dismissed])
+  const retainedPoints: StuckPoint[] = Object.entries(resume.attempts).flatMap(([key, { sessionId, at }]) => {
+    const session = catalog.find(item => item.id === sessionId)
+    return session && !rawPoints.some(point => point.key === key) ? [{ key, session, kind: 'question', at, text: '' }] : []
+  })
+  // 全页共用一份排序：仍待处理的在前（等得最久在前、时间不明最后、同刻按固定标识排），已处理回执在后。
+  const orderedPoints = useMemo(() => {
+    const combined = retainedPoints.length ? [...rawPoints, ...retainedPoints] : rawPoints
+    return [...combined].sort((a, b) => {
+      const wa = isWaiting(a, resume, activeAutoloop)
+      const wb = isWaiting(b, resume, activeAutoloop)
+      if (wa !== wb) return wa ? -1 : 1
+      return compareWaitingOrder({ at: a.at, key: pointSortKey(a) }, { at: b.at, key: pointSortKey(b) })
+    })
+  }, [rawPoints, retainedPoints, resume, activeAutoloop])
+  const activeWaiting = useMemo(() => orderedPoints.filter(point => isWaiting(point, resume, activeAutoloop)), [orderedPoints, resume, activeAutoloop])
+  const openFirstWaiting = () => {
+    const first = activeWaiting[0]
+    if (!first && cases?.waiting.length) { openCase(cases.waiting[0]!); goTo('dispatch'); return }
+    if (!first) { autoloop.reveal(); return }
+    if (first.card) { autoloop.reveal(first.card.id); return }
+    if (first.session) {
+      requestFocus({
+        sessionId: first.session.id,
+        ...(first.decisionId && { issueId: first.decisionId }),
+        ...(first.at !== null && { at: first.at }),
+      })
+    }
+  }
   const lastActivity = latestAt(catalog, timeNow)
   const runningState = runningActivity(catalog, monitor?.processes && {
     codex: agents.includes('codex') ? monitor.processes.codex : [],
@@ -2145,21 +2617,21 @@ export function WorkbenchShell({
     window.dispatchEvent(new CustomEvent('dsh:monitor-file-selected', { detail }))
   }, [monitorMode, page, selectedMonitor?.id, file?.path])
   const session = sessionOf()
-  const here = (): TrayOrigin => ({ page, filter, query, monitorId, selectedPath, ioPage })
+  const here = (): TrayOrigin => ({ page, filter, query, monitorId, selectedPath })
   const goBack = (origin: TrayOrigin) => {
     setPage(origin.page); setFilter(origin.filter)
-    setQuery(origin.query); setMonitorId(origin.monitorId); setSelectedPath(origin.selectedPath); setIoPage(origin.ioPage)
+    setQuery(origin.query); setMonitorId(origin.monitorId); setSelectedPath(origin.selectedPath)
   }
   const shellRef = useRef<HTMLDivElement | null>(null)
   const openWhole = (item: MonitorSession) => {
-    // 从项目用量或调度页点进来的，返回时回到那一页。
-    const origin = page === 'usage' || page === 'dispatch' ? { page, filter: chosenFilter, ioPage, query, monitorId, selectedPath } : undefined
+    // 从项目用量点进来的，返回时回到那一页。
+    const origin = page === 'usage' ? { page, filter: chosenFilter, query, monitorId, selectedPath } : undefined
     setQuery(''); setPage('overview')
     setFilter(value => value === item.agent ? value : 'all')
-    focusOn(item, undefined, undefined, 0, undefined, origin)
+    focusOn(item, undefined, undefined, 0, undefined, false, origin)
     setFocus(value => value && { ...value, whole: true })
   }
-  const focusOn = (item: MonitorSession, step?: MonitorStep, messageId?: string, messageAt?: number, native?: NativeCardFocus, trayOrigin?: TrayOrigin, sequence = ++focusSequence.current) => {
+  const focusOn = (item: MonitorSession, step?: MonitorStep, messageId?: string, messageAt?: number, native?: NativeCardFocus, errorNotice = false, trayOrigin?: TrayOrigin, sequence = ++focusSequence.current) => {
     setTrayFocus(undefined)
     // 正开着某个会话的详情页时，先离开它，对话栏才看得见。
     setMonitorId(undefined); setSelectedPath(undefined)
@@ -2168,14 +2640,22 @@ export function WorkbenchShell({
     const originId = previous ? previous.originId : conversationId
     const originPosition = previous ? previous.originPosition : originId && log ? { id: originId, ...readingPosition(log) } : undefined
     const returnView = previous?.trayOrigin ?? trayOrigin
+    // 只有从「出错停下」、关注清单里的错误项或错误通知跳过来时，才带错误定位和缺失说明；普通打开会话、搜索或选其他事件不带。
+    const errorIssue = errorNotice && item.attention?.kind === 'error' ? item.attention : undefined
+    const targetStepId = step?.id ?? errorIssue?.stepId
+    const errorText = errorNotice
+      ? (step?.note ? stepLabel(step) : errorIssue?.label ?? (step ? stepLabel(step) : t('monitor.latestError')))
+      : undefined
+    const timeIssue = errorNotice || native ? item.attention : undefined
     setFocus({
       sequence, sessionId: item.id, originId,
       ...native,
       ...(originPosition ? { originPosition } : {}),
       ...(returnView ? { trayOrigin: returnView } : {}),
-      ...(step ? { stepId: step.id } : {}),
+      ...(targetStepId ? { stepId: targetStepId } : {}),
       ...(messageId ? { messageId } : {}),
-      at: step?.atRecorded === false || item.attention?.timeRecorded === false ? 0 : messageAt ?? step?.at ?? item.attention?.at ?? 0,
+      ...(errorText ? { error: errorText } : {}),
+      at: step?.atRecorded === false || timeIssue?.timeRecorded === false ? 0 : messageAt ?? step?.at ?? timeIssue?.at ?? 0,
     })
     setRestore(undefined)
   }
@@ -2204,14 +2684,17 @@ export function WorkbenchShell({
       } else {
         setQuery(''); setFilter('all'); setPage('overview')
         const issue = item.attentions?.find(candidate => candidate.id === detail.issueId)
-        const native = issue?.native ? { decisionId: issue.id, ...(detail.openFailed && { openFailed: true as const }) } : undefined
+        const native = issue?.native ? { decisionId: issue.id, ...(detail.openFailed && { openFailed: true as const }) }
+          : issue?.kind === 'approval' && issue.id ? { decisionId: issue.id }
+            : detail.issueId && (item.decisionMessage?.id === detail.issueId || activeWaiting.some(point => point.session?.id === item.id && point.decisionId === detail.issueId))
+              ? { decisionId: detail.issueId } : undefined
         focusOn(issue ? { ...item, attention: issue } : item, item.steps.find(step => step.id === detail.stepId) ?? issue?.step,
-          undefined, detail.at, native, origin, trayFocus.sequence)
+          undefined, detail.at, native, issue?.kind === 'error' && !detail.whole, origin, trayFocus.sequence)
         if (detail.whole) setFocus(value => value && { ...value, whole: true })
       }
     }
     appliedFocus.current = trayFocus.sequence
-  }, [foreground, trayFocus, monitor?.ready, monitor?.pendingQuestionSessionIds, monitor?.failedSessionIds, catalog, conversationId, focus, page, filter, query, monitorId, selectedPath, ioPage])
+  }, [foreground, trayFocus, monitor?.ready, monitor?.pendingQuestionSessionIds, monitor?.failedSessionIds, catalog, activeWaiting, conversationId, focus, page, filter, query, monitorId, selectedPath])
   const containerRef = useRef(0)
   const capture = useRef<{ element: HTMLDivElement; id: number; origin: number; base: number } | null>(null)
   const rendered = container > 0 ? fitWorkflow(preference, container) : preference
@@ -2300,7 +2783,7 @@ export function WorkbenchShell({
       data-theme={night ? 'night' : undefined}
       style={widthStyle}
     >
-      {useMonitor && <MonitorStreams useMonitor={useMonitor} agents={agents} focusId={focus?.sessionId} shown={shown} />}
+      {useMonitor && <MonitorStreams useMonitor={useMonitor} agents={agents} focusId={monitorId ?? focus?.sessionId} shown={shown} />}
       {monitor !== undefined && <div className={css.monitorDragStrip} data-window-drag aria-hidden="true" />}
       <nav className={css.rail} aria-label={t('rail.label')}>
         <div className={css.railGroup}>
@@ -2308,7 +2791,7 @@ export function WorkbenchShell({
             <>
               <div className={css.railTop}>
                 <span className={css.mark} role="img" aria-label={t('monitor.title')}>{t('monitor.mark')}</span>
-                <AutoloopCount nativeCount={nativePoints(catalog, {}, timeNow).length} state={autoloop} t={t} onOpen={() => autoloop.reveal()} />
+                <AutoloopCount count={activeWaiting.length + (cases?.waiting.length ?? 0)} state={autoloop} t={t} onOpen={openFirstWaiting} />
               </div>
               <button
                 type="button"
@@ -2320,7 +2803,7 @@ export function WorkbenchShell({
                 <IconLayersOutlineMedium size={16} />
                 <span>{t('monitor.overview')}</span>
               </button>
-              {dispatchOn && <button type="button" className={css.navItem} aria-label={t(dispatchWaiting ? 'dispatch.navWaiting' : 'dispatch.title')} aria-current={page === 'dispatch' ? 'page' : undefined} onClick={() => goTo('dispatch')}>
+              {canDispatch && <button type="button" className={css.navItem} aria-label={t(dispatchWaiting ? 'dispatch.navWaiting' : 'dispatch.title')} aria-current={page === 'dispatch' ? 'page' : undefined} onClick={() => goTo('dispatch')}>
                 <IconBranchOutlineMedium size={16} /><span>{t('dispatch.title')}</span>{dispatchWaiting && <i className={css.navMark} data-nav-mark="" aria-hidden="true" />}
               </button>}
               {projectUsage && <button type="button" className={css.navItem} aria-label={t('usage.title')} aria-current={page === 'usage' ? 'page' : undefined} onClick={() => goTo('usage')}>
@@ -2363,6 +2846,7 @@ export function WorkbenchShell({
         </div>
         {monitor !== undefined && <UsageRail useMonitor={useMonitor} usage={monitor.usage} t={t} now={timeNow} agents={agents} running={runningState.counts} filter={filter}
           reportUsageAlerts={settingsBridge && preferences.version === undefined ? undefined : reportUsageAlerts}
+          onOpenSettings={goSettings}
           onFilter={(value) => { setPage('overview'); setMonitorId(undefined); setSelectedPath(undefined); chooseFilter(value) }} />}
         {monitor === undefined && (
           <button type="button" className={`${css.railButton} ${css.railSettings}`} aria-label={t('rail.settings')} onClick={showSettings}>
@@ -2376,10 +2860,12 @@ export function WorkbenchShell({
           <h2 className={css.topTitle}>{t(monitor !== undefined ? PAGE_TITLE[page] : 'section.workflow')}</h2>
           {monitor !== undefined && (
             <>
-              <span className={css.watching}>
-                <SessionPicker sessions={sourceSessions} catalog={catalog} conversations={monitor.conversations} tasks={monitor.resumeTasks} onExpand={() => setQuery('')} running={runningState.ids} current={focus?.sessionId} now={timeNow} t={t} onOpen={openWhole} />
-                {lastActivity > 0 && <span className={css.checked}> · <MinuteText now={timeNow} format={at => t('monitor.updated', { time: activityTime(lastActivity, at, t) })} /></span>}
-              </span>
+              {page === 'overview' && (
+                <span className={css.watching}>
+                  <SessionPicker sessions={sourceSessions} catalog={catalog} conversations={monitor.conversations} tasks={monitor.resumeTasks} onExpand={() => setQuery('')} running={runningState.ids} current={focus?.sessionId} now={timeNow} t={t} onOpen={openWhole} />
+                  {lastActivity > 0 && <span className={css.checked}> · <MinuteText now={timeNow} format={at => t('monitor.updated', { time: activityTime(lastActivity, at, t) })} /></span>}
+                </span>
+              )}
               <label className={css.search} data-window-drag-exclude>
                 <IconSearchOutlineMedium size={16} />
                 <input
@@ -2387,7 +2873,7 @@ export function WorkbenchShell({
                   aria-label={t('monitor.search')}
                   placeholder={t('monitor.search')}
                   value={query}
-                  onChange={event => { stopOpening(); setQuery(event.target.value) }}
+                  onChange={event => { stopOpening(); setFocus(now => { if (!now?.error) return now; const { error, ...rest } = now; return rest }); setQuery(event.target.value) }}
                 />
               </label>
               {needle !== '' && <div className={css.searchResults} role="region" aria-label={t('monitor.searchResults')} data-window-drag-exclude>
@@ -2396,7 +2882,7 @@ export function WorkbenchShell({
                   const [before, match, after] = searchSnippet(hit.text, query)
                   return <button type="button" key={`${hit.session.id}:${hit.kind}:${hit.key}`} data-agent={hit.session.agent} onClick={() => {
                   setQuery(''); setFilter('all'); setPage('overview')
-                  if (hit.kind === 'file') { setMonitorId(hit.session.id); setSelectedPath(hit.key); setIoPage('output'); return }
+                  if (hit.kind === 'file') { setMonitorId(hit.session.id); setSelectedPath(hit.key); return }
                   if (hit.kind === 'step') { focusOn(hit.session, hit.session.steps.find(item => item.id === hit.key)); return }
                   if (hit.kind === 'message') { focusOn(hit.session, undefined, hit.messageId, hit.at); return }
                   openWhole(hit.session)
@@ -2426,6 +2912,7 @@ export function WorkbenchShell({
             selected={selectedMonitor}
             filter={filter}
             eventScope={JSON.stringify([filter, needle, agents])}
+            searching={needle !== ''}
             page={page}
             file={file}
             now={timeNow}
@@ -2435,8 +2922,6 @@ export function WorkbenchShell({
             renderModelSettings={installations?.harness === false ? undefined : renderModelSettings}
             conversations={monitor.conversations}
             openSession={openSession} chat={chatBridge}
-            ioPage={ioPage}
-            onIoPage={setIoPage}
             processes={monitor.processes}
             health={monitor.health}
             ready={monitor.ready ?? monitor.sessions.length > 0}
@@ -2450,7 +2935,11 @@ export function WorkbenchShell({
             dispatch={dispatchOn}
             usage={monitor.usage}
             onOpenDetail={item => { stopOpening(); setMonitorId(item.id); setSelectedPath(undefined) }}
-            autoloop={autoloop.available ? autoloop : undefined}
+            autoloop={activeAutoloop}
+            requests={requests}
+            resume={resume}
+            points={orderedPoints}
+            activeWaiting={activeWaiting}
             opening={trayFocus && 'session' in trayFocus && trayFocus.origin ? { missing: trayFocus.missing === true, onStop: () => { stopOpening(); goBack(trayFocus.origin!) } } : undefined}
             onClearFocus={() => {
               stopOpening()

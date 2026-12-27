@@ -1,6 +1,6 @@
 /** Comment-preserving profile patch parser. */
 import { parseDocument } from 'yaml'
-export { isAlias, isMap, isNode, isScalar, isSeq, Scalar, visit } from 'yaml'
+export { isAlias, isMap, isNode, isScalar, isSeq, visit } from 'yaml'
 
 /** Read a profile patch without evaluating its JavaScript expressions.
  * @param text - raw patch file.

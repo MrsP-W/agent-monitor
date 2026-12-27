@@ -1397,7 +1397,38 @@ it('后台补算卡片时窗口仍能读取全部日志，撤权后关闭描述�
   } finally { resume.resolve(); monitor.close(); spy.mockRestore(); await rm(home, { recursive: true, force: true }) }
 })
 
-it('后台核对前缀成功后、解析前发生等长改写，不能把新题收入旧卡集合', async () => {
+it('首扫核对摘要时撤权，立即关闭描述符并丢弃在途结果', async () => {
+  const { home, grant, paths } = await grantedFixture()
+  const monitor = new GenerationMonitor(undefined, {}, home, undefined, [grant], undefined, {
+    needsBaseline: () => true, awaitingBaseline: () => true, observeLogs() {}, observeFailed() {},
+  })
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>(), closed = Promise.withResolvers<void>()
+  const openLog = tree.openCodexLog
+  const spy = vi.spyOn(tree, 'openCodexLog')
+  try {
+    spy.mockImplementation(async (...args) => {
+      const handle = await openLog(...args)
+      const read = handle.read, close = handle.close
+      handle.read = async (...range) => {
+        entered.resolve()
+        await resume.promise
+        return read(...range)
+      }
+      handle.close = async () => { await close(); closed.resolve() }
+      return handle
+    })
+    const listing = monitor.windowFiles()
+    await entered.promise
+    expect(await monitor.readWindow(paths[0]!, 0, 3)).toBeNull()
+    monitor.setExtraHomes([])
+    resume.resolve()
+    await closed.promise
+    expect(await listing).toEqual([])
+    expect(monitor.discovered.size).toBe(0)
+  } finally { resume.resolve(); monitor.close(); spy.mockRestore(); await rm(home, { recursive: true, force: true }) }
+})
+
+it('首扫读完时发生等长改写，丢弃尚未通过版本校验的行摘要', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'monitor-cards-race-')))
   const path = join(home, '.claude/projects/demo/a.jsonl')
   const at = Date.now()
@@ -1413,28 +1444,64 @@ it('后台核对前缀成功后、解析前发生等长改写，不能把新题�
   try {
     await mkdir(join(path, '..'), { recursive: true })
     await writeFile(path, row('旧题'))
-    await monitor.windowFiles()
-    const cards = monitor.discovered.get(path)!.initialRecords!.cards
-    expect(cards.keys).toBeUndefined()
-    const closed = Promise.withResolvers<void>()
     vi.mocked(open).mockImplementationOnce(async (...args) => {
       const handle = await fs.open(...args)
-      const read = handle.read.bind(handle), close = handle.close.bind(handle)
+      const read = handle.read.bind(handle)
       let reads = 0
       handle.read = async (...range: Parameters<typeof read>) => {
         const result = await read(...range)
         if (++reads === 1) await writeFile(path, row('新题'))
         return result
       }
-      handle.close = async () => { await close(); closed.resolve() }
       return handle
     })
-    await vi.advanceTimersByTimeAsync(250)
-    await closed.promise
-    await cards.reading
-    expect(cards.keys).toEqual(new Set())
+    expect(await monitor.windowFiles()).toEqual([])
+    expect(monitor.discovered.has(path)).toBe(false)
     expect(change).not.toHaveBeenCalled()
-    await monitor.windowFiles()
-    expect(monitor.initialRecordChanged('claude:' + path, 0, '')).toBe(true)
+    expect(await monitor.windowFiles()).toHaveLength(1)
+    expect(monitor.discovered.get(path)?.initialRecords?.cards.keys).toBeUndefined()
+    expect(monitor.initialRecordChanged('claude:' + path, 0, '')).toBe(false)
   } finally { monitor.close(); vi.useRealTimers(); await rm(home, { recursive: true, force: true }) }
+})
+
+it.each(['同一版本', '版本变化'])('首次读错后每分钟最多重试一次，%s时恢复', async mode => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'monitor-cards-error-')))
+  const path = join(home, '.claude/projects/demo/a.jsonl')
+  const monitor = new GenerationMonitor(undefined, {}, home, undefined, [], undefined, {
+    needsBaseline: () => true, awaitingBaseline: () => true, observeLogs() {}, observeFailed() {},
+  })
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  try {
+    await mkdir(join(path, '..'), { recursive: true })
+    await writeFile(path, '{}\n')
+    let attempts = 0
+    vi.mocked(open).mockImplementation(async (...args) => {
+      if (args[0] === path) {
+        attempts++
+        throw new Error('模拟日志读取失败')
+      }
+      return fs.open(...args)
+    })
+    for (let i = 0; i < 5; i++) {
+      expect(await monitor.windowFiles()).toEqual([])
+      await vi.advanceTimersByTimeAsync(1500)
+    }
+    await vi.advanceTimersByTimeAsync(59_999 - 7500)
+    expect(await monitor.windowFiles()).toEqual([])
+    expect(attempts).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await monitor.windowFiles()).toEqual([])
+    expect(await monitor.windowFiles()).toEqual([])
+    expect(attempts).toBe(2)
+    vi.mocked(open).mockImplementation(fs.open)
+    if (mode === '版本变化') await appendFile(path, '{}\n')
+    else await vi.advanceTimersByTimeAsync(60_000)
+    expect(await monitor.windowFiles()).toHaveLength(1)
+  } finally {
+    vi.mocked(open).mockImplementation(fs.open)
+    monitor.close()
+    vi.useRealTimers()
+    await rm(home, { recursive: true, force: true })
+  }
 })

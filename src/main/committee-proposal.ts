@@ -1,19 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { agentNames, modelText, botModels, projectRole, clashes, committeeAgents as agents, maxBots, nameProblem, steadyDays, type Bot, type BotKind, type CommitteeAgent, type CommitteeQuestion, type Proposal } from '../shared/committee.ts'
-import type { RoleId, RolesSnapshot } from '../shared/dispatch.ts'
+import { agentNames, modelText, botModels, projectRole, committeeAgents as agents, maxBots, nameProblem, steadyDays, type Bot, type BotKind, type CommitteeAgent, type CommitteeQuestion, type CommitteeView, type Proposal } from '../shared/committee.ts'
+import { botKinds, posts } from '../shared/room-posts.ts'
+import type { RolesSnapshot } from '../shared/dispatch.ts'
 import { roleDefaults } from './roles.ts'
 
 // 最近十个工作树各有 4–10 件活，断续做完要 0.5–1.4 天。按每天五件估算，另留一天验收和六成余量；等待的日子是定好的，不加余量。
 const perDay = 5, acceptance = 1
-const templates: Record<BotKind, [RoleId, string, string]> = {
-  lead: ['claude-lead', '总负责', '安排任务，核对成果，组织验收。'],
-  ui: ['claude-ui', '界面', '设计页面，制作样稿并实现交互。'],
-  backend: ['codex-write', '功能开发', '实现业务功能和数据存储。'],
-  review: ['agy-read', '审查', '独立审查各阶段成果，提出改进建议。'],
-  test: ['codex-read', '测试', '验证使用流程，查找问题并复测。'],
-  copy: ['agy-copy', '文案', '审阅文字并提出修改建议。'],
-}
 
 function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message)
@@ -67,42 +60,48 @@ export function questions(value: unknown): CommitteeQuestion[] {
   })
 }
 
-export function assessment(value: unknown) {
+export function assessment(value: unknown): CommitteeView {
   const row = object(value, '评估')
   return { opinion: line(row.opinion, 'opinion', 400), verdict: verdict(row.verdict), scope: line(row.scope, 'scope', 500),
     milestones: lines(row.milestones, 'milestones'), bots: lines(row.bots, 'bots', 1, maxBots),
     risks: lines(row.risks, 'risks'), cost: amount(row.cost, 'cost', 1_000_000), answers: line(row.answers, 'answers', 600) }
 }
-export type Reports = Partial<Record<CommitteeAgent, ReturnType<typeof assessment>>>
+export type Reports = Partial<Record<CommitteeAgent, CommitteeView>>
 
-/** 按分工给岗位配一家。那一家没有可用的模型（在设置里关掉了，或没读到清单）就换成有的；avoid 是功能开发和审查里另一个岗位用的那一家。 */
-function defaultBot(kind: BotKind, settings: RolesSnapshot, avoid?: CommitteeAgent): Bot {
-  const [first, name, duty] = templates[kind], write = kind !== 'review' && kind !== 'copy'
-  const order: RoleId[] = kind === 'lead' ? [first] : [first, ...write ? ['codex-write', 'agy-write', 'claude-ui'] as const : ['agy-read', 'codex-read', 'claude-lead'] as const]
-  const rows = order.map(id => settings.roles.find(row => row.id === id)!), usable = rows.filter(row => botModels(settings.models, kind, row.agent).length > 0)
-  const setting = usable.find(row => row.agent !== avoid) ?? usable[0] ?? rows[0]!
-  const { agent } = setting, models = botModels(settings.models, kind, agent)
-  const chosen = setting.missing ? roleDefaults[setting.id] : setting
+function defaultBot(kind: BotKind, settings: RolesSnapshot): Bot {
+  const { name, duty, agent } = posts[kind], id = projectRole({ kind, agent })!
+  const setting = settings.roles.find(row => row.id === id)!
+  const models = botModels(settings.models, kind, agent)
+  const chosen = setting.missing || setting.agent !== agent ? roleDefaults[id] : setting
   const known = models.find(item => item.id === chosen.model) ?? models[0]
   const effort = known ? known.efforts.includes(chosen.effort) ? chosen.effort : known.efforts[0] ?? '' : chosen.effort
-  return { kind, name, duty, agent, model: known?.id ?? chosen.model, effort, write }
+  return { kind, name, duty, agent, model: known?.id ?? chosen.model, effort, write: kind !== 'review' && kind !== 'copy' }
 }
 
 /** 按交回的岗位配人。old 是上一版的岗位；off 是设置里关掉的几家，清单为空却没关掉的是没取到。换过人就在 notes 里说明原因。 */
 function staff(value: unknown, settings: RolesSnapshot, old: Bot[] | undefined, off: readonly CommitteeAgent[]) {
-  const assigned = new Set<BotKind>(), wanted = new Map<BotKind, CommitteeAgent>(), reasons = new Map<BotKind, string>()
+  const assigned = new Set<BotKind>(), names = new Set<string>(), wanted = new Map<BotKind, CommitteeAgent>(), reasons = new Map<BotKind, string>()
   const bots = list(value, 'bots', 1, maxBots).map((item): Bot => {
     const row = object(item, '岗位'), kind = row.kind as BotKind
-    check(typeof kind === 'string' && Object.hasOwn(templates, kind) && !assigned.has(kind), '岗位无效或重复')
+    check(typeof kind === 'string' && botKinds.includes(kind) && !assigned.has(kind), '岗位无效或重复')
     assigned.add(kind)
     const agent = agentOf(row.agent)
     const model = projectRole({ kind, agent }) ? line(row.model, 'model', 80) : ''
     check(typeof row.effort === 'string' && row.effort.length <= 16, 'effort 无效')
-    const result = { ...defaultBot(kind, settings), name: line(row.name, '岗位名称', 24), duty: line(row.duty, '职责') }
+    // 岗位名忽略大小写和空格，和其他岗位或助手重名时改用默认名称。
+    const base = defaultBot(kind, settings)
+    const clash = (text: string) => names.has(text.toLowerCase()) || text === posts.research.name ||
+      kind !== 'routine' && text === posts.routine.name || /^(?:claude(?: ?code)?|codex|antigravity|gemini)$/iu.test(text)
+    const given = line(row.name, '岗位名称', 24).replace(/\s+/gu, ''), name = kind === 'routine' || clash(given) ? base.name : given
+    check(!clash(name), '岗位名称不能重复')
+    names.add(name.toLowerCase())
+    line(row.duty, '职责')
+    const result = { ...base, name }
     const known = botModels(settings.models, kind, agent).find(m => m.id === model), before = old?.find(bot => bot.kind === kind)
     wanted.set(kind, agent)
-    if (kind === 'lead' && agent !== 'claude') {
-      reasons.set(kind, '总负责固定由 Claude Code 承担')
+    // 汇总时按默认分工纠正误派，修改时保留使用者已经选好的助手。
+    if (agent !== base.agent && (kind === 'lead' || kind === 'review' || before?.agent !== agent && kind !== 'ui' && kind !== 'copy')) {
+      reasons.set(kind, base.name + '由 ' + agentNames[base.agent] + ' 负责')
       return result
     }
     if (!known) {
@@ -116,12 +115,6 @@ function staff(value: unknown, settings: RolesSnapshot, old: Bot[] | undefined, 
     return { ...result, agent, model: known.id, effort }
   })
   check(assigned.has('lead'), '必须有总负责 lead')
-  const review = bots.find(bot => bot.kind === 'review')
-  if (review && clashes(bots)) {
-    const { agent, model, effort } = defaultBot('review', settings, review.agent)
-    Object.assign(review, { agent, model, effort })
-    if (!reasons.has('review')) reasons.set('review', '功能开发和审查不能由同一家承担')
-  }
   const notes: string[] = []
   for (const bot of old ? bots : []) {
     const before = old!.find(b => b.kind === bot.kind), reason = reasons.get(bot.kind), asked = wanted.get(bot.kind)!
@@ -131,7 +124,7 @@ function staff(value: unknown, settings: RolesSnapshot, old: Bot[] | undefined, 
     else if (before.agent !== asked) notes.push(`${bot.name}没有换成 ${agentNames[asked]}，因为${reason}。`)
     else if (before.model !== bot.model) notes.push(`${bot.name}的模型由 ${modelText(settings.models, before)} 换成 ${modelText(settings.models, bot)}，因为${reason}。`)
   }
-  const spares = (Object.keys(templates) as BotKind[]).filter(kind => !assigned.has(kind)).map(kind => defaultBot(kind, settings))
+  const spares = botKinds.filter(kind => !assigned.has(kind)).map(kind => defaultBot(kind, settings))
   return { bots, spares, notes }
 }
 
@@ -141,9 +134,13 @@ export function changeBot({ bots, spares }: Proposal, kind: unknown, change: unk
     const index = spares.findIndex(b => b.kind === kind)
     if (bot || index < 0 || bots.length >= maxBots) return false
     // 写立项书以后设置可能变了，加进来时按现在的配。
+    const added = defaultBot(kind as BotKind, settings), taken = new Set(bots.map(b => b.name.toLowerCase()))
+    if (settings.off?.includes(added.agent)) return false
     spares.splice(index, 1)
-    const other = kind === 'review' ? 'backend' : kind === 'backend' ? 'review' : undefined
-    bots.push(defaultBot(kind as BotKind, settings, bots.find(b => b.kind === other)?.agent))
+    // 别的岗位先用了这个名字，就在后面加序号区分。
+    let name = added.name
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = added.name + n
+    bots.push({ ...added, name })
     return true
   }
   if (!bot) return false

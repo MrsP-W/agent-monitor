@@ -1,6 +1,5 @@
 import type { Volatile } from '../cosmokit/volatile.ts'
 import z from '../schemastery/index.ts'
-import '../values/index.ts'
 import { resolveRetryPolicy, RetryPolicySchema } from '../llm/retry-policy.ts'
 import type { ModelModality } from '../llm/types.ts'
 import type { RetryPolicyConfig } from '../llm/retry-policy.ts'

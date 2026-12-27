@@ -1,0 +1,5 @@
+/* 能往下滚、下面还有没露出来的，底边淡出一截；滚到底就不淡了。没有滚动条可滚时这个动画不起作用，内容照原样。
+   单独放一个小文件：composes 从哪个文件取，打包时就把那个文件整份再放一遍。 */
+@property --more { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@keyframes moreBelow { from, 98% { --more: 28px; } to { --more: 0px; } }
+.moreBelow { mask-image: linear-gradient(to top, transparent, #000 var(--more)); animation: moreBelow linear both; animation-timeline: scroll(self); }

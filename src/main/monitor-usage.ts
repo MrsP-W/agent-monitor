@@ -4,8 +4,8 @@ import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import type { AgyUsageReader } from './agy-usage.ts'
 import { readApiCredits } from './api-credits.ts'
-import type { EffectUsageRequest, EffectUsageResult, GroupUsage, GroupUsageRequest, LogUsageRequest } from './log-usage.ts'
-import type { ProjectUsage, SessionUsage } from '../shared/project-usage.ts'
+import type { LogUsageRequest } from './log-usage.ts'
+import type { ProjectUsage } from '../shared/project-usage.ts'
 import type { LocalDailyUsage, LocalQuota, LocalUsage, LocalUsageSnapshot } from './ipc.ts'
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const object = (v: unknown): Record<string, unknown> | undefined => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined
@@ -166,6 +166,7 @@ export class MonitorUsageReader {
   private lateWidget: ReadWidget | undefined
   private closed = false
   private reading: SnapshotRead | undefined
+  private readonly expectedExits = new WeakSet<Worker>()
 
   /**
    * @param readSnapshot - starts one snapshot read. At most one is alive at a time, and `close()` ends it.
@@ -173,7 +174,12 @@ export class MonitorUsageReader {
   constructor(private readonly workerFile: string | URL, private readonly home = homedir(),
     private readonly readSnapshot: (file: string) => SnapshotRead = file => spawnSnapshotRead(file, undefined, home),
     private readonly onWidgetRead?: (snapshot: LocalUsageSnapshot, readAt: number) => void,
-    private readonly agy?: AgyUsageReader) {}
+    private readonly agy?: AgyUsageReader,
+    private readonly onTrouble?: (...parts: unknown[]) => void) {}
+
+  private report(...parts: unknown[]) {
+    try { this.onTrouble?.(...parts) } catch { /* 不影响用量读取。 */ }
+  }
 
   private readWidget(now?: number): Promise<WidgetFile> {
     const read = this.readSnapshot(join(this.home, 'Library/Group Containers/Y5PE65HELJ.com.steipete.codexbar/widget-snapshot.json'))
@@ -221,35 +227,61 @@ export class MonitorUsageReader {
     let worker = this.workers[name]
     if (!worker) {
       // 日志由原生模块按目录句柄打开，Node 不登记这些文件号，关掉登记免得每次关闭都报警。
-      try { worker = new Worker(this.workerFile, { trackUnmanagedFds: name !== 'logs' }) } catch { return Promise.resolve(undefined) }
+      try { worker = new Worker(this.workerFile, { trackUnmanagedFds: name !== 'logs' }) }
+      catch (error) {
+        this.report('用量工作线程启动失败', name, error)
+        return Promise.resolve(undefined)
+      }
       this.workers[name] = worker
-      const reset = () => { if (this.workers[name] === worker) delete this.workers[name] }
-      worker.on('error', reset)
-      worker.once('exit', reset)
+      const created = worker
+      let errored = false
+      const reset = () => { if (this.workers[name] === created) delete this.workers[name] }
+      created.on('error', error => {
+        errored = true
+        reset()
+        if (!this.closed && !this.expectedExits.has(created)) this.report('用量工作线程出错', name, error)
+      })
+      created.once('exit', code => {
+        reset()
+        if (!errored && !this.closed && !this.expectedExits.has(created) && code !== 0) {
+          this.report('用量工作线程退出', name, code)
+        }
+      })
     }
     const instance = worker
     return new Promise(resolve => {
       instance.ref()
       const finish = (value: T | undefined) => {
         clearTimeout(timeout)
-        instance.off('message', finish).off('error', failed).off('exit', failed)
+        instance.off('message', finish).off('error', failed).off('exit', exited)
         instance.unref()
         resolve(value)
       }
       const failed = () => finish(undefined)
+      const exited = (code: number) => {
+        if (code === 0 && !this.closed && !this.expectedExits.has(instance)) {
+          this.report('用量工作线程提前退出', name, code)
+        }
+        finish(undefined)
+      }
       const timeout = setTimeout(() => {
         delete this.workers[name]
+        this.expectedExits.add(instance)
+        this.report('用量工作线程超时', name, timeoutMs)
         void instance.terminate()
         failed()
       }, timeoutMs)
-      instance.once('message', finish).once('error', failed).once('exit', failed)
+      instance.once('message', finish).once('error', failed).once('exit', exited)
       instance.postMessage(message)
     })
   }
 
   private scan(now: number): Promise<LocalUsage> {
     return this.pending ??= this.request<LocalUsage>('local', { home: this.home, now }, 15_000)
-      .then(value => value ?? { state: 'error' as const }).finally(() => { this.pending = undefined })
+      .then(value => {
+        if (value?.state === 'error' && value.observedAt === undefined) this.report('用量工作线程内部出错', 'local')
+        return value ?? { state: 'error' as const }
+      }).finally(() => { this.pending = undefined })
   }
 
   /** 目录授权变了：丢掉正在进行的统计和读过的缓存，等着的请求按新的授权重算。 */
@@ -257,7 +289,10 @@ export class MonitorUsageReader {
     this.projectRevision++
     const worker = this.workers.logs
     delete this.workers.logs
-    void worker?.terminate()
+    if (worker) {
+      this.expectedExits.add(worker)
+      void worker.terminate()
+    }
   }
 
   /** 按会话统计用量，供「项目用量」使用。首次要读一周的日志，放在单独的线程里，不耽误额度采样。 */
@@ -266,7 +301,10 @@ export class MonitorUsageReader {
       while (!this.closed) {
         const revision = this.projectRevision
         const now = Date.now()
-        const usage = await this.scanProjects(load, now, () => revision === this.projectRevision).catch(() => null)
+        const usage = await this.scanProjects(load, now, () => revision === this.projectRevision).catch(error => {
+          this.report('项目用量统计失败', error)
+          return null
+        })
         if (revision === this.projectRevision) return usage
       }
       return null
@@ -276,22 +314,11 @@ export class MonitorUsageReader {
   private async scanProjects(load: () => Promise<ProjectSource | undefined>, now: number, current: () => boolean): Promise<ProjectUsage | null> {
     const source = await load()
     if (!source || !current()) return null
-    const result = await this.request<{ sessions?: SessionUsage[]; partial?: boolean }>('logs',
+    const result = await this.request<Partial<Pick<ProjectUsage, 'sessions' | 'days' | 'partial'>> & { state?: string }>('logs',
       { home: this.home, now, antigravity: source.antigravity, logs: { logs: source.logs, archive: source.archive, copies: source.copies, now } }, 120_000)
-    if (!result?.sessions || !await source.verify()) return null
-    return { at: now, sessions: result.sessions, partial: source.incomplete || !!result.partial }
-  }
-
-  async group(group: GroupUsageRequest) {
-    const result = await this.request<GroupUsage>('logs', { group }, 120_000)
-    return result?.tasks instanceof Map ? result : undefined
-  }
-
-  async effect(effect: EffectUsageRequest): Promise<EffectUsageResult | undefined> {
-    const result = await this.request<Partial<EffectUsageResult>>('logs', { effect }, 120_000)
-    return result?.totals && typeof result.totals === 'object' && Array.isArray(result.incomplete)
-      ? { totals: result.totals, incomplete: result.incomplete }
-      : undefined
+    if (result?.state === 'error') this.report('用量工作线程内部出错', 'logs')
+    if (!result?.sessions || !result.days || !await source.verify()) return null
+    return { at: now, sessions: result.sessions, days: result.days, partial: source.incomplete || !!result.partial }
   }
 
   /** 后台仍刷新额度，本地用量沿用上次扫描结果。 */
@@ -320,6 +347,8 @@ export class MonitorUsageReader {
     this.closed = true
     const read = this.reading
     read?.kill()
+    if (this.workers.local) this.expectedExits.add(this.workers.local)
+    if (this.workers.logs) this.expectedExits.add(this.workers.logs)
     await Promise.all([this.agy?.cancel(), read?.text.catch(() => {}), this.workers.local?.terminate(), this.workers.logs?.terminate()])
     delete this.workers.local
     delete this.workers.logs

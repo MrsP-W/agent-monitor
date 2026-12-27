@@ -1,14 +1,14 @@
+import { deepEqual } from '../../shared/cosmokit/types.ts'
 import { foregroundSnapshot, subscribeForeground } from './foreground.ts'
-import { sessionDecisionLifetime } from '../../shared/chat-decision.ts'
+import { sessionDecisionExpired, sessionDecisionLifetime } from '../../shared/chat-decision.ts'
 import { attentionLimit } from '../../shared/native-decision.ts'
 import { openingSentence } from '../../shared/sentence.ts'
 import { safeToolText } from './monitor/tool-text.ts'
-import { logRunning, runningActivity } from './monitor/running.ts'
-import './activity.ts'
+import { runningActivity } from './monitor/running.ts'
 import { createStore } from 'zustand/vanilla'
 import { sessionIssues, sessionRequests, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
 import type { ChatTask } from '../../shared/chat.ts'
-import { currentSessionIssues, EMPTY_MONITOR, type MonitorAgent, type MonitorBridge, type MonitorConversation, type MonitorSnapshot, type MonitorUsageSnapshot } from './monitor/model.ts'
+import { EMPTY_MONITOR, type MonitorAgent, type MonitorBridge, type MonitorConversation, type MonitorSnapshot, type MonitorUsageSnapshot } from './monitor/model.ts'
 import { tickReader } from './monitor/tail.ts'
 import { createConversationCursor, type ConversationCursor, pollConversation } from './monitor/conversation.ts'
 import { quotaSampleTime } from './monitor/parse.ts'
@@ -120,19 +120,22 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
   const present = (snapshot: MonitorSnapshot) => {
     if (stopped) return
     const merged = withUsage(snapshot)
-    const next = presented?.usage && JSON.stringify(merged.usage) === JSON.stringify(presented.usage)
+    const next = presented?.usage && deepEqual(merged.usage, presented.usage, true)
       ? { ...merged, usage: presented.usage } : merged
     if (presented && equalFields(presented, next)) return
     presented = next
     publish(next)
   }
+  // 本地库命中缓存时只更新采样时刻，过期提醒仍按每个额度和快照自己的观测时间核对。
+  const usageData = (sample: MonitorUsageSnapshot) => sample.antigravity
+    ? { ...sample, antigravity: { ...sample.antigravity, observedAt: undefined } } : sample
   const sampleUsage = (): void => {
     if (!bridge.usage || usagePending || (!rescanOnVisible && Date.now() < nextUsage)) return
     rescanOnVisible = false
     usagePending = true; nextUsage = Date.now() + 30_000
     void bridge.usage().catch(() => null).then((value) => {
       const next: MonitorUsageSnapshot = value?.widgetState === 'pending' ? usageWhileRefreshing(hostUsage, value) : value ?? { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
-      if (JSON.stringify(next) === JSON.stringify(hostUsage)) {
+      if (deepEqual(usageData(next), usageData(hostUsage), true)) {
         if (!stopped && typeof window !== 'undefined') window.dispatchEvent(new Event('monitor-usage-sampled'))
         return
       }
@@ -171,6 +174,25 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
       && snapshot.sessions.every((session, index) => session === previous[index])) {
       snapshot = { ...snapshot, sessions: previous }
     }
+    // 先收到的任务可能早于首轮清单。已结束的只在会话确实退出清单或提醒过期时清理。
+    if (tasks.size) {
+      const now = Date.now()
+      const removed = previous && previous !== snapshot.sessions ? new Set(previous.map(session => session.id)) : undefined
+      if (removed) for (const session of snapshot.sessions) removed.delete(session.id)
+      let current: Set<string> | undefined
+      for (const [id, task] of tasks) {
+        if (task.endedAt === undefined) continue
+        if (!removed?.has(id)) {
+          if (!sessionDecisionExpired(task.endedAt, now)) continue
+          // 成功续跑还会解除缺少时间的旧错误，不能让它在一天后重新出现。
+          if (task.phase === 'done') {
+            current ??= new Set(snapshot.sessions.map(session => session.id))
+            if (current.has(id)) continue
+          }
+        }
+        tasks.delete(id)
+      }
+    }
     const resumeTasks = [...tasks.values()]
     snapshot = { ...snapshot, resumeTasks: latestSnapshot?.resumeTasks && equalFields(latestSnapshot.resumeTasks, resumeTasks) ? latestSnapshot.resumeTasks : resumeTasks }
     if (latestSnapshot) {
@@ -193,16 +215,22 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
       if (lastReport?.snapshot === snapshot && now < lastReport.until) return bridge.reportAttention?.(...lastReport.args).catch(() => {})
       const views = snapshot.conversations ?? {}
       const requests = sessionRequests(snapshot.sessions, views, [])
-      const hidden: StuckPoint[] = []
+      const hidden: StuckPoint[] = [], hiddenErrors: (readonly [string, string])[] = []
       const points = stuckPoints(snapshot.sessions, requests.waitingMessages, requests.owners, [], views, {}, now, hidden)
       // Native decisions are listed in full by the tray, so ordinary reminders never crowd them out of the capped report.
-      const ranked = sessionIssues(snapshot.sessions, points, snapshot.resumeTasks ?? [], now)
+      const ranked = sessionIssues(snapshot.sessions, points, snapshot.resumeTasks ?? [], now, hiddenErrors)
         .filter(({ session, category }) => {
           if (category !== 'question') return true
           return !session.awaitingCodexMeta && !session.codexEntryUnconfirmed && !session.claudeTurnUnconfirmed
         })
       const questions = new Map(points.filter(point => point.kind === 'question').map(point => [point.session?.id, point]))
-      const issues = [...ranked.filter(entry => entry.issue.native), ...ranked.filter(entry => !entry.issue.native)].slice(0, attentionLimit).map(({ session, issue }) => {
+      // 托盘上报有条数上限，超限时优先保留最新的原生卡和等待项，避免被旧卡挤掉新到的提醒；主进程再按统一顺序排。
+      const latestFirst = [...ranked].sort((a, b) => (b.issue.at ?? -1) - (a.issue.at ?? -1))
+      const issues = [
+        ...latestFirst.filter(entry => entry.issue.native),
+        ...latestFirst.filter(entry => !entry.issue.native && entry.issue.kind === 'approval'),
+        ...latestFirst.filter(entry => entry.issue.kind !== 'approval'),
+      ].slice(0, attentionLimit).map(({ session, issue }) => {
         const summary = issue.native ? undefined : traySummary(issue.kind === 'approval' ? questions.get(session.id)?.text : issue.label, issue.kind === 'approval')
         return {
           ...(issue.id?.includes(':byte:') && { recordContent: JSON.stringify(issue.native?.questions ??
@@ -231,7 +259,7 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
       const issueUntil = issues.reduce((end, issue) => issue.timeRecorded === false || issue.at <= 0 ? end : Math.min(end, issue.at + sessionDecisionLifetime + 1), Infinity)
       const until = completions.reduce((end, item) => Math.min(end, item.at + COMPLETION_WINDOW_MS + 1), issueUntil)
       lastReport = { snapshot, until, args: [issues, health, snapshot.failedSessionIds ?? [], snapshot.pendingQuestionSessionIds, completions,
-        hidden.slice(0, attentionLimit).map(point => [point.session!.id, point.decisionId!] as const)] }
+        [...hidden.map(point => [point.session!.id, point.decisionId!] as const), ...hiddenErrors].slice(0, attentionLimit)] }
       return bridge.reportAttention?.(...lastReport.args).catch(() => {})
     }
   }
@@ -288,7 +316,7 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
     sampleUsage()
     const current = cursors
     // 概要和对话详情在本轮共用读到的字节，同一段日志只向主进程要一次。
-    const tickRead = { ...bridge, ...tickReader(bridge) }
+    const tickRead = { ...bridge, ...tickReader(bridge, path => streamIds.some(id => id.slice(id.indexOf(':') + 1) === path)) }
     void pollMonitor(tickRead, current, Date.now(), selected, cache).then(async (snapshot) => {
       if (stopped || current !== cursors) return
       const health = snapshot.health
@@ -377,7 +405,12 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
     lastReport = undefined
     if (latestSnapshot) void publishCurrent(latestSnapshot)
   })
-  const stopTasks = bridge.chat?.subscribe(task => { tasks.set(task.sessionId, task); tick() })
+  const stopTasks = bridge.chat?.subscribe(task => {
+    const previous = tasks.get(task.sessionId)
+    if (previous && equalFields(previous, task)) return
+    tasks.set(task.sessionId, task)
+    tick()
+  })
   if (bridge.chat) void bridge.chat.state().then(state => {
     if (stopped) return
     for (const task of state.tasks) {
@@ -393,6 +426,7 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
       const removed = (id: string) => revokedCodexSession(id, revoked)
       // 目录清单已更换，在途扫描只可修改旧的游标表。
       cache = {}
+      lastReport = undefined
       cursors = new Map([...cursors].filter(([, cursor]) => !removed(cursor.draft.id)))
       for (const id of conversations.keys()) if (removed(id)) conversations.delete(id)
       for (const id of tasks.keys()) if (removed(id)) tasks.delete(id)

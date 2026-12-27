@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { failurePreview, groupStream, timelineStream, NO_ARRIVAL, runningToolStep, streamArrival, streamId, streamIdentities, toolSummary } from '../../src/renderer/workbench/monitor/stream.ts'
+import { failurePreview, groupStream, timelineStream, NO_ARRIVAL, runningToolStep, streamArrival, streamId, streamIdentities, toolSummary, toolsAt } from '../../src/renderer/workbench/monitor/stream.ts'
 import { createDraft, ingestLines, publishDrafts } from '../../src/renderer/workbench/monitor/parse.ts'
 import type { MonitorMessage } from '../../src/renderer/workbench/monitor/model.ts'
 
@@ -329,4 +329,12 @@ it('keeps a replayed Antigravity tool in its original turn', () => {
   expect(tool(3, 'RUNNING')).toBe(1)
   expect(tool(1, 'DONE')).toBe(1)
   expect(tool(3, 'DONE')).toBeUndefined()
+})
+
+// 防什么：标题上写的时间和排序用的时间各算各的，回执没按先后回来时两处对不上。
+it('一组工具的时间取里面最晚的一次，和回执先后、最后一项有没有时间无关', () => {
+  const at = (value: number | null) => ({ at: value }) as never
+  expect(toolsAt([{ call: at(1), result: at(4) }, { call: at(2), result: at(3) }])).toBe(4)
+  expect(toolsAt([{ call: at(1), result: at(2) }, { call: at(null) }])).toBe(2)
+  expect(toolsAt([{ call: at(null) }])).toBeNull()
 })

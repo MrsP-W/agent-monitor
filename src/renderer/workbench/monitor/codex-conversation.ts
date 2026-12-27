@@ -91,14 +91,36 @@ export class CodexMessageOccurrences {
   private answered = false
   private entries: Occurrence[] = []
   private displayEntries: Occurrence[] = []
+  private packed: Uint8Array<ArrayBuffer> | undefined
+
+  /** 仅在概要停止追加后压缩去重记录，保留原文、跨层匹配和回合信息。 */
+  async compact() {
+    if (this.entries.length < 8) return
+    const data = new Response(JSON.stringify(this.entries)).body!.pipeThrough(new CompressionStream('deflate-raw'))
+    this.packed = new Uint8Array(await new Response(data).arrayBuffer())
+    this.entries = []
+  }
+
+  private async unpack(): Promise<Occurrence[]> {
+    const data = new Response(this.packed).body!.pipeThrough(new DecompressionStream('deflate-raw'))
+    return new Response(data).json()
+  }
+
+  async restore() {
+    if (!this.packed) return
+    this.entries = await this.unpack()
+    this.packed = undefined
+  }
 
   /** 独立重放可见尾部，后续追加不能修改核对完成时的边界状态。 */
-  copyForTail() {
+  async copyForTail() {
     const copy = new CodexMessageOccurrences(this.sources.copy(), this.header)
     copy.turn = this.turn
     copy.anonymousTurn = this.anonymousTurn
     copy.answered = this.answered
-    copy.entries = this.entries.map(entry => ({ ...entry, line: -1, hidden: true }))
+    // 只展开新副本，关闭对话后原来的历史边界仍保持压缩。
+    const entries = this.packed ? await this.unpack() : this.entries
+    copy.entries = entries.map(entry => ({ ...entry, line: -1, hidden: true }))
     return copy
   }
 

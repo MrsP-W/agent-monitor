@@ -22,6 +22,11 @@ type Explainer = {
 }
 const ExplainContext = createContext<Explainer | undefined>(undefined)
 
+/** 当前子树是否挂载了解读能力；有能力但缺工作目录时，运行行会给出简短原因而不是悄悄隐藏按钮。 */
+export function useHasExplain(): boolean {
+  return useContext(ExplainContext) !== undefined
+}
+
 /**
  * @param props - 主进程的解读入口、允许项目解读和跳到设置页的动作。没有解读入口时，子树里不出现解读按钮。
  * @returns 让卡片和运行行共用同一份解读结果的上下文。

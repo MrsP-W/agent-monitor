@@ -39,7 +39,12 @@ export function cardExplainParts(point: StuckPoint): {questions: ExplainQuestion
 
 interface LocalStep { sourceCwd: string | undefined; action: ExplainAction; at: number; recordedAt: number; failed: boolean }
 
-export function activityExplainSnapshot(session: MonitorSession, view: MonitorConversation | undefined, now: number): {cwd: string; parts: ExplainActivity; lastActivityAt: number} {
+export function activityExplainSnapshot(session: MonitorSession, view: MonitorConversation | undefined, now: number): {
+  cwd: string
+  parts: ExplainActivity
+  lastActivityAt: number
+  unavailable?: 'unverifiedCwd' | 'noActivity'
+} {
   const steps: LocalStep[] = []
   const calls = new Map<string, LocalStep>()
   const unlinked = new Map<string, LocalStep[]>()
@@ -107,5 +112,7 @@ export function activityExplainSnapshot(session: MonitorSession, view: MonitorCo
     failureCount: verified.filter(s => s.failed).length, lastFailed: !!last?.failed,
     consecutiveFailures: !!previous?.failed && !!last?.failed, sameTypeRetry: !!previous?.failed && previous.action === last?.action,
   }
-  return {cwd: last || latest > 0 ? cwd : '', parts, lastActivityAt: latest}
+  const hasData = Boolean(last || latest > 0)
+  const unavailable = !cwd ? 'unverifiedCwd' as const : !hasData ? 'noActivity' as const : undefined
+  return {cwd: hasData ? cwd : '', parts, lastActivityAt: latest, ...(unavailable ? {unavailable} : {})}
 }

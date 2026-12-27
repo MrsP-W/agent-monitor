@@ -11,21 +11,54 @@
 .wave [data-agent='codex'] { --mark: var(--wave-codex); }
 .wave [data-agent='antigravity'] { --mark: var(--wave-ag); }
 .wave [data-agent='claude'] { --mark: var(--wave-claude); }
-.canvas { display: block; flex: 1 1 0; min-height: 0; width: 100%; }
+/* 三道波形至少各留 40 像素，读数才不会叠在一起；不够时由清单让出高度，仅保留「查看 N 个会话」按钮也不裁切。 */
+.canvas { display: block; flex: 1 1 120px; min-height: min(120px, 40cqh); width: 100%; }
 
-/* 谁在做什么：最多占不到一半高，多了在里面滚。 */
-.lists { flex: 0 1 auto; min-height: 0; max-height: 45%; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--dsh-scope-rule); scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
-.records { padding: 8px 20px; }
+/* 顶部醒目条：「等你」或「出错停下」大于 0 时移到卡片最上面，点了跳到要处理的那一条；都是 0 时不占地方。 */
+.urgent { flex: none; display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px 12px; padding: 8px 20px; border-bottom: 1px solid var(--dsh-scope-rule); background: color-mix(in srgb, var(--wave-ink) 3%, var(--wave-bg)); }
+.urgentItem {
+  flex: 1 1 240px; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  border: 1px solid transparent; border-left-width: 3px; border-radius: 0; background: transparent;
+  font: 14px/20px 'SF Mono', ui-monospace, Menlo, Consolas, 'PingFang SC', monospace; text-align: left; cursor: pointer;
+}
+.urgentPair { flex: 1 1 330px; min-width: 0; display: flex; align-items: stretch; gap: 6px; }
+.urgentPair > .urgentItem { flex: 1 1 0; }
+.urgentDismiss { flex: none; padding: 0 10px; border: 1px solid var(--dsh-scope-rule); border-radius: 0; background: transparent; color: var(--wave-ink); font: 13px/20px 'PingFang SC', sans-serif; white-space: nowrap; cursor: pointer; }
+.urgentDismiss:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
+.urgentLead { flex: none; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
+.urgentLead b { padding: 0 7px; font-weight: 700; }
+.urgentItem > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--wave-ink); font-size: 13px; }
+.urgentItem[data-kind='wait'] { border-color: color-mix(in srgb, var(--wave-amber) 35%, transparent); border-left-color: var(--wave-amber); background: color-mix(in srgb, var(--wave-amber-fill) 16%, var(--wave-bg)); color: var(--wave-amber); }
+.urgentItem[data-kind='wait'] .urgentLead b { background: var(--wave-amber-fill); color: var(--wave-amber-ink); }
+.urgentItem[data-kind='error'] { border-color: color-mix(in srgb, var(--wave-red) 35%, transparent); border-left-color: var(--wave-red); background: color-mix(in srgb, var(--wave-red) 12%, var(--wave-bg)); color: var(--wave-red); }
+.urgentItem[data-kind='error'] .urgentLead b { background: var(--wave-red); color: var(--wave-bg); }
+.urgentItem:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
+@media (hover: hover) {
+  .urgentItem[data-kind='wait']:hover { background: color-mix(in srgb, var(--wave-amber-fill) 24%, var(--wave-bg)); }
+  .urgentItem[data-kind='error']:hover { background: color-mix(in srgb, var(--wave-red) 18%, var(--wave-bg)); }
+}
+
+/* 谁在做什么；没人在干活时是最近的会话。普通视图按实测高度整行截断不露半行，展开「在干什么」或放大视图时允许滚动看全。 */
+/* 清单按整块面板的宽度排，右端和标题下的刻度线对齐，滚动条落在右边留白里。 */
+.lists { composes: moreBelow from '../MoreBelow.module.css'; --list-width: calc(100cqw - 40px); flex: 0 1 auto; min-height: 0; max-height: 45%; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--dsh-scope-rule); scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
+.wave:not([data-detailed]) .lists:has([data-capped]):not(:has([aria-expanded='true'])) { flex: 0 0 auto; overflow-y: hidden; }
+.wave:not([data-detailed]) .lists:has([aria-expanded='true']) { flex: 1 1 auto; max-height: none; overflow-y: auto; }
+.wave:not([data-detailed]) .lists:has([data-only-more]) { flex: none; max-height: none; overflow-y: visible; }
+.wave:not([data-detailed])[data-hide-canvas] .canvas { display: none; }
+.wave:not([data-detailed])[data-hide-canvas] .lists { flex: 1 1 auto; max-height: none; }
+.records { padding: 8px 0 8px 20px; }
+.records > * { box-sizing: border-box; width: var(--list-width); }
 .records h4 { margin: 0 0 4px; font: inherit; font-weight: 600; }
-.records ol { margin: 0; padding: 0; list-style: none; }
-.records li { display: grid; grid-template-columns: 62px 88px minmax(0, 1fr); gap: 10px; }
+/* 地方宽就分成几栏，不让一行字后面空着半截。 */
+.records ol { margin: 0; padding: 0; list-style: none; columns: 340px auto; column-gap: 40px; }
+.records li { display: grid; grid-template-columns: 62px 88px minmax(0, 1fr); gap: 10px; break-inside: avoid; }
 .records :is(time, span, p) { margin: 0; color: var(--dsh-scope-dim); }
 .records b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 
-/* 近 30 分钟的活动：每根柱子是半分钟，按各家的颜色叠起来。 */
-.activity { flex: none; display: flex; flex-direction: column; height: 108px; padding: 8px 20px 6px; border-top: 1px solid var(--dsh-scope-rule); }
-.activity header { flex: none; display: flex; flex-wrap: wrap; gap: 0 14px; height: 18px; overflow: hidden; }
-.activity h4 { margin: 0 auto 0 0; font: inherit; font-weight: 600; white-space: nowrap; }
+/* 近 30 分钟的活动：每根柱子是半分钟，按各家的颜色叠起来；标题栏放不下时整组换行，高度算进布局。 */
+.activity { flex: none; display: flex; flex-direction: column; height: auto; padding: 8px 20px 6px; border-top: 1px solid var(--dsh-scope-rule); }
+.activity header { flex: none; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.activity h4 { margin: 0; font: inherit; font-weight: 600; white-space: nowrap; }
 .activity header span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .activity header i { width: 8px; height: 8px; background: var(--mark); }
 .activity header b { font-weight: 600; }
@@ -33,7 +66,10 @@
 .activity header [data-off] i { opacity: .4; }
 .activity header [data-kind='error'] { color: var(--wave-red); }
 .activity header [data-kind='error'] i { height: 3px; background: var(--wave-red); }
-.bars { flex: 1; min-height: 0; display: flex; margin-top: 8px; border-bottom: 1px solid var(--dsh-scope-rule); }
+/* 一步都没有时收成一行。 */
+.activity[data-empty] { height: auto; padding-block: 7px; color: var(--dsh-scope-dim); }
+.activity p { margin: 0; }
+.bars { flex: none; height: 50px; min-height: 0; display: flex; margin-top: 8px; border-bottom: 1px solid var(--dsh-scope-rule); }
 .bars > span { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column-reverse; gap: 1px; padding-inline: 1px; }
 .bars > span::before { content: ''; position: absolute; inset: auto 1px 0; height: 2px; background: var(--dsh-scope-rule); }
 .bars i { position: relative; flex: none; min-height: 3px; background: var(--mark); }
@@ -42,10 +78,9 @@
 .bars > span[data-over] { background: color-mix(in srgb, var(--wave-ink) 14%, transparent); }
 .activity footer { flex: none; display: grid; grid-template-columns: 1fr 1fr 1fr auto; padding-top: 4px; color: var(--dsh-scope-dim); font-size: 12px; line-height: 16px; }
 
-/* 一行汇总。等你和出错有东西时才变色，并写出最该先看的那条。 */
-.foot { flex: none; display: flex; align-items: center; gap: 6px 18px; min-height: 32px; padding: 5px 20px; border-top: 1px solid var(--dsh-scope-rule); overflow: hidden; }
+/* 一行汇总。等你和出错有东西时才变色，并写出最该先看的那条；放不下时整组换行，高度算进布局。 */
+.foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; min-height: 32px; padding: 5px 20px; border-top: 1px solid var(--dsh-scope-rule); }
 .foot p { flex: none; display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; white-space: nowrap; }
-.foot p:last-child { margin-left: auto; }
 .foot b { font-weight: 600; }
 .foot span { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsh-scope-dim); }
 .foot p[data-on] { flex: 0 1 auto; }
@@ -56,20 +91,28 @@
 .foot [data-kind='error'][data-on] b { padding: 0 6px; background: var(--wave-red); color: var(--wave-bg); }
 .foot p[data-on] > span { font-weight: 400; }
 
-/* 没人在干活时波形收矮，活动图占满余下的地方。 */
-.wave[data-idle] .canvas { flex: 0 1 200px; }
-.wave[data-idle] .activity { flex: 1 1 108px; }
 /* 放大查看：左边谁在做什么，右边最近的记录。 */
-.wave[data-detailed] .lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); align-items: start; }
-.wave[data-detailed] .activity { height: 150px; }
+.wave[data-detailed] .lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); align-items: start; --list-width: auto; }
+.wave[data-detailed] .lists > * { padding-right: 20px; }
+.wave[data-detailed] .activity:not([data-empty]) .bars { height: 92px; }
 
-/* 面板矮时先收起活动图，再收起清单，最后只留波形；没人在干活时没有清单，活动图留得久一些。窄时汇总只写数字。 */
-@container (max-height: 430px) { .wave:not([data-idle]) .activity { display: none; } }
-@container (max-height: 300px) { .activity { display: none; } .wave[data-idle] .canvas { flex: 1 1 0; } }
-@container (max-height: 300px) { .lists { display: none; } }
-@container (max-height: 200px) { .foot { display: none; } }
+/* 面板矮时先收起活动图，再压缩或收起波形；清单按实测保留整行或仅留「查看 N 个会话」按钮，极矮时再收起汇总。窄时汇总只写数字。 */
+@container (max-height: 430px) { .activity { display: none; } }
+@container (max-height: 220px) { .canvas { flex: 1 1 0; min-height: 0; } }
+@container (max-height: 206px) { .foot { display: none; } }
+@container (max-height: 180px) {
+  .urgent { gap: 4px 8px; padding: 4px 12px; }
+  .urgentItem { flex: 1 1 150px; gap: 6px; padding: 3px 8px; font-size: 12px; line-height: 16px; }
+  .urgentPair { flex: 1 1 230px; }
+  .urgentDismiss { padding: 0 8px; font-size: 12px; line-height: 16px; }
+  .urgentItem > span:last-child { font-size: 12px; }
+}
+@container (max-height: 150px) {
+  .wave:not([data-detailed]):has([data-dispatch-urgent]):has([data-dispatch-lists]) .canvas { display: none; }
+  .wave:not([data-detailed]):has([data-dispatch-urgent]):has([data-dispatch-lists]) .lists { flex: 1 1 auto; max-height: none; }
+}
 @container (max-width: 620px) { .foot { justify-content: space-between; } .foot p > span { display: none; } .foot p[data-on] { flex: none; } }
 /* 窄了不写标题；三家和出错数一行放不下就折成两行，图的高度不变。 */
-@container (max-width: 460px) { .activity { height: auto; } .activity h4 { display: none; } .activity header { height: auto; justify-content: space-between; } .bars { flex: none; height: 50px; } }
-/* 最窄时不写会话总数，页面标题旁边已经有了；剩下三个数才不会叠在一起。 */
-@container (max-width: 340px) { .foot { gap: 6px 8px; padding-inline: 14px; } .foot p:last-child { display: none; } }
+@container (max-width: 460px) { .activity h4 { display: none; } .activity header { justify-content: space-between; } }
+/* 最窄时不写会话总数，页面标题旁边已经有了；多位运行数放不下时整组换行。 */
+@container (max-width: 340px) { .foot { flex-wrap: wrap; gap: 6px 8px; } .foot p:last-child { display: none; } }

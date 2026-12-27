@@ -1,18 +1,19 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { Duplex } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
-import { setup, until } from './groups-fixture.ts'
+const until = (check: () => Promise<void> | void) => vi.waitFor(check, { timeout: 6000, interval: 20 })
 import { command } from '../command.ts'
-import { duties, type ProjectGroups } from '../../src/main/committee-build.ts'
-import { proposal } from '../../src/main/committee-proposal.ts'
-import { Committee } from '../../src/main/committee.ts'
+import { changeBot, proposal } from '../../src/main/committee-proposal.ts'
+import { Committee, validCase } from '../../src/main/committee.ts'
+import { committeeCase } from './record-fixture.ts'
+import { quietDown } from '../../src/main/record-quiet.ts'
 import { roleDefaults } from '../../src/main/roles.ts'
-import { maxGroupFileBytes, maxGroupText, type AgentQuota, type RolesSnapshot } from '../../src/shared/dispatch.ts'
-import { canGoWithout, nameProblem, schedule, type CommitteeCase, type Proposal } from '../../src/shared/committee.ts'
-import { humanText } from '../../src/renderer/workbench/monitor/fold.ts'
+import { maxGroupFileBytes, maxGroupText, roleIds, type AgentQuota, type RolesSnapshot } from '../../src/shared/dispatch.ts'
+import { openingText, canGoWithout, maxNotes, nameProblem, schedule, type CommitteeCase, type Proposal } from '../../src/shared/committee.ts'
 
 const bot = (kind: string, agent = 'codex', model = 'alpha') => ({ kind, agent, model, name: kind, effort: 'high', duty: '核对结果' })
 const step = { title: '查看样稿', see: '展示页面', pass: ['首页显示 3 条示例资料。', '搜索“Codex”时只显示匹配的资料。'], tasks: 5, wait: 0 }
@@ -25,9 +26,9 @@ const book = {
   version: 700, days: { smooth: 2 }, opinions: [{ agent: 'codex', text: '伪造意见' }], absent: ['claude'],
 }
 const settings: RolesSnapshot = {
-  roles: Object.entries(roleDefaults).map(([id, value]) => ({ id, ...value, changed: false,
+  roles: roleIds.map(id => ({ id, ...roleDefaults[id], changed: false,
     agent: id.startsWith('claude') ? 'claude' : id.startsWith('agy') ? 'antigravity' : 'codex',
-    model: id === 'claude-lead' ? 'opus' : id.startsWith('codex') ? 'alpha' : value.model })),
+    model: id === 'claude-lead' ? 'opus' : id.startsWith('codex') ? 'alpha' : roleDefaults[id].model })),
   models: { codex: [{ id: 'alpha', name: '甲模型', efforts: ['high'] }],
     claude: ['opus', 'fable'].map(id => ({ id, name: id, efforts: ['default'] })),
     antigravity: [{ id: 'gemini-4-carbon', name: '乙模型', efforts: ['high'] }] },
@@ -71,9 +72,9 @@ else {
 const clean: (() => Promise<void>)[] = []
 afterEach(async () => { for (const close of clean.splice(0).reverse()) await close() })
 
-async function fixture(initial: Record<string, unknown> = {}, groups: ProjectGroups = { registered: async () => false, registerProject: vi.fn(), returnProject: vi.fn(), updateRoles: vi.fn(), say: vi.fn() }) {
+async function fixture(initial: Record<string, unknown> = {}) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'committee-')))
-  const store = join(home, '立项'), bin = join(home, 'bin')
+  const store = join(home, 'committee'), bin = join(home, 'bin')
   clean.push(() => rm(home, { recursive: true, force: true }))
   await mkdir(bin)
   await writeFile(join(bin, 'package.json'), JSON.stringify({ type: 'commonjs' }))
@@ -85,15 +86,26 @@ async function fixture(initial: Record<string, unknown> = {}, groups: ProjectGro
     .map(row => JSON.parse(row)).filter(row => row.phase === phase)
   const env = { HOME: home, PATH: process.env.PATH, CLAUDECODE: '不应继承' }
   const cli = { root: async () => home, environment: () => env, refreshShellEnvironment: async () => env,
-    available: async () => ({ binary: { path: join(bin, 'claude') }, state: { available: true }, env }) }
+    available: async () => ({ binary: { path: join(bin, 'claude'), revision: '1', directories: [bin] }, state: { agent: 'claude' as const, available: true }, env }) }
   const notify = vi.fn(), state = { now: Date.now(), off: false, closed: [] as string[], supported: true, quotas: [] as AgentQuota[], folders: [] as string[] }
   const changed = vi.fn()
   /** 先后要他定过哪几样：同一轮只算一次，换一轮才算新的。 */
   const asked = new Map<string, string>()
   let gate: Promise<void> | undefined
   const slow = () => { const { promise, resolve } = Promise.withResolvers<void>(); gate = promise; return resolve }
+  const requests: unknown[] = [], sockets: Duplex[] = [], words: string[] = []
+  const openResearch = () => {
+    const socket = new Duplex({ read() {}, write(data, _, done) {
+      requests.push(JSON.parse(data.toString()))
+      done()
+    } })
+    sockets.push(socket)
+    return socket
+  }
+  const openPath = vi.fn(async (_dir: string) => ''), openExternal = vi.fn(async (_url: string) => {})
+  const findSession = vi.fn<(_dir: string, _refresh: boolean) => Promise<{ id: string; open: () => Promise<boolean> } | undefined>>(async () => undefined)
   const start = () => {
-    const c = new Committee({ home, store, shutdownMs: 250, cli, notify, groups, now: () => state.now, disabled: () => state.off ? ['claude'] : state.closed as never,
+    const c = new Committee({ home, store, openResearch, sensitiveWords: () => words, shutdownMs: 250, cli, notify, openPath, openExternal, findSession, now: () => state.now, disabled: () => state.off ? ['claude'] : state.closed as never,
       changed: () => { changed(); for (const { id } of c.waiting()) asked.set(id, id.split(':')[2]!) },
       folders: async () => state.folders, quotas: async () => { await gate; return state.quotas },
       roles: { supported: async () => state.supported, read: async () => settings } })
@@ -107,7 +119,7 @@ async function fixture(initial: Record<string, unknown> = {}, groups: ProjectGro
       expect(item && (typeof condition === 'string' ? item.stage === condition : !!condition(item))).toBe(true)
       return item!
     }, { timeout: 10000, interval: 25 })
-  return { c, home, bin, store, wait, start, calls, notify, config, state, changed, slow, asked: () => [...asked.values()] }
+  return { c, home, bin, store, openPath, openExternal, findSession, requests, sockets, words, wait, start, calls, notify, config, state, changed, slow, asked: () => [...asked.values()] }
 }
 
 const ask = { 整理问题: { questions: [{ text: '谁使用', options: ['个人', '团队'] }] } }
@@ -119,7 +131,7 @@ it('从附件和问题到立项书，三家只读且不互传意见，按岗位�
   if (typeof file === 'string') throw new Error(file)
   const id = (await c.begin('整理', [file.id]))!
   const item = await wait(id, 'asking'), key = item.questions[0]!.id
-  expect(c.waiting()).toMatchObject([{ title: '「整理」有 1 个问题要你答', body: '答完就开始评估，没选的由委员会决定。' }])
+  expect(c.waiting()).toMatchObject([{ title: '「整理」有 1 个问题要你答', body: '没选的问题由委员会决定。' }])
   expect(await c.discard(file.id)).toBe(false)
   expect(await c.meet(id, { [key]: '字'.repeat(201) })).toBe(false)
   expect(await c.meet(id, { '../': '团队' })).toBe(false)
@@ -129,9 +141,9 @@ it('从附件和问题到立项书，三家只读且不互传意见，按岗位�
   expect(ready.seats.find(s => s.agent === 'codex')).toMatchObject({ model: '甲模型', state: 'done' })
   expect(p).toMatchObject({ version: 1, verdict: 'dont', days: { smooth: 4, steady: 7 }, absent: [], changes: [] })
   expect(p.milestones[0]).toMatchObject({ day: 1, fixed: true })
-  expect(p.milestones[1].day).toBe(4)
-  expect(p.bots.map(b => [b.agent, b.model, b.write])).toEqual([['claude', 'opus', true], ['codex', 'alpha', true], ['antigravity', 'gemini-4-carbon', false]])
-  expect(p.spares.map(b => b.kind)).toEqual(['ui', 'test', 'copy'])
+  expect(p.milestones[1]!.day).toBe(4)
+  expect(p.bots.map(b => [b.agent, b.model, b.write])).toEqual([['claude', 'opus', true], ['codex', 'alpha', true], ['codex', 'alpha', false]])
+  expect(p.spares.map(b => b.kind)).toEqual(['ui', 'routine', 'test', 'copy'])
   expect(p.opinions.map(o => o.text)).toEqual(['claude独立意见', 'codex-worker独立意见', 'agy-ask独立意见'])
   const dir = join(store, id), work = join(dir, 'work')
   expect((await stat(dir)).mode & 0o777).toBe(0o700)
@@ -154,7 +166,7 @@ it('从附件和问题到立项书，三家只读且不互传意见，按岗位�
   }
   // 等他定的归提醒名单，这里不另外弹。
   expect(asked()).toEqual(['asking', 'ready'])
-  expect(c.waiting()).toEqual([{ id: `case:${id}:ready:1`, key: 'committee:' + id, title: `「${p.title}」的立项书写好了，等你看`, body: '看过以后，可以批准、提出修改，或者先搁置。' }])
+  expect(c.waiting()).toEqual([{ id: `case:${id}:ready:1`, key: 'committee:' + id, title: `「${p.title}」的立项书写好了，等你看`, body: '看过以后，可以批准、提出修改，或者先搁置。', at: expect.any(Number) }])
   expect((await c.read())!.waiting).toEqual([id])
   expect(notify).not.toHaveBeenCalled()
   expect(ready.merger).toBe('claude')
@@ -238,10 +250,10 @@ it('汇总两次不合格时说明错误并暂停，继续只重做汇总', asyn
   const id = (await c.begin('测试', []))!
   expect(await wait(id, item => item.paused)).toMatchObject({ trouble: true, stage: 'meeting' })
   // 停在半路，他不点就不会接着做：提醒、菜单栏、左栏都算。另弹的那一条要说明名单里有，免得弹两次。
-  const halted = { title: '「测试」的评估停在半路', body: '这次没评估成，做完的都留着。点「继续评估」接着做。' }
-  expect(c.waiting()).toEqual([{ id: `case:${id}:paused:meeting`, key: 'committee:' + id, ...halted }])
+  const halted = { title: '「测试」的评估停在半路', body: '这次没评估成，做完的都留着。点「继续汇总」接着做。' }
+  expect(c.waiting()).toEqual([{ id: `case:${id}:paused:meeting`, key: 'committee:' + id, ...halted, at: expect.any(Number) }])
   expect((await c.read())!.waiting).toEqual([id])
-  expect(notify.mock.calls).toEqual([[id, 'error', halted.title, halted.body, true]])
+  expect(notify.mock.calls).toEqual([[id, halted.title, halted.body, true]])
   expect((await calls('汇总立项书'))[1].task).toContain('tasks')
   await config()
   expect(await c.carryOn(id)).toBe(true)
@@ -284,6 +296,92 @@ it('退出时停掉未交回的进程，重启后只补那一家', async () => {
   expect((await calls('独立评估')).map(row => row.agent).sort()).toEqual(['agy-ask', 'agy-ask', 'claude', 'codex-worker'])
 })
 
+it('意见交回一份就给界面一份，连同用时、附件名和每题的回答；停着不计时，重启后都还在', async () => {
+  const { c, state, start, store, wait } = await fixture({ ...ask, '独立评估agy-ask': '挂起' })
+  const file = await c.attach({ name: '示例.txt', bytes: Buffer.from('示例资料') })
+  if (typeof file === 'string') throw new Error(file)
+  const id = (await c.begin('整理', [file.id]))!
+  // 等他回答的时候没人在做，不计时。
+  const asking = await wait(id, 'asking'), key = asking.questions[0]!.id
+  expect(asking).toMatchObject({ files: ['示例.txt'], replies: {}, views: {} })
+  expect(asking.since).toBeUndefined()
+  const began = state.now
+  expect(await c.meet(id, { [key]: '团队' })).toBe(true)
+  await wait(id, 'meeting')
+  state.now += 90_000
+  const two = await wait(id, item => item.seats.filter(s => s.state === 'done').length === 2)
+  expect(two).toMatchObject({ since: began, replies: { [key]: '团队' }, views: { claude: { opinion: 'claude独立意见', verdict: 'do', scope: '小范围', risks: ['时间不足'], cost: 0 }, codex: { opinion: 'codex-worker独立意见' } } })
+  expect(two.views.antigravity).toBeUndefined()
+  expect(two.seats.map(s => [s.agent, s.took])).toEqual([['claude', 90_000], ['codex', 90_000], ['antigravity', undefined]])
+  await c.shutdown()
+  const path = join(store, id, 'case.json'), saved = JSON.parse(await readFile(path, 'utf8'))
+  for (const broken of [{ notes: '一句' }, { notes: [{ at: 1, text: '' }] }, { replies: { [key]: 3 } }, { files: [3] }]) expect(validCase({ ...saved, ...broken }, id), JSON.stringify(broken)).toBe(false)
+  const old = await wait(id, item => item.paused, start())
+  expect(old.since).toBeUndefined()
+  expect(Object.keys(old.views).sort()).toEqual(['claude', 'codex'])
+})
+
+it('补充的话：评估前写的三家都读得到；汇总时写的，停下旧的、带上它重新汇总，三家不用重来；修改时也带着；立项书写好以后不再收', async () => {
+  const { c, calls, config, start, store, wait } = await fixture(ask)
+  const id = (await c.begin('整理', []))!
+  await wait(id, 'asking')
+  for (const bad of ['', ' ', '字'.repeat(501), 3]) expect(await c.note(id, bad)).toBe(false)
+  expect(await c.note('../', '预算不超过一百元')).toBe(false)
+  expect(await c.note(id, ' 预算不超过一百元 ')).toBe(true)
+  await config({ 汇总立项书: '挂起' })
+  expect(await c.meet(id, {})).toBe(true)
+  await wait(id, item => item.merging)
+  expect(await readFile(join(store, id, 'work', '说明.md'), 'utf8')).toContain('"补充":["预算不超过一百元"]')
+  await until(async () => expect(await calls('汇总立项书')).toHaveLength(1))
+  // 没存上：不算补充过，正在做的汇总不受影响。
+  const [first] = await calls('汇总立项书')
+  await chmod(join(store, id), 0o500)
+  expect(await c.note(id, '先只做手机版')).toBe(false)
+  await chmod(join(store, id), 0o700)
+  expect(() => process.kill(first.pid, 0)).not.toThrow()
+  await config()
+  expect(await c.note(id, '先只做手机版')).toBe(true)
+  expect(() => process.kill(first.pid, 0)).toThrow()
+  const ready = await wait(id, 'ready')
+  expect(ready.notes!.map(note => note.text)).toEqual(['预算不超过一百元', '先只做手机版'])
+  expect(ready.trouble).toBeUndefined()
+  const merges = await calls('汇总立项书')
+  expect(merges).toHaveLength(2)
+  expect(merges[0].task).toContain('"补充":["预算不超过一百元"]')
+  expect(merges[1].task).toContain('"补充":["预算不超过一百元","先只做手机版"]')
+  expect(merges[1].task).toContain('以补充为准')
+  expect(await calls('独立评估')).toHaveLength(3)
+  expect(await c.note(id, '晚了')).toBe(false)
+  await c.shutdown()
+  const next = start()
+  expect((await wait(id, 'ready', next)).notes).toEqual(ready.notes)
+  expect(await next.revise(id, '工期再短一些')).toBe(true)
+  await wait(id, item => item.proposal?.version === 2, next)
+  expect((await calls('修改立项书'))[0].task).toContain('"补充":["预算不超过一百元","先只做手机版"]')
+})
+
+it('没有补充时不向汇总的一家提补充；最多补充十条，停在半路时也能写，继续以后没交的那家读得到', async () => {
+  const { c, calls, config, store, start, wait } = await fixture({ '独立评估agy-ask': '挂起' })
+  const id = (await c.begin('整理', []))!
+  await wait(id, item => item.seats.filter(s => s.state === 'done').length === 2)
+  await c.shutdown()
+  await config()
+  const next = start()
+  await wait(id, item => item.paused, next)
+  for (let n = 1; n <= maxNotes; n++) expect(await next.note(id, `第 ${n} 句`)).toBe(true)
+  expect(await next.note(id, '多出来的一句')).toBe(false)
+  // 写补充不等于继续，还要他点。
+  const paused = await wait(id, item => item.paused, next)
+  expect(paused.notes).toHaveLength(maxNotes)
+  expect(paused.since).toBeUndefined()
+  expect(await next.carryOn(id)).toBe(true)
+  await wait(id, 'ready', next)
+  expect(await readFile(join(store, id, 'work', '说明.md'), 'utf8')).toContain('第 10 句')
+  const other = (await next.begin('另一件', []))!
+  await wait(other, 'ready', next)
+  expect((await calls('汇总立项书')).at(-1).task).not.toContain('补充')
+})
+
 it('搁置后修改，选法仍在就保留。修改失败或中断不覆盖旧版', async () => {
   const { c, wait, config, store, start, notify } = await fixture()
   const id = (await c.begin('测试', []))!
@@ -306,14 +404,14 @@ it('搁置后修改，选法仍在就保留。修改失败或中断不覆盖旧�
   expect([c.waiting(), (await c.read())!.waiting]).toEqual([[], []])
   expect((await wait(id, item => item.reviseFailed)).proposal).toEqual(second.proposal)
   const failed = { title: `「${second.proposal!.title}」的立项书没改成`, body: '还是上一版，你写的修改意见留着。可以点「提出修改」再交一次，或者就按这一版批准。' }
-  expect(c.waiting()).toEqual([{ id: `case:${id}:ready:2:failed`, key: 'committee:' + id, ...failed }])
-  expect(notify).toHaveBeenLastCalledWith(id, 'error', failed.title, failed.body, true)
+  expect(c.waiting()).toEqual([{ id: `case:${id}:ready:2:failed`, key: 'committee:' + id, ...failed, at: expect.any(Number) }])
+  expect(notify).toHaveBeenLastCalledWith(id, failed.title, failed.body, true)
   // 搁置着的他先不管，名单里没有，没改成只另弹一次。
   expect(await c.shelve(id)).toBe(true)
   expect(await c.revise(id, '搁着也改改')).toBe(true)
   await wait(id, item => item.reviseFailed)
   expect([c.waiting(), (await c.read())!.waiting]).toEqual([[], []])
-  expect(notify).toHaveBeenLastCalledWith(id, 'error', failed.title, failed.body, false)
+  expect(notify).toHaveBeenLastCalledWith(id, failed.title, failed.body, false)
   await config({ 修改立项书: '挂起' })
   await c.revise(id, '再试')
   expect((await wait(id, item => item.revising)).reviseFailed).toBeUndefined()
@@ -329,7 +427,7 @@ it('只允许两个立项同时运行，放弃停进程且只删除自己的目�
   expect(three).toBeNull()
   expect((await c.read())!.busy).toBe(true)
   await until(async () => expect(await calls('整理问题')).toHaveLength(2))
-  const pid = (await calls('整理问题')).find(row => row.cwd === join(store, one, 'work')).pid
+  const pid = (await calls('整理问题')).find(row => row.cwd === join(store, one!, 'work')).pid
   expect(await c.drop('../')).toBe(false)
   expect(await c.drop(one)).toBe(true)
   expect((await c.read())!.busy).toBe(false)
@@ -454,6 +552,8 @@ it('汇总时用完额度，改由另一家汇总时保留三份原话', async (
   const { c, calls, wait } = await fixture({ 汇总立项书claude: '额度报错' })
   const id = (await c.begin('测试', []))!
   await wait(id, 'short')
+  // 三家意见都交了，提醒里写的按钮和页面上的一样：换 Codex 汇总，不是少一家评估。
+  expect(c.waiting()[0]!.body).toBe('Claude Code 的额度用完了。点「等待恢复」，或者点「由 Codex 汇总」。')
   expect(await c.settle(id, 'without')).toBe(true)
   const item = await wait(id, 'ready')
   expect(item.proposal!.opinions).toHaveLength(3)
@@ -625,26 +725,43 @@ it('岗位只配给开着的助手：立项书以后关掉的，不能再添加�
   const { c, state, wait } = await fixture({ 汇总立项书: { ...book, disputes: [] } })
   const id = (await c.begin('资料册', []))!
   const bots = (await wait(id, 'ready')).proposal!.bots
-  expect(bots.map(b => b.agent)).toEqual(['claude', 'codex', 'antigravity'])
+  expect(bots.map(b => b.agent)).toEqual(['claude', 'codex', 'codex'])
   state.closed = ['codex']
   expect((await c.read())!.models.codex).toEqual([])
   expect(await c.approve(id, '资料册', (await c.read())!.home)).toBe(false)
   expect(await c.setBot(id, 'review', { agent: 'codex', model: 'alpha', effort: 'high' })).toBe(false)
-  // 功能开发换成 Antigravity 后，审查避开同一家；测试原来默认 Codex，也换成开着的。
   for (const kind of ['backend', 'review']) expect(await c.setBot(id, kind, 'remove')).toBe(true)
-  for (const kind of ['backend', 'review', 'test']) expect(await c.setBot(id, kind, 'add')).toBe(true)
+  for (const kind of ['backend', 'review', 'test']) expect(await c.setBot(id, kind, 'add')).toBe(false)
+  expect(await c.setBot(id, 'routine', 'add')).toBe(true)
   const after = (await c.read())!.cases.find(item => item.id === id)!.proposal!
-  expect(after.bots.map(b => [b.kind, b.agent, b.model])).toEqual([['lead', 'claude', 'opus'], ['backend', 'antigravity', 'gemini-4-carbon'], ['review', 'claude', ''], ['test', 'antigravity', 'gemini-4-carbon']])
+  expect(after.bots.map(b => [b.kind, b.agent])).toEqual([['lead', 'claude'], ['routine', 'antigravity']])
 })
 
-it('关着一家时写的立项书，岗位和备选岗位都不配给它', () => {
+it('岗位名不能叫助手的名字，也不能和别的岗位同名，撞上了用这个岗位平常的叫法', () => {
+  const names = (backend: string, review: string) => proposal({ ...book, disputes: [], bots: [bot('lead', 'claude', '未知'), { ...bot('backend'), name: backend }, { ...bot('review'), name: review }] }, settings, {}).bots.map(b => b.name)
+  expect(names('下单开发', '把关')).toEqual(['lead', '下单开发', '把关'])
+  for (const name of ['Codex', 'codex', 'Antigravity', 'Claude Code', 'claude']) expect(names(name, name), name).toEqual(['lead', '核心开发', '审查'])
+  expect(names('把关', '把关')).toEqual(['lead', '把关', '审查'])
+  expect(() => names('审查', '审查')).toThrow('岗位名称不能重复')
+  // 打「@」不分大小写，只差大小写也算同名。
+  expect(names('qa', 'QA')).toEqual(['lead', 'qa', '审查'])
+  // 也不认空格：只差空格的也算同名，立项书上写的就是以后点的那个名字。
+  expect(names('数据 审查', '数据审查')).toEqual(['lead', '数据审查', '审查'])
+})
+
+it('补加的岗位和现有的重名时加个数，打「@」还分得开', () => {
+  const p = proposal({ ...book, disputes: [], bots: [bot('lead', 'claude', '未知'), { ...bot('backend'), name: '测试' }] }, settings, {})
+  expect(changeBot(p, 'test', 'add', settings)).toBe(true)
+  expect(p.bots.map(b => b.name)).toEqual(['lead', '测试', '测试2'])
+})
+
+it('Codex 清单没读到时仍保留核心开发、审查和测试的默认分工', () => {
   const closed = { ...settings, models: { ...settings.models, codex: [] } }
   const p = proposal({ ...book, disputes: [] }, closed, { antigravity: {} } as never)
-  expect([...p.bots, ...p.spares].filter(b => b.agent === 'codex')).toEqual([])
-  expect(p.bots.map(b => b.agent)).toEqual(['claude', 'antigravity', 'claude'])
+  expect([...p.bots, ...p.spares].filter(b => b.agent === 'codex').map(b => b.kind)).toEqual(['backend', 'review', 'test'])
 })
 
-it('修改立项书的途中关掉一家，改好的这一版不再把岗位配给它；批准途中关掉也不放行', async () => {
+it('修改立项书或批准途中关掉 Codex，不会把审查转给别人，也不能带着关掉的助手开工', async () => {
   const { c, state, wait } = await fixture({ 汇总立项书: { ...book, disputes: [] }, 修改立项书: { ...book, disputes: [], changes: ['改'] } })
   const id = (await c.begin('资料册', []))!
   await wait(id, 'ready')
@@ -658,20 +775,21 @@ it('修改立项书的途中关掉一家，改好的这一版不再把岗位配�
   expect(await c.revise(id, '改一下')).toBe(true)
   state.closed = ['codex']
   const after = await wait(id, item => item.proposal?.version === 2)
-  expect([...after.proposal!.bots, ...after.proposal!.spares].filter(b => b.agent === 'codex')).toEqual([])
+  expect(after.proposal!.bots.find(b => b.kind === 'review')?.agent).toBe('codex')
+  expect(await c.approve(id, '资料册', home)).toBe(false)
 })
 
-it.each([['claude', 'opus', 'default', 'model 填 opus'], ['codex', '', '', undefined]])('批准时选的总负责和界面模型带进新项目群（界面用 %s）', async (agent, model, effort, told) => {
-  const { c, id, name, dir, host, key, wait } = await building()
+it.each([['claude', 'opus', 'default'], ['codex', '', '']])('批准时选的总负责和界面模型写进员工配置（界面用 %s）', async (agent, model, effort) => {
+  const { c, id, name, dir, wait } = await building()
   expect(await c.setBot(id, 'lead', { agent: 'claude', model: 'fable', effort: 'default' })).toBe(true)
   expect(await c.setBot(id, 'ui', 'add')).toBe(true)
   expect(await c.setBot(id, 'ui', { agent: agent as 'claude', model, effort })).toBe(true)
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
   await wait(id, 'started')
-  const { args } = await until(async () => (await host.calls())[0]!)
-  expect(args[args.indexOf('--model') + 1]).toBe('fable')
-  expect(/model 填 \w+/u.exec(args[args.indexOf('--append-system-prompt') + 1]!)?.[0]).toBe(told)
-  expect(JSON.parse(await readFile(join(host.store, 'groups.json'), 'utf8'))[key].models).toEqual({ lead: { model: 'fable', effort: 'default' }, ui: agent === 'claude' ? { model, effort } : { model: 'default', effort: 'default' } })
+  const staff = await readFile(join(dir, '员工配置.md'), 'utf8')
+  expect(staff).toContain('fable')
+  expect(staff).toContain(model || '按当天的分工')
+  expect(staff).not.toContain('alpha')
 })
 
 it('同一笔费用或同一段等待写进两处分歧时要求合并，不让改选多算', () => {
@@ -730,13 +848,13 @@ it('修改途中 Claude 额度用完自动交给 Codex。两家都用完时保�
   expect((await wait(id, item => item.proposal?.version === 3, next)).reviseKept).toBeUndefined()
 })
 
-it('连续修改不同岗位只更新各自字段，用户选的同家冲突重启后保留，增删以最新名单为准', async () => {
+it('连续修改不同岗位只更新各自字段，审查只能选 Codex，重启后保留改动，增删以最新名单为准', async () => {
   const { c, wait, start } = await fixture()
   const id = (await c.begin('测试', []))!
   await wait(id, 'ready')
   const choice = { agent: 'claude', model: '', effort: '' }
   expect(await Promise.all([c.setBot(id, 'backend', choice), c.setBot(id, 'review', choice), c.setBot(id, 'test', 'add'),
-    c.setBot(id, 'test', choice), c.setBot(id, 'test', 'add')])).toEqual([true, true, true, true, false])
+    c.setBot(id, 'test', choice), c.setBot(id, 'test', 'add')])).toEqual([true, false, true, true, false])
   for (const change of [null, '换人', { ...choice, effort: '无效' }, { ...choice, model: '无效' }, { ...choice, write: true }]) {
     expect(await c.setBot(id, 'review', change)).toBe(false)
   }
@@ -746,7 +864,7 @@ it('连续修改不同岗位只更新各自字段，用户选的同家冲突重�
   const next = start()
   const p = (await wait(id, 'ready', next)).proposal!
   expect(p.bots.slice(1).map(b => [b.kind, b.agent, b.model, b.write])).toEqual([
-    ['backend', 'claude', '', true], ['review', 'claude', '', false], ['test', 'claude', '', true],
+    ['backend', 'claude', '', true], ['review', 'codex', 'alpha', false], ['test', 'claude', '', true],
   ])
   expect(await next.setBot(id, 'test', 'remove')).toBe(true)
   expect(await next.setBot(id, 'test', 'remove')).toBe(false)
@@ -754,10 +872,9 @@ it('连续修改不同岗位只更新各自字段，用户选的同家冲突重�
 })
 
 async function building(pick = true) {
-  const host = await setup([]), groups = host.open()
   const data = await fixture({ 汇总立项书: { ...book, risks: [{ text: '质量下降。', plan: '核对' }], skip: ['不做推送'], goal: '整理 | 资料\n按 *类型* 查找',
     disputes: [{ question: '如何保存', step: 2, options: [{ ...option, recommended: true, days: 1, cost: 2 },
-      { ...option, title: '在线', effect: '多端可用', days: 4, cost: 7 }] }] } }, groups)
+      { ...option, title: '在线', effect: '多端可用', days: 4, cost: 7 }] }] } })
   const { c, home, state, wait } = data
   const gitConfig = join(home, '.gitconfig'), root = join(home, 'Documents'), name = '资料册', dir = join(root, name)
   const identity = '[user]\nname = 测试\nemail = test@example.com\n'
@@ -766,17 +883,17 @@ async function building(pick = true) {
   vi.stubEnv('GIT_CONFIG_GLOBAL', gitConfig)
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
   for (const key of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL']) vi.stubEnv(key, undefined)
-  clean.push(async () => { vi.unstubAllEnvs(); await groups.shutdown() })
+  clean.push(async () => { vi.unstubAllEnvs() })
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: home } }).trim()
   state.now = new Date(2026, 11, 29, 12).getTime()
   const id = (await c.begin('整理', []))!, ready = await wait(id, 'ready'), dispute = ready.proposal!.disputes[0]!
   if (pick) expect(await c.pick(id, dispute.id, dispute.options[1]!.id)).toBe(true)
-  return { ...data, host, groups, name, dir, git, gitConfig, identity, id, dispute, list: join(root, 'README.md'),
-    path: join(data.store, id, 'case.json'), key: 'dir:' + dir, broken: () => wait(id, item => item.build?.broken) }
+  return { ...data, name, dir, git, gitConfig, identity, id, dispute, list: join(root, 'README.md'),
+    path: join(data.store, id, 'case.json'), broken: () => wait(id, item => item.build?.broken) }
 }
 
-it('搁置后确认两次只建一个项目，先保存批准再逐步通知，日期和费用按所选分歧，向新群下达首项任务', async () => {
-  const { c, name, dir, path, id, key, git, gitConfig, identity, list, host, groups, notify, wait, changed, start, state } = await building()
+it('搁置后确认两次只建一个项目，先保存批准再逐步通知，日期和费用按所选分歧，只生成交接文件', async () => {
+  const { c, name, dir, path, id, git, gitConfig, identity, list, notify, wait, changed, start, state } = await building()
   const table = '开头\r\n|名称|项目|\r\n|---|---|\r\n\r\n| 项目 | 说明 | 日期 |\r\n| :--- | --- | ---: |\r\n| 旧 | a\\|b |  |\r\n'
   const tail = '\r\n项目 | 说明\r\n---|---\r\n末尾'
   await writeFile(list, table + tail)
@@ -786,79 +903,49 @@ it('搁置后确认两次只建一个项目，先保存批准再逐步通知，�
     const item = JSON.parse(readFileSync(path, 'utf8'))
     if (item.build) seen.push(item.build.done)
   })
-  expect(c.forGroup(key)).toBeUndefined()
-  const say = vi.spyOn(groups, 'say')
   expect(await Promise.all([c.approve(id, name, dirname(dir)), c.approve(id, name, dirname(dir))])).toEqual([true, false])
   const built = await wait(id, 'started')
-  expect(built.approved).toEqual({ at: state.now, name, dir, step: 0, key })
-  expect(c.stageOf(key)!.approved.progress).toEqual({ version: 1, passed: [], started: { 0: id + ':' + state.now } })
-  expect(built.build).toEqual({ done: 5 })
-  expect(seen).toEqual([0, 1, 2, 3, 4, 5])
-  expect(notify).toHaveBeenLastCalledWith(key, 'done', expect.stringContaining(name), expect.stringContaining('样稿'))
+  expect(built.approved).toEqual({ at: state.now, name, dir, docsAt: state.now })
+  expect(built.build).toEqual({ done: 3 })
+  expect(seen).toEqual([0, 1, 2, 3])
+  // 写好了等他交给 Claude，由提醒名单统一弹，不再另弹一次。
+  expect(notify).not.toHaveBeenCalled()
+  expect(c.waiting()).toMatchObject([{ id: `case:${id}:handoff`, title: `「${name}」的项目文档写好了` }])
   const product = await readFile(join(dir, '产品说明.md'), 'utf8')
   expect(built.proposal!.milestones.map(m => m.pass)).toEqual(book.milestones.map(m => m.pass))
-  expect(product).toContain('## 成功标准\n\n- 找到资料\n\n## 本期不做')
+  expect(product).toContain('## 成功标准\n\n- 找到资料\n\n## 本期做什么')
   const blocks = product.split('   - 验收标准\n').slice(1)
   expect(blocks.map(block => block.split('\n').filter(line => line.startsWith('     - ')).map(line => line.slice(7))))
     .toEqual(book.milestones.map(m => m.pass))
-  const match = c.forGroup(key)!
-  expect(match).toEqual({ proposal: built.proposal, step: 0 })
-  match.proposal.milestones[0]!.pass.pop()
-  expect(c.forGroup(key)!.proposal.milestones[0]!.pass).toEqual(step.pass)
-  expect(c.forGroup(key + '其他')).toBeUndefined()
   expect(schedule(built.proposal!, built.picks)).toEqual({ days: [1, 7], waits: [undefined, undefined], smooth: 7, steady: 12, cost: 14 })
   for (const text of ['资料册', '整理 | 资料', '找到资料', '不做推送', '2026年12月30日', '查看样稿', '展示页面',
     '预计完成：2027年1月5日', '最晚完成：2027年1月10日', '如何保存 — 在线（多端可用）', '约 14 元', '质量下降。\n  应对措施：核对', '说明书',
-    '3 个岗位', 'Claude Code', 'Codex', 'Antigravity', '甲模型（alpha）', '乙模型（gemini-4-carbon）', '思考强度 深', '只读', '可修改本项目，其余沿用 Claude 现有权限', '核对结果']) expect(product).toContain(text)
+    '已经定过的事', '原想法', '需求有限']) expect(product).toContain(text)
   const rules = await readFile(join(dir, 'AGENTS.md'), 'utf8')
-  for (const text of ['不做推送', '花钱', '创建密钥', '对外发送消息', '变更权限', '正式发布', '用户']) expect(rules).toContain(text)
-  expect(rules.startsWith('开工前先读「产品说明.md」，目标、阶段和验收标准以它为准。岗位分工以项目群里最新的安排为准。\n')).toBe(true)
-  expect(rules).not.toContain('核对结果')
+  for (const text of ['只做第一阶段', '用户', '花钱', '删数据', '上线', '对外发消息', '权限', '密钥', '员工配置.md']) expect(rules).toContain(text)
+  expect(rules).not.toContain('群')
   expect(await readFile(join(dir, 'CLAUDE.md'), 'utf8')).toBe('@AGENTS.md\n')
   expect(await readFile(join(dir, '.gitignore'), 'utf8')).toContain('.env')
   expect(git('log', '--format=%an <%ae>')).toBe('测试 <test@example.com>')
-  expect(git('-c', 'core.quotePath=false', 'ls-tree', '--name-only', 'HEAD').split('\n')).toEqual(['.gitignore', 'AGENTS.md', 'CLAUDE.md', '产品说明.md'])
+  expect(git('-c', 'core.quotePath=false', 'ls-tree', '--name-only', 'HEAD').split('\n')).toEqual(['.gitignore', 'AGENTS.md', 'CLAUDE.md', '产品说明.md', '员工配置.md', '项目进度.md'])
   expect(git('status', '--porcelain')).toBe('')
   expect(git('remote')).toBe('')
   expect(await readFile(gitConfig, 'utf8')).toBe(identity)
   expect(await readFile(list, 'utf8')).toBe(table + '| 资料册 | 整理 \\| 资料 按 \\*类型\\* 查找 |  |\r\n' + tail)
-  expect((await groups.groups())!.groups.map(group => group.key)).toEqual([key])
-  expect(say).toHaveBeenCalledWith(key, expect.stringContaining('请按「产品说明.md」做第一阶段：查看样稿。做完给我看，我确认前不写后台，也不进入下一阶段。'), undefined, [], false, '', id + ':' + state.now)
-  await until(async () => expect(await host.texts()).toHaveLength(1))
-  const [words] = await host.texts()
-  const criteria = words!.split('做到什么算完\n')[1]!.split('\n\n')[0]!
-  expect(criteria.split('\n')).toEqual(step.pass.map(text => '- ' + text))
-  expect(words).not.toContain(book.milestones[1]!.pass[0])
-  expect(words).toContain('逐条说明结果和依据')
-  expect(words).toContain('没有依据的请如实写明“没法核对”')
-  expect(words).toContain('另外在项目根目录写好「项目命令.json」里的自动检查')
-  for (const text of ['产品说明.md', '不做推送', '岗位分工', '核对结果', '甲模型（alpha）', '思考强度 深', '可修改本项目，其余沿用 Claude 现有权限']) expect(words).toContain(text)
   expect(await c.drop(id)).toBe(false)
-  expect(await c.shelve(id)).toBe(false)
-  expect(await c.revise(id, '重写')).toBe(false)
-  expect(await c.setBot(id, 'ui', 'add')).toBe(false)
-  expect(await c.resume(id)).toBe(false)
+  state.folders = ['/另一处/项目']
   await c.shutdown()
-  const restarted = start()
-  await restarted.initialize()
-  expect(restarted.forGroup(key)).toEqual({ proposal: built.proposal, step: 0 })
-  expect((await restarted.read())!.cases[0]).toMatchObject({ stage: 'started', approved: { key } })
-  await restarted.shutdown()
-  const saved = JSON.parse(await readFile(path, 'utf8'))
-  saved.approved.step = 1
-  await writeFile(path, JSON.stringify(saved))
-  const later = start()
-  await later.initialize()
-  expect(later.forGroup(key)?.step).toBe(1)
+  expect((await start().read())?.home).toBe(dirname(dir))
 })
 
-it('拒绝未决分歧、同家开发和审查、修改中、无效名称、临时重名和不可用脚本', async () => {
+it('拒绝未决分歧、没有另一家把关的开发岗位、修改中、无效名称、临时重名和不可用脚本', async () => {
   const { c, id, name, dir, state, dispute, config, bin } = await building(false)
   expect(await c.approve(id, name, dirname(dir))).toBe(false)
   await c.pick(id, dispute.id, dispute.options[0]!.id)
-  await c.setBot(id, 'review', { agent: 'codex', model: 'alpha', effort: 'high' })
+  expect(await c.setBot(id, 'review', 'remove')).toBe(true)
+  expect(await c.setBot(id, 'backend', { agent: 'claude', model: '', effort: '' })).toBe(true)
   expect(await c.approve(id, name, dirname(dir))).toBe(false)
-  await c.setBot(id, 'review', { agent: 'antigravity', model: 'gemini-4-carbon', effort: 'high' })
+  expect(await c.setBot(id, 'review', 'add')).toBe(true)
   expect(await c.approve(id, '../项目', dirname(dir))).toBe(false)
   expect(await c.checkName(name, id)).toBe('ok')
   await mkdir(dir)
@@ -884,7 +971,7 @@ it('批准落盘后目录被抢占，继续也不接管；移走冲突后完成�
   })
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
   expect((await broken()).build).toEqual({ done: 0, broken: 'occupied' })
-  expect(initial).toMatchObject({ stage: 'building', approved: { dir, step: 0, name }, build: { done: 0 } })
+  expect(initial).toMatchObject({ stage: 'building', approved: { dir, name }, build: { done: 0 } })
   expect(await c.resume(id)).toBe(true)
   expect((await broken()).build).toEqual({ done: 0, broken: 'occupied' })
   expect(await readdir(dir)).toEqual([])
@@ -910,7 +997,7 @@ it('缺少提交身份断在规则，重开只提交生成的文件并保留手�
   await writeFile(gitConfig, '')
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
   expect((await broken()).build).toEqual({ done: 1, broken: 'identity' })
-  expect(c.waiting()).toEqual([{ id: `case:${id}:broken:1:identity`, key: 'committee:' + id, title: `「${name}」没建成，停在半路`, body: '打开看看停在哪一步，处理好以后点「继续创建」。' }])
+  expect(c.waiting()).toEqual([{ id: `case:${id}:broken:1:identity`, key: 'committee:' + id, title: `「${name}」没建成，停在半路`, body: '打开看看停在哪一步，处理好以后点「继续创建」。', at: expect.any(Number) }])
   expect((await c.read())!.waiting).toEqual([id])
   await c.shutdown()
   const product = join(dir, '产品说明.md')
@@ -951,71 +1038,15 @@ it('清单不可写时停在第三步；目录被替换后拒绝继续，恢复�
   expect(await readFile(list, 'utf8')).toBe(text)
 })
 
-it('群已登记但进度未保存，继续时不重复登记或写入长期要求', async () => {
-  const { c, id, name, dir, groups, broken, wait, key, store } = await building()
-  const register = groups.registerProject.bind(groups)
-  vi.spyOn(groups, 'registerProject').mockImplementationOnce(async (...args) => {
-    await register(...args)
-    throw new Error('登记后中断，输入为整理')
-  })
-  expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  expect((await broken()).build).toEqual({ done: 3, broken: 'other' })
-  const folder = join(store, id)
-  const records = (await readdir(folder)).filter(file => /^build-error-.*\.txt$/u.test(file))
-  expect(records).toHaveLength(1)
-  const detail = await readFile(join(folder, records[0]!), 'utf8')
-  expect(detail).toContain('Error: 登记后中断')
-  expect(detail).not.toContain('整理')
-  expect((await stat(join(folder, records[0]!))).mode & 0o777).toBe(0o600)
-  expect(await readFile(join(folder, 'case.json'), 'utf8')).not.toContain('登记后中断')
-  expect(await c.resume(id)).toBe(true)
-  await wait(id, 'started')
-  expect((await groups.groups())!.groups.map(g => g.key)).toEqual([key])
-  expect((await groups.chat(key))!.messages.filter(m => m.kind === 'note')).toHaveLength(1)
-})
-
-it('首条任务失败后继续，已送达但未保存进度的任务重启也不重复发送', async () => {
-  const { c, id, name, dir, groups, host, broken, wait, key, path, start } = await building()
-  const send = vi.spyOn(groups, 'say')
-  for (const result of ['not-installed', 'signed-out', 'full', 'failed'] as const) {
-    send.mockResolvedValueOnce(result)
-    expect(await (result === 'not-installed' ? c.approve(id, name, dirname(dir)) : c.resume(id))).toBe(true)
-    expect((await broken()).build).toEqual({ done: 4, broken: 'claude' })
-    expect(c.forGroup(key)?.step).toBe(0)
-  }
-  const saved = JSON.parse(await readFile(path, 'utf8'))
-  expect(await c.resume(id)).toBe(true)
-  await wait(id, 'started')
-  await until(async () => expect(await host.texts()).toHaveLength(1))
-  await c.shutdown()
-  delete saved.build.broken
-  // 旧版批准、升级以后才建完的：记录里没有进度，建完时补上，不用再问他做到第几阶段。
-  delete saved.approved.progress
-  await writeFile(path, JSON.stringify(saved))
-  const next = start()
-  await next.initialize()
-  expect(JSON.parse(await readFile(path, 'utf8')).build).toEqual({ done: 4, broken: 'quit' })
-  expect(await next.resume(id)).toBe(true)
-  await wait(id, 'started', next)
-  expect(next.stageOf(key)!.approved.progress).toEqual({ version: 1, passed: [], started: { 0: id + ':' + saved.approved.at } })
-  expect(await host.texts()).toHaveLength(1)
-  expect((await groups.chat(key))!.messages.filter(m => m.from === 'me')).toHaveLength(1)
-})
-
 it('创建中退出，重启停在断点，重做已完成的提交和清单也只有一份', async () => {
   const { c, id, name, dir, path, changed, start, git, list, wait } = await building()
   const table = '项目 | 说明\n--- | ---\n'
   await writeFile(list, table)
-  let shutdown: Promise<void> | undefined
-  changed.mockImplementation(() => {
-    if (JSON.parse(readFileSync(path, 'utf8')).build?.done === 3) shutdown ??= c.shutdown()
-  })
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  // 建文件夹、提交要起好几个程序，电脑忙的时候一秒不够。
-  await vi.waitFor(() => expect(shutdown).toBeDefined(), { timeout: 20_000 })
-  await shutdown
+  await wait(id, 'started')
+  await c.shutdown()
   const saved = JSON.parse(await readFile(path, 'utf8'))
-  expect(saved.build).toEqual({ done: 3, broken: 'quit' })
+  saved.stage = 'building'
   const previous = await readFile(list, 'utf8')
   expect(previous).toBe(table + '| 资料册 | 整理 \\| 资料 按 \\*类型\\* 查找 |\n')
   saved.build = { done: 1 }
@@ -1028,7 +1059,7 @@ it('创建中退出，重启停在断点，重做已完成的提交和清单也�
   expect(git('rev-list', '--count', 'HEAD')).toBe('1')
 })
 
-it('确认位置改变时拒绝并通知刷新，文件夹已移走但同路径群仍在时也拒绝', async () => {
+it('确认位置改变时拒绝并通知刷新，文件夹已移走但会话还在用该目录时也拒绝', async () => {
   const { c, id, dir, name, changed, state } = await building()
   state.folders = [join(dirname(dir), '另一个位置', '项目')]
   changed.mockClear()
@@ -1039,35 +1070,14 @@ it('确认位置改变时拒绝并通知刷新，文件夹已移走但同路径�
   expect(await c.approve(id, name, dirname(dir))).toBe(false)
 })
 
-it('只在中断时可返回立项书，保留原目录和群，允许换名重批', async () => {
-  const { c, id, dir, name, groups, broken, wait, key } = await building()
-  vi.spyOn(groups, 'say').mockResolvedValueOnce('failed')
-  expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  expect(await c.back(id)).toBe(false)
-  await broken()
-  expect(await c.back(id)).toBe(true)
-  const ready = await wait(id, 'ready')
-  expect(ready.approved).toBeUndefined()
-  expect(ready.build).toBeUndefined()
-  expect(c.forGroup(key)).toBeUndefined()
-  expect(await readFile(join(dir, '产品说明.md'), 'utf8')).toContain(name)
-  expect(await c.shelve(id)).toBe(true)
-  expect(await c.approve(id, name + '新版', dirname(dir))).toBe(true)
-  await wait(id, 'started')
-  expect((await groups.groups())!.groups.map(group => group.key).sort()).toEqual([key + '新版'])
-  expect(await c.back(id)).toBe(false)
-})
-
 it('磁盘无法保存中断状态时仍通知界面，修复后可直接继续', async () => {
-  const { c, id, dir, name, groups, path, wait, broken, changed } = await building()
-  vi.spyOn(groups, 'registerProject').mockImplementationOnce(async () => {
-    await rename(path, path + '.备份')
-    await mkdir(path)
-    changed.mockClear()
-    throw new Error('无法登记')
+  const { c, id, dir, name, path, wait, broken, changed } = await building()
+  changed.mockImplementationOnce(() => {
+    renameSync(path, path + '.备份')
+    mkdirSync(path)
   })
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  expect((await broken()).build).toEqual({ done: 3, broken: 'other' })
+  expect((await broken()).build).toMatchObject({ broken: 'other' })
   expect(changed).toHaveBeenCalled()
   await rm(path, { recursive: true })
   expect(await c.resume(id)).toBe(true)
@@ -1081,7 +1091,8 @@ it('提交钩子挂起不阻塞其他立项，退出超时终止 Git 并保留�
   await writeFile(gitConfig, identity + '[core]\nhooksPath = "' + home + '"\n')
   await writeFile(join(home, 'pre-commit'), '#!/bin/sh\necho $$ > "$HOME/钩子"\nexec sleep 5\n', { mode: 0o700 })
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  const pid = await vi.waitFor(async () => Number(await readFile(join(home, '钩子'), 'utf8')), { timeout: 4000 })
+  // 文件先建好、编号后写进去，读到空的就再等。
+  const pid = await vi.waitFor(async () => { const n = Number(await readFile(join(home, '钩子'), 'utf8')); expect(n).toBeGreaterThan(0); return n }, { timeout: 4000 })
   const start = Date.now()
   expect(await c.shelve(other)).toBe(true)
   await c.shutdown()
@@ -1090,231 +1101,108 @@ it('提交钩子挂起不阻塞其他立项，退出超时终止 Git 并保留�
   expect(JSON.parse(await readFile(path, 'utf8')).build).toEqual({ done: 1, broken: 'quit' })
 })
 
-it('退出期限内完成当前步骤时先记下进度，未送出的任务留待用户继续', async () => {
-  const { c, id, name, dir, groups, path, key } = await building()
-  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
-  const register = groups.registerProject.bind(groups)
-  vi.spyOn(groups, 'registerProject').mockImplementationOnce(async (...args) => {
-    const result = await register(...args)
-    entered.resolve()
-    await release.promise
-    return result
-  })
-  const send = vi.spyOn(groups, 'say')
-  expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  await entered.promise
-  const stopped = c.shutdown()
-  release.resolve()
-  await stopped
-  expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ approved: { key }, build: { done: 4, broken: 'quit' } })
-  expect(send).not.toHaveBeenCalled()
+it('读得出 7.4.0 和更早的记录：已开工的算交接过，没建完的从写文档接着做，只等确认调研的转过去', () => {
+  const old = (stage: 'building' | 'started', done: number, step: number | undefined = 0) => { const item = committeeCase('started'); return { ...item, stage, approved: { ...item.approved, step, key: 'dir:/shop/网店' }, build: { done } } }
+  const started = old('started', 5)
+  expect(validCase(started, started.id)).toBe(true)
+  expect(started).toMatchObject({ build: { done: 3 }, approved: { handoff: { openedAt: 1 } } })
+  expect(started.approved).not.toHaveProperty('step')
+  // 存成新格式再读，不再改一遍。
+  const again = structuredClone(started)
+  expect(validCase(again, again.id)).toBe(true)
+  expect(again).toEqual(started)
+  for (const [done, now] of [[0, 0], [1, 1], [2, 1], [3, 1], [4, 1]]) {
+    const item = old('building', done!)
+    expect([validCase(item, item.id), item.build.done]).toEqual([true, now])
+  }
+  // 新格式里建到一半的不动。
+  const fresh = { ...committeeCase('started'), stage: 'building' as const, build: { done: 2 } }
+  expect([validCase(fresh, fresh.id), fresh.build.done]).toEqual([true, 2])
+  const asking = { ...committeeCase('asking'), research: { question: '有没有现成的', deep: false, state: 'draft' } }
+  expect([validCase(asking, asking.id), asking.stage]).toEqual([true, 'confirming'])
 })
 
-it('岗位修改独立校验，串行保存；已开的对话和副本使用同一份项目分工，批准记录不变', async () => {
-  const { c, host, groups, state, key, id, name, dir, wait, start, notify } = await building()
-  Reflect.get(groups, 'options').forGroup = (key: string) => c.forGroup(key)
-  const global = join(host.home, 'agent-tools/roles.json')
-  await mkdir(dirname(global), { recursive: true })
-  const raw = JSON.stringify({ version: 1, note: '保留', roles: { 'agy-plan': { model: '原样' }, 'codex-write': { context: 200000 }, 'codex-review': { effort: 'low' } } })
-  await writeFile(global, raw)
-  const lead = { agent: 'claude', model: 'fable', effort: 'default' }
-  const test = { agent: 'antigravity', model: 'gemini-4-carbon', effort: 'high' }
-  expect(await c.setProjectBot(id, 'lead', lead)).toBe(false)
-  for (const kind of ['ui', 'test', 'copy']) expect(await c.setBot(id, kind, 'add')).toBe(true)
-  expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  const initial = await wait(id, 'started')
-  const file = await until(async () => (await host.calls())[0]!.rolesFile)
-  const roles = async () => JSON.parse(await readFile(file, 'utf8')).roles
-  expect(await roles()).toMatchObject({ 'codex-write': { model: 'alpha', effort: 'high', context: 200000 },
-    'codex-read': { model: 'alpha' }, 'agy-copy': { model: 'gemini-4-carbon-high' }, 'agy-plan': { model: '原样' } })
-  expect((await roles())['codex-review']).toEqual({ model: 'gemini-4-carbon-high' })
-  const saved = await readFile(file)
-  await until(() => expect(groups.count).toBe(0))
-  for (const [kind, choice] of [['lead', test], ['lead', { ...lead, effort: 'bad' }], ['lead', { ...lead, model: 'bad' }],
-    ['lead', { ...lead, context: 1 }], ['lead', { ...lead, write: true }], ['ui', { ...lead, context: 0 }], ['backend', test],
-    ['review', { agent: 'codex', model: 'alpha', effort: 'high' }], ['test', 'remove'], ['unknown', lead]]) {
-    expect(await c.setProjectBot(id, kind, choice)).toBe(false)
-  }
-  state.closed = ['antigravity']
-  expect(await c.setProjectBot(id, 'test', test)).toBe(false)
-  state.closed = []
-  expect(await readFile(file)).toEqual(saved)
-  notify.mockClear()
-  expect(await groups.say(key, '一直干')).toBe('ok')
-  await until(async () => expect((await host.texts()).at(-1)).toContain('一直干'))
-  expect(await Promise.all([c.setProjectBot(id, 'lead', { ...lead, context: 300000 }), c.setProjectBot(id, 'ui', { ...lead, model: 'opus' }),
-    c.setProjectBot(id, 'test', test), c.setProjectBot(id, 'test', test)])).toEqual([true, true, true, true])
-  expect(notify).not.toHaveBeenCalled()
-  expect(await roles()).toMatchObject({ 'claude-lead': { model: 'fable', context: 300000 }, 'claude-ui': { model: 'opus' }, 'agy-read': { model: 'gemini-4-carbon-high' } })
-  const current = await wait(id, 'started', start())
-  expect(current.proposal).toEqual(initial.proposal)
-  expect(current.approved!.bots).toEqual(c.forGroup(key)!.proposal.bots)
-  const messages = (await groups.chat(key))!.messages
-  expect(messages.find(m => m.kind === 'note')!.text).toContain('测试（Antigravity')
-  expect(messages.filter(m => m.text.includes('改成了') && m.text.startsWith('测试'))).toHaveLength(1)
-  expect(await groups.say(key, '继续')).toBe('ok')
-  await until(async () => expect((await host.texts()).at(-1)).toContain('岗位分工已更新'))
-  expect(await host.calls()).toHaveLength(1)
-  await until(() => expect(groups.count).toBe(0))
-  expect(await groups.say(key, '下一件')).toBe('ok')
-  await until(async () => expect(await host.calls()).toHaveLength(2))
-  const last = (await host.calls()).at(-1)!
-  expect(last.args).toContain('fable')
-  expect(last.args.join(' ')).toContain('model 填 opus')
-  expect(last.limit).toBe('300000')
-  const thing = await groups.openThing(key, '另做一件')
-  expect(thing.state).toBe('ok')
-  await until(async () => expect((await host.calls()).at(-1)!.cwd).not.toBe(dir))
-  expect((await host.calls()).at(-1)).toMatchObject({ rolesFile: file, limit: '300000' })
-  expect(await readFile(global, 'utf8')).toBe(raw)
-})
-
-it('首项任务已送达、进度没存上，退回改过再批准会把新要求发出去；同一次批准里继续创建不重发，旧版编号也认', async () => {
-  const { c, id, name, dir, path, groups, broken, wait, key, host, dispute, state } = await building()
-  const real = groups.say.bind(groups), say = vi.spyOn(groups, 'say')
-  const lost = () => say.mockImplementationOnce(async (...args) => {
-    const sent = await real(...args as Parameters<typeof real>)
-    await rm(path); await mkdir(path)
-    return sent
-  })
-  const mine = async () => (await groups.chat(key))!.messages.filter(m => m.from === 'me')
-  const note = '立项书改过，以新的产品说明为准。'
-  for (const round of [1, 2, 3]) {
-    lost()
-    expect(await c.approve(id, name, dirname(dir))).toBe(true)
-    await broken()
-    await rm(path, { recursive: true })
-    await until(() => expect(groups.count).toBe(0))
-    // 已经送达的，同一次批准里点「继续创建」不再发。
-    lost()
-    expect(await c.resume(id)).toBe(true)
-    await wait(id, item => !item.build?.broken)
-    await broken()
-    await rm(path, { recursive: true })
-    await until(() => expect(groups.count).toBe(0))
-    const sent = await mine()
-    expect(sent.map(m => m.text.startsWith(note))).toEqual([false, true, true].slice(0, round))
-    // 编号原样交给 Claude Code，要是标准 UUID；每次批准各是各的。
-    for (const m of sent) expect(m.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
-    expect(new Set(sent.map(m => m.id)).size).toBe(round)
-    expect(await host.texts()).toHaveLength(round)
-    expect((await host.texts()).at(-1)).toContain('请按「产品说明.md」做第一阶段')
-    expect(await c.back(id)).toBe(true)
-    await wait(id, 'ready')
-    expect(await c.pick(id, dispute.id, dispute.options[round % 2]!.id)).toBe(true)
-    state.now += 60_000
-  }
-  // 旧版拿立项编号，或立项编号加批准时间，当消息编号：升级前已经送达、只差记进度的，升级后继续创建也不重发。
-  for (const old of [(at: number) => `${id}:${at}`, () => id]) {
-    say.mockResolvedValueOnce('failed')
-    expect(await c.approve(id, name, dirname(dir))).toBe(true)
-    await broken()
-    const at = JSON.parse(await readFile(path, 'utf8')).approved.at
-    await groups['post'](key, { id: old(at), at, from: 'me', kind: 'say', text: '旧版发的' } as never)
-    if (old(at) !== id) lost()
-    expect(await c.resume(id)).toBe(true)
-    await wait(id, item => item.stage === 'started' || !item.build?.broken)
-    if (old(at) === id) break
-    await broken()
-    await rm(path, { recursive: true })
-    expect(await host.texts()).toHaveLength(3)
-    expect(await c.back(id)).toBe(true)
-    await wait(id, 'ready')
-    expect(await c.pick(id, dispute.id, dispute.options[0]!.id)).toBe(true)
-    state.now += 60_000
-  }
-  await wait(id, 'started')
-  expect(await host.texts()).toHaveLength(3)
-}, 60_000)
-
-it('群消息写入失败，分工文件和立项记录一起退回', async () => {
-  const { c, host, groups, key, id, name, path, dir, wait } = await building()
-  Reflect.get(groups, 'options').forGroup = (key: string) => c.forGroup(key)
-  await c.approve(id, name, dirname(dir))
-  await wait(id, 'started')
-  await until(async () => expect((await groups.groups())!.groups[0]!.busy).toBe(false))
-  const file = await until(async () => (await host.calls())[0]!.rolesFile)
-  const before = await Promise.all([readFile(file), readFile(path)])
-  const log = join(host.store, (await readdir(host.store)).find(name => name.endsWith('.jsonl'))!)
-  await rename(log, log + '.bak')
-  await mkdir(log)
-  expect(await c.setProjectBot(id, 'lead', { agent: 'claude', model: 'fable', effort: 'default' })).toBe(false)
-  expect(await Promise.all([readFile(file), readFile(path)])).toEqual(before)
-  expect(c.forGroup(key)?.changed).toBeUndefined()
-  expect((await groups.chat(key))!.messages.some(m => m.text.includes('改成了'))).toBe(false)
-})
-
-it('分工随对话登记，重开不重复，再改才通知，新对话和副本只在交接里带一次', async () => {
-  const { c, host, groups, id, key, dir, name, wait } = await building()
-  const bind = (g: typeof groups) => { Reflect.get(g, 'options').forGroup = (k: string) => c.forGroup(k) }
-  bind(groups)
+it('旧版已结项的项目改立项书再批准，原来的验收记录和结项时间还在', async () => {
+  const { c, id, name, dir, path, wait, start } = await building()
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
   await wait(id, 'started')
-  await until(() => expect(groups.count).toBe(0))
-  const change = (model: string) => c.setProjectBot(id, 'lead', { agent: 'claude', model, effort: 'default' })
-  const send = async (g: typeof groups, text: string) => {
-    expect(await g.say(key, text)).toBe('ok')
-    await until(async () => expect((await host.texts()).at(-1)).toContain(text))
-    await until(() => expect(g.count).toBe(0))
-    const sent = (await host.texts()).at(-1)!
-    // 不管前面加了什么，总览里只显示他说的这句。
-    expect(humanText(sent, 'claude')).toBe(text)
-    return sent
-  }
-  expect(await change('fable')).toBe(true)
-  expect(await send(groups, '第二轮')).toContain('岗位分工已更新')
-  await groups.shutdown()
-  const again = host.open()
-  bind(again)
-  expect.soft(await send(again, '第三轮')).not.toContain('岗位分工已更新')
-  expect(await change('opus')).toBe(true)
-  expect(await send(again, '第四轮')).toContain('岗位分工已更新')
-  await again.shutdown()
-  const session = JSON.parse(await readFile(join(host.store, 'groups.json'), 'utf8'))[key].session
-  await rm(join(host.project, session + '.jsonl'))
-  const fresh = host.open()
-  bind(fresh)
-  const next = await send(fresh, '第五轮')
-  expect(next).toMatch(/^本项目以/u)
-  expect(next).toContain('模型 opus')
-  expect((await fresh.openThing(key, '单独做')).state).toBe('ok')
-  await until(async () => expect((await host.texts()).at(-1)).toContain('单独做'))
-  const copy = (await host.texts()).at(-1)!
-  expect(copy).toContain('模型 opus')
-  expect(copy).not.toContain('岗位分工已更新')
-  expect(humanText(copy, 'claude')).toBe('单独做')
-})
-
-it('首项任务失败退回后保留登记和消息，只有原立项可同名接回一个项目', async () => {
-  const { c, id, name, dir, host, groups, broken, wait, key, start, state } = await building()
-  vi.spyOn(groups, 'say').mockResolvedValueOnce('failed')
-  expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  await broken()
-  const messages = (await groups.chat(key))!.messages
-  expect(await c.back(id)).toBe(true)
-  expect.soft(JSON.parse(await readFile(join(host.store, 'groups.json'), 'utf8'))[key]).toEqual({ dir, added: name })
-  expect.soft((await groups.groups())!.groups).toEqual([])
   await c.shutdown()
+  const saved = JSON.parse(await readFile(path, 'utf8'))
+  const former = { ...saved.approved, key: 'dir:' + dir, step: 1, progress: { passed: [{ step: 0, at: 5, digest: 'a', lines: ['能搜到'] }], started: {}, closedAt: 9 } }
+  await writeFile(path, JSON.stringify({ ...saved, approved: former, build: { done: 5 } }))
   const next = start()
-  state.folders = await groups.folders()
-  expect(await next.checkName(name, '12345678-0000-4000-8000-000000000001')).toBe('taken')
-  const marker = join(dir, '.git/monitor-case')
-  await writeFile(marker, '另一个编号')
-  expect(await next.checkName(name, id)).toBe('taken')
-  expect(await next.approve(id, name, dirname(dir))).toBe(false)
-  await writeFile(marker, id)
-  expect(await next.checkName(name, id)).toBe('ok')
+  expect((await wait(id, 'started', next)).approved).not.toHaveProperty('progress')
+  expect(await next.back(id)).toBe(true)
   expect(await next.approve(id, name, dirname(dir))).toBe(true)
-  await wait(id, 'started', next)
-  expect((await groups.groups())!.groups.map(g => g.key)).toEqual([key])
-  expect((await groups.chat(key))!.messages.filter(m => m.kind === 'note')).toEqual(messages)
+  expect(await wait(id, 'started', next)).not.toHaveProperty('formerApproval')
+  expect(JSON.parse(await readFile(path, 'utf8')).formerApproval).toEqual(former)
 })
 
-it.each(['', '没提交', '已提交'])('退回后改了立项书再用原名批准，产品说明和立项通知换成新的，用户改过的文件保留 %s', async edited => {
-  const { c, id, name, dir, git, groups, broken, wait, key, dispute } = await building()
-  vi.spyOn(groups, 'say').mockResolvedValueOnce('failed')
+it('换岗只提交员工配置，批准原稿和其他暂存内容不动，手改后拒绝覆盖', async () => {
+  const { c, id, name, dir, wait, git, start } = await building()
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  await broken()
+  await wait(id, 'started')
+  await writeFile(join(dir, '其他'), '另有修改')
+  git('add', '其他')
+  const choice = { agent: 'claude', model: 'fable', effort: 'default' }
+  expect(await c.setProjectBot(id, 'lead', choice)).toBe('ok')
+  expect(git('-c', 'core.quotePath=false', 'diff', '--name-only', 'HEAD~', 'HEAD')).toBe('员工配置.md')
+  expect(git('-c', 'core.quotePath=false', 'diff', '--cached', '--name-only')).toBe('其他')
+  const file = join(dir, '员工配置.md')
+  expect(await readFile(file, 'utf8')).toContain('fable')
+  await c.shutdown()
+  const next = start(), item = await wait(id, 'started', next)
+  expect(item.proposal!.bots[0]!.model).toBe('opus')
+  expect(item.approved!.bots![0]!.model).toBe('fable')
+  await writeFile(file, '用户分工')
+  expect(await next.setProjectBot(id, 'lead', { ...choice, model: 'opus' })).toBe('edited')
+  expect(await readFile(file, 'utf8')).toBe('用户分工')
+  expect((await next.read())!.cases[0]!.approved).toMatchObject({ kept: ['员工配置.md'], bots: item.approved!.bots })
+})
+
+it('交接按目录查主会话，两次同时打开只处理一次，草稿等到会话出现才算接手，退回再批准保留交接', async () => {
+  const { c, id, name, dir, wait, state, openExternal, openPath, findSession, dispute, git } = await building()
+  expect(await c.approve(id, name, dirname(dir))).toBe(true)
+  await wait(id, 'started')
+  expect(openExternal).not.toHaveBeenCalled()
+  expect(await c.openFolder(dir)).toBe(false)
+  expect(await c.openFolder(id)).toBe(true)
+  expect(openPath).toHaveBeenCalledExactlyOnceWith(dir)
+  findSession.mockResolvedValue({ id: 'claude:打不开', open: async () => false })
+  expect(await c.handoff(id)).toBe('failed')
+  expect((await c.read())!.cases[0]!.approved).not.toHaveProperty('handoff')
+  expect(openExternal).not.toHaveBeenCalled()
+  findSession.mockResolvedValue(undefined)
+  openExternal.mockRejectedValueOnce(new Error('未安装'))
+  expect(await c.handoff(id)).toBe('failed')
+  expect((await c.read())!.cases[0]!.approved).not.toHaveProperty('handoff')
+  openExternal.mockClear()
+  expect(await Promise.all([c.handoff(id), c.handoff(id)])).toEqual(['opened', 'opened'])
+  expect(openExternal).toHaveBeenCalledExactlyOnceWith('claude://code/new?folder=' + encodeURIComponent(dir) + '&q=' + encodeURIComponent(openingText(name)))
+  expect((await c.read())!.cases[0]!.approved!.handoff).toEqual({ openedAt: state.now })
+  const open = vi.fn(async () => true)
+  findSession.mockResolvedValue({ id: 'claude:项目会话', open })
+  const handoff = { openedAt: state.now, session: 'claude:项目会话' }
+  expect((await c.read())!.cases[0]!.approved!.handoff).toEqual(handoff)
+  expect(open).not.toHaveBeenCalled()
+  expect(await c.handoff(id)).toBe('existing')
+  expect(findSession).toHaveBeenLastCalledWith(dir, true)
+  expect(open).toHaveBeenCalledOnce()
+  expect(await c.back(id)).toBe(true)
+  state.now += 100
+  await c.pick(id, dispute.id, dispute.options[0]!.id)
+  expect(await c.approve(id, name, dirname(dir))).toBe(true)
+  expect((await wait(id, 'started')).approved).toMatchObject({ dir, handoff })
+  expect(git('show', 'HEAD:产品说明.md')).toContain('如何保存 — 本地')
+  await writeFile(join(dir, '.git/monitor-case'), '其他立项')
+  expect(await c.openFolder(id)).toBe(false)
+  expect(await c.handoff(id)).toBe('failed')
+})
+
+it.each(['', '没提交', '已提交'])('退回后改了立项书再用原名批准，产品说明和员工配置换成新的，用户改过的文件保留 %s', async edited => {
+  const { c, id, name, dir, git, broken, wait, dispute } = await building()
+  expect(await c.approve(id, name, dirname(dir))).toBe(true)
+  await wait(id, 'started')
   const file = join(dir, '产品说明.md'), before = await readFile(file, 'utf8')
   expect(before).toContain('在线')
   expect(await c.back(id)).toBe(true)
@@ -1328,16 +1216,14 @@ it.each(['', '没提交', '已提交'])('退回后改了立项书再用原名批
   if (edited) expect(after).toBe('我自己写的')
   else {
     expect(after).not.toBe(before)
-    expect(after).not.toContain('## 分歧选择\n\n以下为负责人批准的选择。与上文不一致时，以这里为准。\n\n- 如何保存 — 在线')
-    expect(after).toContain('岗位分工（2 个岗位）')
+    expect(after).toContain('如何保存 — 本地')
   }
   expect(git('status', '--porcelain')).toBe(edited === '没提交' ? 'M "' + git('ls-files', '--', '产品说明.md').replaceAll('"', '') + '"' : '')
-  Reflect.get(groups, 'options').forGroup = (k: string) => c.forGroup(k)
-  expect((await groups.chat(key))!.messages.filter(m => m.kind === 'note').map(m => m.text)).toEqual([expect.not.stringContaining('审查')])
+  expect((await c.read())!.cases[0]!.approved!.kept).toEqual(edited ? ['产品说明.md'] : undefined)
 })
 
-it.each(['写规则', '记清单', '退出'])('断在登记项目群之前也能退回，改完用原名接回同一个文件夹，沿用最新内容：%s', async at => {
-  const { c, id, name, dir, git, gitConfig, identity, list, start, broken, wait, dispute, state, groups } = await building()
+it.each(['写规则', '记清单', '退出'])('创建中断也能退回，改完用原名接回同一个文件夹，沿用最新内容：%s', async at => {
+  const { c, id, name, dir, git, gitConfig, identity, list, start, broken, wait, dispute, state } = await building()
   if (at === '记清单') { await writeFile(list, '| 项目 |\n| --- |\n'); await mkdir(list + '.lock') }
   else await writeFile(gitConfig, '')
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
@@ -1356,15 +1242,12 @@ it.each(['写规则', '记清单', '退出'])('断在登记项目群之前也能
   expect(git('show', 'HEAD:产品说明.md')).toContain('如何保存 — 本地')
   expect(git('status', '--porcelain')).toBe('')
   expect((await readdir(dirname(dir))).filter(entry => entry !== 'README.md')).toEqual([name])
-  state.folders = await groups.folders()
-  expect(state.folders).toEqual([dir])
 })
 
-it.each([false, true])('接回后又断在写规则，再退回仍能用原名，接回的还是同一个群（中途自己改过文件：%s）', async edited => {
-  const { c, id, name, dir, git, gitConfig, identity, groups, broken, wait, dispute, key } = await building()
-  vi.spyOn(groups, 'say').mockResolvedValueOnce('failed')
+it.each([false, true])('接回后又断在写规则，再退回仍能用原名，接回的还是同一个目录（中途自己改过文件：%s）', async edited => {
+  const { c, id, name, dir, git, gitConfig, identity, broken, wait, dispute } = await building()
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  await broken()
+  await wait(id, 'started')
   expect(await c.back(id)).toBe(true)
   expect(await c.pick(id, dispute.id, dispute.options[0]!.id)).toBe(true)
   await writeFile(gitConfig, '')
@@ -1381,10 +1264,9 @@ it.each([false, true])('接回后又断在写规则，再退回仍能用原名�
   const text = await readFile(file, 'utf8')
   if (edited) expect(text).toBe('我自己写的')
   else {
-    expect(text).toContain('岗位分工（2 个岗位）')
+    expect(text).toContain('如何保存 — 本地')
     expect(git('status', '--porcelain')).toBe('')
   }
-  expect((await groups.groups())!.groups.map(group => group.key)).toEqual([key])
 })
 
 it('换过名字又断一次，两个名字都能接回自己建的文件夹，别人的和照抄标记的都不接', async () => {
@@ -1420,25 +1302,10 @@ it('换过名字又断一次，两个名字都能接回自己建的文件夹，�
   await next.shutdown()
 })
 
-it('以前退回时只记了一个文件夹的立项，升级后仍能用原名接回', async () => {
-  const { c, id, name, dir, gitConfig, start, broken, path } = await building()
-  await writeFile(gitConfig, '')
-  expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  await broken()
-  expect(await c.back(id)).toBe(true)
-  await c.shutdown()
-  const { returnedDirs, ...saved } = JSON.parse(await readFile(path, 'utf8'))
-  await writeFile(path, JSON.stringify({ ...saved, returnedDir: dir }))
-  const next = start()
-  expect(await next.checkName(name, id)).toBe('ok')
-  await next.shutdown()
-})
-
 it('接回后断在写规则，修好直接继续，项目里不留下像是撤回的暂存', async () => {
-  const { c, id, name, dir, git, gitConfig, identity, groups, broken, wait, dispute } = await building()
-  vi.spyOn(groups, 'say').mockResolvedValueOnce('failed')
+  const { c, id, name, dir, git, gitConfig, identity, broken, wait, dispute } = await building()
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
-  await broken()
+  await wait(id, 'started')
   expect(await c.back(id)).toBe(true)
   expect(await c.pick(id, dispute.id, dispute.options[0]!.id)).toBe(true)
   await writeFile(gitConfig, '')
@@ -1454,44 +1321,37 @@ it('改立项书时那一家的模型清单没取到，使用者选好的岗位�
   const { c, config, wait } = await fixture({ 汇总立项书: { ...book, disputes: [] } })
   const id = (await c.begin('测试', []))!
   await wait(id, 'ready')
-  const mine = { agent: 'antigravity', model: 'gemini-4-carbon', effort: 'high' }
+  const mine = { agent: 'codex', model: 'alpha', effort: 'high' }
   expect(await c.setBot(id, 'review', mine)).toBe(true)
   await config({ 修改立项书: { ...book, disputes: [], bots: [bot('lead', 'claude', 'opus'), bot('backend'), { ...bot('review'), ...mine }], done: [...book.done, '检查'], changes: ['增加检查'] } })
-  const kept = settings.models.antigravity
-  settings.models.antigravity = []
+  const kept = settings.models.codex
+  settings.models.codex = []
   try {
     expect(await c.revise(id, '加一条成功标准')).toBe(true)
     const next = (await wait(id, item => item.proposal?.version === 2)).proposal!
     expect(next.bots.find(b => b.kind === 'review')).toMatchObject(mine)
     expect(next.bots.filter(b => b.changed)).toEqual([])
     expect(next.changes).toEqual(['增加检查'])
-  } finally { settings.models.antigravity = kept }
+  } finally { settings.models.codex = kept }
 })
 
-it('改立项书时程序换了岗位：写进改了什么并标成刚改的；交回的和上一版一样就不标', () => {
+it('改立项书时纠正旧审查人并交代原因，换模型后只标记改过的岗位', () => {
   const plain = { ...book, disputes: [], changes: ['改名'] }
-  const old = proposal(plain, settings, { antigravity: {} } as never)
-  expect(old.bots.map(b => [b.agent, b.changed])).toEqual([['claude', undefined], ['codex', undefined], ['antigravity', undefined]])
-  expect(old.changes).toEqual([])
-  const bots = [bot('lead', 'claude', 'opus'), bot('backend'), bot('review', 'antigravity', 'gemini-4-carbon')]
-  const next = (rows: unknown[], models = settings.models, off: ('codex' | 'antigravity')[] = []) =>
-    proposal({ ...plain, bots: rows }, { ...settings, models }, { antigravity: {} } as never, old, off)
-  expect(next(bots)).toMatchObject({ changes: ['改名'] })
-  expect(next(bots).bots.some(b => b.changed)).toBe(false)
-  // 关掉了、型号没了、清单没取到又不是上一版那一个、两个岗位撞到同一家。
-  const closed = next(bots, { ...settings.models, antigravity: [] }, ['antigravity'])
-  expect(closed.changes[1]).toBe('review由 Antigravity 换成 Claude Code，因为 Antigravity 已在设置中关闭。')
-  expect(closed.bots.map(b => b.changed)).toEqual([undefined, undefined, true])
-  const gone = next(bots, { ...settings.models, antigravity: [{ id: 'gemini-4-new', name: '新模型', efforts: ['high'] }] })
-  expect(gone.bots[2]).toMatchObject({ agent: 'antigravity', model: 'gemini-4-new', changed: true })
-  expect(gone.changes[1]).toBe('review的模型由 gemini-4-carbon 换成 新模型，因为原来的模型已不在清单里。')
-  const clash = next([bots[0], { ...bots[2], kind: 'backend', name: 'backend' }, bots[2]])
-  expect(clash.bots.map(b => b.agent)).toEqual(['claude', 'antigravity', 'codex'])
-  expect(clash.changes[1]).toBe('review由 Antigravity 换成 Codex，因为功能开发和审查不能由同一家承担。')
-  // 使用者要求换的由汇总的那家自己写进改动，程序只标出来，不重复说。
-  const asked = next([bots[0], { ...bot('backend', 'antigravity', 'gemini-4-carbon') }, bot('review', 'codex', 'alpha')])
-  expect(asked.changes).toEqual(['改名'])
-  expect(asked.bots.map(b => b.changed)).toEqual([undefined, true, true])
+  const old = proposal(plain, settings, {})
+  const revised = proposal(plain, settings, {}, old)
+  expect(revised.changes).toEqual(['改名'])
+  expect(revised.bots.some(b => b.changed)).toBe(false)
+  const previous = bot('review', 'antigravity', 'gemini-4-carbon')
+  Object.assign(old.bots[2]!, previous)
+  const next = proposal({ ...plain, bots: [...book.bots.slice(0, 2), previous] }, settings, {}, old)
+  expect(next.bots.map(b => b.agent)).toEqual(['claude', 'codex', 'codex'])
+  expect(next.bots.map(b => b.changed)).toEqual([undefined, undefined, true])
+  expect(next.changes[1]).toContain('review由 Antigravity 换成 Codex')
+  const local = structuredClone(settings)
+  local.models.codex = [{ id: '新型号', name: '新模型', efforts: ['high'] }]
+  const gone = proposal(plain, local, {}, next)
+  expect(gone.bots[2]).toMatchObject({ agent: 'codex', model: '新型号', changed: true })
+  expect(gone.changes).toContain('review的模型由 alpha 换成 新模型，因为原来的模型已不在清单里。')
 })
 
 it('立项书生成、备选、手动改派和项目改派均排除脚本不认的审查模型', async () => {
@@ -1502,27 +1362,445 @@ it('立项书生成、备选、手动改派和项目改派均排除脚本不认�
   const candidate = bot('review', 'antigravity', bad.id)
   for (const bots of [[book.bots[0], candidate], [book.bots[0]]]) {
     const p = proposal({ ...book, disputes: [], bots }, local, { antigravity: {} } as never)
-    expect.soft([...p.bots, ...p.spares].find(b => b.kind === 'review')!.model).toBe('gemini-4-carbon')
+    expect.soft([...p.bots, ...p.spares].find(b => b.kind === 'review')!.model).toBe('alpha')
   }
   const { c, id, name, dir, wait } = await building()
   Reflect.get(c, 'options').roles.read = async () => local
   const choice = { agent: candidate.agent, model: candidate.model, effort: candidate.effort }
   expect.soft(await c.setBot(id, 'review', choice)).toBe(false)
-  await c.setBot(id, 'review', { ...choice, model: 'gemini-4-carbon' })
+  expect(await c.setBot(id, 'review', { ...choice, model: 'gemini-4-carbon' })).toBe(false)
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
   await wait(id, 'started')
-  expect(await c.setProjectBot(id, 'review', choice)).toBe(false)
+  expect(await c.setProjectBot(id, 'review', choice)).toBe('failed')
 })
 
-it('没有专用角色的岗位生成和修改时沿用默认分工，旧记录的型号和强度不交给总负责', () => {
+it('没有专用角色的岗位生成和修改时沿用默认分工', () => {
   const ui = bot('ui')
   const input = { ...book, disputes: [], bots: [...book.bots, ui] }
   const p = proposal(input, settings, {})
   expect(p.bots.at(-1)).toMatchObject({ agent: 'codex', model: '', effort: '' })
   const revised = proposal({ ...input, bots: p.bots, changes: ['更新'] }, settings, {}, p)
   expect(revised.bots.at(-1)).toMatchObject({ agent: 'codex', model: '', effort: '' })
-  Object.assign(p.bots.at(-1)!, { model: '旧型号', modelName: '历史型号', effort: 'high' })
-  const told = duties(p).split('\n').at(-1)!
-  expect(told).toContain('Codex，跟随默认分工')
-  expect(told).not.toMatch(/型号|思考强度/u)
+})
+
+const draft = '有哪些现成产品，常见做法和费用是什么？请给来源网址。'
+const choice = { question: '有哪些公开的价格？请给来源网址。', deep: false }
+const chat = '{"type":"chat","chat":"c_abc"}\n'
+const done = (code = 0, text = '答复') => JSON.stringify({ type: 'done', code, text }) + '\n'
+
+async function researchFixture(questions = ask.整理问题.questions, research: unknown = draft) {
+  const data = await fixture({ 整理问题: { questions }, 起草调研问题: { research } })
+  const dir = join(data.home, 'Library/Application Support/gemini-ask')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'helper.sock'), '')
+  return data
+}
+
+it('没有助手时不改原提示、不留调研字段，零题照常开评', async () => {
+  const { c, wait, calls, store, requests } = await fixture({ 整理问题: { questions: [], research: draft } })
+  const id = (await c.begin('想法', []))!
+  expect(await wait(id, 'ready')).not.toHaveProperty('research')
+  expect(await readFile(join(store, id, 'case.json'), 'utf8')).not.toContain('research')
+  expect((await calls('整理问题'))[0].task).not.toMatch(/research|调研/)
+  expect(requests).toEqual([])
+})
+
+it.each([null, 3, ' ', '字'.repeat(1001), '内部代号', 'a@example.com'])('调研草稿不合格也照常整理问题 %#', async bad => {
+  const { c, wait, calls, words } = await researchFixture(undefined, bad)
+  words.push('内部代号')
+  const id = (await c.begin('想法', []))!
+  expect(await wait(id, 'asking')).not.toHaveProperty('research')
+  expect(await calls('整理问题')).toHaveLength(1)
+  expect(await c.meet(id, {})).toBe(true)
+  expect(await wait(id, 'ready')).not.toHaveProperty('research')
+})
+
+it('有草稿零题也要确认，提醒编号重启不变，跳过不发', async () => {
+  const { c, wait, calls, start, requests } = await researchFixture([])
+  const ids = []
+  for (const idea of ['甲', '乙']) {
+    const id = (await c.begin(idea, []))!
+    ids.push(id)
+    const item = await wait(id, 'confirming')
+    expect(item).toMatchObject({ stage: 'confirming', questions: [], research: { state: 'draft', question: draft, deep: false } })
+  }
+  const task = (await calls('起草调研问题'))[0].task
+  for (const word of ['research', '人名', '公司名', '客户', '项目名', '内部数据', '现成产品', '做法', '真实价格', '关键限制', '来源网址']) expect(task).toContain(word)
+  const reminders = c.waiting()
+  expect(new Set(reminders.map(x => x.id)).size).toBe(2)
+  for (const row of reminders) {
+    expect(row.id).not.toContain('undefined')
+    expect(row.title).toContain('调研')
+    expect(row.title).not.toContain('0 个问题')
+  }
+  await c.shutdown()
+  const next = start()
+  await next.initialize()
+  expect(next.waiting()).toEqual(expect.arrayContaining(reminders))
+  expect(await next.lookup(ids[0], null)).toBe(true)
+  expect(await next.lookup(ids[1], null)).toBe(true)
+  for (const id of ids) expect((await wait(id, 'ready', next)).research?.state).toBe('skipped')
+  expect(requests).toEqual([])
+})
+
+it('调研只发确认的那一句，敏感或不合格一概不改，报告截短且恢复额度、续评和汇总都能看到', async () => {
+  const { c, wait, store, words, requests, sockets, state, calls, start, config } = await researchFixture()
+  const file = await c.attach({ name: '内部文件.txt', bytes: Buffer.from('附件内容') })
+  if (typeof file === 'string') throw Error(file)
+  const id = (await c.begin('内部想法', [file.id]))!, item = await wait(id, 'asking')
+  const answers = { [item.questions[0]!.id]: '内部回答' }
+  await c.note(id, '起草前的补充')
+  expect(await c.meet(id, answers)).toBe(true)
+  await wait(id, 'confirming')
+  const description = await readFile(join(store, id, 'work/说明.md'), 'utf8')
+  for (const word of ['内部想法', '内部文件.txt', '内部回答', '起草前的补充']) expect(description).toContain(word)
+  words.push('保密代号')
+  const path = join(store, id, 'case.json'), before = await readFile(path, 'utf8')
+  for (const bad of [false, {}, { ...choice, deep: 1 }, ...[' ', '字'.repeat(1001), 'a@example.com', '保密代号'].map(question => ({ ...choice, question }))]) {
+    expect(await c.lookup(id, bad)).toBe(false)
+    expect(await readFile(path, 'utf8')).toBe(before)
+  }
+  expect(requests).toEqual([])
+  expect(await c.lookup(id, choice)).toBe(true)
+  expect(await c.note(id, '内部补充')).toBe(true)
+  expect(c.working()).toHaveLength(1)
+  expect((await c.read())!.busy).toBe(false)
+  expect(requests).toEqual([{ action: 'ask', ...choice, level: '高', minutes: 5 }])
+  state.quotas = [out]
+  sockets[0]!.push('{"type":"note","text":"等"}\n' + chat)
+  await until(async () => expect(await readFile(path, 'utf8')).toContain('c_abc'))
+  expect(JSON.stringify(await c.read())).not.toContain('c_abc')
+  const bytes = Buffer.from(done(0, '资料'.repeat(40000) + '\nhttps://example.org/price'))
+  sockets[0]!.push(bytes.subarray(0, 35))
+  sockets[0]!.push(bytes.subarray(35))
+  const report = (await wait(id, 'short')).research!
+  expect(report.state).toBe('done')
+  expect(report.text!.length).toBeLessThanOrEqual(60000)
+  expect(report.text).toMatch(/^资料.*截断.*https:\/\/example.org\/price$/su)
+  const work = join(store, id, 'work')
+  expect(await readFile(join(work, '调研.md'), 'utf8')).toBe(report.text)
+  expect(await c.settle(id, 'wait')).toBe(true)
+  state.quotas = [{ ...out, state: 'low', left: 4 }]
+  await config({ 独立评估: '挂起' })
+  await c.tick()
+  await wait(id, 'meeting')
+  expect(await readFile(join(work, '说明.md'), 'utf8')).toContain('调研.md')
+  await c.shutdown()
+  await config()
+  const next = start()
+  expect(await next.carryOn(id)).toBe(true)
+  expect((await wait(id, 'ready', next)).research).toEqual(report)
+  const brief = await readFile(join(work, '说明.md'), 'utf8')
+  for (const text of ['调研.md', '内部回答', '内部补充']) expect(brief).toContain(text)
+  for (const row of [...await calls('独立评估'), ...await calls('汇总立项书')]) {
+    expect(row.task).toContain('外部资料')
+    expect(row.task).toContain('网址')
+  }
+  expect(requests).toHaveLength(1)
+})
+
+it.each([[6, 'permission'], [3, 'busy'], [4, 'helper'], [2, 'other']] as const)('调研返回 %i，写明没查成后开评', async (code, why) => {
+  const { c, wait, sockets, store, calls } = await researchFixture()
+  const id = (await c.begin('想法', []))!
+  await wait(id, 'asking')
+  await c.meet(id, {})
+  await wait(id, 'confirming')
+  expect(await c.lookup(id, choice)).toBe(true)
+  sockets[0]!.push(done(code))
+  expect((await wait(id, 'ready')).research).toMatchObject({ state: 'failed', why })
+  expect(await readFile(join(store, id, 'work/说明.md'), 'utf8')).toContain('这次没查成，以下问题尚未查实：' + choice.question)
+  const assessments = await calls('独立评估')
+  expect(assessments).toHaveLength(3)
+  for (const { task } of assessments) expect(task).toContain('调研问题尚未查实')
+})
+
+it.each(['drop', 'carryOn', 'shutdown'] as const)('调研期间 %s 断开，迟到的报告不能写回', async action => {
+  const { c, wait, store, sockets, start, requests } = await researchFixture()
+  const id = (await c.begin('想法', []))!
+  await wait(id, 'asking')
+  await c.meet(id, {})
+  await wait(id, 'confirming')
+  await c.lookup(id, choice)
+  if (action === 'shutdown') await c.shutdown()
+  else expect(await c[action](id)).toBe(true)
+  expect(sockets[0]!.destroyed).toBe(true)
+  sockets[0]!.emit('data', Buffer.from(chat + done(0, '迟到')))
+  if (action === 'shutdown' || action === 'carryOn') {
+    const next = action === 'shutdown' ? start() : c
+    expect((await wait(id, 'ready', next)).research).toMatchObject({ state: 'failed', why: action === 'shutdown' ? 'other' : 'stopped' })
+    expect(requests).toHaveLength(1)
+    expect(await readdir(join(store, id, 'work'))).not.toContain('调研.md')
+  } else expect(await readdir(store)).not.toContain(id)
+})
+
+it('两项正在评估还可以调研，报告等到名额空出来自动开评', async () => {
+  const { c, wait, config, sockets } = await researchFixture()
+  const id = (await c.begin('想法', []))!
+  await wait(id, 'asking')
+  await c.meet(id, {})
+  await wait(id, 'confirming')
+  await config({ 整理问题: '挂起' })
+  const first = await c.begin('甲', []), second = await c.begin('乙', [])
+  expect((await c.read())!.busy).toBe(true)
+  expect(await c.lookup(id, choice)).toBe(true)
+  sockets[0]!.push(done())
+  expect((await wait(id, x => x.research?.state === 'done')).stage).toBe('researching')
+  expect(c.working()).toHaveLength(3)
+  expect(await c.drop(first)).toBe(true)
+  await wait(id, 'ready')
+  expect(await c.drop(second)).toBe(true)
+})
+
+async function timedResearch(deep: boolean) {
+  const data = await researchFixture()
+  const { c, wait, sockets, requests, state, store } = data
+  const id = (await c.begin('想法', []))!
+  await wait(id, 'asking')
+  await c.meet(id, {})
+  await wait(id, 'confirming')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  clean.push(async () => { vi.useRealTimers() })
+  expect(await c.lookup(id, { ...choice, deep })).toBe(true)
+  const advance = async (minutes: number) => {
+    state.now += minutes * minute
+    await vi.advanceTimersByTimeAsync(minutes * minute)
+  }
+  const reply = async (code: number) => {
+    const socket = sockets.at(-1)!
+    socket.push((requests.length === 1 ? chat : '') + done(code))
+    await until(() => expect(socket.destroyed).toBe(true))
+    await until(() => expect(c.count).toBe(1))
+  }
+  return { ...data, id, advance, reply, path: join(store, id, 'case.json') }
+}
+
+it('深度调研的开始回执不是报告，重启仍按原时间在第30和35分钟取', async () => {
+  const { c, wait, start, id, advance, reply, requests, sockets } = await timedResearch(true)
+  expect(requests).toEqual([{ action: 'ask', question: choice.question, deep: true }])
+  await reply(0)
+  await advance(25)
+  await c.shutdown()
+  expect(vi.getTimerCount()).toBe(0)
+  const next = start()
+  await next.initialize()
+  await advance(4)
+  expect(requests).toHaveLength(1)
+  await advance(1)
+  const read = { action: 'read', chat: 'c_abc', minutes: 1 }
+  await until(() => expect(requests).toEqual([requests[0], read]))
+  sockets[1]!.push(done(5))
+  await until(() => expect(sockets[1]!.destroyed).toBe(true))
+  await until(() => expect(next.count).toBe(1))
+  await advance(4)
+  expect(requests).toHaveLength(2)
+  await advance(1)
+  await until(() => expect(requests).toEqual([requests[0], read, read]))
+  // 查过没用的来源有几百条，留着会把正文后面的内容挤掉。
+  sockets[2]!.push(done(0, ['正式报告', '', '报告中使用的信息来源', '  甲 - 官网', '  丙', '  丁', '', '已查阅但未使用的信息来源', '  乙', '', '来源网址：', '- 甲- 官网：https://a.example/1', '- 丙： https://c.example/1', '- 乙：https://b.example/' + 'x'.repeat(70000)].join('\n')))
+  expect((await wait(id, 'ready', next)).research?.text).toBe('正式报告\n\n报告中使用的信息来源\n\n- 甲- 官网：https://a.example/1\n- 丙： https://c.example/1\n- 丁')
+})
+
+it('深度调研满90分钟断开尚未交回的读取', async () => {
+  const { c, wait, id, advance, reply, requests, sockets } = await timedResearch(true)
+  await reply(0)
+  await advance(30)
+  await until(() => expect(requests).toHaveLength(2))
+  await advance(59)
+  expect(sockets[1]!.destroyed).toBe(false)
+  await advance(1)
+  expect((await wait(id, 'ready')).research?.why).toBe('timeout')
+  expect(sockets[1]!.destroyed).toBe(true)
+  expect(c.working()).toEqual([])
+})
+
+it('普通调研答复未完，隔两分钟再取，重启也总共只取两次', async () => {
+  const { c, start, wait, id, advance, reply, requests, sockets } = await timedResearch(false)
+  await reply(5)
+  await advance(1)
+  expect(requests).toHaveLength(1)
+  await advance(1)
+  await until(() => expect(requests).toHaveLength(2))
+  await reply(5)
+  await c.shutdown()
+  const next = start()
+  await next.initialize()
+  await advance(1)
+  expect(requests).toHaveLength(2)
+  await advance(1)
+  await until(() => expect(requests).toHaveLength(3))
+  sockets[2]!.push(done(5))
+  expect((await wait(id, 'ready', next)).research?.why).toBe('timeout')
+  expect(requests.slice(1)).toEqual(Array(2).fill({ action: 'read', chat: 'c_abc', minutes: 1 }))
+})
+
+it('备份取回的调研停住，手动继续也不连接助手', async () => {
+  const { c, wait, start, home, id, reply, requests, advance } = await timedResearch(true)
+  await reply(0)
+  await c.shutdown()
+  await quietDown(home, home)
+  const next = start()
+  await wait(id, x => x.paused, next)
+  await advance(40)
+  expect(next.working()).toEqual([])
+  expect(next.waiting()).toHaveLength(1)
+  expect(await next.carryOn(id)).toBe(true)
+  expect((await wait(id, 'ready', next)).research?.why).toBe('stopped')
+  expect(requests).toHaveLength(1)
+})
+
+it('调研记录损坏只舍弃调研，原立项可以继续', async () => {
+  const { c, wait, start, id, path, requests } = await timedResearch(false)
+  await c.shutdown()
+  const item = JSON.parse(await readFile(path, 'utf8'))
+  item.research = { ...item.research, question: 123, chat: 'c_abc' }
+  await writeFile(path, JSON.stringify(item))
+  expect(validCase(item, id)).toBe(true)
+  expect(await wait(id, 'ready', start())).not.toHaveProperty('research')
+  expect(requests).toHaveLength(1)
+})
+
+it.each(['bad', '{"type":"note"}', '{"type":"chat","chat":"../"}', '{"type":"done","code":"0","text":"错"}',
+  '{"type":"done","code":0}', '{"type":"other"}', '超限', '断开'])('助手回了坏数据或提前断开也开评 %s', async bad => {
+  const { c, wait, id, sockets } = await timedResearch(false)
+  const socket = sockets[0]!
+  if (bad === '断开') socket.push(null)
+  else if (bad === '超限') {
+    const line = JSON.stringify({ type: 'note', text: 'a'.repeat(2 * 1024 * 1024) }) + '\n'
+    socket.push(line)
+    socket.push(line + done())
+  } else socket.push(bad + '\n' + done())
+  expect((await wait(id, 'ready')).research?.state).toBe('failed')
+  expect(socket.destroyed).toBe(true)
+})
+
+it('助手在但没给调研草稿，零题直接评估', async () => {
+  const { c, wait, config, requests } = await researchFixture([])
+  await config()
+  const id = (await c.begin('想法', []))!
+  expect(await wait(id, 'ready')).not.toHaveProperty('research')
+  expect(requests).toEqual([])
+})
+
+it('收到对话编号但没等到开始回执就退出，过期重启不再切换客户端', async () => {
+  const { c, id, start, wait, sockets, requests, path, advance } = await timedResearch(true)
+  sockets[0]!.push(chat)
+  await until(async () => expect(await readFile(path, 'utf8')).toContain('c_abc'))
+  await c.shutdown()
+  expect(vi.getTimerCount()).toBe(0)
+  await advance(90)
+  expect((await wait(id, 'ready', start())).research?.why).toBe('timeout')
+  expect(requests).toHaveLength(1)
+})
+
+it('深度调研读取中重启，隔够五分钟再读，不重发问题', async () => {
+  const { c, id, start, wait, sockets, requests, advance, reply } = await timedResearch(true)
+  await reply(0)
+  await advance(30)
+  await until(() => expect(requests).toHaveLength(2))
+  await c.shutdown()
+  expect(sockets[1]!.destroyed).toBe(true)
+  const next = start()
+  await next.initialize()
+  await advance(4)
+  expect(requests).toHaveLength(2)
+  await advance(1)
+  await until(() => expect(requests).toHaveLength(3))
+  expect(requests[2]).toEqual({ action: 'read', minutes: 1, chat: 'c_abc' })
+  sockets[2]!.push(done())
+  expect((await wait(id, 'ready', next)).research?.state).toBe('done')
+})
+
+it.each(['drop', 'carryOn'] as const)('已经开始深度调研，%s 清掉后续读取', async action => {
+  const { c, id, wait, requests, advance, reply } = await timedResearch(true)
+  await reply(0)
+  expect(await c[action](id)).toBe(true)
+  if (action === 'carryOn') expect((await wait(id, 'ready')).research?.why).toBe('stopped')
+  expect(vi.getTimerCount()).toBe(0)
+  await advance(90)
+  expect(requests).toHaveLength(1)
+})
+
+it('普通调研助手一直不回也能超时开评', async () => {
+  const { wait, id, sockets, advance } = await timedResearch(false)
+  await advance(16)
+  expect((await wait(id, 'ready')).research?.why).toBe('timeout')
+  expect(sockets[0]!.destroyed).toBe(true)
+})
+
+it('立项评估、立项书、员工配置沿用同一套八岗，常规开发与核心开发可分别换模型', async () => {
+  const { c, id, name, dir, calls, wait } = await building()
+  for (const phase of ['独立评估', '汇总立项书']) {
+    const rows = await calls(phase)
+    expect(rows.length).toBeGreaterThan(0)
+    for (const { task } of rows) {
+      expect(task).toContain('routine 常规开发 antigravity')
+      expect(task).toContain('backend 核心开发 codex')
+      expect(task).toContain('review 审查 codex')
+      expect(task).toContain('test 测试 codex')
+      expect(task).toContain('数据迁移')
+    }
+  }
+  for (const kind of ['routine', 'ui', 'test', 'copy']) expect(await c.setBot(id, kind, 'add')).toBe(true)
+  expect(await c.approve(id, name, dirname(dir))).toBe(true)
+  await wait(id, 'started')
+  const staff = await readFile(join(dir, '员工配置.md'), 'utf8')
+  expect(staff.match(/^## /gmu)).toHaveLength(8)
+  for (const word of ['codex-worker', 'agy-worker', 'codex-review', 'gemini-ask', 'agy-ask --copy', '只读', '按当天的分工']) expect(staff).toContain(word)
+  expect(staff).toMatch(/## 常规开发[^#]+review（Codex）/u)
+  expect(staff).toMatch(/## backend[^#]+lead（Claude Code）/u)
+  expect(staff).not.toMatch(/alpha|opus|gemini-4/u)
+  expect(await c.setProjectBot(id, 'routine', { agent: 'codex', model: 'alpha', effort: 'high' })).toBe('ok')
+  expect(await readFile(join(dir, '员工配置.md'), 'utf8')).toMatch(/## 常规开发[^#]+lead（Claude Code）/u)
+})
+
+it('起草失败也继续评估', async () => {
+  const { c, wait, config, requests } = await researchFixture([])
+  await config({ 起草调研问题: '失败' })
+  const id = (await c.begin('想法', []))!
+  expect(await wait(id, 'ready')).not.toHaveProperty('research')
+  expect(requests).toEqual([])
+})
+
+it('起草中退出后恢复，起草和确认都能补充、搁置和继续', async () => {
+  const { c, wait, config, start, requests, calls } = await researchFixture([])
+  await config({ 起草调研问题: '挂起' })
+  const id = (await c.begin('想法', []))!
+  await wait(id, 'scoping')
+  expect(await c.note(id, '优先查现成产品')).toBe(true)
+  expect(await c.shelve(id)).toBe(true)
+  expect(await c.carryOn(id)).toBe(true)
+  await c.shutdown()
+  await config({ 起草调研问题: { research: draft } })
+  const next = start()
+  expect((await wait(id, 'scoping', next)).paused).toBe(true)
+  expect(await next.carryOn(id)).toBe(true)
+  await wait(id, 'confirming', next)
+  expect((await next.read())?.waiting).toEqual([id])
+  expect(await next.note(id, '补充一点')).toBe(true)
+  expect(await next.shelve(id)).toBe(true)
+  expect(next.waiting()).toHaveLength(0)
+  await next.shutdown()
+  const restored = start()
+  expect(await restored.carryOn(id)).toBe(true)
+  expect((await wait(id, 'confirming', restored)).notes).toHaveLength(2)
+  expect(await restored.lookup(id, null)).toBe(true)
+  await wait(id, 'ready', restored)
+  expect(await calls('整理问题')).toHaveLength(1)
+  expect(requests).toEqual([])
+})
+
+it('多份待处理立项都带上开始等待时间，按等得最久的排前', async () => {
+  const { c, wait, state } = await fixture()
+  const firstAt = state.now
+  const first = (await c.begin('先开始', []))!
+  await wait(first, 'ready')
+  state.now += 60_000
+  const secondAt = state.now
+  const second = (await c.begin('后开始', []))!
+  await wait(second, 'ready')
+  const list = c.waiting()
+  expect(list.map(item => [item.key, item.at])).toEqual([
+    ['committee:' + first, firstAt],
+    ['committee:' + second, secondAt],
+  ])
 })

@@ -36,6 +36,9 @@ export function describeFailure({ codes = [], errors = [], reply = '' }: Failure
   const known = CAUSES.find((cause, index) => all.some(text => cause.whole.test(text) || inError[index]!.test(text))
     || (!said.includes('\n') && inReply[index]!.test(said)))
   if (known) return { label: known.label }
+  if (all.some(text => /flagged for possible cybersecurity risk/iu.test(text))) {
+    return { label: '会话错误', raw: '内容被判为可能有网络安全风险，没做完就停了。换个说法重新发一次' }
+  }
   // 一句话才算原文，光一个代码或数字说明不了什么。
   const isSentence = (text: string) => /\p{L}/u.test(text) && /\s|\p{Script=Han}/u.test(text)
   // 没有报错文字时，只有一行的回复多半就是报错，带上给人看，不拿来猜原因。

@@ -9,6 +9,8 @@ export function directoryEvidence(value: unknown): string | undefined {
 
 interface Origin { offset: number; index: number; at: number; cwd: string; exec?: boolean; execParent?: string }
 
+type SavedOrigin = [key: string, offset: number, directory: number, index: number, at: number, exec?: boolean, execParent?: string]
+
 function normalizedDirectory(path: string) {
   const parts: string[] = []
   for (const part of path.split('/')) {
@@ -40,6 +42,34 @@ export class SourceDirectories {
   private messageKeys = new WeakMap<object, string>()
   private callMessages = new Map<string, string>()
   private missing = false
+  private packed: { directories: string[]; rows: string } | undefined
+
+  /** 结束后的索引按行收存。保留原对象上的消息绑定，续写或重新核对授权时还原。 */
+  compact() {
+    if (this.origins.size < 32) return
+    const directories = new Map<string, number>()
+    const rows = Array.from(this.origins, ([key, o]): SavedOrigin => {
+      if (!directories.has(o.cwd)) directories.set(o.cwd, directories.size)
+      const row: SavedOrigin = [key, o.offset, directories.get(o.cwd)!, o.index, o.at]
+      if (o.exec !== undefined) row[5] = o.exec
+      if (o.execParent !== undefined) row[6] = o.execParent
+      return row
+    })
+    this.packed = { directories: [...directories.keys()], rows: JSON.stringify([rows, [...this.callMessages]]) }
+    this.origins.clear()
+    this.callMessages.clear()
+  }
+
+  private restore() {
+    if (!this.packed) return
+    const [rows, calls]: [SavedOrigin[], [string, string][]] = JSON.parse(this.packed.rows)
+    for (const [key, offset, directory, index, at, exec, execParent] of rows) {
+      this.origins.set(key, { offset, cwd: this.packed.directories[directory]!, index, at,
+        ...(exec !== undefined && { exec }), ...(execParent !== undefined && { execParent }) })
+    }
+    this.callMessages = new Map(calls)
+    this.packed = undefined
+  }
 
   message(key: string, offset: number) {
     this.record = this.origin(key, offset).cwd
@@ -47,11 +77,13 @@ export class SourceDirectories {
   }
 
   call(id: string, offset: number, index = 0, at = 0) {
+    this.restore()
     if (this.messageKey && !this.callMessages.has(id)) this.callMessages.set(id, this.messageKey)
     return this.origin('call:' + id, offset, index, at)
   }
 
   codexCall(id: string, offset: number, kind: 'command' | 'execution' | 'other') {
+    this.restore()
     const known = this.origins.get('call:' + id)
     if (!known) {
       const origin = this.call(id, offset)
@@ -85,6 +117,7 @@ export class SourceDirectories {
   /** 已发布的行也要反映后来出现的明确冲突，保留上一份快照的值。 */
   checked<T extends {sourceCwd?: string; callId?: string | undefined}>(row: T): T {
     if (!row.sourceCwd) return row
+    this.restore()
     const agrees = (key: string | undefined) => {
       const origin = key && this.origins.get(key)
       return !origin || origin.cwd === row.sourceCwd
@@ -117,6 +150,7 @@ export class SourceDirectories {
   }
 
   origin(key: string, offset: number, index = 0, at = 0) {
+    this.restore()
     let origin = this.origins.get(key)
     if (!origin) {
       origin = {offset, index, at, cwd: this.record}
@@ -133,6 +167,10 @@ export class SourceDirectories {
     const copy = new SourceDirectories()
     copy.verified = this.verified
     copy.missing = this.missing
+    if (this.packed) {
+      copy.packed = this.packed
+      return copy
+    }
     copy.callMessages = new Map(this.callMessages)
     copy.origins = new Map(Array.from(this.origins, ([key, origin]) => [key, {...origin}]))
     return copy

@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { validBook } from '../../src/main/acceptance.ts'
-import { validSchedule } from '../../src/main/automations.ts'
+import { validBook, validSchedule } from '../../src/main/record-quiet.ts'
 import { Committee, validCase } from '../../src/main/committee.ts'
 import { draftId, letterId } from '../../src/main/draft-store.ts'
 import { groupId, ProjectStore } from '../../src/main/project-store.ts'
+import { Book, thread } from '../../src/main/rooms/store.ts'
 import { RecordBackup } from '../../src/main/record-backup.ts'
 import { WriteGate } from '../../src/main/write-gate.ts'
 import { automation, committeeCase, key, message, standard, thing } from './record-fixture.ts'
@@ -35,6 +35,7 @@ const copy = (from: string, to: string) => cpSync(from, to, { recursive: true, m
 /** 群里说话框没发的那一份。 */
 const draftFile = draftId(`say:${key}`), draft = (text: string) => ({ version: 1, place: `say:${key}`, value: { root: key, text, files: [] } })
 const old = committeeCase('started'), later = committeeCase('started')
+Object.assign(later.approved!, { name: '花店', dir: '/shop/花店' })
 let root: string, copies: string, now: number, gate: WriteGate
 beforeEach(async () => {
   disk.left = Infinity; disk.mode = 'off'
@@ -221,13 +222,14 @@ it('对话最后一行没写完的裁掉半行，只差换行的留着；中间�
   await put(half, `${row}\n坏行\n${JSON.stringify(message('m2', '没写完')).slice(0, -9)}`)
   await put(whole, `${row}\n${row}`)
   await put(`groups/${hash}.roles.json.lock`, '123\n')
+  await put(`groups/${hash}.lent-roles.json`, '{}')
   const before = all()
   expect(await open().beforeStart()).toEqual({ backup: { state: 'ok' } })
   const copy = join(root, 'backups', names()[0]!)
   expect(readFileSync(join(copy, half), 'utf8')).toBe(`${row}\n坏行\n`)
   expect(readFileSync(join(copy, whole), 'utf8')).toBe(`${row}\n${row}`)
-  // 当时正拿着的锁不跟着存。
-  expect(readdirSync(join(copy, 'groups')).filter(name => name.endsWith('.lock'))).toEqual([])
+  // 当时正拿着的锁、直接派活单用的那份分工不跟着存。
+  expect(readdirSync(join(copy, 'groups')).filter(name => /\.lock$|\.lent-roles\.json$/u.test(name))).toEqual([])
   expect(all()).toEqual(before)
   expect((await open().list()).items[0]).not.toHaveProperty('bad')
 })
@@ -266,14 +268,85 @@ it('一份记录坏了很多天，存着它最后一份好的那次备份不会�
   const good = now
   await app.daily()
   await put(id, '')
+  const newest = vi.spyOn(app, 'newest')
   for (let n = 0; n < 16; n++) { now += day; await app.daily() }
+  // 立项书坏了不妨碍整包恢复，只查这一份。
+  expect(newest.mock.calls.every(([only]) => only === id)).toBe(true)
   expect(await app.newest(id)).toMatchObject({ at: good })
   expect(names().filter(name => name.endsWith('day'))).toHaveLength(15)
   // 修好以后，它又和别的一样到时候就清。
   await put(id, later)
   now += day
+  newest.mockClear()
   await app.daily()
+  expect(newest).not.toHaveBeenCalled()
   expect(names().filter(name => name.endsWith('day'))).toHaveLength(14)
+})
+
+it.each(['day', 'hand', 'upgrade', 'before'])('%s 轮换时两群交替损坏，保留能整包恢复和能单独恢复乙群的两份', async kind => {
+  const app = open(), limit = kind === 'day' ? 14 : 3
+  // 先存好升级前和当天的备份，两份都不能整包恢复。之后只取回自动开工安排来触发恢复前备份。
+  await put('groups/groups.json', '{')
+  await put('groups/automations.json', [])
+  await app.beforeStart()
+  const source = names()[0]!
+  await app.daily()
+  await put('groups/groups.json', {})
+  const room = (name: string, key: string) => Book.create(join(root, 'rooms'), {
+    key, name, dir: root, members: [{ name: '审查', kind: 'review', agent: 'codex' }],
+    reply: { mode: 'mentions' }, access: 'ask', phone: false, threads: [thread(now)],
+  })
+  const a = room('甲', 'a'.repeat(36)), b = room('乙', 'b'.repeat(36))
+  const file = (book: Book) => `rooms/${book.room.key}/room.json`
+  const rotate = async (n: number) => {
+    now += kind === 'day' ? day : 1000
+    if (kind === 'before') {
+      expect(await app.request(source, 'groups/automations.json')).toEqual({ state: 'ok' })
+      expect((await app.beforeStart()).restore?.state).toBe('ok')
+    } else {
+      const result = kind === 'day' ? await app.daily() : kind === 'hand' ? await app.byHand() : await open(`6.0.${n}`).daily()
+      expect(result?.state).toBe('ok')
+    }
+    return names().filter(name => name.endsWith('-' + kind))
+  }
+  await a.save()
+  await b.save()
+  const goodA = read(file(a)), goodB = read(file(b))
+  const whole = (await rotate(1)).at(-1)!
+  await put(file(a), '{')
+  const single = (await rotate(2)).at(-1)!
+  await put(file(a), goodA)
+  await put(file(b), '{')
+  for (let n = 3; n <= limit + 3; n++) {
+    const kept = await rotate(n)
+    if (n <= limit) continue
+    expect(kept, `第 ${n} 次`).toContain(whole)
+    expect(await app.request(whole)).toEqual({ state: 'ok' })
+    expect((await app.newest(file(b)))?.id).toBe(single)
+  }
+  await put(file(b), goodB)
+  const kept = await rotate(limit + 4)
+  expect(kept).toHaveLength(limit)
+  expect(kept).not.toContain(whole)
+  expect(kept).not.toContain(single)
+})
+
+it.each([true, false])('手动轮换时跨种类核对更近的每日备份，内容校验通过才清掉旧的整包备份（通过 %s）', async intact => {
+  const app = open()
+  await put('groups/groups.json', {})
+  await put('groups/备注.txt', '甲')
+  await app.beforeStart()
+  now += 1000
+  await app.byHand()
+  const whole = names().at(-1)!
+  now += day
+  await app.daily()
+  const daily = names().at(-1)!
+  if (!intact) await put(`backups/${daily}/groups/备注.txt`, '乙')
+  await put('groups/groups.json', '{')
+  for (let n = 0; n < 3; n++) { now += 1000; expect((await app.byHand()).state).toBe('ok') }
+  expect(names().includes(whole)).toBe(!intact)
+  expect(await app.request(intact ? daily : whole)).toEqual({ state: 'ok' })
 })
 
 it('备份的时间是开始复制的那一刻，不是核对完的时间', async () => {
@@ -301,53 +374,42 @@ it('一直开着时，等正在写的写完再复制，后来的写等复制完'
   expect(await gate.write(async () => 1)).toBe(1)
 })
 
-it('恢复到昨天：群、标准、立项回去，线上记录和草稿不动，没有东西会自己动，对不上的列出来', async () => {
+it('恢复到昨天：只有立项回去，群、提醒、线上记录和草稿一份不动，那时没有的项目列出来', async () => {
   const id = await saved()
   await fs.mkdir(join(copies, '1/shop'), { recursive: true })
   now += day
   await today()
+  await put('phone-orders.json', { receipts: ['已经收过'] })
   await fs.rm(join(copies, '1'), { recursive: true })
   const current = all(), app = open()
   expect(await app.request(id)).toEqual({ state: 'ok' })
   expect(all()).toEqual(current)
   const next = open()
   expect(await next.beforeStart()).toEqual({ restore: { state: 'ok', to: start }, backup: { state: 'ok' } })
-  expect(Object.keys(read('groups/groups.json'))).toEqual([key, 'thing:1'])
-  expect(read('groups/groups.json')[key]).not.toHaveProperty('interrupted')
-  expect(read('groups/automations.json')[0].rule.paused).toBe(true)
-  expect(read(`groups/${hash}.acceptance.json`).m1).toMatchObject({ round: 'm2', items: [{ state: 'open' }] })
-  expect(readFileSync(join(root, `groups/${hash}.jsonl`), 'utf8')).not.toContain('做下单')
-  expect(readFileSync(join(root, `groups/files/${hash}/f1/图.png`), 'utf8')).toBe('图')
-  expect(read(`committee/${old.id}/case.json`).approved.progress.confirm).toBe('restored')
+  const untouched = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).filter(([file]) => /^(?:groups|rooms|projects|drafts|reminders)/u.test(file)))
+  expect(untouched(all())).toEqual(untouched(current))
+  expect(read(`committee/${old.id}/case.json`).approved).toEqual(old.approved)
   expect(existsSync(join(root, `committee/${later.id}`))).toBe(false)
-  expect(existsSync(join(root, 'reminders.json'))).toBe(false)
-  for (const kept of [`projects/${hash}/releases.json`, `projects/${hash}/settings.json`, draftFile]) expect(all()[kept]).toBe(current[kept])
+  expect(read('phone-orders.json')).toEqual({ receipts: ['已经收过'] })
   // 换下来的那份另外存好了，能再换回去。
   const before = (await next.list()).items.find(item => item.kind === 'before')!
   expect(before).not.toHaveProperty('bad')
-  expect(all(join(root, 'backups', before.id))).toMatchObject(current)
-  expect(await next.restored(key)).toEqual({ to: start, gone: ['加搜索'], extra: ['加下单', '找不到名字的事（4）'] })
-  expect(await next.elsewhere()).toEqual(['新店：那时还没有这个项目，现在看不到它了；项目文件夹也不在了', '新店：「开张」的副本还在'])
-  expect(await next.skipped()).toEqual([{ from: start, to: now }])
+  const copy = all(join(root, 'backups', before.id))
+  expect(copy).not.toHaveProperty(['phone-orders.json'])
+  expect(copy).toMatchObject(Object.fromEntries(Object.entries(current).filter(([file]) => file !== 'phone-orders.json')))
+  expect(await next.elsewhere()).toEqual([`${later.approved!.name}：那时还没有这个项目，现在看不到它了；项目文件夹也不在了`])
+  expect(await next.skipped()).toEqual([])
   expect(readdirSync(copies).sort()).toEqual(['2', '3', '4'])
   expect(names()).not.toContain('restoring')
-  // 看过就不再说；再开一次什么都不换。
-  expect(await next.seenRestored(key)).toBe(true)
+  // 再开一次什么都不换。
   const settled = all()
   expect(await open().beforeStart()).toEqual({})
-  expect(await open().restored(key)).toBeUndefined()
-  expect(await open().skipped()).toHaveLength(1)
   expect(all()).toEqual(settled)
-  // 真的立项模块认得恢复后的那份。
-  const committee = new Committee({ store: join(root, 'committee') } as never)
-  await committee.initialize()
-  expect(committee.forGroup(old.approved!.key!)).toBeTruthy()
-  await committee.shutdown()
+  expect(validCase(read(`committee/${old.id}/case.json`), old.id)).toBe(true)
   now += 1000
   expect(await open().request(before.id)).toEqual({ state: 'ok' })
   await open().beforeStart()
-  expect(Object.keys(read('groups/groups.json'))).toContain('thing:2')
-  expect(read('reminders.json')).toEqual({ version: 1, items: {} })
+  expect(existsSync(join(root, `committee/${later.id}`))).toBe(true)
 })
 
 it.each([
@@ -373,34 +435,7 @@ it.each([
   if (id !== 'groups/groups.json') expect(await open().request(kept.id)).toEqual({ state: 'ok' })
 })
 
-it('恢复后又退回来：中间那段是真发生过的，不再算跳过去的', async () => {
-  const id = await saved()
-  now += day
-  await today()
-  const back = now
-  await open().request(id)
-  await open().beforeStart()
-  expect(await open().skipped()).toEqual([{ from: start, to: back }])
-  now += 3000
-  // 跳过去以后存的备份，再拿它恢复，那一段还是跳过去的。
-  await open().byHand()
-  const [hand] = (await open().list()).items, before = (await open().list()).items.find(item => item.kind === 'before')!
-  now += 1000
-  await open().request(before.id)
-  await open().beforeStart()
-  expect(await open().skipped()).toEqual([{ from: back, to: now }])
-  const again = now += 1000
-  await open().request(hand!.id)
-  await open().beforeStart()
-  expect(await open().skipped()).toEqual([{ from: start, to: back }, { from: hand!.at, to: again }])
-  // 只取回登记，对话没有倒退，不多算也不少算。
-  now += 1000
-  await open().request(id, 'groups/groups.json')
-  await open().beforeStart()
-  expect(await open().skipped()).toHaveLength(2)
-})
-
-it('后来新建的项目、找不到所属群的事，恢复后都列出来', async () => {
+it('后来新建的项目恢复后都列出来，旧群不列', async () => {
   await yesterday()
   const lost = join(copies, '7/old')
   // 所属的群不在登记里；还有一个是早就不显示的旧群。
@@ -411,21 +446,19 @@ it('后来新建的项目、找不到所属群的事，恢复后都列出来', a
   now += day
   const added = (name: string) => ({ dir: join(projects, name), added: name, models: {} })
   await put('groups/groups.json', { ...read('groups/groups.json'), 'dir:a': added('新店'), 'dir:b': added('删掉的'), 'dir:c': { dir: '/c', added: '不显示的' } })
-  // 批准了、群还没建好的，只在立项里有；群已经建好的不重复列。
+  // 只在立项里有的也要列出，与旧登记同目录的不重复列。
   const approved = (name: string, stage: 'started' | 'building') => { const item = committeeCase('started'); return { ...item, stage, approved: { ...item.approved, name, dir: join(projects, name) } } }
-  for (const item of [approved('书摊', 'building'), approved('新店', 'started')]) await put(`committee/${item.id}/case.json`, item)
-  for (const name of ['新店', '书摊']) await fs.mkdir(join(projects, name))
+  for (const item of [approved('书摊', 'building'), approved('新店', 'started'), approved('仓库', 'started')]) await put(`committee/${item.id}/case.json`, item)
+  for (const name of ['新店', '书摊', '仓库']) await fs.mkdir(join(projects, name))
   await trial(async () => {
     await open().request(id)
     await open().beforeStart()
-    expect((await open().elsewhere()).sort()).toEqual([
-      '书摊：那时还没有这个项目，现在看不到它了；项目文件夹还在', '删掉的：那时还没有这个项目，现在看不到它了；项目文件夹也不在了',
-      '新店：那时还没有这个项目，现在看不到它了；项目文件夹还在', '旧群：「换颜色」有记录，副本没有了', 'old：「改首页」有记录，副本没有了'].sort())
+    expect((await open().elsewhere()).sort()).toEqual(['书摊', '仓库', '新店'].map(name => `${name}：那时还没有这个项目，现在看不到它了；项目文件夹还在`).sort())
   })
   // 只取回登记时，立项还是现在的，没有变少。
   await open().request(id, 'groups/groups.json')
   await open().beforeStart()
-  expect((await open().elsewhere()).filter(line => line.includes('这个项目')).map(line => line.split('：')[0]).sort()).toEqual(['删掉的', '新店'].sort())
+  expect((await open().elsewhere()).filter(line => line.includes('这个项目')).map(line => line.split('：')[0]).sort()).toEqual(['删掉的'])
 })
 
 it('存的时候登记是坏的、旁边那份是好的：单独取回登记，拿到的是好的那份', async () => {
@@ -458,31 +491,31 @@ it('恢复以后，草稿和没送到的话带的附件还在', async () => {
   await open().request(id)
   expect((await open().beforeStart()).restore).toMatchObject({ state: 'ok' })
   for (const file of files) expect(readFileSync(join(root, file), 'utf8')).toBe(file)
-  // 备份里有的照备份的，不拿现在的盖掉。
-  expect(readFileSync(join(root, `groups/files/${hash}/f1/图.png`), 'utf8')).toBe('图')
+  expect(readFileSync(join(root, `groups/files/${hash}/f1/图.png`), 'utf8')).toBe('后来变了')
   expect(existsSync(join(root, `committee/${later.id}`))).toBe(false)
 })
 
-it('那天还没有群和立项：恢复后只留下附件，别的都没有', async () => {
+it('那天还没有立项：恢复后只留下附件，群不动', async () => {
   await put(draftFile, draft('写了一半'))
   await open().beforeStart()
   const { id } = (await open().list()).items[0]!
   now += day
   await yesterday()
   await put('committee/drafts/f4', '图')
+  const groups = Object.keys(all()).filter(name => name.startsWith('groups/'))
   await open().request(id)
   expect((await open().beforeStart()).restore).toMatchObject({ state: 'ok' })
-  expect(Object.keys(all()).filter(name => /^(?:groups|committee)\//u.test(name)).sort()).toEqual(['committee/drafts/f4', `groups/files/${hash}/f1/图.png`])
+  expect(Object.keys(all()).filter(name => /^(?:groups|committee)\//u.test(name)).sort()).toEqual(['committee/drafts/f4', ...groups].sort())
 })
 
 it('拿最旧的一份「恢复前」来恢复：不会先把它当旧的清掉', async () => {
   const id = await saved()
-  for (let n = 1; n <= 3; n++) { now += 1000; await put('groups/第几次.txt', String(n)); await open().request(id); await open().beforeStart() }
+  for (let n = 1; n <= 3; n++) { now += 1000; await put('committee/第几次.txt', String(n)); await open().request(id); await open().beforeStart() }
   const oldest = (await open().list()).items.filter(item => item.kind === 'before').at(-1)!.id
   now += 1000
   await open().request(oldest)
   expect((await open().beforeStart()).restore).toMatchObject({ state: 'ok' })
-  expect(all()['groups/第几次.txt']).toBe('1')
+  expect(all()['committee/第几次.txt']).toBe('1')
   expect(names()).toContain(oldest)
 })
 
@@ -496,7 +529,7 @@ it('记录里有只读的文件夹，连着恢复都成；「恢复前」那份�
   try {
     for (const time of [1, 2, 3]) {
       now += 1000
-      await put('groups/第几次.txt', String(time))
+      await put('committee/第几次.txt', String(time))
       await lock()
       expect(await open().request(id)).toEqual({ state: 'ok' })
       if (time === 3) {
@@ -505,7 +538,7 @@ it('记录里有只读的文件夹，连着恢复都成；「恢复前」那份�
         await lock(join(root, 'backups', before().at(-1)!))
       }
       expect((await open().beforeStart()).restore, `第 ${time} 次`).toMatchObject({ state: 'ok' })
-      expect(all()).not.toHaveProperty(['groups/第几次.txt'])
+      expect(all()).not.toHaveProperty(['committee/第几次.txt'])
       expect(names().filter(name => name === 'restoring' || name.endsWith('.partial'))).toEqual([])
       expect(before()).toHaveLength(time)
     }
@@ -587,7 +620,7 @@ it('恢复停在一半：不备份换到一半的记录，也不接新的恢复�
     const { restore } = await app.beforeStart()
     disk.left = Infinity
     if (restore?.state !== 'stuck') return
-    if (!existsSync(join(root, 'groups/groups.json'))) halves++
+    if (!existsSync(join(root, 'committee'))) halves++
     const before = names(), asked = readFileSync(join(root, 'restore-request.json'), 'utf8'), why = '上次的恢复停在一半，先重新打开监控台'
     now += day
     // 停住时已经说过一次，不再每小时提醒。
@@ -667,4 +700,26 @@ it('备份里某一份是更新的版本写的，只有那一份取不回来', a
 it('存好的上线记录，存取层照样读得出来', async () => {
   const id = await saved()
   expect((await new ProjectStore(join(root, 'backups', id)).read(key, 'releases')).state).toBe('ok')
+})
+
+it.each(['整份', '单份'])('%s取回调研中的立项，清掉对话编号并停在继续评估', async how => {
+  const item = committeeCase('researching'), path = `committee/${item.id}/case.json`
+  await yesterday()
+  await put(path, { ...item, research: { state: 'running', question: '有哪些现成产品？', deep: true, at: start },
+    lookup: { chat: 'c_abc', reads: 0, next: start + 30 * 60_000 } })
+  expect(await open().beforeStart()).toEqual({ backup: { state: 'ok' } })
+  const backup = (await open().list()).items[0]!.id
+  now += day
+  await put(path, '')
+  expect(await open().request(backup, how === '单份' ? path : undefined)).toEqual({ state: 'ok' })
+  expect((await open().beforeStart()).restore).toEqual({ state: 'ok', to: start })
+  const openResearch = vi.fn()
+  const committee = new Committee({ home: root, store: join(root, 'committee'), openResearch } as never)
+  try {
+    await committee.initialize()
+    expect(openResearch).not.toHaveBeenCalled()
+    expect(committee.working()).toEqual([])
+    expect(read(path)).not.toHaveProperty('lookup')
+    expect(read(path)).toMatchObject({ stage: 'meeting', paused: true, research: { state: 'failed', why: 'stopped' } })
+  } finally { await committee.shutdown() }
 })

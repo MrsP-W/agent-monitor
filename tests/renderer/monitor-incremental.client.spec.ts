@@ -4,6 +4,7 @@ import { createConversationCursor, pollConversation } from '../../src/renderer/w
 import { MONITOR_READ_MAX, type MonitorBridge } from '../../src/renderer/workbench/monitor/model.ts'
 import { createDraft, ingestLines, publishDrafts } from '../../src/renderer/workbench/monitor/parse.ts'
 import { pollMonitor, type LogCursor } from '../../src/renderer/workbench/monitor/poll.ts'
+import { searchMonitor } from '../../src/renderer/workbench/monitor/search.ts'
 
 const now = 1_780_000_000_000
 const line = (type: string, payload: object) => JSON.stringify({ timestamp: now, type, payload }) + '\n'
@@ -272,4 +273,78 @@ it('20 MiB 日志每轮在清单和读取之间追加时，中段继续推进并
   expect(logs.get('/log')?.middle?.scan.position).toBeUndefined()
   expect(snapshot.pendingQuestionSessionIds).toEqual([])
   expect(snapshot.sessions[0]?.decisionMessage?.text).toBe('确认发布吗？')
+})
+
+it('结束后收紧去重与来源索引，重新打开保留全文，续写跨层重放沿用原位置和目录', async () => {
+  const texts = Array.from({ length: 160 }, (_, i) => '进度' + i + '本轮已检查文件。'.repeat(120) + '\ud800')
+  const cwd = '/demo'
+  const start = line('session_meta', { id: 'archive', cwd }) + line('event_msg', { type: 'user_message', message: '核对项目' })
+  const lines = texts.map((message, i) => line('event_msg', { type: 'agent_message', message, message_id: 'm' + i }))
+  const end = line('event_msg', { type: 'task_complete' })
+  const usage = line('event_msg', { type: 'token_count', info: { total_token_usage: { total_tokens: 500 } } })
+  let body = Buffer.from(start + lines.join('') + usage + end)
+  const file = () => ({ path: '/log', product: 'codex' as const, identity: 'a', stamp: String(body.length), size: body.length })
+  const read = vi.fn(async (_path: string, offset: number, max: number) => {
+    const data = body.subarray(offset, offset + max)
+    return { data, bytes: data.length, size: body.length, version: file().stamp }
+  })
+  const logs = new Map<string, LogCursor>()
+  const poll = () => pollMonitor({ files: async () => [file()], read, readText: async () => null }, logs, now)
+  const first = await poll()
+  const draft = logs.get('/log')!.draft
+  // 连同二进制存储一起计数，避免把同样的正文移进缓冲区就算通过。
+  const size = JSON.stringify(draft.codexReplies, (_, value) => value instanceof Map ? [...value]
+    : ArrayBuffer.isView(value) ? 'x'.repeat(value.byteLength) : value).length
+  expect.soft(size).toBeLessThan(32_000)
+  const view = await pollConversation({ read }, createConversationCursor('codex:/log', file()), file())
+  expect(view.messages.filter(m => m.role === 'assistant').map(m => m.text)).toEqual(texts)
+  const hits = searchMonitor(first.sessions, { [first.sessions[0]!.id]: view.messages }, '进度159')
+  expect(hits.filter(hit => hit.kind === 'message').map(hit => hit.text)).toEqual([texts[159]])
+  expect(first.usage.codex.tokens).toBe(500)
+  expect(first.sessions[0]?.replyCount).toBe(160)
+  const offset = body.length
+  read.mockClear()
+  body = Buffer.concat([body, Buffer.from(line('response_item', { type: 'message', role: 'assistant', id: 'm159',
+    content: [{ type: 'output_text', text: '确认继续吗？' }] }) + end)])
+  const next = await poll()
+  expect(next.usage).toEqual(first.usage)
+  const updated = next.sessions[0]!
+  expect(read.mock.calls.map(call => call[1])).toEqual([offset])
+  expect(updated.replyCount).toBe(160)
+  expect(updated.decisionMessage).toMatchObject({ text: '确认继续吗？', sourceCwd: cwd,
+    id: 'a:assistant:byte:' + Buffer.byteLength(start + lines.slice(0, -1).join('')) + ':0' })
+})
+
+it('已结束的 Claude 保留紧凑来源索引，重新发布及续写仍按首次调用核实授权', async () => {
+  const row = (i: number, cwd: string) => JSON.stringify({ type: 'assistant', timestamp: now, cwd,
+    message: { id: 'msg-' + i, content: [{ type: 'tool_use', name: 'Bash', id: 'tool-' + i, input: { command: 'pwd' } }] } }) + '\n'
+  const end = JSON.stringify({ type: 'result', timestamp: now }) + '\n'
+  const project = '/demo/' + '路径'.repeat(80)
+  let body = Buffer.from(Array.from({ length: 500 }, (_, i) => row(i, project)).join('') + end)
+  const logs = new Map<string, LogCursor>()
+  const poll = (at: number) => pollMonitor({
+    files: async () => [{ path: '/log', product: 'claude', identity: 'a', stamp: String(body.length), size: body.length }],
+    readText: async () => null, read: async (_path, offset, max) => {
+      const data = body.subarray(offset, offset + max)
+      return { data, bytes: data.length, size: body.length, version: String(body.length) }
+    },
+  }, logs, at)
+  const first = await poll(now)
+  const sources = logs.get('/log')!.draft.sources
+  const size = JSON.stringify(sources, (_, value) => value instanceof Map ? [...value] : value).length
+  expect.soft(size).toBeLessThan(65_000)
+  expect(first.sessions[0]?.steps.at(-1)?.sourceCwd).toBe(project)
+  expect((await poll(now - 1)).sessions[0]?.steps).toEqual(first.sessions[0]?.steps)
+  body = Buffer.concat([body, Buffer.from(row(0, '/different') + end)])
+  expect((await poll(now)).sessions[0]?.steps.at(-1)?.sourceCwd).toBeUndefined()
+})
+
+it('读取消息字段时不反复展开整行和正文对象', () => {
+  const draft = createDraft({ path: '/demo', identity: 'a', product: 'codex' })
+  const entries = vi.spyOn(Object, 'entries')
+  try {
+    ingestLines(draft, header + reply('核对输出'), now)
+    expect(entries.mock.calls.filter(([row]) => ['message', 'response_item'].includes(row.type))).toHaveLength(0)
+  } finally { entries.mockRestore() }
+  expect(draft.replyCount).toBe(1)
 })

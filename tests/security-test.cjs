@@ -54,8 +54,8 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
       commandLine: { appendSwitch: (...given) => switches.push(given) }, relaunch() {},
       setName() {}, setPath() {}, getPath: () => root, getVersion: () => require('./package.json').version, requestSingleInstanceLock: () => true,
       getLoginItemSettings: () => ({ openAtLogin: false, wasOpenedAtLogin: false, status: 'not-registered' }), setLoginItemSettings() {},
-      on(name, listener) { if (name === 'before-quit') t.after(listener) }, whenReady: () => Promise.resolve(), quit() {} },
-    BrowserWindow: FakeWindow,
+      on(name, listener) { if (name === 'before-quit' || name === 'quit') t.after(listener) }, whenReady: () => Promise.resolve(), quit() {} },
+    BrowserWindow: FakeWindow, Notification: { isSupported: () => false },
     powerMonitor: Object.assign(new EventEmitter(), { getSystemIdleState: () => 'active' }),
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     session: { defaultSession: { webRequest: { onBeforeRequest(handler) { filter = handler } } } },
@@ -120,8 +120,16 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
       return fs.promises.rename(from, to)
     } }
     if (id === 'node:http') return { request }
+    // 立项调研可以加载这一个函数。没人确认提问时，连本机助手也不许碰。
+    if (id === 'node:net') return { createConnection: () => forbidden('node:net.createConnection') }
     if (/^(?:node:)?(?:https?|https?2|net|tls|dns(?:\/promises)?|dgram)$/.test(id) || id === 'undici') return forbidden(id)
     if (id === 'node:child_process') return { ...require(id), execFile(executable, args, options, callback) {
+      if (executable === '/bin/cp') {
+        assert.equal(args[0], '-cRp')
+        for (const file of args.slice(1)) assert.ok(file.startsWith(root + path.sep))
+        fs.cp(args[1], args[2], { recursive: true }, options)
+        return
+      }
       assert.equal(executable, '/usr/bin/sandbox-exec')
       assert.deepEqual(Array.from(args.slice(0, 2)), ['-p', '(version 1)(allow default)(deny network*)'])
       assert.equal(args[3], '-ilc')
@@ -143,19 +151,31 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
     if (id === 'node:os') return { ...os, homedir: () => root, userInfo: () => ({ username: 'fixture', shell: '/bin/zsh' }) }
     return require(id)
   }
-  const globals = {
-    require: load, module: { exports: {} }, exports: {}, __dirname: path.dirname(bundled),
-    process: { argv: [], env: environment, pid: process.pid, platform: process.platform,
-      getuid: process.getuid, cwd: () => root, versions: process.versions, emitWarning() {} },
-    Headers, URL, URLSearchParams, crypto: globalThis.crypto, TextEncoder, TextDecoder, AbortController, structuredClone, Buffer, console, setTimeout, clearTimeout, setInterval, clearInterval,
+  const hostConsoleError = console.error
+  const baseGlobals = {
+    require: load, __dirname: path.dirname(bundled),
+    Headers, URL, URLSearchParams, crypto: globalThis.crypto, TextEncoder, TextDecoder, AbortController, structuredClone, Buffer, setTimeout, clearTimeout, setInterval, clearInterval,
     fetch: () => forbidden('fetch'), WebSocket: class { constructor() { forbidden('WebSocket') } },
   }
+  const createSandbox = () => ({
+    ...baseGlobals,
+    module: { exports: {} },
+    exports: {},
+    process: Object.assign(new EventEmitter(), {
+      argv: [], env: environment, pid: process.pid, platform: process.platform,
+      getuid: process.getuid, cwd: () => root, versions: process.versions, emitWarning() {},
+    }),
+    console: Object.assign(Object.create(console), { error: console.error.bind(console) }),
+  })
+  const globals = createSandbox()
   const extraDay = path.join(extraHome, 'sessions/2026/12/06')
   fs.mkdirSync(extraDay, { recursive: true })
   const extra = path.join(extraDay, 'rollout-worker.jsonl')
   fs.writeFileSync(extra, 'worker log')
   vm.runInNewContext(fs.readFileSync(bundled, 'utf8'), globals)
   await loaded.promise
+  assert.equal(console.error, hostConsoleError)
+  assert.equal(globals.process.listenerCount('uncaughtExceptionMonitor'), 1)
   const date = new Date()
   const dir = path.join(root, '.codex', 'sessions', String(date.getFullYear()), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0'))
   fs.mkdirSync(dir, { recursive: true })
@@ -167,7 +187,7 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
 
   const valid = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
   assert.equal(handlers.size, require('./monitor-ipc.json').requests.length)
-  assert.equal(require('./monitor-ipc.json').events.length, 12)
+  assert.equal(require('./monitor-ipc.json').events.length, 11)
   // 不关这两样，被巡检的网站能让监控台去访问别的地址，拦请求那里还看不到。
   assert.deepEqual(switches, [['disable-features', 'Reporting,NetworkErrorLogging'], ['disable-quic']])
   const listen = handlers.get('monitor:listen')
@@ -188,47 +208,27 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
   assert.equal(await dispatch(valid, 'committee-read', 'extra'), null)
   assert.equal(await dispatch(valid, 'committee-begin', '想法', ['../escape']), null)
   assert.equal(await dispatch(valid, 'committee-attach', { path: '../escape' }), 'failed')
+  assert.equal(await dispatch(valid, 'committee-meet', randomUUID(), {}, { question: '产品', deep: true }, 'extra'), false)
   assert.equal(await dispatch(valid, 'committee-drop', '../escape'), false)
   assert.equal(await dispatch(valid, 'committee-set-bot', '../escape', 'review', 'remove'), false)
   assert.equal(await dispatch(valid, 'committee-set-bot', randomUUID(), 'review', 'add', 'extra'), false)
-  assert.equal(await dispatch(valid, 'committee-set-project-bot', randomUUID(), 'review', 'add', 'extra'), false)
+  assert.equal(await dispatch(valid, 'committee-set-project-bot', randomUUID(), 'review', 'add', 'extra'), 'failed')
   assert.equal(await dispatch(valid, 'committee-check-name', '../escape', '编号'), 'taken')
   assert.equal(await dispatch(valid, 'committee-approve', 'id', '项目'), false)
   assert.equal(await dispatch(valid, 'committee-approve', 'id', '项目', '/项目'), false)
   assert.equal(await dispatch(valid, 'committee-resume', 'id', 'back'), false)
   assert.equal(await dispatch(valid, 'committee-resume', 'id'), false)
   assert.equal(await dispatch(valid, 'groups'), null)
-  assert.equal(await dispatch(valid, 'effect', 7), null)
-  assert.equal(await dispatch(valid, 'effect', 14), null)
-  assert.equal(await dispatch(valid, 'effect', '7'), null)
-  assert.equal(await dispatch(valid, 'effect'), null)
-  assert.equal(await dispatch(valid, 'effect', 7, 'extra'), null)
-  assert.equal(await dispatch(valid), null)
-  assert.equal(await dispatch(valid, 'unknown'), null)
-  assert.equal(await dispatch(valid, 'groups', 'extra'), null)
-  assert.equal(await dispatch(valid, 'detail', 123), null)
-  assert.equal(await dispatch(valid, 'detail', '../escape'), null)
-  assert.equal(await dispatch(valid, 'stop', 123), 'failed')
-  assert.equal(await dispatch(valid, 'stop', '../escape'), 'failed')
-  assert.equal(await dispatch(valid, 'chat', 'dir:/nowhere'), null)
-  assert.equal(await dispatch(valid, 'say', 'dir:/nowhere', 'hi'), 'failed')
-  assert.equal(await dispatch(valid, 'say', 'dir:/nowhere', ''), 'failed')
-  assert.equal(await dispatch(valid, 'say', 123, 'hi'), 'failed')
-  assert.equal(await dispatch(valid, 'say', 'dir:/nowhere', 'hi', 123), 'failed')
-  assert.equal(await dispatch(valid, 'say', 'dir:/nowhere', 'hi', 'ask', 'extra'), 'failed')
-  assert.equal(await dispatch(valid, 'halt', 123), false)
-  assert.equal(await dispatch(valid, 'say', 'dir:/nowhere', 'hi', undefined, [], false, undefined, undefined, randomUUID()), 'failed')
-  assert.equal(await dispatch(valid, 'say', 'dir:/nowhere', 'hi', undefined, [], false, undefined, undefined, '../escape'), 'failed')
-  assert.equal((await dispatch(valid, 'open-thing', 'dir:/nowhere', 'hi', [], false, undefined, '../escape')).state, 'failed')
+  for (const action of ['room-list', 'room-create', 'room-remove', 'room-send', 'room-open-file']) assert.equal(await dispatch(valid, action), null)
+  assert.equal(await dispatch(valid, 'committee-lookup', randomUUID(), null, '多余'), false)
+  assert.equal(await dispatch(valid, 'committee-handoff', randomUUID(), 'claude://code/new'), 'failed')
+  assert.equal(await dispatch(valid, 'committee-open-folder', randomUUID(), root), false)
+  assert.equal(await handlers.get('monitor:open-external')(valid, 'claude://code/new'), false)
   const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
   for (const action of require('./monitor-ipc.json').projectActions) {
     const refused = plain(await dispatch(valid, action, 'dir:/nowhere', {}, {}, {}, {}, {}, {}, {}))
     assert.ok([null, false, undefined].includes(refused) || Array.isArray(refused) || refused.state !== 'ok', action)
   }
-  assert.equal(await dispatch(valid, 'project-read', 'dir:/nowhere'), null)
-  assert.equal(await dispatch(valid, 'project-read', '../escape'), null)
-  assert.equal(await dispatch(valid, 'project-unknown', 'dir:/nowhere'), null)
-  assert.equal((await dispatch(valid, 'project-site', 'dir:/nowhere', 'https://example.test/', true)).state, 'failed')
   const external = handlers.get('monitor:open-external')
   for (const href of ['http://example.test/', 'https://example.test/']) assert.equal(await external(valid, href), true)
   for (const href of ['file:///fixture', 'javascript:void(0)', 'custom:sample', 'claude://code/continue?session=local_fake', 'codex://threads/fake', 'invalid', null, 'https://example.test/fail']) {
@@ -283,17 +283,10 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
     assert.equal(await dispatch(invalid, 'committee-read'), null)
     assert.equal(await dispatch(invalid, 'committee-drop', 'id'), false)
     assert.equal(await dispatch(invalid, 'committee-set-bot', randomUUID(), 'review', 'add'), false)
-    assert.equal(await dispatch(invalid, 'committee-set-project-bot', randomUUID(), 'review', 'add'), false)
+    assert.equal(await dispatch(invalid, 'committee-set-project-bot', randomUUID(), 'review', 'add'), 'failed')
     assert.equal(await dispatch(invalid, 'committee-attach', { name: '文件', bytes: Buffer.of(1) }), 'failed')
-    assert.equal(await dispatch(invalid, 'groups'), null)
-    assert.equal(await dispatch(invalid, 'effect', 7), null)
-    assert.equal(await dispatch(invalid, 'detail', 'codex-worker/20261217-120000-1'), null)
-    assert.equal(await dispatch(invalid, 'stop', 'codex-worker/20261217-120000-1'), 'failed')
-    assert.equal(await dispatch(invalid, 'chat', 'dir:/nowhere'), null)
-    assert.equal(await dispatch(invalid, 'say', 'dir:/nowhere', 'hi'), 'failed')
-    assert.equal(await dispatch(invalid, 'halt', 'dir:/nowhere'), false)
-    assert.equal(await dispatch(invalid, 'project-read', 'dir:/nowhere'), null)
-    assert.equal((await dispatch(invalid, 'project-site', 'dir:/nowhere', 'https://example.test/', true)).state, 'failed')
+    assert.equal(await dispatch(invalid, 'committee-handoff', randomUUID()), 'failed')
+    assert.equal(await dispatch(invalid, 'committee-open-folder', randomUUID()), false)
     for (const name of ['read', 'save', 'key']) {
       const result = await handlers.get('monitor:model-' + name)(invalid, {})
       assert.equal(result.ok, false)
@@ -367,8 +360,13 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
     return JSON.parse(JSON.stringify(result))
   }, environment, observer => { beforeRename = observer }, async () => {
     loaded = Promise.withResolvers()
-    vm.runInNewContext(fs.readFileSync(bundled, 'utf8'), { ...globals, module: { exports: {} }, exports: {} })
+    const reloaded = createSandbox()
+    vm.runInNewContext(fs.readFileSync(bundled, 'utf8'), reloaded)
     await loaded.promise
+    assert.equal(console.error, hostConsoleError)
+    assert.equal(reloaded.process.listenerCount('uncaughtExceptionMonitor'), 1)
+    const call = handlers.get('monitor:dispatch')
+    assert.equal(await call({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, 'room-list'), null)
   })
   assert.deepEqual(network, [])
 })

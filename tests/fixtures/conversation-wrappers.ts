@@ -101,10 +101,8 @@ export const wrapperSamples: Sample[] = [
   { agent: 'codex', name: '有题目和无题目的多选回答', row: codexUser('<send_user_message_question_reply>' +
     JSON.stringify([{ question: '选哪些', answer: ['甲', '乙'] }, { answer: ['丙', '丁'] }]) +
     '</send_user_message_question_reply>'), body: '选哪些 → 甲、乙\n丙、丁', title: '选哪些 → 甲、乙' },
-  { agent: 'codex', name: '无法取出回答时显示内文', row: codexUser('<send_user_message_question_reply>[{}]</send_user_message_question_reply>'), body: '[{}]' },
   { agent: 'codex', name: '旧式提问包裹', row: { type: 'event_msg', payload: { type: 'user_message', message: agRequest } },
     body: agQuestion, note: '系统提示' },
-  { agent: 'codex', name: '损坏的回答', row: codexUser('<send_user_message_question_reply>\n[尚未写完\n</send_user_message_question_reply>'), body: '[尚未写完' },
   { agent: 'codex', name: '定时任务唤醒', row: codexUser('<heartbeat>\n  <automation_id>demo-reading-weekly</automation_id>\n  <current_time_iso>10:00</current_time_iso>\n  <instructions>生成示例读书周报</instructions>\n</heartbeat>'), note: '自动通知' },
   { agent: 'codex', name: '带系统提醒的定时任务唤醒', row: codexUser(prefixedHeartbeat), note: '自动通知', detail: prefixedHeartbeat },
   { agent: 'codex', name: '唤醒后紧接系统提醒', row: codexUser(heartbeat + reminder), note: '自动通知', detail: heartbeat + reminder },

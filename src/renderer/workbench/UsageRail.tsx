@@ -25,10 +25,9 @@ export function usageLocale(language: string): string | undefined {
   }
 }
 
+/** 一律只舍不入：「≥」后面的数不能比实际大，同一个数在左栏和「项目用量」里也要写得一样。上亿多写一位：各家和合计挨着写，只留一位会差出一千万，看着像加错了。 */
 export function tokenCount(value: number, locale: string | undefined, partial = false): string {
-  const count = new Intl.NumberFormat(locale, {
-    notation: 'compact', maximumFractionDigits: 1, roundingMode: partial ? 'floor' : 'halfExpand',
-  }).format(value)
+  const count = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: value >= 1e8 ? 2 : 1, roundingMode: 'floor' }).format(value)
   return partial ? `≥${count}` : count
 }
 
@@ -36,6 +35,17 @@ export function tokenCount(value: number, locale: string | undefined, partial = 
 function price(amount: number, currency: string, locale: string | undefined): string {
   const digits = Math.abs(amount) < 100 ? 2 : 0
   return new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount)
+}
+
+/** 悬停提示用的完整计量数（不缩写，方便核对）。 */
+function exactTokens(value: number, locale: string | undefined, partial = false): string {
+  const count = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(Math.trunc(value))
+  return partial ? `≥${count}` : count
+}
+
+/** 悬停提示用的完整金额（保留到分，不因超过 100 就取整）。 */
+function exactPrice(amount: number, currency: string, locale: string | undefined): string {
+  return new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)
 }
 
 /** 美元金额：整数不带小数（$50），其余保留到分（$12.50）；不到一分的写成 <$0.01，不显示成 $0。 */
@@ -98,8 +108,8 @@ function clock(at: number, locale: string | undefined): string {
 function span(ms: number, t: WorkbenchText): string {
   const minutes = Math.max(0, Math.floor(ms / MINUTE)); const hours = Math.floor(minutes / 60)
   if (minutes < 60) return t('monitor.usageMinutes', { m: minutes })
-  if (hours < 24) return t('monitor.usageHours', { h: hours, m: minutes % 60 })
-  return t('monitor.usageDays', { d: Math.floor(hours / 24), h: hours % 24 })
+  if (hours < 24) return t(minutes % 60 ? 'monitor.usageHours' : 'dispatch.time.wholeHours', { h: hours, m: minutes % 60 })
+  return t(hours % 24 ? 'monitor.usageDays' : 'dispatch.time.wholeDays', { d: Math.floor(hours / 24), h: hours % 24 })
 }
 
 /** How long ago, to the largest whole unit: the foot has room for one. */
@@ -207,17 +217,20 @@ function UsageAlerts({ useMonitor, usage, agents, now, reportUsageAlerts, lastWi
  * Provider quota, pace and daily use in the rail. Each card filters the board to its provider.
  * Compact windows keep three lowest-share readings in the rail and open the cards on demand.
  */
-export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt, agents, running, filter, onFilter, reportUsageAlerts }: UsageSampleProps & {
+export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt, agents, running, filter, onFilter, onOpenSettings, reportUsageAlerts }: UsageSampleProps & {
   t: WorkbenchText
   /** Sessions currently running per provider. */
   running: Readonly<Record<MonitorAgent, number>>
   filter: 'all' | MonitorAgent
   /** Receives the provider of a clicked card, or 'all' when the active card is clicked again. */
   onFilter: (next: 'all' | MonitorAgent) => void
+  /** 所有助手都关闭时，点击按钮跳转到设置页。 */
+  onOpenSettings?: (() => void) | undefined
 }) {
   const foreground = useForeground()
   const previous = useRef(initialUsage)
-  const usage = useMonitor ? useMonitor(view => foreground ? view.usage : previous.current) : initialUsage
+  // 窗口不在前面时停在上次的画面。还在读取的画面不能停住，否则读到了也一直写着读取中。
+  const usage = useMonitor ? useMonitor(view => foreground || usageStatus(previous.current, 0).pending ? view.usage : previous.current) : initialUsage
   useEffect(() => { previous.current = usage }, [usage])
   const [, refreshDeadline] = useState(0)
   const now = useMonitor && foreground ? Date.now() : presentedAt
@@ -244,6 +257,21 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
   const [open, setOpen] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
   const root = useRef<HTMLDivElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+  const [panelWidth, setPanelWidth] = useState(0)
+  useEffect(() => {
+    const node = panel.current
+    if (!node) return
+    const update = (width: number) => { if (width > 0) setPanelWidth(prev => Math.abs(prev - width) < 0.5 ? prev : width) }
+    update(node.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return
+    const watch = new ResizeObserver(entries => {
+      const entry = Array.isArray(entries) ? entries[0] : undefined
+      update(entry?.contentRect.width || node.getBoundingClientRect().width)
+    })
+    watch.observe(node)
+    return () => watch.disconnect()
+  }, [])
   useEffect(() => {
     const closeOnHide = () => { if (document.hidden) setOpen(false) }
     document.addEventListener('visibilitychange', closeOnHide)
@@ -268,6 +296,16 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
     : today.costUSD !== undefined ? price(today.costUSD, 'USD', locale) : undefined
   const sources = dispatchSources.map(agent => ({ agent, name: t(agentKey(agent)), value: usage?.[agent], today: usageToday(usage?.[agent], now) }))
   const enabledSources = sources.filter(source => agents.includes(source.agent))
+  const allOff = enabledSources.length === 0
+  const [resetPrefix = '', resetSuffix = ''] = t('monitor.usageResetIn', { time: '\u0000' }).split('\u0000')
+  const usageAtText = (at: number | undefined) => at !== undefined
+    ? `${t('monitor.usageUpdated', { time: clock(at, locale) })}（${ago(Math.max(0, now - at), t)}）`
+    : undefined
+  const usageOriginText = (origin: 'codexbar' | 'logs', at: number | undefined) => {
+    const help = t(origin === 'codexbar' ? 'monitor.usageTokensSourceCodexBar' : 'monitor.usageTokensSourceLogs')
+    const when = usageAtText(at)
+    return when ? `${help}（${when}）` : help
+  }
   const cards = enabledSources.map(({ agent, name, value, today }) => {
     const slots = quotaSlots(value, now)
     const credits = agent === 'codex' && value?.creditsRemaining !== undefined
@@ -280,9 +318,31 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
     const stale = quotaCardStale(slots, updatedAt, now)
     const staleNote = !allStale && live.some(slot => slot.stale)
       ? t('monitor.usageCardStale', { when: moment(Math.min(...live.filter(slot => slot.stale).map(slot => slot.quota.observedAt)), now, t, locale) }) : undefined
-    const total = value?.tokens === undefined ? undefined
-      : t(value.tokenScope === 'last30days' ? 'monitor.usageThirtyTotal' : 'monitor.usageObserved', { n: tokenCount(value.tokens, locale, value.partial) })
-    const estimate = value?.cost?.scope === 'last30days' ? t('monitor.usageEstimate', { price: price(value.cost.amount, value.cost.currency, locale) }) : undefined
+    const widgetUsageAt = value?.tokenObservedAt ?? usage?.widgetUpdatedAt
+    const localUsageAt = value?.latestTokenAt ?? value?.observedAt
+    const totalNumber = value?.tokens === undefined ? undefined : tokenCount(value.tokens, locale, value.partial)
+    const totalLabel = totalNumber === undefined ? undefined
+      : t(value?.tokenScope === 'last30days' ? 'monitor.usageThirtyTotal' : 'monitor.usageObserved', { n: '' }).trim()
+    const total = totalNumber === undefined ? undefined
+      : t(value?.tokenScope === 'last30days' ? 'monitor.usageThirtyTotal' : 'monitor.usageObserved', { n: totalNumber })
+    const totalExact = value?.tokens === undefined ? undefined
+      : t(value.tokenScope === 'last30days' ? 'monitor.usageThirtyTotal' : 'monitor.usageObserved', { n: exactTokens(value.tokens, locale, value.partial) })
+    const totalAria = totalNumber === undefined ? undefined
+      : t(value?.tokenScope === 'last30days' ? 'monitor.usageThirtyTotalAria' : 'monitor.usageObservedAria', { n: totalNumber })
+    const estimatePrice = value?.cost?.scope === 'last30days' ? price(value.cost.amount, value.cost.currency, locale) : undefined
+    const estimateExactPrice = value?.cost?.scope === 'last30days' ? exactPrice(value.cost.amount, value.cost.currency, locale) : undefined
+    const estimateLabel = estimatePrice ? t('monitor.usageEstimate', { price: '' }).trim() : undefined
+    const estimate = estimatePrice ? t('monitor.usageEstimate', { price: estimatePrice }) : undefined
+    const estimateAria = estimatePrice ? t('monitor.usageEstimateAria', { price: estimatePrice }) : undefined
+    const totalOrigin: 'codexbar' | 'logs' = value?.tokenScope === 'last30days' ? 'codexbar' : 'logs'
+    const totalOriginInfo = totalExact ? usageOriginText(totalOrigin, totalOrigin === 'codexbar' ? widgetUsageAt : localUsageAt) : undefined
+    const estimateOriginInfo = estimateExactPrice && (!totalExact || totalOrigin !== 'codexbar') ? usageOriginText('codexbar', widgetUsageAt) : undefined
+    const totalsTitle = [
+      totalExact && `${totalExact}（${t('monitor.usageTokensHelp')}）`,
+      estimateExactPrice && t('monitor.usageEstimateAria', { price: estimateExactPrice }),
+      totalOriginInfo,
+      estimateOriginInfo,
+    ].filter(Boolean).join('；') || undefined
     const rows = slots.map((slot) => {
       const window = windowName(slot.window)
       if (slot.state !== 'live') {
@@ -301,35 +361,88 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
         spoken: (at: number) => [description, reset(at), warning].filter(Boolean).join('，') }
     })
     const recorded = history.days.filter(value => value !== null)
-    const unitCount = (value: number) => history.unit === 'tokens' ? t('monitor.usageTokens', { n: tokenCount(value, locale) }) : price(value, 'USD', locale)
     const since = history.since && `${Number(history.since.slice(5, 7))}/${Number(history.since.slice(8))}`
     const period = !recorded.length ? t(pending ? 'monitor.usageReading' : 'monitor.usageNoDaily')
       : since ? t(history.unit === 'cost' ? 'monitor.usageSinceCost' : 'monitor.usageSince', { date: since })
         : t(history.unit === 'cost' ? 'monitor.usageThirtyDaysCost' : 'monitor.usageThirtyDays')
     const todayText = amount(today)
+    const todayHasTokens = today.tokens !== undefined
+    const todayTitle = today.tokens !== undefined
+      ? [
+        `${t('monitor.usageToday')} ${exactTokens(today.tokens, locale, today.partial)}（${t('monitor.usageTokensHelp')}）`,
+        today.costUSD !== undefined && t('monitor.usageEstimateAria', { price: exactPrice(today.costUSD, 'USD', locale) }),
+        usageOriginText(today.partial ? 'logs' : 'codexbar', today.partial ? localUsageAt : widgetUsageAt),
+        today.partial && today.costUSD !== undefined ? usageOriginText('codexbar', widgetUsageAt) : undefined,
+      ].filter(Boolean).join('；')
+      : today.costUSD !== undefined
+        ? [
+          `${t('monitor.usageTodayCost')} ${exactPrice(today.costUSD, 'USD', locale)}（${t('monitor.usageEstimateHelp')}）`,
+          usageOriginText('codexbar', widgetUsageAt),
+        ].filter(Boolean).join('；')
+        : undefined
+    const todayAria = todayText
+      ? (todayHasTokens ? t('monitor.usageCardToday', { n: todayText }) : t('monitor.usageCardTodayCost', { price: todayText }))
+      : undefined
+    const barsSummary = recorded.length > 0
+      ? (history.unit === 'tokens'
+        ? t('monitor.usageBarsSummary', { days: recorded.length, peak: tokenCount(Math.max(...recorded), locale) })
+        : t('monitor.usageBarsSummaryCost', { days: recorded.length, peak: price(Math.max(...recorded), 'USD', locale) }))
+      : undefined
     const failed = value?.state === 'error'
     const details = [credits && t('monitor.usageCardCredits', { n: credits }), creditsNote,
       staleNote ?? (stale && t('monitor.usageStaleHead')), failed && t('monitor.usageError'),
-      todayText && t('monitor.usageCardToday', { n: todayText }), total, estimate,
-      recorded.length > 0 && t('monitor.usageBarsSummary', { days: recorded.length, peak: unitCount(Math.max(...recorded)) }),
+      todayAria, totalAria, estimateAria, barsSummary,
       t('monitor.usageCardRunning', { n: running[agent] })].filter(Boolean).join('，')
     const label = (at: number) => [name, ...rows.map(row => [row.slot.group, row.spoken(at)].filter(Boolean).join(' ')), details].filter(Boolean).join('，')
-    return { agent, name, slots, rows, credits, creditsNote, history, period, todayText, lowest, stale, staleNote, total, estimate, failed, label }
+    return { agent, name, slots, rows, credits, creditsNote, history, period, todayText, todayHasTokens, todayTitle, lowest, stale, staleNote, total, totalLabel, totalNumber, estimate, estimateLabel, estimatePrice, totalsTitle, failed, label }
   })
-  // Today's total covers every provider, shown or not. A provider without today's tokens or cost makes it a subtotal.
-  const counted = sources.filter(source => source.today.tokens !== undefined || source.today.costUSD !== undefined)
-  const missing = counted.length ? sources.filter(source => source.today.tokens === undefined || source.today.costUSD === undefined) : []
+  // 今日合计只算显示着的几家助手；其中某家缺今日用量或费用时标为小计。
+  const counted = enabledSources.filter(source => source.today.tokens !== undefined || source.today.costUSD !== undefined)
+  const missing = counted.length ? enabledSources.filter(source => source.today.tokens === undefined || source.today.costUSD === undefined) : []
   const todayTokens = counted.reduce<number | undefined>((sum, { today }) => today.tokens === undefined ? sum : (sum ?? 0) + today.tokens, undefined)
   const todayCost = counted.reduce<number | undefined>((sum, { today }) => today.costUSD === undefined ? sum : (sum ?? 0) + today.costUSD, undefined)
-  const todayTotal = [todayTokens !== undefined && tokenCount(todayTokens, locale, counted.some(source => source.today.partial)),
-    todayCost !== undefined && price(todayCost, 'USD', locale)].filter(Boolean).join(' · ')
+  const todayPartial = counted.some(source => source.today.partial)
+  const todayTokenText = todayTokens !== undefined ? tokenCount(todayTokens, locale, todayPartial) : undefined
+  const todayCostText = todayCost !== undefined ? price(todayCost, 'USD', locale) : undefined
+  const todayTotal = [todayTokenText, todayCostText].filter(Boolean).join(' · ')
+  const maxAt = (a: number | undefined, b: number | undefined) => a === undefined ? b : b === undefined ? a : Math.max(a, b)
+  let codexBarUsed = false; let codexBarAt: number | undefined
+  let logsUsed = false; let logsAt: number | undefined
+  for (const { value, today } of counted) {
+    const wAt = value?.tokenObservedAt ?? usage?.widgetUpdatedAt
+    const lAt = value?.latestTokenAt ?? value?.observedAt
+    if (today.tokens !== undefined) {
+      if (today.partial) { logsUsed = true; logsAt = maxAt(logsAt, lAt) }
+      else { codexBarUsed = true; codexBarAt = maxAt(codexBarAt, wAt) }
+    }
+    if (today.costUSD !== undefined) { codexBarUsed = true; codexBarAt = maxAt(codexBarAt, wAt) }
+  }
+  const todayOrigins = [
+    codexBarUsed && usageOriginText('codexbar', codexBarAt),
+    logsUsed && usageOriginText('logs', logsAt),
+  ].filter((item): item is string => Boolean(item))
   const missingApp = usage?.widgetState === 'not-installed'
+  const usingLogs = missingApp || source === 'logs'
+  const sourceLabel = t(usingLogs ? 'monitor.usageSourceLogs' : 'monitor.usageSource')
+  const sourceHelp = t(usingLogs ? 'monitor.usageSourceLogsHelp' : 'monitor.usageSourceHelp')
   const localUsage = enabledSources.some(({ value }) => value && (value.tokens !== undefined || value.todayTokens !== undefined ||
     value.cost !== undefined || value.quotas?.length || value.daily?.length))
   const installOnly = missingApp && !localUsage && !cards.some(card => card.failed)
   const hasWidgetTime = usage?.widgetUpdatedAt !== undefined || freshness.widgetAt !== undefined
   const permission = usage?.widgetState === 'pending' && !hasWidgetTime
   const status = pending ? t('monitor.usagePending') : updatedAt === undefined ? t('monitor.usageNoData') : undefined
+  const updatedSummary = updatedAt !== undefined
+    ? `${allStale ? `${t('monitor.usageStaleHead')}，` : ''}${t('monitor.usageUpdated', { time: clock(updatedAt, locale) })}（${ago(Math.max(0, now - updatedAt), t)}）`
+    : status
+  const sourceTimeTitle = [sourceHelp, updatedSummary].filter(Boolean).join('；') || undefined
+  const todayExactTokenText = todayTokens !== undefined ? exactTokens(todayTokens, locale, todayPartial) : undefined
+  const todayExactCostText = todayCost !== undefined ? exactPrice(todayCost, 'USD', locale) : undefined
+  const todayTotalTitle = [
+    todayExactTokenText && `${t(missing.length ? 'monitor.usageSubtotal' : 'monitor.usageTodayTotal')} ${todayExactTokenText}（${t('monitor.usageTokensHelp')}）`,
+    todayExactCostText && t('monitor.usageEstimateAria', { price: todayExactCostText }),
+    ...todayOrigins,
+  ].filter(Boolean).join('；') || undefined
+  const todayTotalAria = [todayTokenText && t('monitor.usageCardToday', { n: todayTokenText }), todayCostText && t('monitor.usageEstimateAria', { price: todayCostText })].filter(Boolean).join('，') || undefined
   return <div className={css.usageRoot} ref={root}>
     <UsageAlerts lastWidgetAt={lastWidgetAt} useMonitor={useMonitor} usage={usage} now={now} agents={agents} reportUsageAlerts={reportUsageAlerts} />
     <div className={css.usageMinis}>
@@ -343,11 +456,23 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
       })}
     </div>
     <button type="button" ref={toggle} className={css.usageToggle} aria-expanded={open} aria-label={open ? t('monitor.usageClose') : t('monitor.usageTitle')} onClick={() => setOpen(!open)}>{t('monitor.usageHeading')}</button>
-    <div className={css.usagePanel} role="group" data-open={open ? '' : undefined} aria-label={t('monitor.usageTitle')}>
+    <div ref={panel} className={css.usagePanel} role="group" data-open={open ? '' : undefined}
+      data-compact-totals={panelWidth > 0 && panelWidth <= 220 ? '' : undefined}
+      data-compact-foot={panelWidth > 0 && panelWidth <= 170 ? '' : undefined}
+      aria-label={t('monitor.usageTitle')}>
       <div className={css.usageHead}>
         <b>{t('monitor.usageHeading')}</b>
-        {!installOnly && !permission && <span>{status ?? (allStale ? t('monitor.usageStaleHead') : t('monitor.usageUpdated', { time: clock(updatedAt!, locale) }))}</span>}
+        {!allOff && !installOnly && !permission && <span title={sourceTimeTitle}>{status ?? (allStale ? t('monitor.usageStaleHead') : t('monitor.usageUpdated', { time: clock(updatedAt!, locale) }))}</span>}
       </div>
+      {allOff ? <>
+        <div className={css.usageAllOff} data-usage-all-off="">
+          <p>{t('monitor.usageAllOff')}</p>
+          {onOpenSettings && <button type="button" onClick={onOpenSettings}>{t('explain.openSettings')}</button>}
+        </div>
+        {Boolean(usage?.apiCredits?.length) && <div className={css.usageCards}>
+          <ApiCreditCards credits={usage?.apiCredits} t={t} locale={locale} />
+        </div>}
+      </> : <>
       {permission && <p className={css.usageNote}>{t('monitor.codexBarPermission')}</p>}
       {missingApp && <div className={css.usageNote}>
         {installOnly && <><strong>{t('monitor.codexBarMissing')}</strong><p>{t('monitor.codexBarHelp')}</p></>}
@@ -373,10 +498,10 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
                 <span className={css.usageQuotaValue}>{t('monitor.usageLeft', { n: remaining })}</span>
               </>}
               {note && <span className={css.usageQuotaNote}>{slot.state === 'live' && slot.quota.resetsAt !== undefined
-                ? <MinuteText now={now} format={at => t('monitor.usageResetIn', { time: span(slot.quota.resetsAt! - at, t) })} /> : note}</span>}
+                ? <>{resetPrefix}<MinuteText now={now} format={at => span(slot.quota.resetsAt! - at, t)} />{resetSuffix && <span className={css.usageResetWord}>{resetSuffix}</span>}</> : note}</span>}
               {warning && <span className={css.usageShort}>▲ {warning}</span>}
             </span>
-            {slot.window === 'week' && card.credits !== undefined && <span className={css.usageQuota}>
+            {slot.window === 'week' && card.credits !== undefined && <span className={css.usageQuota} data-credits="" title={t('monitor.usageCreditsHelp')}>
               <span className={css.usageQuotaLabel}>{t('monitor.usageCredits')}</span>
               <span className={css.usageQuotaValue}>{card.credits}</span>
               {card.creditsNote && <span className={css.usageFailed}>{card.creditsNote}</span>}
@@ -387,23 +512,31 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
           <span className={css.usageHistory}>
             <DailyBars days={card.history.days} />
             <span className={css.usageHistoryLine}>
-              <span>{card.period}</span>
-              <span>{t('monitor.usageToday')} <em>{card.todayText ?? '—'}</em></span>
+              <span className={css.usagePeriod} title={card.period}>{card.period}</span>
+              <span className={css.usageTodayGroup} title={card.todayTitle}>
+                <span className={css.usageMetricLabel}>{t(card.todayHasTokens || !card.todayText ? 'monitor.usageToday' : 'monitor.usageTodayCost')}</span>{' '}
+                <em className={css.usageMetricValue}>{card.todayText ?? '—'}</em>
+              </span>
             </span>
           </span>
-          {(card.total || card.estimate) && <span className={css.usageTotals}>{[card.total, card.estimate].filter(Boolean).join(' · ')}</span>}
+          {(card.total || card.estimate) && <span className={css.usageTotals} data-has-total={card.total ? '' : undefined} title={card.totalsTitle}>
+            {card.totalLabel && card.totalNumber && <span className={`${css.usageTotalsPart} ${css.usageTotalsTotal}`}><span className={css.usageMetricLabel}>{card.totalLabel}</span>{' '}<span className={css.usageMetricValue}>{card.totalNumber}</span></span>}
+            {card.total && card.estimate && <span className={css.usageTotalsSep} aria-hidden="true">{' · '}</span>}
+            {card.estimateLabel && card.estimatePrice && <span className={`${css.usageTotalsPart} ${css.usageTotalsEstimate}`}><span className={css.usageMetricLabel}>{card.estimateLabel}</span>{' '}<span className={css.usageMetricValue}>{card.estimatePrice}</span></span>}
+          </span>}
         </UsageCardButton>)}
         <ApiCreditCards credits={usage?.apiCredits} t={t} locale={locale} />
       </div>}
       {!installOnly && <div className={css.usageFoot}>
-        <div><span>{t(missing.length ? 'monitor.usageSubtotal' : 'monitor.usageTodayTotal')}</span><b>{todayTotal || '—'}</b></div>
+        <div title={todayTotalTitle}><span>{t(missing.length ? 'monitor.usageSubtotal' : 'monitor.usageTodayTotal')}</span><b title={todayTotalTitle} aria-label={todayTotalAria} data-has-total={todayTokenText ? '' : undefined}>{todayTokenText && <span className={css.usageMetricValue}>{todayTokenText}</span>}{todayTokenText && todayCostText && <span className={css.usageTotalsSep} aria-hidden="true">{' · '}</span>}{todayCostText && <span className={`${css.usageMetricValue} ${css.usageTotalsEstimate}`}>{todayCostText}</span>}{!todayTotal && '—'}</b></div>
         {missing.length > 0 && !pending && <p data-usage-missing="">{t('monitor.usageMissing', { names: missing.map(source => source.name).join('、') })}</p>}
-        <div>
-          <span className={css.usageSignal} data-state={pending ? undefined : updatedAt === undefined || allStale ? 'off' : 'on'}>
-            {t(missingApp || source === 'logs' ? 'monitor.usageSourceLogs' : 'monitor.usageSource')}</span>
-          {!permission && <span>{updatedAt === undefined || (pending && !hasWidgetTime) ? status : <MinuteText now={now} format={at => t('monitor.usageAgo', { time: clock(updatedAt, locale), age: ago(at - updatedAt, t) })} />}</span>}
+        <div data-usage-source-row="">
+          <span className={css.usageSignal} data-state={pending ? undefined : updatedAt === undefined || allStale ? 'off' : 'on'} title={sourceTimeTitle} aria-label={sourceHelp}>
+            {sourceLabel}</span>
+          {!permission && <span className={css.usageUpdatedTime} title={sourceTimeTitle}>{updatedAt === undefined || (pending && !hasWidgetTime) ? status : <MinuteText now={now} format={at => t('monitor.usageAgo', { time: clock(updatedAt, locale), age: ago(at - updatedAt, t) })} />}</span>}
         </div>
       </div>}
+      </>}
     </div>
   </div>
 }

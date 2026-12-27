@@ -72,6 +72,7 @@ it('only groups data needed by the current page for 500 sessions and 400 visible
   const log = view.getByRole('log')
   expect(log.querySelectorAll('[data-stream-id]')).toHaveLength(400)
   const nav = within(view.getByRole('navigation'))
+  expect(recent, '只分组有机会进前 40 组的会话').toHaveBeenCalledTimes(40)
   reset()
   snapshot.sessions = [ { ...sessions[1]!, lastRecordedAt: 10000 }, ...sessions.filter(s => s.id !== 's1') ]
   view.publish({ ...snapshot, conversations: { [second.sessionId]: second } })
@@ -86,15 +87,15 @@ it('only groups data needed by the current page for 500 sessions and 400 visible
   view.publish({ ...snapshot, conversations: { [appended.sessionId]: { ...appended } }, unread: { s0: 1 } })
   const unchanged = counts()
   const noWork = { events: 0, parents: 0, repos: 0, stream: 0 }
-  // 会话清单变了才数会话：顶部、对话栏的排序、调度中心各一遍。清单没变时一遍也不数。
-  expect({ switched, added, unchanged }).toEqual({ switched: { ...noWork, events: 1, parents: 3, stream: 1 }, added: { ...noWork, stream: 1 }, unchanged: noWork })
+  // 会话清单变了才数会话：顶部、对话栏的排序各一遍，调度中心两遍（数各家有几个、没人在跑时挑最近的几个）。清单没变时一遍也不数。
+  expect({ switched, added, unchanged }).toEqual({ switched: { ...noWork, parents: 4, stream: 1 }, added: { ...noWork, stream: 1 }, unchanged: noWork })
 
   reset()
   fireEvent.click(nav.getByRole('button', { name: zh['rail.settings'] }))
   view.publish({ ...snapshot, sessions: [...sessions], conversations: { [appended.sessionId]: appended } })
   view.publish({ ...snapshot, sessions: [...sessions], conversations: { [first.sessionId]: first } })
-  // 打开设置时数一遍各家的会话；之后清单每换一次，顶部、对话栏的排序和设置各数一遍。
-  expect(counts()).toEqual({ ...noWork, parents: 7 })
+  // 设置页不显示顶栏会话下拉，打开设置时数一遍各家的会话；之后清单每换一次，对话栏排序和设置各数一遍。
+  expect(counts()).toEqual({ ...noWork, parents: 5 })
 })
 
 it('rebuilds recent events when a future step becomes visible or the catalog changes', () => {
@@ -237,8 +238,6 @@ it.each(['settings', 'detail'] as const)('returns to %s after following a tray i
     if (page === 'detail') {
     fireEvent.change(view.getByRole('searchbox'), { target: { value: 'result.txt' } })
     fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /文件 ·/u })[0]!)
-      expect(view.getByRole('tab', { name: zh['monitor.outputPane'], selected: true })).toBeTruthy()
-      fireEvent.click(view.getByRole('tab', { name: zh['monitor.input'] }))
     }
   }
   trayFocus('s1', 11)
@@ -246,7 +245,7 @@ it.each(['settings', 'detail'] as const)('returns to %s after following a tray i
   expect(view.getByRole('log').querySelector('[data-focus-message="true"]')).toBeTruthy()
   fireEvent.click(view.getByRole('button', { name: zh['monitor.returnToOrigin'] }))
   expect(view.container.querySelector(`[data-monitor-region="${page}"]`)).toBeTruthy()
-  if (page === 'detail') expect(view.getByRole('tab', { name: zh['monitor.input'], selected: true })).toBeTruthy()
+  if (page === 'detail') expect(view.container.querySelector('[data-monitor-region="output"] [aria-pressed="true"]')?.textContent).toBe('result.txt')
 })
 
 it('leaves tray event focus on the overview when the All source filter is clicked', () => {

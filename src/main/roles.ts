@@ -1,8 +1,9 @@
+import type { RoomMember } from '../shared/rooms.ts'
 import { projectRole, invalidReview, type Bot } from '../shared/committee.ts'
 import { copyFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { contextLimits, defaultContextLimit, isAgyReviewModel, roleIds, type RoleId, type RoleModel, type RoleSetting, type RolesSnapshot } from '../shared/dispatch.ts'
+import { contextDefault, contextLimits, leadContextLimit, isAgyReviewModel, roleIds, type RoleId, type RoleModel, type RoleSetting, type RolesSnapshot } from '../shared/dispatch.ts'
 
 /** effort 为空表示模型不分强度；default 表示跟着 Claude 自己的设置走。 */
 export interface RoleChoice { model: string; effort: string }
@@ -12,7 +13,7 @@ const order = ['default', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 const claudeEfforts = order.slice(0, 6)
 /** Claude 命令行认的是系列名，永远指向那个系列最新的一代。 */
 const claudeModels: RoleModel[] = [
-  { id: 'default', name: '跟 Claude 的设置走', efforts: claudeEfforts }, { id: 'fable', name: 'Fable 最新版', efforts: claudeEfforts },
+  { id: 'default', name: '跟随 Claude', efforts: claudeEfforts }, { id: 'fable', name: 'Fable 最新版', efforts: claudeEfforts },
   { id: 'opus', name: 'Opus 最新版', efforts: claudeEfforts }, { id: 'sonnet', name: 'Sonnet 最新版', efforts: claudeEfforts }, { id: 'haiku', name: 'Haiku 最新版', efforts: claudeEfforts }]
 /** 和派活脚本里的默认值一致，改一边要改另一边。 */
 export const roleDefaults: Record<RoleId, RoleChoice> = {
@@ -65,12 +66,11 @@ async function readRoles(path: string): Promise<{ file: Record<string, unknown>;
   } catch { return { file: {}, broken: true } }
 }
 
-/** 从此刻的默认分工生成项目副本，不回写默认文件。 */
-export async function projectRoles(home: string, bots: readonly Bot[]) {
+/** 从此刻的默认分工生成项目副本，不回写默认文件。lend：派活脚本这一次读的是 role，把 bot 的模型和强度借给它。 */
+export async function projectRoles(home: string, bots: readonly Bot[], lend?: { role: RoleId; bot: Bot }) {
   const { file } = await readRoles(join(home, 'agent-tools/roles.json'))
   const roles = { ...record(file.roles) }
-  for (const bot of bots) {
-    const id = projectRole(bot)
+  for (const { id, bot } of [...bots.map(bot => ({ id: projectRole(bot), bot })), ...lend ? [{ id: lend.role, bot: lend.bot }] : []]) {
     if (!id || invalidReview(bot)) continue
     const row = { ...record(roles[id]) }
     delete row.effort
@@ -78,7 +78,7 @@ export async function projectRoles(home: string, bots: readonly Bot[]) {
     if (bot.agent === 'antigravity') {
       if (bot.effort) row.model = bot.model + '-' + bot.effort
     } else if (bot.effort) row.effort = bot.effort
-    if (bot.kind === 'lead') row.context = bot.context ?? defaultContextLimit
+    if (bot.kind === 'lead') row.context = leadContextLimit
     roles[id] = row
   }
   return JSON.stringify({ ...file, version: 1, roles }, null, 2) + '\n'
@@ -96,9 +96,10 @@ export class Roles {
     // 读不了时和派活脚本一样用默认值，不连累群聊；保存时会再读一次，读不了就不写。
     const saved = record((await readRoles(this.path).catch(() => ({ file: {} as Record<string, unknown> }))).file.roles)
     return Object.fromEntries(roleIds.map(id => {
-      const row = record(saved[id]), fallback = roleDefaults[id], context = validContext(row.context) ? row.context : defaultContextLimit
+      const row = record(saved[id]), fallback = roleDefaults[id], context = validContext(row.context) ? row.context : contextDefault(id)
       const rawModel = word(row.model) ? row.model : undefined
-      const agent = id === 'codex-review' ? (rawModel && isAgyReviewModel(rawModel) ? 'antigravity' as const : 'codex' as const) : agentOf(id)
+      const agent = agentOf(id)
+      if (id === 'codex-review' && rawModel && isAgyReviewModel(rawModel)) return [id, { ...fallback, agent, context }]
       // 脚本是一项一项取的，没写或写坏的那一项用默认值，这里也一样。
       if (agent !== 'antigravity') return [id, { agent, context, model: rawModel ?? fallback.model, effort: word(row.effort) ? row.effort : fallback.effort }]
       if (!rawModel) return [id, { ...fallback, agent, context }]
@@ -106,9 +107,24 @@ export class Roles {
     })) as Record<RoleId, RoleChoice & { agent: ReturnType<typeof agentOf>; context: number }>
   }
 
-  /** 派活脚本还不会读分工配置时页面上改不了，群里也就全跟 Claude 的设置走。 */
+  async defaults({ agent, kind }: RoomMember) {
+    if (agent === 'gemini') return {}
+    const choices = await this.choices()
+    // Claude 的几个岗位在设置里共用一个上限，派活脚本也是这么读的。
+    const role = kind !== 'other' && kind !== 'research' && projectRole({ agent, kind })
+    const fallback = agent === 'claude' ? 'claude-lead' : agent === 'codex' ? 'codex-write' : kind === 'review' ? 'agy-read' : 'agy-write'
+    const id = role && choices[role].agent === agent ? role : fallback, { model, effort } = choices[id]
+    return { model: model === 'default' ? '' : model, effort: effort === 'default' ? '' : effort, context: choices[agent === 'claude' ? 'claude-lead' : id].context }
+  }
+
+  async models() {
+    const [codex, antigravity] = await Promise.all([this.codexModels(), this.antigravityModels()])
+    return { claude: claudeModels, codex, antigravity }
+  }
+
+  /** 派活脚本还不会读分工配置时页面上改不了，群里也就全跟随 Claude。 */
   async claude() {
-    if (!await this.supported()) return { lead: { ...roleDefaults['claude-lead'], context: defaultContextLimit }, ui: roleDefaults['claude-lead'] }
+    if (!await this.supported()) return { lead: { ...roleDefaults['claude-lead'], context: leadContextLimit }, ui: roleDefaults['claude-lead'] }
     const all = await this.choices(), lead = all['claude-lead'], { model, effort } = all['claude-ui']
     return { lead: { model: lead.model, effort: lead.effort, context: lead.context }, ui: { model, effort } }
   }
@@ -147,15 +163,15 @@ export class Roles {
     const script = await this.script()
     if (!script) return null
     const off = (['codex', 'antigravity'] as const).filter(agent => this.disabled().includes(agent))
-    const [codex, antigravity] = await Promise.all([this.codexModels(), this.antigravityModels()])
+    const models = await this.models()
     // 清单可能要等几秒，选了什么放到最后读，免得把等的时候刚存的又显示成旧的。
-    const models = { claude: claudeModels, codex, antigravity }, choices = await this.choices()
+    const choices = await this.choices()
     return { models, ...(off.length > 0 && { off }), roles: roleIds.map((id): RoleSetting => {
       const { agent, model } = choices[id], known = models[agent].find(item => item.id === model)
       const effort = known && !known.efforts.length ? '' : choices[id].effort
       const context = hasContext(id, script) ? choices[id].context : undefined
       return { id, agent, model, effort, ...(context !== undefined && { context }),
-        changed: (context !== undefined && context !== defaultContextLimit) || model !== roleDefaults[id].model || effort !== roleDefaults[id].effort,
+        changed: (context !== undefined && context !== contextDefault(id)) || model !== roleDefaults[id].model || effort !== roleDefaults[id].effort,
         ...(models[agent].length > 0 && (!known || (effort !== '' && !known.efforts.includes(effort))) && { missing: true as const }) }
     }) }
   }
@@ -166,9 +182,8 @@ export class Roles {
     const role = id as RoleId, first = roleDefaults[role]
     if (context !== undefined && (!hasContext(role, script) || !validContext(context))) return null
     const clear = model === undefined && effort === undefined && context === undefined, reset = clear || (model === first.model && effort === first.effort)
-    const agent = !clear && role === 'codex-review'
-      ? (typeof model === 'string' && isAgyReviewModel(model) ? 'antigravity' as const : 'codex' as const)
-      : agentOf(role)
+    const agent = agentOf(role)
+    if (role === 'codex-review' && typeof model === 'string' && isAgyReviewModel(model)) return null
     // 只改上限：模型、强度还是现在这份，那一家关掉了、清单读不到也不用再核对。
     const now = (await this.choices())[role], same = context !== undefined && model === now.model && effort === now.effort
     if (!clear && !same) {
@@ -181,8 +196,9 @@ export class Roles {
         if (broken) await copyFile(this.path, `${this.path}.broken-${Date.now()}`)
         // 手工写在旁边的别的内容留着。
         const row = { ...record(roles[role]) }
-        if (!same) { delete row.model; delete row.effort }
-        if (clear || context === defaultContextLimit) delete row.context
+        // 旧审查型号已经不在选项里，保存这个岗位时一并清掉，免得派活脚本仍交给原助手。
+        if (!same || role === 'codex-review' && word(row.model) && isAgyReviewModel(row.model)) { delete row.model; delete row.effort }
+        if (clear || context === contextDefault(role)) delete row.context
         else if (context !== undefined) row.context = context
         if (!reset && !same) Object.assign(row, agent === 'antigravity' ? { model: effort ? `${model as string}-${effort as string}` : model } : { model, ...(effort !== '' && { effort }) })
         if (Object.keys(row).length) roles[role] = row

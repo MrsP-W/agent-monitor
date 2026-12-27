@@ -63,6 +63,10 @@ export const waveWindow = (seconds: number) => (seconds + WAVE_TAIL_S) * 1000
 const FONT = '"SF Mono", ui-monospace, Menlo, Consolas, "PingFang SC", monospace'
 /** 画面里除了大号运行数，字都用这一个字号，和页面上最小的字一样大。 */
 const TEXT = 12
+/** 各家助手对应的调色板下标：即使只开了其中几家，也保持各自的固定颜色。 */
+const AGENT_COLOR_INDEX: Record<DispatchModel['sources'][number]['agent'], number> = { codex: 0, antigravity: 1, claude: 2 }
+const agentColor = (P: WavePalette, source: DispatchModel['sources'][number], fallback: number) =>
+  P.agents[AGENT_COLOR_INDEX[source.agent] ?? fallback] ?? P.ink
 
 const hash = (n: number) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x) }
 const p2 = (n: number) => String(Math.max(0, Math.floor(n))).padStart(2, '0')
@@ -84,16 +88,28 @@ function ago(ms: number): string {
 /** 横向怎么分：两侧各留一栏读数，中间是波形。 */
 export function waveSpan(width: number) {
   const left = width >= 340, right = width >= 480
-  const xl = left ? LABEL_X + 106 : 10, xr = width - (right ? 124 : 10)
+  const xl = left ? LABEL_X + 106 : LABEL_X, xr = width - (right ? 150 : LABEL_X)
   return { left, right, xl, xr, seconds: Math.max(0, xr - xl) / WAVE_SPEED }
 }
 
 /** 没在干活的一道收成这么高。 */
 const QUIET_ROW = 46
+/** 一道最少要这么高，才放得下带框的名字和一行读数。 */
+const LEAST_ROW = 20
+/** 最上面一行时刻、最下面刻度尺各占的高度；刻度尺下面还有一行说明或标注时占的高度。 */
+const CLOCK_ROOM = 26, RULER_ROOM = 16, NOTE_ROOM = 36
 
-/** 纵向怎么分：没在干活的收成一窄条，地方让给在干活的；都在忙或都闲着就平分。 */
-export function waveRows(height: number, quiet: readonly boolean[]) {
-  const top = 26, bottom = Math.max(top + 30, height - 28), room = bottom - top
+/**
+ * 纵向怎么分：没在干活的收成一窄条，地方让给在干活的；都在忙或都闲着就平分。
+ * 画面矮的时候先让三道写得下字：最下面的说明、最上面的时刻、刻度尺依次让出来。
+ */
+export function waveRows(height: number, quiet: readonly boolean[], wantsNote = false) {
+  const least = Math.max(1, quiet.length) * LEAST_ROW
+  const note = wantsNote && height >= least + NOTE_ROOM
+  const ruler = note || height >= least + RULER_ROOM
+  const below = note ? NOTE_ROOM : ruler ? RULER_ROOM : 0
+  const clock = height >= least + below + CLOCK_ROOM
+  const top = clock ? CLOCK_ROOM : 0, bottom = height - below, room = bottom - top
   const idle = quiet.filter(Boolean).length, busy = quiet.length - idle, even = room / Math.max(1, quiet.length)
   const narrow = busy > 0 ? Math.min(even, QUIET_ROW) : even, wide = busy > 0 ? (room - narrow * idle) / busy : even
   let y = top
@@ -102,7 +118,7 @@ export function waveRows(height: number, quiet: readonly boolean[]) {
     y += tall
     return { cy, tall, half: Math.max(6, Math.min(104, tall * 0.36)) }
   })
-  return { top, bottom, rows }
+  return { top, bottom, clock, ruler, note, rows }
 }
 
 /** 时刻 at（毫秒时间戳）这一家有几个在跑：取这之前最近的变化点；比最早的变化点还早就按最早的算。 */
@@ -197,13 +213,13 @@ interface WaveRow {
  */
 export interface WaveScene {
   readonly frame: WaveFrame
-  readonly layout: ReturnType<typeof waveSpan> & Pick<ReturnType<typeof waveRows>, 'top' | 'bottom'>
+  readonly layout: ReturnType<typeof waveSpan> & Omit<ReturnType<typeof waveRows>, 'rows'>
   /** now 距 epoch 的秒数。 */
   readonly t: number
   readonly worldNow: number
   readonly blink: boolean
   readonly rows: readonly WaveRow[]
-  /** 底部“来源未确定”那条标注的字；没有就不画。 */
+  /** 底部“自动化中台”那条标注的字；没有就不画。 */
   readonly unlinkedText: string | undefined
   /** 画面太小，只留底色。 */
   readonly empty: boolean
@@ -228,9 +244,27 @@ export function waveScene(c: Canvas, frame: WaveFrame, memo?: WaveMemo): WaveSce
   const across = waveSpan(W), t = (now - frame.epoch) / 1000, window = waveWindow(across.seconds)
   // 停着的画面不会再变，刚跑完的那一段等不到滚出去，直接按现在在不在跑来分。
   const quiet = model.sources.map((source, i) => still ? source.active === 0 && !source.waiting : !sourceMoving(frame, i, window))
-  const { rows: places, ...edges } = waveRows(H, quiet), L = { ...across, ...edges }
-  // 标注右边让开方块，左边最多写到波形起点。
-  const roomy = L.xr - L.xl > 260, tagRoom = L.xr - L.xl - 26
+  const orphan = model.unlinked
+  // 说明只在画面够高够宽时写；标注是在等使用者处理的事，放得下就写。
+  const { rows: places, ...edges } = waveRows(H, quiet, !!orphan || (H >= 200 && across.xr - across.xl > 260)), L = { ...across, ...edges }
+  // 标注右边让开方块，左边最多写到波形起点。没有左栏时名字写在波形上，标注让开名字，放不下时只留数字。
+  const roomy = L.left && L.xr - L.xl > 260, tagRoom = L.xr - L.xl - 26
+  const pickTag = (candidates: readonly string[], maxTextWidth: number) =>
+    maxTextWidth <= 0 ? undefined : candidates.find(part => measure(c, TAG_FONT, part) <= maxTextWidth)
+  const unlinkedRoom = Math.max(0, W - 8 - L.xl - 8)
+  const unlinkedBody = orphan ? (orphan.count > 1 ? `等你处理 ${orphan.count} 件` : orphan.label) : ''
+  const unlinkedFull = orphan ? tagText(c, '自动化中台', { title: unlinkedBody }, orphan.since === null ? '' : span(now - orphan.since), unlinkedRoom) : undefined
+  const unlinkedText = orphan
+    ? (unlinkedFull && measure(c, TAG_FONT, unlinkedFull) <= unlinkedRoom
+      ? unlinkedFull
+      : pickTag([
+          `自动化中台 · ${unlinkedBody}`,
+          `中台 · ${unlinkedBody}`,
+          `中台 · ${orphan.count > 1 ? `等你处理 ${orphan.count} 件` : '等你处理'}`,
+          `中台 ${orphan.count}`,
+          String(orphan.count),
+        ], unlinkedRoom))
+    : undefined
   if (memo) {
     const spikes = frame.spikes.map(spike => `${spike.at}:${spike.source}`).join()
     const runs = frame.runs?.map(list => list.map(run => `${run.at}:${run.active}`).join()).join(';') ?? '-'
@@ -246,11 +280,28 @@ export function waveScene(c: Canvas, frame: WaveFrame, memo?: WaveMemo): WaveSce
   const rows = model.sources.map((source, i): WaveRow => {
     const spikes = frame.spikes.filter(spike => spike.source === i)
     const marks = spikes.map(spike => (spike.at - frame.epoch) / 1000), runs = frame.runs?.[i]
-    const wait = source.waiting, error = source.error
-    // 只有一条时写它自己的类型和标题；多条时类型可能不一样，只写“等你”和条数，时长是等得最久那条的。
-    const waitText = wait && (roomy ? tagText(c, wait.count > 1 ? '等你' : wait.label, wait.count > 1 ? { title: `${wait.count} 个` } : wait, wait.since === null ? '' : span(now - wait.since), tagRoom)
-      : wait.count > 1 ? `等你 ${wait.count}` : wait.label)
-    const errorText = error && (roomy ? tagText(c, '出错', error.count > 1 ? { title: `${error.count} 个` } : error, error.since === null ? '' : ago(now - error.since), tagRoom) : `出错 ${error.count}`)
+    const wait = source.waiting, error = source.error, place = places[i]!
+    const nameBoxW = L.left ? 0 : Math.ceil(measure(c, TAG_FONT, nameText(source))) + 8
+    const nY = nameY(place), wY = waitY(place), eY = errorY(place)
+    const waitHitsName = !L.left && Math.abs(wY - nY) < TAG_GAP
+    const errorHitsName = !L.left && Math.abs(eY - nY) < TAG_GAP
+    // 右对齐标签右端在 XR - 14，框宽 = 字宽 + 8；有左栏时名字不在波形上，无左栏时同高要让开左端名字框和 8px 缝隙。
+    const waitRoom = L.left ? Math.max(0, tagRoom) : Math.max(0, (L.xr - 14) - (L.xl + (waitHitsName ? NAME_INSET + nameBoxW + 8 : NAME_INSET)) - 8)
+    // 只有一条时写它自己的类型和标题；多条时只写「等你处理」和条数，时长是等得最久那条的。放不下完整标签时只留数字，不退回「等你 N」。
+    const roomyWait = wait && roomy ? tagText(c, wait.count > 1 ? '等你处理' : wait.label, wait.count > 1 ? { title: `${wait.count} 件` } : wait, wait.since === null ? '' : span(now - wait.since), tagRoom) : undefined
+    const waitText = wait
+      ? (roomyWait && measure(c, TAG_FONT, roomyWait) <= waitRoom
+        ? roomyWait
+        : pickTag([wait.count > 1 ? `等你处理 ${wait.count}` : wait.label, String(wait.count)], waitRoom))
+      : undefined
+    // 一道太矮、上下两条标注会撞在一起时，优先保「等你处理」，再保「出错」。
+    const errorRoom = L.left ? Math.max(0, tagRoom) : Math.max(0, (L.xr - 14) - (L.xl + (errorHitsName ? NAME_INSET + nameBoxW + 8 : NAME_INSET)) - 8)
+    const roomyError = error && roomy ? tagText(c, '出错', error.count > 1 ? { title: `${error.count} 个` } : error, error.since === null ? '' : ago(now - error.since), tagRoom) : undefined
+    const errorFitsUnderWait = !waitText || Math.abs(eY - wY) >= TAG_GAP
+    const errorText = !error || !errorFitsUnderWait ? undefined
+      : (roomyError && measure(c, TAG_FONT, roomyError) <= errorRoom
+        ? roomyError
+        : pickTag([`出错 ${error.count}`, String(error.count)], errorRoom))
     return {
       source, i, ...places[i]!, quiet: quiet[i]!, spikes, waitText, errorText,
       // 横轴上每一点按它那个时刻的运行数画：刚结束的那一段还留着起伏，启动之前的那一段是平的。
@@ -265,15 +316,17 @@ export function waveScene(c: Canvas, frame: WaveFrame, memo?: WaveMemo): WaveSce
       hot: model.focused === i || (!still && spikes.some(spike => { const age = now - (spike.born ?? spike.at); return age >= 0 && age < 220 })),
     }
   })
-  const orphan = model.unlinked
-  const unlinkedText = orphan ? `来源未确定 · ${orphan.count > 1 ? `等你 ${orphan.count} 个` : orphan.label}${orphan.since === null ? '' : ' · ' + span(now - orphan.since)}` : undefined
-  return { frame, layout: L, t, worldNow: t * WAVE_SPEED, blink: still || Math.floor(now / 400) % 2 === 0, rows, unlinkedText, empty: W < 60 || H < 60 || L.xr - L.xl < 20 }
+  return { frame, layout: L, t, worldNow: t * WAVE_SPEED, blink: still || Math.floor(now / 400) % 2 === 0, rows, unlinkedText, empty: W < 60 || H < 60 || L.xr - L.xl < 20 || model.sources.length === 0 }
 }
 
 /** 每 5 秒一个的时间标要离“现在”线这么远才写，免得压线。右边没有读数栏时，“现在”的时刻写在线的左边，要多让开一段。 */
 const TIME_LABEL_GAP = 72, TIME_LABEL_GAP_NARROW = 136
-/** 没在干活的一道至少这么高才分两行写，再矮只写“待命”。 */
-const TWO_LINES = 30
+/** 一道至少这么高，右边的读数才分两行写；再矮就并成一行。 */
+const TWO_LINES = 34
+/** 贴着一道上下边写的字和标注，中心离边至少这么远，不伸进别的道里。 */
+const TAG_EDGE = 10, TEXT_EDGE = 7
+/** 右边读数能用的宽度，右端和标题下的刻度线对齐。 */
+const READOUT = 116
 /** 左边名字的起点，和卡片标题、下面几块的左边对齐。 */
 const LABEL_X = 20
 /** 最上面一行时刻的高度。 */
@@ -298,9 +351,9 @@ function flagLabels(c: Canvas, S: WaveScene, row: WaveRow): Map<WaveSpike, strin
   return shown
 }
 
-/** 窄画面没有左栏，名字和运行数写在波形上，离波形起点这么远。 */
+/** 窄画面没有左栏，名字和总运行数写在波形上，离波形起点这么远。 */
 const NAME_INSET = 4
-const nameText = (source: DispatchModel['sources'][number]) => `${source.name} · ${source.active - source.loose}${source.loose ? ` +${source.loose}` : ''}`
+const nameText = (source: DispatchModel['sources'][number]) => `${source.name} · ${source.active}`
 
 const makeTools = (c: Canvas, P: WavePalette) => {
   const alpha = (v: number) => { c.globalAlpha = Math.min(1, v * P.gain) }
@@ -329,30 +382,46 @@ function lastText(last: number | null, now: number): string {
 
 /** 底层：不随波形滚动、也不盖在波形上的东西。一秒里最多变一次（时钟）。不画底色。 */
 export function paintUnder(c: Canvas, S: WaveScene): void {
-  const { frame: { now, palette: P, height: H }, layout: L } = S, { xl: XL, xr: XR } = L
+  const { frame: { now, palette: P }, layout: L } = S, { xl: XL, xr: XR } = L
   const { alpha, solid, line, text, tag } = makeTools(c, P)
   // 底部的刻度尺
-  c.lineWidth = 1; c.strokeStyle = P.ink; c.fillStyle = P.ink; c.setLineDash([]); alpha(0.5); c.beginPath()
-  for (let x = XL, k = 0; x <= XR; x += 4.2, k++) { c.moveTo(x, L.bottom + 4); c.lineTo(x, L.bottom + (k % 5 ? 8 : 12)) }
-  c.stroke()
-  for (const { source, i, cy, tall, half, quiet, hot } of S.rows) {
-    const color = P.agents[i] ?? P.ink
+  if (L.ruler) {
+    c.lineWidth = 1; c.strokeStyle = P.ink; c.setLineDash([]); alpha(0.5); c.beginPath()
+    for (let x = XL, k = 0; x <= XR; x += 4.2, k++) { c.moveTo(x, L.bottom + 4); c.lineTo(x, L.bottom + (k % 5 ? 8 : 12)) }
+    c.stroke()
+  }
+  for (const row of S.rows) {
+    const { source, i, cy, tall, half, quiet, hot, waitText, errorText } = row
+    const color = agentColor(P, source, i)
     c.strokeStyle = P.ink; c.fillStyle = P.ink; c.lineWidth = 1
     alpha(0.3); c.setLineDash([4, 4]); line(XL, cy, XR, cy); c.setLineDash([])
     // 左：名字，刚有新记录或选中了这一家的会话时反白
-    if (L.left) tag(source.name, LABEL_X, tall < 60 ? cy : cy - 14, hot ? P.bg : P.ink, hot ? P.ink : null, P.ink)
+    if (L.left) tag(source.name, LABEL_X, quiet || tall < 60 ? cy : cy - 16, hot ? P.bg : P.ink, hot ? P.ink : null, P.ink)
     c.fillStyle = P.ink
     if (quiet) {
       const last = lastText(source.last, now)
       if (L.right) {
         const two = last && tall >= TWO_LINES
         solid(); text('待命', XR + 14, two ? cy - 8 : cy, TEXT, 'left', true)
+        const beside = measure(c, TAG_FONT, '待命') + 8
         if (two) { alpha(0.66); text(last, XR + 14, cy + 8) }
-      } else {
-        // 最窄时名字也写在这一行，写得下多少写多少，不压到名字上。
-        const room = XR - 8 - XL - (L.left ? 0 : NAME_INSET + measure(c, TAG_FONT, nameText(source)) + 16)
-        const words = [last && `待命 · ${last}`, last, '待命'].find(part => part && measure(c, FLAG_FONT, part) <= room)
-        if (words) { alpha(0.66); text(words, XR - 8, cy - 10, TEXT, 'right') }
+        else if (last && beside + measure(c, FLAG_FONT, last) <= READOUT) { alpha(0.66); text(last, XR + 14 + beside, cy) }
+      } else if (!(waitText && errorText)) {
+        // 窄画面没有右栏，空间不足时优先级：等你处理 > 出错 > 待命，互不重叠也不贴顶边被切掉。
+        const nY = nameY(row), wY = waitY(row), eY = errorY(row)
+        const idleY = errorText
+          ? Math.max(cy - half + 3, cy - tall / 2 + TEXT_EDGE, L.top + 13)
+          : waitText
+            ? Math.min(cy + half - 3, cy + tall / 2 - TEXT_EDGE)
+            : Math.min(cy + tall / 2 - TEXT_EDGE, Math.max(cy, L.top + 13))
+        const clearOfTags = (!errorText || eY - idleY >= TEXT + 6)
+          && (!waitText || (idleY - wY >= TEXT + 6 && idleY >= L.top + 13))
+        if (clearOfTags) {
+          const hitsName = !L.left && Math.abs(idleY - nY) < TEXT + 6
+          const room = XR - 8 - XL - (hitsName ? NAME_INSET + measure(c, TAG_FONT, nameText(source)) + 16 : NAME_INSET)
+          const words = room > 0 ? [last && `待命 · ${last}`, last, '待命'].find(part => part && measure(c, FLAG_FONT, part) <= room) : undefined
+          if (words) { alpha(0.66); text(words, XR - 8, idleY, TEXT, 'right') }
+        }
       }
       continue
     }
@@ -363,30 +432,33 @@ export function paintUnder(c: Canvas, S: WaveScene): void {
       c.moveTo(XL - (m % 2 ? 4 : 8), y); c.lineTo(XL, y); c.moveTo(XR, y); c.lineTo(XR + (m % 2 ? 4 : 8), y)
     }
     c.stroke()
-    // 没关联到会话的进程不在会话总数里，单独写“+N 未关联”。
-    const linked = source.active - source.loose
     if (L.left && tall >= 60) {
-      alpha(0.66); text(`会话 ${source.count}`, LABEL_X, cy + 4)
+      alpha(0.66); text(`会话 ${source.count}`, LABEL_X, cy + 3)
       c.fillStyle = color
       for (let m = 0; m < 6; m++) { alpha(m < source.active ? 1 : 0.2); c.fillRect(LABEL_X + m * 9, cy + 16, 6, 6) }
       c.fillStyle = P.ink
     }
-    // 右：大号运行数和幅度条的框
+    // 右：直接写总的运行数和幅度条的框；没对上对话的数量放悬停提示。
     if (L.right) {
       const x = XR + 14
-      solid(); text(String(linked), x, tall < 60 ? cy : cy - 8, 26, 'left', true)
-      const at = x + 8 + Math.ceil(measure(c, `600 26px ${FONT}`, String(linked)))
-      alpha(0.66); text('运行中', at, source.loose ? tall < 60 ? cy - 7 : cy - 16 : tall < 60 ? cy + 5 : cy - 3)
-      if (source.loose) text(`+${source.loose} 未关联`, at, tall < 60 ? cy + 8 : cy - 1)
-      if (tall >= 60) { alpha(0.5); c.lineWidth = 1; c.strokeRect(x + 0.5, cy + 14.5, 90, 6) }
+      if (tall < TWO_LINES) {
+        solid(); text(`${source.active} 运行中`, x, cy, TEXT, 'left', true)
+        continue
+      }
+      const low = tall < 60, main = low ? cy : cy - 8, at = x + 8 + Math.ceil(measure(c, `600 26px ${FONT}`, String(source.active)))
+      solid(); text(String(source.active), x, main, 26, 'left', true)
+      alpha(0.66); text('运行中', at, main + 4)
+      if (!low) { alpha(0.5); c.lineWidth = 1; c.strokeRect(x + 0.5, cy + 14.5, READOUT - 1, 6) }
     }
   }
   solid(); c.fillStyle = P.ink
-  if (L.right) text(`现在 ${clock(now)}`, XR + 8, CLOCK_Y, TEXT, 'left', true)
-  else text(clock(now), XR, CLOCK_Y, TEXT, 'right', true)
+  if (L.clock) {
+    if (L.right) text(`现在 ${clock(now)}`, XR + 14, CLOCK_Y, TEXT, 'left', true)
+    else text(clock(now), XR, CLOCK_Y, TEXT, 'right', true)
+  }
   // 没关联到会话的中台请求不属于哪一道波形，在底部单独标一条。
-  if (S.unlinkedText) tag(S.unlinkedText, XL, L.bottom + 17, P.amberInk, P.amberFill, P.amber)
-  else if (H >= 200 && XR - XL > 260) { alpha(0.55); text('起伏：正在运行　　尖峰：新的一步', XL, L.bottom + 21) }
+  if (L.note && S.unlinkedText) tag(S.unlinkedText, XL, L.bottom + 26, P.amberInk, P.amberFill, P.amber)
+  else if (L.note) { alpha(0.55); text('起伏：正在运行　　尖峰：新的一步', XL, L.bottom + 26) }
   solid()
 }
 
@@ -412,11 +484,11 @@ export function paintScroll(c: Canvas, S: WaveScene): void {
     const x = XR - (frame.now / 1000 - k) * WAVE_SPEED
     if (x < XL) break
     alpha(k % 5 ? 0.14 : 0.32); line(x, L.top, x, L.bottom + 2)
-    if (k % 5 === 0 && x < XR - (L.right ? TIME_LABEL_GAP : TIME_LABEL_GAP_NARROW)) { alpha(0.6); text(clock(k * 1000), x + 4, CLOCK_Y) }
+    if (L.clock && k % 5 === 0 && x < XR - (L.right ? TIME_LABEL_GAP : TIME_LABEL_GAP_NARROW)) { alpha(0.6); text(clock(k * 1000), x + 4, CLOCK_Y) }
   }
   c.setLineDash([])
   for (const row of S.rows) {
-    const { source, cy, half } = row, color = P.agents[row.i] ?? P.ink
+    const { source, cy, half, tall } = row, color = agentColor(P, source, row.i)
     c.strokeStyle = color; c.fillStyle = color
     // 竖线阴影：会话越多越密。竖线站着不动，高度跟着波形变
     const gap = source.count > 300 ? 1 : source.count > 60 ? 2 : source.count > 0 ? 4 : 0
@@ -446,28 +518,39 @@ export function paintScroll(c: Canvas, S: WaveScene): void {
     for (const spike of row.spikes) {
       const x = XR - (frame.now - spike.at) / 1000 * WAVE_SPEED
       if (x < XL + 4 || x > XR) continue
-      alpha(0.7); c.lineWidth = 1; line(x, cy - half - 4, x, cy - half + 6)
-      solid(); c.fillRect(x - 2, cy - half - 8, 4, 4)
+      const pole = Math.max(cy - half - 8, cy - tall / 2)
+      alpha(0.7); c.lineWidth = 1; line(x, pole + 4, x, cy - half + 6)
+      solid(); c.fillRect(x - 2, pole, 4, 4)
       const label = labels.get(spike)
-      if (label) { c.fillStyle = P.ink; alpha(0.85); text(label, x + 5, cy - half - 6); c.fillStyle = color }
+      if (label) { c.fillStyle = P.ink; alpha(0.85); text(label, x + 5, Math.max(cy - half - 6, cy - tall / 2 + TEXT_EDGE)); c.fillStyle = color }
     }
   }
   solid()
 }
+
+/** 两条带框标注不重叠所需的最小中心距（框高 TEXT + 6，再留 2 像素空隙）。 */
+const TAG_GAP = TEXT + 8
+/** 窄画面名字框的高度。 */
+const nameY = ({ cy, half, tall }: Pick<WaveRow, 'cy' | 'half' | 'tall'>) => Math.max(cy - half - 2, cy - tall / 2 + TAG_EDGE)
+/** 等待标注的高度：贴着波形上沿，一道矮时压低一点，不伸进上面那一道。 */
+const waitY = ({ cy, half, tall }: Pick<WaveRow, 'cy' | 'half' | 'tall'>) => Math.max(cy - half + 3, cy - tall / 2 + TAG_EDGE)
+/** 出错标注的高度：贴着波形下沿，一道矮时抬高一点，不伸进下面那一道。 */
+const errorY = ({ cy, half, tall }: Pick<WaveRow, 'cy' | 'half' | 'tall'>) => Math.min(cy + half - 3, cy + tall / 2 - TAG_EDGE)
 
 /** 即时层：每一帧都在变的几样小东西：波形右端的方块、幅度条、等待的行进虚线。 */
 export function paintLive(c: Canvas, S: WaveScene): void {
   const { frame: { palette: P, still }, layout: L, t } = S, { xl: XL, xr: XR } = L
   const { solid, line } = makeTools(c, P)
   for (const row of S.rows) {
-    const { cy, half, tall, quiet } = row, level = mainLevel(row, S.worldNow)
-    solid(); c.setLineDash([]); c.fillStyle = P.agents[row.i] ?? P.ink
+    const { source, cy, half, tall, quiet } = row, level = mainLevel(row, S.worldNow)
+    solid(); c.setLineDash([]); c.fillStyle = agentColor(P, source, row.i)
     c.fillRect(XR - 3, cy + level * half - 3, 6, 6)
-    if (L.right && !quiet && tall >= 60) c.fillRect(XR + 16, cy + 16, 87 * Math.min(1, Math.abs(level)), 3)
+    if (L.right && !quiet && tall >= 60) c.fillRect(XR + 16, cy + 16, (READOUT - 4) * Math.min(1, Math.abs(level)), 3)
     // 等你：上方一条往右走的琥珀色虚线
     if (row.waitText) {
+      const y = waitY(row)
       c.strokeStyle = P.amber; c.lineWidth = 1.6; c.setLineDash([7, 4]); c.lineDashOffset = still ? 0 : t * 12
-      line(XL, cy - half + 3, XR - 8, cy - half + 3); c.setLineDash([]); c.lineDashOffset = 0
+      line(XL, y, XR - 8, y); c.setLineDash([]); c.lineDashOffset = 0
     }
   }
 }
@@ -476,28 +559,29 @@ export function paintLive(c: Canvas, S: WaveScene): void {
 export function paintOver(c: Canvas, S: WaveScene): void {
   const { frame: { palette: P }, layout: L, blink } = S, { xl: XL, xr: XR } = L
   const { solid, line, tag } = makeTools(c, P)
-  for (const { source, cy, half, waitText, errorText, hot } of S.rows) {
+  for (const row of S.rows) {
+    const { source, cy, half, tall, waitText, errorText, hot } = row
     // 等你：右端方块和标注一起闪
     if (waitText) {
-      const y = cy - half + 3
+      const y = waitY(row)
       solid(); c.setLineDash([]); c.strokeStyle = P.amber; c.fillStyle = P.amberFill
       if (blink) c.fillRect(XR - 6, y - 6, 12, 12); else { c.lineWidth = 1; c.strokeRect(XR - 5.5, y - 5.5, 11, 11) }
       tag(waitText, XR - 14, y, blink ? P.amberInk : P.amber, blink ? P.amberFill : P.bg, P.amber, 'right')
     }
     // 出错：下方一条红色断线，右端一个叉，不闪
     if (errorText) {
-      const y = cy + half - 3
+      const y = errorY(row)
       solid(); c.strokeStyle = P.red
       c.lineWidth = 1.6; c.setLineDash([14, 5, 2, 5]); line(XL, y, XR - 12, y); c.setLineDash([])
       c.lineWidth = 2; line(XR - 6, y - 6, XR + 6, y + 6); line(XR + 6, y - 6, XR - 6, y + 6)
       tag(errorText, XR - 14, y, P.bg, P.red, null, 'right')
     }
     // 窄画面没有左栏，名字写在波形上
-    if (!L.left) tag(nameText(source), XL + NAME_INSET, cy - half - 2, hot ? P.bg : P.ink, hot ? P.ink : P.bg, P.ink)
+    if (!L.left) tag(nameText(source), XL + NAME_INSET, nameY(row), hot ? P.bg : P.ink, hot ? P.ink : P.bg, P.ink)
   }
   // “现在”这条线
   solid(); c.strokeStyle = P.ink; c.fillStyle = P.ink; c.lineWidth = 1; c.setLineDash([])
-  line(XR + 0.5, L.top, XR + 0.5, L.bottom + 12)
+  line(XR + 0.5, L.top, XR + 0.5, L.bottom + (L.ruler ? 12 : 0))
   c.beginPath(); c.moveTo(XR - 4, L.top); c.lineTo(XR + 5, L.top); c.lineTo(XR + 0.5, L.top + 6); c.closePath(); c.fill()
   solid()
 }

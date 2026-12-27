@@ -1,6 +1,8 @@
+import { botKinds, clashes, everyone, posts, type BotKind } from './room-posts.ts'
 import { isAgyReviewModel, type GroupAttach, type GroupSpeaker, type RoleId, type RoleModel } from './dispatch.ts'
+export { clashes, type BotKind } from './room-posts.ts'
 
-/** 项目成立委员会：说一个想法，三家各看一遍，合成一份立项书，批准后建成一个新的项目群。 */
+/** 项目成立委员会：说一个想法，三家各看一遍，合成一份立项书，批准后写好项目文档，交给 Claude。 */
 
 export type CommitteeAgent = Exclude<GroupSpeaker, 'me'>
 export const committeeAgents: readonly CommitteeAgent[] = ['claude', 'codex', 'antigravity']
@@ -53,8 +55,6 @@ export interface Milestone {
   changed?: true
 }
 
-/** 总负责不能删。功能开发和审查需由不同的助手承担。 */
-export type BotKind = 'lead' | 'ui' | 'backend' | 'review' | 'test' | 'copy'
 export interface Bot {
   kind: BotKind
   name: string
@@ -69,27 +69,27 @@ export interface Bot {
   write: boolean
   /** 这一版刚改的：助手、模型或强度和上一版不同。 */
   changed?: true
-  /** 只有开工后的总负责可能带：本项目这段对话的上限（contextLimits 里的一个）。没带按默认的上限。 */
-  context?: number
 }
 // 岗位和脚本角色只在这里对应。没有专用角色时，不能覆盖其他岗位。
 export function projectRole({ kind, agent }: Pick<Bot, 'kind' | 'agent'>): RoleId | undefined {
   switch (kind) {
     case 'lead': return 'claude-lead'
     case 'ui': return agent === 'claude' ? 'claude-ui' : undefined
+    case 'routine':
     case 'backend': return agent === 'codex' ? 'codex-write' : agent === 'antigravity' ? 'agy-write' : undefined
     case 'test': return agent === 'codex' ? 'codex-read' : agent === 'antigravity' ? 'agy-read' : undefined
-    case 'review': return agent === 'claude' ? undefined : 'codex-review'
+    case 'review': return agent === posts.review.agent ? 'codex-review' : undefined
     case 'copy': return agent === 'antigravity' ? 'agy-copy' : undefined
   }
 }
 
 export const followDefault = '跟随默认分工'
 export const invalidReview = ({ kind, agent, model }: Pick<Bot, 'kind' | 'agent' | 'model'>) =>
-  projectRole({ kind, agent }) === 'codex-review' && isAgyReviewModel(model) !== (agent === 'antigravity')
+  kind === 'review' && (agent !== posts.review.agent || isAgyReviewModel(model))
 
 /** 没有对应脚本角色时只能选助手，空编号表示沿用默认分工。 */
 export function botModels(models: CommitteeSnapshot['models'], kind: BotKind, agent: CommitteeAgent): RoleModel[] {
+  if (kind === 'review' && agent !== posts.review.agent) return []
   const list = models[agent]
   if (!projectRole({ kind, agent })) return list.length ? [{ id: '', name: followDefault, efforts: [] }] : []
   return kind === 'review' ? list.filter(m => !invalidReview({ kind, agent, model: m.id })) : list
@@ -97,7 +97,7 @@ export function botModels(models: CommitteeSnapshot['models'], kind: BotKind, ag
 
 export const agentNames = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
 export const effortNames = {
-  default: '跟 Claude 的设置走', low: '浅', medium: '中', high: '深', xhigh: '很深', max: '极深', ultra: '最深',
+  default: '跟随 Claude', low: '浅', medium: '中', high: '深', xhigh: '很深', max: '极深', ultra: '最深',
 }
 export const accessNames = { read: '只读', write: '可修改本项目', own: '可修改本项目，其余沿用 Claude 现有权限' }
 export const botAccess = (bot: Bot) => !bot.write ? 'read' : bot.agent === 'claude' ? 'own' : 'write'
@@ -105,23 +105,39 @@ export const modelText = (models: CommitteeSnapshot['models'], bot: Bot) =>
   !projectRole(bot) ? followDefault : bot.modelName ?? models[bot.agent].find(model => model.id === bot.model)?.name ?? bot.model
 export const costText = (n: number | string) => n ? '约 ' + n + ' 元' : '无'
 
-/** 功能开发和审查是不是同一家。 */
-export function clashes(bots: readonly Bot[]) {
-  const review = bots.find(bot => bot.kind === 'review')
-  return review !== undefined && bots.some(bot => bot.kind === 'backend' && bot.agent === review.agent)
+export const maxBots = botKinds.length
+/** 项目开工后的岗位分工：岗位不增减，只换助手、模型和深度。 */
+export type BotChoice = Pick<Bot, 'agent' | 'model' | 'effort'>
+export type BotChange = 'add' | 'remove' | BotChoice
+// 仅供旧群校验，传入除自己外仍在用的群。
+export function roomNameProblem(name: string, members: readonly { name: string }[], rooms: readonly { name: string }[]) {
+  if (!name.trim()) return 'name'
+  if (members.some(m => !m.name.trim() || m.name !== m.name.trim() || [everyone, 'me'].includes(m.name.toLowerCase()))) return 'members'
+  const low = (text: string) => text.trim().toLowerCase()
+  if (new Set(members.map(m => low(m.name))).size !== members.length || rooms.some(r => low(r.name) === low(name))) return 'same-name'
 }
 
-export const maxBots = 6
-/** 项目开工后的岗位分工：岗位不增减，只换助手、模型和深度；总负责还能改本项目的上限。 */
-export type BotChoice = Pick<Bot, 'agent' | 'model' | 'effort' | 'context'>
-export type BotChange = 'add' | 'remove' | BotChoice
-/** 项目现在的岗位分工。 */
+/** 点名靠岗位名认：名字里的空格去掉，「@设计 复核一下」才不会认成「设计 复核」；重名的后一个带上序号，不会两个一起点到。 */
+export function distinctNames(bots: readonly Bot[]): readonly Bot[] {
+  const used = new Set<string>()
+  const next = bots.map(bot => {
+    const base = bot.name.replace(/\s+/gu, '') || bot.name
+    let name = base
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = base + n
+    used.add(name.toLowerCase())
+    return name === bot.name ? bot : { ...bot, name }
+  })
+  return next.every((bot, i) => bot === bots[i]) ? bots : next
+}
+/** 项目现在的岗位分工。名字在写立项书、读进来时就理顺了，立项书、项目文件和派活用的是同一个。 */
 export const projectBots = (item: Pick<CommitteeCase, 'approved' | 'proposal'>): readonly Bot[] => item.approved?.bots ?? item.proposal?.bots ?? []
-/** 这个岗位不能交给哪几家，各是什么原因：总负责固定由 Claude Code 承担（清单里只列它的模型，不在这里）；设置里关掉的不能选；项目里功能开发和审查需由不同的助手承担。 */
-export function botBlocks(bots: readonly Bot[], kind: BotKind, off: readonly CommitteeAgent[], apart: boolean): Partial<Record<CommitteeAgent, 'off' | 'review' | 'backend'>> {
-  const blocks: Partial<Record<CommitteeAgent, 'off' | 'review' | 'backend'>> = {}
-  const other = kind === 'backend' ? 'review' : kind === 'review' ? 'backend' : undefined, rival = apart && other ? bots.find(bot => bot.kind === other) : undefined
-  if (rival && other) blocks[rival.agent] = other
+export function botBlocks(bots: readonly Bot[], kind: BotKind, off: readonly CommitteeAgent[], fixed: boolean) {
+  const blocks: Partial<Record<CommitteeAgent, 'off' | 'review'>> = {}
+  if (fixed && (kind === 'backend' || kind === 'routine' || kind === 'review')) {
+    for (const agent of committeeAgents) {
+      if (clashes(bots.map(bot => bot.kind === kind ? { kind, agent } : bot))) blocks[agent] = 'review'
+    }
+  }
   for (const agent of off) blocks[agent] = 'off'
   return blocks
 }
@@ -155,7 +171,30 @@ export interface Proposal {
   changes: string[]
 }
 
-export const buildSteps = ['folder', 'rules', 'list', 'group', 'first'] as const
+/** 一位委员交回的完整意见。 */
+export interface CommitteeView {
+  /** 本人原话。 */
+  opinion: string
+  verdict: Proposal['verdict']
+  scope: string
+  /** 分几步做。 */
+  milestones: string[]
+  bots: string[]
+  risks: string[]
+  /** 做好以后每月约几元。 */
+  cost: number
+  /** 对他回答的看法。 */
+  answers: string
+}
+/** 立项书写好以前他补充的一句，汇总时一起考虑。 */
+export interface CommitteeNote { at: number; text: string }
+export const maxResearch = 1000
+export type ResearchWhy = 'permission' | 'helper' | 'busy' | 'timeout' | 'stopped' | 'other'
+export const maxNotes = 10, maxNote = 500
+/** 还能补充的几步。立项书写好以后改用「提出修改」。 */
+export const canAddNote = (stage: CommitteeCase['stage']) => stage === 'preparing' || stage === 'asking' || stage === 'scoping' || stage === 'confirming' || stage === 'researching' || stage === 'short' || stage === 'waiting' || stage === 'meeting'
+
+export const buildSteps = ['folder', 'docs', 'list'] as const
 export type BuildStep = typeof buildSteps[number]
 export const buildProblems = ['identity', 'occupied', 'quit', 'claude', 'other'] as const
 export type BuildProblem = typeof buildProblems[number]
@@ -165,16 +204,36 @@ export interface CommitteeCase {
   idea: string
   at: number
   /**
-   * preparing 正在想要问什么；asking 问几句；short 有一家额度用完，等他选；waiting 等那家恢复；meeting 开会中；
-   * ready 立项书好了；shelved 先放着；building 正在建项目；started 已开工。
+   * preparing 正在想要问什么；asking 等他答追问；scoping 按回答起草要查的问题；confirming 等他确认查什么、怎么查；researching 调研或等空位开评；short 有一家额度用完，等他选；waiting 等那家恢复；meeting 开会中；
+   * ready 立项书好了；shelved 先放着；building 正在建文件夹、写文档；started 文档写好了，交给 Claude 的情况看 approved.handoff。
    */
-  stage: 'preparing' | 'asking' | 'short' | 'waiting' | 'meeting' | 'ready' | 'shelved' | 'building' | 'started'
+  stage: 'preparing' | 'asking' | 'scoping' | 'confirming' | 'researching' | 'short' | 'waiting' | 'meeting' | 'ready' | 'shelved' | 'building' | 'started'
+  research?: {
+    question: string
+    deep: boolean
+    state: 'draft' | 'running' | 'done' | 'failed' | 'skipped'
+    text?: string
+    why?: ResearchWhy
+    /** 确认发送的时间。 */
+    at?: number
+  }
   questions: CommitteeQuestion[]
   /** 他答过的，写给人看的原话。 */
   answers: string[]
+  /** 哪一题答的是什么：题目 id → 回答。没答的由委员会定。 */
+  replies: Record<string, string>
+  /** 随想法交上来的附件，只有名字。 */
+  files: string[]
+  /** 他补充的话，按先后。 */
+  notes?: CommitteeNote[]
+  /** 各位委员交回的意见，交回一份多一份。 */
+  views: Partial<Record<CommitteeAgent, CommitteeView>>
   /** 额度用完、正等着的几家；short 和 waiting 时才有。 */
   missing?: CommitteeAgent[]
-  seats: { agent: CommitteeAgent; model: string; state: 'reading' | 'done' | 'absent' }[]
+  /** took 是评估用了几毫秒。 */
+  seats: { agent: CommitteeAgent; model: string; state: 'reading' | 'done' | 'absent'; took?: number }[]
+  /** 正在做的这一步从几点开始；停着时没有。 */
+  since?: number
   /** 准备问题或开会停在半路：写好的留着，等他点「继续评估」。 */
   paused?: true
   /** 停下是因为没评估成，不是应用退出；和 paused 一起出现。 */
@@ -195,15 +254,24 @@ export interface CommitteeCase {
     at: number
     name: string
     dir: string
-    /** 建好的群。 */
-    key?: string
-    /** 现在是第几个里程碑，从 0 起。 */
-    step: number
-    /** 开工后在群里改过的岗位分工；没改过时没有，按立项书的。立项书保留批准时的记录，不跟着改。 */
+    /** 开工后改过的岗位分工；没改过时没有，按立项书的。立项书保留批准时的记录，不跟着改。 */
     bots?: Bot[]
+    /** 交给 Claude 的情况。没有就是还没交过。 */
+    handoff?: {
+      /** 上次打开 Claude 新会话草稿的时间；打开不等于已经发送。 */
+      openedAt: number
+      /** 在这个文件夹里找到的 Claude 会话编号，有了就算接手。 */
+      session?: string
+      /** 把「文档更新了」那段话复制走的时间。 */
+      toldAt?: number
+    }
+    /** 上次写文档的时间：写好、重新批准、换岗位都算。 */
+    docsAt?: number
+    /** 这几份文档他自己改过，这次没有覆盖。 */
+    kept?: string[]
   }
   /** 已完成的步数和下一步中断的原因。 */
-  build?: { done: number; broken?: BuildProblem }
+  build?: { done: number; broken?: BuildProblem; detail?: string }
 }
 
 export function milestoneDate(base: number, days: number) {
@@ -234,6 +302,8 @@ export function schedule(proposal: Proposal, picks: CommitteeCase['picks']) {
   return { days, waits: steps.map(step => step.wait), smooth, steady: steadyDays(smooth, waits), cost: Math.max(0, cost) }
 }
 
+/** 没额度的那几家意见都交了，只差汇总：不是少一家评估，是换一家汇总。 */
+export const onlyMerge = ({ seats }: Pick<CommitteeCase, 'seats'>, missing: readonly CommitteeAgent[]): boolean => missing.every(agent => seats.find(seat => seat.agent === agent)?.state === 'done')
 export function canGoWithout(item: Pick<CommitteeCase, 'stage' | 'missing' | 'merger' | 'seats'>): boolean {
   const { stage, missing, seats, merger } = item
   if ((stage !== 'short' && stage !== 'waiting') || !missing?.length) return false
@@ -245,7 +315,7 @@ export function canGoWithout(item: Pick<CommitteeCase, 'stage' | 'missing' | 'me
   }).length >= 2
 }
 
-/** 点了委员会的系统通知：GroupsSnapshot.focus.key 用这个开头，后面接立项 id。 */
+/** 点了委员会的系统通知：调度焦点编号用这个开头，后面接立项 id。 */
 export const committeeFocus = 'committee:'
 /** 立项时写进群里的岗位分工和本期不做的事项，这条消息的编号用这个开头，后面接立项 id。 */
 export const charterPrefix = 'committee:'
@@ -277,12 +347,16 @@ export interface CommitteeBridge {
   discard(file: string): Promise<boolean>
   /** 说出想法，返回新的立项 id；没开成为 null。 */
   begin(text: string, files: string[]): Promise<string | null>
-  /** 答完去开会：题目 id → 回答；没答的由委员会定。 */
+  /** 答完追问：题目 id → 回答；没答的由委员会定。接着起草调研问题，没装提问助手时直接开评。 */
   meet(id: string, answers: Record<string, string>): Promise<boolean>
+  /** 确认查什么、怎么查；null 是不查，直接开评。 */
+  lookup(id: string, research: { question: string; deep: boolean } | null): Promise<boolean>
   /** 有一家额度用完：等它恢复，还是先看另外两家的。 */
   settle(id: string, how: 'wait' | 'without'): Promise<boolean>
-  /** 接着准备问题或开会，只补没写完的那几家。 */
+  /** 调研时不再等，直接开评。其余时候接着准备问题或开会，只补没写完的那几家。 */
   carryOn(id: string): Promise<boolean>
+  /** 补充一句，汇总时一起考虑；正在汇总的会带上它重新汇总。立项书已经写好、写满了为 false。 */
+  note(id: string, text: string): Promise<boolean>
   /** 不立项了，停下并删掉这一次。 */
   drop(id: string): Promise<boolean>
   pick(id: string, dispute: string, option: string): Promise<boolean>
@@ -295,12 +369,27 @@ export interface CommitteeBridge {
   approve(id: string, name: string, home: string): Promise<boolean>
   /** 从断的那一步接着建。 */
   resume(id: string): Promise<boolean>
-  /** 创建中断后回到立项书，保留已经创建的内容。 */
+  /** 创建中断后，或文档写好以后要改立项书时，回到立项书。已经创建的内容和交接情况都保留，重新批准时更新文档。 */
   back(id: string): Promise<boolean>
-  /** 开工后在群里改某个岗位由谁负责、用哪个模型：只影响这个项目，从下一件活起生效。没有这项能力的后台，群里不出现「岗位分工」。 */
-  setProjectBot?(id: string, kind: BotKind, choice: BotChoice): Promise<boolean>
+  /** 文档写好以后换某个岗位的助手或模型：更新「员工配置.md」并提交。edited 是他自己改过这份文档，没有覆盖。 */
+  setProjectBot(id: string, kind: BotKind, choice: BotChoice): Promise<'ok' | 'edited' | 'failed'>
+  /** 交给 Claude：这个文件夹已有 Claude 会话就打开它（existing），没有就打开填好开场白的新会话草稿（opened），由他自己点发送。 */
+  handoff(id: string): Promise<'opened' | 'existing' | 'failed'>
+  /** 他复制走了「文档更新了」那段话，不再提醒。 */
+  told(id: string): Promise<boolean>
+  /** 在访达里打开项目文件夹。 */
+  openFolder(id: string): Promise<boolean>
 }
 
+/** 交接的文档，都在新项目文件夹的最上层。 */
+export const handoffFiles = { product: '产品说明.md', staff: '员工配置.md', progress: '项目进度.md', research: '调研资料.md' } as const
+/** 交给过 Claude 以后文档又改过，还没告诉它。 */
+export const docsNewer = ({ docsAt, handoff }: NonNullable<CommitteeCase['approved']>) =>
+  handoff !== undefined && docsAt !== undefined && docsAt > Math.max(handoff.openedAt, handoff.toldAt ?? 0)
+/** 填进 Claude 新会话的开场白；自动打开不了时，他复制过去用的也是这一段。updated 是交给过 Claude 以后又改了文档。 */
+export const openingText = (name: string, updated = false) => updated
+  ? `「${name}」的项目文档更新了。请重新读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，先告诉我有哪些变化、会影响哪些已经做的事，等我确认再继续。`
+  : `这是刚立项的「${name}」。请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，用几句话复述目标、第一阶段要交什么、每个岗位由谁做，然后只做第一阶段，做完停下来给我看。`
 export const maxName = 20
 export type NameProblem = 'empty' | 'space' | 'date' | 'symbol' | 'long'
 /** 项目名就是文件夹名：不带空格、日期和特殊符号。 */

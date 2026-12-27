@@ -85,28 +85,56 @@ const ACTIVITY_SLOTS = 60
 /** 每格多长。 */
 export const ACTIVITY_SLOT_MS = RECENT_MS / ACTIVITY_SLOTS
 
-/** 近期每半分钟各家做了几步、出错几次，从早到晚。格子对齐到整半分钟，时间往前走时整排左移，不会每次重算都变样。 */
-export function recentActivity(events: readonly RecordedEvent[], order: readonly MonitorSession['agent'][], now: number) {
-  const size = ACTIVITY_SLOT_MS, end = (Math.floor(now / size) + 1) * size, from = end - RECENT_MS
-  const slots = Array.from({ length: ACTIVITY_SLOTS }, (_, n) => ({ at: from + n * size, counts: order.map(() => 0), errors: 0 }))
-  for (const { session, step } of events) {
-    const source = order.indexOf(session.agent)
-    if (source < 0 || step.at < from || step.at > now) continue
-    const slot = slots[Math.floor((step.at - from) / size)]!
-    slot.counts[source]!++
-    if (step.status === 'error') slot.errors++
-  }
-  return slots
+/** 近期统计与活动图共用的时间下界：精确回看最近 30 分钟（不含下界本身，含 now）。 */
+export function recentWindowStart(now: number): number {
+  return now - RECENT_MS
 }
 
-/** 近一段时间里的步数、改过几个文件、出错几次。 */
-export function recentTotals(events: readonly RecordedEvent[], now: number) {
-  const files = new Set<string>()
+/** 这一步是否有可靠时间且落在近期活动统计窗口内（事件栏与活动图共用同一判断）。 */
+export function isRecentRecordedStep(step: MonitorStep, now: number): boolean {
+  return step.at > 0 && Number.isFinite(step.at) && step.atRecorded !== false && step.at > recentWindowStart(now) && step.at <= now
+}
+
+/** 近期每半分钟各家做了几步、出错几次，从早到晚。格子对齐到整半分钟，时间往前走时整排左移，不会每次重算都变样。 */
+export function activitySlots(order: readonly MonitorSession['agent'][], now: number) {
+  const size = ACTIVITY_SLOT_MS, from = (Math.floor(now / size) + 1) * size - RECENT_MS
+  return Array.from({ length: ACTIVITY_SLOTS }, (_, n) => ({ at: from + n * size, counts: order.map(() => 0), errors: 0 }))
+}
+
+/** 导致会话停下的那次错误步骤编号：只算进「出错停下」，不再重复计入「过程中报错」。 */
+export function terminalErrorStepIds(session: MonitorSession): ReadonlySet<string> {
+  const ids = new Set<string>()
+  const issues = session.attentions ?? (session.attention ? [session.attention] : [])
+  for (const issue of issues) {
+    if (issue.kind !== 'error') continue
+    if (issue.stepId) ids.add(issue.stepId)
+    if (issue.step?.id) ids.add(issue.step.id)
+  }
+  return ids
+}
+
+/** 这一步是否属于过程中遇到的小错（排除导致会话停下的终止错误，即使会话后续重新开工也不再算入）。 */
+export function isProcessErrorStep(session: MonitorSession, step: MonitorStep, terminalIds = terminalErrorStepIds(session)): boolean {
+  if (step.status !== 'error') return false
+  if (step.terminalError) return false
+  if (terminalIds.has(step.id)) return false
+  const issues = session.attentions ?? (session.attention ? [session.attention] : [])
+  if (issues.some(issue => issue.kind === 'error' && !issue.stepId && !issue.step && issue.at > 0 && step.at === issue.at)) return false
+  return true
+}
+
+/** 近一段时间里的步数、改过几个文件、过程中报错几次（不含导致停下的终止错误；与活动图共用时间窗口和有效时间判断）。 */
+export function recentTotals(events: readonly RecordedEvent[], now: number, files = new Set<string>()) {
   let steps = 0, errors = 0
+  const terminals = new Map<MonitorSession, ReadonlySet<string>>()
   for (const { session, step } of events) {
-    if (step.at > now || now - step.at >= RECENT_MS) continue
+    if (!isRecentRecordedStep(step, now)) continue
     steps++
-    if (step.status === 'error') errors++
+    if (step.status === 'error') {
+      let ids = terminals.get(session)
+      if (!ids) terminals.set(session, ids = terminalErrorStepIds(session))
+      if (isProcessErrorStep(session, step, ids)) errors++
+    }
     // 主会话和它开的子代理常改同一个文件，只算一个。有的日志写相对路径，按会话的目录补全再比。
     if ((step.action === 'edit' || step.action === 'write') && !step.labelIsPlaceholder) files.add(/^[/~]/u.test(step.label) ? step.label : session.cwd + '/' + step.label)
   }

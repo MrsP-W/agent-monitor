@@ -7,7 +7,6 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { groupId } from '../../src/main/project-store.ts'
 import { quietDown } from '../../src/main/record-quiet.ts'
 import { automation, committeeCase, key, message, standard, thing } from './record-fixture.ts'
-import { setup, until } from './groups-fixture.ts'
 
 let root: string, live: string
 beforeEach(async () => { root = await realpath(await mkdtemp(join(tmpdir(), 'record-quiet-'))); live = join(root, 'live') })
@@ -42,6 +41,12 @@ it('群的登记：没做完的、直接派的、合回到一半的都清掉，�
   expect(await read('groups/groups.json.bak')).toEqual(after)
 })
 
+it('那时删到一半的项目：整个回来，不接着删', async () => {
+  await put('groups/groups.json', { [key]: { dir: '/shop', models: {}, removing: { cases: ['1'] } } })
+  await quietDown(root, live)
+  expect(await read('groups/groups.json')).toEqual({ [key]: { dir: '/shop', models: {} } })
+})
+
 it('登记坏了就用旁边那份上一份', async () => {
   await put('groups/groups.json', '{')
   await put('groups/groups.json.bak', { [key]: { dir: '/shop', interrupted: { at: 1, runs: [] } } })
@@ -70,20 +75,15 @@ it('只取回标准那一份时，对话从现在的记录里读', async () => {
   expect(existsSync(join(root, 'groups/groups.json'))).toBe(false)
 })
 
-it('立项：开工了的先问做到第几阶段，等额度的不自己接着开会，结了项的不问', async () => {
-  const started = committeeCase('started'), old = committeeCase('started'), closed = committeeCase('started'), waiting = committeeCase('waiting'), ready = committeeCase('ready')
-  const progress = { version: 1, passed: [{ step: 0, at: 1, digest: 'd', lines: [] }], started: { 1: 'u' }, repick: 'old' }
-  await put(`committee/${started.id}/case.json`, { ...started, approved: { ...started.approved, progress } })
-  await put(`committee/${old.id}/case.json`, old)
-  await put(`committee/${closed.id}/case.json`, { ...closed, approved: { ...closed.approved, progress: { ...progress, closedAt: 5 } } })
+it('恢复立项时保留交接，等额度的不自己接着开会', async () => {
+  const started = committeeCase('started'), waiting = committeeCase('waiting'), ready = committeeCase('ready')
+  started.approved!.handoff = { openedAt: 4, session: 'claude:会话' }
+  await put(`committee/${started.id}/case.json`, started)
   await put(`committee/${waiting.id}/case.json`, { ...waiting, lastAttempt: 4, trusted: true, missing: ['codex'] })
   await put(`committee/${ready.id}/case.json`, ready)
   await put('committee/drafts/x', '附件')
   await quietDown(root, live)
-  const { repick: _, ...kept } = progress
-  expect((await read(`committee/${started.id}/case.json`)).approved.progress).toEqual({ ...kept, confirm: 'restored' })
-  expect((await read(`committee/${old.id}/case.json`)).approved.progress).toEqual({ version: 1, passed: [], started: {}, confirm: 'restored' })
-  expect((await read(`committee/${closed.id}/case.json`)).approved.progress).toEqual({ ...progress, closedAt: 5 })
+  expect(await read(`committee/${started.id}/case.json`)).toEqual(started)
   const waited = await read(`committee/${waiting.id}/case.json`)
   expect(waited).toMatchObject({ stage: 'short', missing: ['codex'] })
   expect(waited).not.toHaveProperty('lastAttempt')
@@ -122,28 +122,4 @@ it('读不出来的那份原样留着，别的照样清', async () => {
   expect(await readFile(join(root, 'groups/automations.json'), 'utf8')).toBe('[{')
   expect(await readFile(join(root, `groups/${groupId(key)}.acceptance.json`), 'utf8')).toBe('null')
   expect(await read('groups/groups.json')).toEqual({ [key]: { dir: '/shop' } })
-})
-
-it.each([
-  ['正在核对的', { state: 'checking' as const, doer: ['codex' as const] }],
-  ['被用量上限挡住、还没核对的', { state: 'open' as const, doer: ['codex' as const], round: 'm2', limited: true as const }],
-])('真的打开恢复过的记录：没有任何助手自己动起来，%s也不核对', async (_, { state, ...rest }) => {
-  const s = await setup(), hash = groupId('cg-1'), at = Date.now() - 60_000
-  const direct = { message: 'm1', task: '改首页', look: false, files: false, reason: '', agent: 'codex', session: 's-1', at, pid: 1, switched: false }
-  const write = async (id: string, value: string) => { await mkdir(dirname(join(s.store, id)), { recursive: true }); await writeFile(join(s.store, id), value) }
-  await write('groups.json', JSON.stringify({ 'cg-1': { dir: s.dir, session: 's-1', models: {}, direct: [direct],
-    interrupted: { at, runs: [], delivery: { offset: 0, inputs: [{ message: message('m9', '没送到的'), words: '没送到的' }] } } } }))
-  await write(hash + '.jsonl', [message('m1', '做搜索', 'me', 'say', at), message('m2', '做完了', 'claude', 'summary', at + 1)].map(item => JSON.stringify(item) + '\n').join(''))
-  await write(hash + '.acceptance.json', JSON.stringify({ m1: standard([{ id: '1', text: '能搜', state }], rest) }))
-  await mkdir(join(root, 'groups'))
-  for (const name of ['groups.json', hash + '.jsonl', hash + '.acceptance.json']) await writeFile(join(root, 'groups', name), await readFile(join(s.store, name)))
-  await quietDown(root, live)
-  for (const name of ['groups.json', hash + '.acceptance.json']) await writeFile(join(s.store, name), await readFile(join(root, 'groups', name)))
-  const groups = s.open()
-  await groups.resume()
-  await until(() => expect(s.state).toHaveBeenCalled())
-  await (groups as unknown as { sweep(): Promise<unknown> }).sweep()
-  expect((groups as unknown as { checks: Map<string, unknown> }).checks.size).toBe(0)
-  expect(existsSync(join(s.home, 'calls.jsonl'))).toBe(false)
-  expect((await s.said(groups)).map(row => row[2])).toEqual(['做搜索', '做完了'])
 })

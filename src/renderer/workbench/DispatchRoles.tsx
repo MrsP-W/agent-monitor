@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
-import { contextLimits, defaultContextLimit, isAgyReviewModel, roleIds, type GroupSpeaker, type RoleId, type RoleModel, type RoleSetting, type DispatchBridge, type RolesSnapshot } from '../../shared/dispatch.ts'
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { contextDefault, contextLimits, isAgyReviewModel, roleIds, type GroupSpeaker, type RoleId, type RoleModel, type RoleSetting, type DispatchBridge, type RolesSnapshot } from '../../shared/dispatch.ts'
 import { IconChevronLeftOutlineMedium } from '../primitives/icons/index.tsx'
 import { useForeground } from './foreground.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
@@ -14,8 +14,6 @@ export const ROLE_SAVED_MS = 2_500
 type Agent = Exclude<GroupSpeaker, 'me'>
 /** 改上限时才带 context；改模型或强度不带，上限不动。 */
 type Choice = { model: string; effort: string; context?: number }
-type ModelGroup = { label: string; models: readonly RoleModel[] }
-/** 角色固定归在原来那一组下面；codex-review 即使选了 Antigravity 模型，仍留在 Codex 组原来的位置。 */
 const roleGroup = (id: RoleId): Agent => id.startsWith('agy') ? 'antigravity' : id.startsWith('codex') ? 'codex' : 'claude'
 const effortKeys = { default: 'dispatch.roleEffort.default', low: 'dispatch.roleEffort.low', medium: 'dispatch.roleEffort.medium', high: 'dispatch.roleEffort.high', xhigh: 'dispatch.roleEffort.xhigh', max: 'dispatch.roleEffort.max', ultra: 'dispatch.roleEffort.ultra' } as const
 /** 不认识的强度照原样写。 */
@@ -58,7 +56,7 @@ export function DefaultRoles({ bridge, t, onBack }: { bridge: Pick<DispatchBridg
     // 先按新选的显示，换到别的页再回来也不会看到旧的；没存上再退回。
     if (choice) row(({ missing: _, ...role }) => ({ ...role, ...choice, changed: true }))
     // 恢复默认：默认的模型要等存完才知道，上限的默认是定好的，先放回去。
-    else row(role => role.context === undefined ? role : { ...role, context: defaultContextLimit })
+    else row(role => role.context === undefined ? role : { ...role, context: contextDefault(id) })
     // 一个一个存，后一次带回来的一定比前一次新。
     const put = () => bridge.setRole(id, choice).catch(() => null), saved = roleQueue ? roleQueue.then(put) : put()
     roleQueue = saved
@@ -101,7 +99,7 @@ export function DispatchRoles({ snapshot, saving, t, onSave, onBack }: {
     return () => document.removeEventListener('keydown', keydown)
   }, [onBack])
   const limitId = useId()
-  return <section className={css.chat} data-default-roles-page="" aria-label={t('dispatch.roles')}>
+  return <section className={css.chat} data-default-roles-page="" data-fit="" aria-label={t('dispatch.roles')}>
     <header className={css.cHead}>
       <button ref={back} type="button" className={css.back} data-always="" aria-label={t('dispatch.rolesBack')} onClick={onBack}><IconChevronLeftOutlineMedium size={14} /></button>
       <h2>{t('dispatch.roles')}</h2>
@@ -117,32 +115,23 @@ export function DispatchRoles({ snapshot, saving, t, onSave, onBack }: {
         const shared = shown.some(role => role.context !== undefined)
         /** 「上限」是什么意思，写在第一个上限下面。 */
         const explained = roleIds.find(id => shown.some(role => role.id === id && role.context !== undefined))
-        const reviewGroups: ModelGroup[] = [
-          { label: t(agentKeys.codex), models: listed('codex').filter(item => !isAgyReviewModel(item.id)) },
-          { label: t(agentKeys.antigravity), models: listed('antigravity').filter(item => isAgyReviewModel(item.id)) },
-        ].filter(group => group.models.length > 0)
-        const reviewModels = reviewGroups.flatMap(group => group.models)
-        /** 审查现在选的那一家关掉了或清单没读到，另一家的还能选。 */
-        const review = shown.find(role => role.id === 'codex-review'), reviewer: Agent = review && isAgyReviewModel(review.model) ? 'antigravity' : 'codex', mine = t(agentKeys[reviewer])
-        const reviewGap = reviewGroups.length === 1 && reviewGroups[0]!.label !== mine ? t(off.includes(reviewer) ? 'dispatch.roleOtherOff' : 'dispatch.roleOtherOnly', { agent: mine, other: reviewGroups[0]!.label }) : undefined
-        return dispatchAgents.map(agent => {
+        return <div className={css.rCols} data-by="agent">{dispatchAgents.map(agent => {
           const models = listed(agent), rows = roleIds.flatMap(id => roleGroup(id) === agent ? shown.filter(role => role.id === id) : [])
-          return rows.length > 0 && <section key={agent} className={css.rGroup} data-agent={agent} aria-label={t(agentKeys[agent])}>
+          return rows.length > 0 && <section key={agent} className={css.rGroup} data-agent={agent} style={{ '--n': rows.length } as CSSProperties} aria-label={t(agentKeys[agent])}>
             <h3><span className={css.ava} data-agent={agent} data-small="" aria-hidden="true">{agentInitials[agent]}</span>{t(agentKeys[agent])}</h3>
-            {models.length === 0 && <p className={css.rNone} data-off={off.includes(agent) ? '' : undefined}>{t(rows.some(role => role.id === 'codex-review') && reviewModels.length > 0 ? off.includes(agent) ? 'dispatch.roleOffButReview' : 'dispatch.roleNoModelsButReview' : off.includes(agent) ? 'dispatch.roleOff' : 'dispatch.roleNoModels', { agent: t(agentKeys[agent]) })}</p>}
+            {models.length === 0 && <p className={css.rNone} data-off={off.includes(agent) ? '' : undefined}>{t(off.includes(agent) ? 'dispatch.roleOff' : 'dispatch.roleNoModels', { agent: t(agentKeys[agent]) })}</p>}
             <ul>{rows.map(role => <RoleRow key={role.id} role={role}
-              models={role.id === 'codex-review' ? reviewModels : models}
-              groups={role.id === 'codex-review' ? reviewGroups : undefined} gap={role.id === 'codex-review' ? reviewGap : undefined}
+              models={role.id === 'codex-review' ? models.filter(m => !isAgyReviewModel(m.id)) : models}
               shared={shared && role.id === 'claude-ui'} limitId={limitId} explain={role.id === explained} pending={saving?.has(role.id) === true} t={t} onSave={onSave} />)}</ul>
           </section>
-        })
+        })}</div>
       })()}
     </div>
   </section>
 }
 
 type DefaultRole = RoleSetting & { id: Exclude<RoleId, 'claude-lead'> }
-function RoleRow({ role, models, groups, gap, shared, limitId, explain, pending, t, onSave }: { role: DefaultRole; models: readonly RoleModel[]; groups?: readonly ModelGroup[] | undefined; /** 现在选的那一家关掉了或没读到清单，写明先留着、能换成哪家。 */ gap?: string | undefined; shared: boolean; /** 「上限」那句解释的 id，和它是不是写在这一行。 */ limitId: string; explain: boolean; pending: boolean; t: WorkbenchText; onSave: (id: RoleId, choice?: Choice) => Promise<boolean> }) {
+function RoleRow({ role, models, shared, limitId, explain, pending, t, onSave }: { role: DefaultRole; models: readonly RoleModel[]; shared: boolean; /** 「上限」那句解释的 id，和它是不是写在这一行。 */ limitId: string; explain: boolean; pending: boolean; t: WorkbenchText; onSave: (id: RoleId, choice?: Choice) => Promise<boolean> }) {
   /** 正在存的那一份：存的过程中先显示它，没存上就退回原值。 */
   const [saving, setSaving] = useState<{ choice?: Choice | undefined }>()
   const [note, setNote] = useState<'saved' | 'failed'>()
@@ -194,11 +183,7 @@ function RoleRow({ role, models, groups, gap, shared, limitId, explain, pending,
       <select className={css.pick} value={model} disabled={busy || readOnly} data-readonly={readOnly ? '' : undefined} aria-label={t('dispatch.roleModelLabel', { role: name })}
         aria-invalid={(missing && !badEffort) || undefined} aria-describedby={alert ? noteId : undefined} onChange={event => pickModel(event.target.value)}>
         {!known && <option value={model} disabled={!readOnly}>{looseName(model, t)}</option>}
-        {groups
-          ? groups.map(group => <optgroup key={group.label} label={group.label}>
-              {group.models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </optgroup>)
-          : models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
       {effortOptions.length > 0 && <label className={css.pick} data-slot="effort" data-readonly={readOnly ? '' : undefined} data-off={busy ? '' : undefined} data-bad={badEffort ? '' : undefined}><span aria-hidden="true">{t('dispatch.roleEffortShort')}</span>
         <select value={effort} disabled={busy || readOnly} aria-invalid={badEffort || undefined} aria-label={t('dispatch.roleEffortLabel', { role: name })} onChange={event => void save({ model, effort: event.target.value })}>
@@ -211,7 +196,6 @@ function RoleRow({ role, models, groups, gap, shared, limitId, explain, pending,
       {role.changed && !readOnly && <button type="button" className={css.more} disabled={busy} aria-label={t('dispatch.roleResetLabel', { role: name })} onClick={() => void save()}>{t('dispatch.roleReset')}</button>}
     </div>
     {explain && <p id={limitId} className={css.rHint}>{t('dispatch.roleContextHelp')}</p>}
-    {gap && !alert && <p className={css.rHint}>{gap}</p>}
     {alert && <p id={noteId} className={css.rNote} role="alert">{alert}</p>}
   </li>
 }

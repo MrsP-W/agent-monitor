@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
 import { record } from './committee-proposal.ts'
 import { commandKinds, stepDigest, type AgreedStep, type AgreedSteps } from './project-commands.ts'
-import { recordWrites } from './write-gate.ts'
+import { recordWrites, removedKeys } from './write-gate.ts'
 
 /** 他点过头的命令、填的网址和用量上限。 */
 export interface ProjectSettings {
@@ -166,7 +166,14 @@ const keep = 50
 function trim(which: Which, value: ProjectRecords[Which]) {
   if (which === 'checks') { const all = value as ProjectRecords['checks']; all.checks = all.checks.slice(-keep) }
   if (which === 'patrol') { const all = value as Patrol; all.log = all.log.slice(-keep) }
+  // 名单可能是删掉以前取的，存的时候再去一遍。
+  if (which === 'reminders') {
+    const { items } = value as Reminders
+    for (const id of Object.keys(items)) if (ofRemoved(id)) delete items[id]
+  }
 }
+/** 这条提醒是不是删掉的项目的。编号写着「哪一种:谁的:…」。 */
+export const ofRemoved = (id: string) => [...removedKeys].some(key => id.startsWith(key + ':', id.indexOf(':') + 1))
 
 /** 和群记录的文件名同一个算法，立项的项目和别的群用同一套。 */
 export const groupId = (key: string) => createHash('sha256').update(key).digest('hex').slice(0, 24)
@@ -209,11 +216,20 @@ export class ProjectStore {
       if (text !== before) {
         // 存进去一份自己都读不回来的，这一项就一直停用了。
         if (next.version !== 1 || !valid[which](next)) throw new Error(`${id} 改完的内容不对，没有存。`)
-        await recordWrites.write(() => writeFileAtomic(join(this.root, id), text, { mode: 0o600, dirMode: 0o700 }))
+        await recordWrites.write(async () => {
+          if (group !== null && removedKeys.has(group)) throw new Error(`${id} 的项目已经删了，没有存。`)
+          await writeFileAtomic(join(this.root, id), text, { mode: 0o600, dirMode: 0o700 })
+        })
       }
       return { state: 'ok' as const, value: next }
     })
     this.queues.set(id, work.catch(() => {}))
     return work
+  }
+
+  /** 项目删了：它的几份连同上线日志整个去掉，提醒里它的那几条也去掉。要先记进 removedKeys。 */
+  async remove(group: string) {
+    await recordWrites.write(() => rm(join(this.root, 'projects', groupId(group)), { recursive: true, force: true }))
+    await this.update(null, 'reminders', () => {})
   }
 }

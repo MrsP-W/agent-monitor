@@ -262,3 +262,20 @@ it('agy 卡住时最多等 5 秒，先交回 CodexBar 的读数，不拖慢其�
   expect(value.codex?.quotas?.length).toBeGreaterThan(0)
   expect(value.antigravity?.quotas).toEqual([expect.objectContaining({ group: 'Gemini', usedPercent: 100 })])
 }, 15_000)
+
+it('退出时取消在途的 agy models，等待进程组退出并清理工作目录', async () => {
+  const { home, install } = await setup()
+  await install('test "$1" = models || exit 1\n' + hang)
+  await mkdir(join(home, 'bin'), { recursive: true })
+  await writeFile(join(home, 'bin/_agent-common.sh'), 'role_setting() { :; }\n')
+  const host = await standaloneFixture(home)
+  onTestFinished(host.dispose)
+  const pending = host.bridge.dispatch!.roles!()
+  const stopped = await running(home)
+  host.app.emit('before-quit', { preventDefault() {} })
+  const preventDefault = vi.fn()
+  host.app.emit('will-quit', { preventDefault })
+  expect(preventDefault).toHaveBeenCalledOnce()
+  await pending
+  await stopped()
+}, 10_000)

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import { appendFileSync } from 'node:fs'
 import { EventEmitter } from 'node:events'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,15 +14,15 @@ import { nextStep, nextStepResult } from '../fixtures/claude-next-step.ts'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 type MenuItem = { label?: string; enabled?: boolean; click?(): void }
 type TestTray = { menu?: MenuItem[]; title: string; handlers: Record<string, () => void> }
-const mock = vi.hoisted(() => ({ instances: [] as TestTray[], notifications: [] as unknown[], noticeClicks: [] as (() => void)[] }))
+const mock = vi.hoisted(() => ({ instances: [] as TestTray[], notifications: [] as { title: string }[], noticeClicks: [] as (() => void)[] }))
 vi.mock('electron', () => ({
   nativeImage: { createFromPath: () => ({ resize: () => ({ setTemplateImage() {} }) }) },
   screen: { getAllDisplays: () => [] },
   Menu: { buildFromTemplate: (items: unknown) => items },
-  Tray: class { title = ''; handlers: Record<string, () => void> = {}; menu: unknown; constructor() { mock.instances.push(this) } on(name: string, cb: () => void) { this.handlers[name] = cb } getBounds() { return { x: 0, y: 0, width: 18, height: 18 } } setTitle(value: string) { this.title = value } setToolTip() {} setContextMenu(value: unknown) { this.menu = value } popUpContextMenu(items: MenuItem[]) { this.menu = items } destroy() {} },
+  Tray: class { title = ''; handlers: Record<string, () => void> = {}; menu?: MenuItem[]; constructor() { mock.instances.push(this) } on(name: string, cb: () => void) { this.handlers[name] = cb } getBounds() { return { x: 0, y: 0, width: 18, height: 18 } } setTitle(value: string) { this.title = value } setToolTip() {} setContextMenu(value: MenuItem[]) { this.menu = value } popUpContextMenu(items: MenuItem[]) { this.menu = items } destroy() {} },
   Notification: class {
     static isSupported() { return true }
-    constructor(public options: unknown) { mock.notifications.push(options) }
+    constructor(public options: { title: string }) { mock.notifications.push(options) }
     on(event: string, listener: () => void) { if (event === 'click') mock.noticeClicks.push(listener) }
     show() {}
   },
@@ -74,10 +74,10 @@ it('菜单和标题显示待办总数，菜单逐卡定位，清零后隐藏', (
   const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn(), focus)
   const native = mock.instances[0]!
   const menu = () => { native.handlers['right-click']!(); return native.menu! }
-  expect(menu().some(item => item.label?.includes('等你决定'))).toBe(false)
+  expect(menu().some(item => item.label?.includes('等你处理'))).toBe(false)
   const cards = [{ id: 8, title: '甲' }, { id: 9, title: '乙' }]
   tray.setPending(cards)
-  expect(native.title).toBe('等你决定 · 2')
+  expect(native.title).toBe('等你处理 · 2')
   expect(menu()[0]).toEqual({ label: native.title, enabled: false })
   menu().find(item => item.label === '乙')!.click!()
   expect(focus).toHaveBeenLastCalledWith(9)
@@ -89,79 +89,48 @@ it('菜单和标题显示待办总数，菜单逐卡定位，清零后隐藏', (
   expect(focus).toHaveBeenLastCalledWith(8)
   tray.setPending([])
   expect(native.title).toBe('')
-  expect(menu().some(item => item.label?.includes('等你决定'))).toBe(false)
+  expect(menu().some(item => item.label?.includes('等你处理'))).toBe(false)
 })
 
-it('同群逐题计入等你决定，与中台、原生卡和关注项共存；静音保留，关闭 Claude 隐藏', async () => {
+it('立项待办与中台、原生卡和关注项共存，关掉 Claude 时只减去立项', async () => {
   const show = vi.fn(), focus = vi.fn()
   const tray = new MonitorTray('/synthetic.png', show, vi.fn(), vi.fn(), vi.fn(), undefined, undefined, focus)
   const native = mock.instances[0]!
-  const asks = ['允许发布吗？', '再试一次吗？'].map(text => ({ project: 'cg-1', projectName: '网店', text }))
+  const asks = ['网店：等你回答', '资料：等你确认调研'].map((title, i) => ({ key: 'committee:' + i, title }))
   const q = { project: '', sessionId: 'codex:/one', issueId: 'approval:q', source: 'codex', kind: 'approval', nativeKind: 'question', question: '选择颜色', at: Date.now() } as const
   const error = { project: '', sessionId: 'codex:/two', stepId: 'fail', source: 'codex', kind: 'error', at: Date.now() } as const
   tray.setPending([{ id: 1, title: '中台' }])
-  tray.setGroupAsks(asks)
+  tray.setCases(asks)
   await tray.update([q, error], healthy, [q.sessionId, error.sessionId])
-  expect(native.title).toBe('等你决定 · 4 · 关注 1')
+  expect(native.title).toBe('等你处理 · 4 · 关注 1')
   native.handlers.click!()
-  expect(native.menu!.map(item => item.label)).toEqual(expect.arrayContaining(['网店：允许发布吗？', '网店：再试一次吗？', '中台']))
-  native.menu!.find(item => item.label === '网店：再试一次吗？')!.click!()
-  expect(focus).toHaveBeenCalledExactlyOnceWith('cg-1')
+  expect(native.menu!.map(item => item.label)).toEqual(expect.arrayContaining(['网店：等你回答', '资料：等你确认调研', '中台']))
+  native.menu!.find(item => item.label === '资料：等你确认调研')!.click!()
+  expect(focus).toHaveBeenCalledExactlyOnceWith('committee:1')
   expect(show).toHaveBeenCalledOnce()
   tray.applySettings(['approval'])
-  expect(native.title).toBe('等你决定 · 4 · 关注 1')
+  expect(native.title).toBe('等你处理 · 4 · 关注 1')
   tray.applySettings(['claude'])
-  expect(native.title).toBe('等你决定 · 2 · 关注 1')
+  expect(native.title).toBe('等你处理 · 2 · 关注 1')
   tray.applySettings([])
-  tray.setGroupAsks([])
-  expect(native.title).toBe('等你决定 · 2 · 关注 1')
-})
-
-it('启动时窗口未打开调度也有未答题，提醒一次，菜单显示项目和首句，单击显示窗口并切到对应的群', async () => {
-  // 晚上十点到早上八点不弹，几点跑都当成白天。
-  const clock = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(12)
-  onTestFinished(() => clock.mockRestore())
-  const home = await realpath(await mkdtemp(join(tmpdir(), 'tray-groups-')))
-  const key = 'dir:' + home, store = join(home, 'groups')
-  await mkdir(store)
-  await mkdir(join(home, 'bin'))
-  await mkdir(join(home, 'agent-tools/runs'), { recursive: true })
-  await writeFile(join(home, 'bin/codex-worker'), '')
-  await writeFile(join(store, 'groups.json'), JSON.stringify({ [key]: { dir: home, models: {}, added: '商城' }, old: { dir: join(home, '旧群'), added: '旧群' } }))
-  await writeFile(join(store, createHash('sha256').update('old').digest('hex').slice(0, 24) + '.jsonl'),
-    JSON.stringify({ id: '旧', kind: 'ask', from: 'claude', at: Date.now(), text: '旧群未答' }) + '\n')
-  const hash = createHash('sha256').update(key).digest('hex').slice(0, 24)
-  await writeFile(join(store, hash + '.jsonl'), JSON.stringify({ id: 'q', kind: 'ask', from: 'claude', at: Date.now(), text: '确定上线吗？建议先等等。\n后文' }) + '\n')
-  const host = await standaloneFixture(home)
-  try {
-    host.window.hide()
-    await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1'))
-    expect((host.menu.mock.lastCall![0] as MenuItem[]).map(item => item.label)).toContain('商城：确定上线吗？')
-    // 云端的 Linux 上复制不了，会另弹一条没备份成，这里只看项目的。
-    await vi.waitFor(() => expect(host.notify.mock.calls.filter(([item]) => item.title !== 'Agent 监控台')).toEqual([[{ title: '商城：等你拍板', body: '确定上线吗？' }]]))
-    host.tray.emit('click')
-    expect(host.window.isVisible()).toBe(true)
-    expect(host.window.focus).toHaveBeenCalled()
-    expect((await host.bridge.dispatch!.groups())!.focus?.key).toBe(key)
-  } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
+  tray.setCases([])
+  expect(native.title).toBe('等你处理 · 2 · 关注 1')
 })
 
 it('立项等他定的也算进菜单栏，和提醒是同几条，点了去那份立项书；关掉 Claude Code 不算', () => {
   const show = vi.fn(), focus = vi.fn(), tray = new MonitorTray('/synthetic.png', show, vi.fn(), vi.fn(), vi.fn(), undefined, undefined, focus), native = mock.instances[0]!
   const cases = [{ key: 'committee:1', title: '「整理资料」的立项书写好了，等你看' }, { key: 'committee:2', title: '「记账本」没建成，停在半路' }]
-  tray.setGroupAsks([{ project: 'cg-1', projectName: '网店', text: '要发版吗？' }])
   tray.setCases(cases)
-  expect(native.title).toBe('等你决定 · 3')
+  expect(native.title).toBe('等你处理 · 2')
   native.handlers.click!()
-  expect(native.menu!.map(item => item.label)).toEqual(expect.arrayContaining(['网店：要发版吗？', '「整理资料」的立项书写好了，等你看', '「记账本」没建成，停在半路']))
+  expect(native.menu!.map(item => item.label)).toEqual(expect.arrayContaining(['「整理资料」的立项书写好了，等你看', '「记账本」没建成，停在半路']))
   native.menu!.find(item => item.label?.startsWith('「记账本」'))!.click!()
   expect(focus).toHaveBeenCalledExactlyOnceWith('committee:2')
   tray.applySettings(['claude'])
   expect(native.title).toBe('')
   tray.applySettings([])
-  tray.setGroupAsks([])
   tray.setCases(cases.slice(0, 1))
-  expect(native.title).toBe('等你决定 · 1')
+  expect(native.title).toBe('等你处理 · 1')
   native.handlers.click!()
   expect(focus).toHaveBeenLastCalledWith('committee:1')
   tray.setCases([])
@@ -176,10 +145,12 @@ it('打开监控台时就有等他答的立项：菜单栏数一件，点了切�
   const host = await standaloneFixture(home)
   try {
     host.window.hide()
-    await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1'))
+    await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1'))
     expect((host.menu.mock.lastCall![0] as MenuItem[]).map(item => item.label)).toContain('「整理一下我的资料」有 1 个问题要你答')
+    const focus = vi.fn(), off = host.bridge.dispatch!.onFocus!(focus)
     host.tray.emit('click')
-    expect((await host.bridge.dispatch!.groups())!.focus?.key).toBe('committee:' + id)
+    await vi.waitFor(() => expect(focus).toHaveBeenCalledExactlyOnceWith('committee:' + id))
+    off()
     expect(await host.bridge.dispatch!.committee!.drop(id)).toBe(true)
     await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith(''))
   } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
@@ -189,7 +160,7 @@ it('同批新卡各有一条通知，点击时带回对应卡号', () => {
   const focus = vi.fn()
   const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn(), focus)
   tray.announce([{ id: 8, title: '甲' }, { id: 9, title: '乙' }])
-  expect(mock.notifications).toEqual([{ title: '等你决定', body: '甲' }, { title: '等你决定', body: '乙' }])
+  expect(mock.notifications).toEqual([{ title: '等你处理', body: '甲' }, { title: '等你处理', body: '乙' }])
   for (const click of mock.noticeClicks) click()
   expect(focus.mock.calls).toEqual([[8], [9]])
 })
@@ -218,7 +189,7 @@ it('initializes existing issues silently and counts all issues without repeated 
   expect(mock.notifications).toHaveLength(0)
   tray.update([...items, { project: '', sessionId: 'claude:/tmp/new', source: 'claude', kind: 'approval', at: Date.now() }], healthy, sessions)
   expect(mock.notifications).toHaveLength(1)
-  expect(mock.instances[0]?.title).toBe('36')
+  expect(mock.instances[0]?.title).toBe('等你处理 · 1 · 关注 35')
 })
 
 it('并行原生卡超过三十张时，菜单条目数与标题一致', () => {
@@ -228,7 +199,7 @@ it('并行原生卡超过三十张时，菜单条目数与标题一致', () => {
   tray.update(cards, healthy, cards.map(card => card.sessionId))
   const bar = mock.instances[0]!
   bar.handlers['right-click']!()
-  expect(bar.title).toBe('等你决定 · 31')
+  expect(bar.title).toBe('等你处理 · 31')
   expect(bar.menu!.filter(item => item.label?.startsWith('Codex · 并行项目 · 选择'))).toHaveLength(31)
 })
 
@@ -239,10 +210,10 @@ it('counts independent same-time approvals and updates a retried issue without a
   const b = { ...a, issueId: 'approval:b' }
   tray.update([], healthy, [a.sessionId])
   tray.update([a, b], healthy, [a.sessionId]); tray.update([a, b], healthy, [a.sessionId])
-  expect(mock.instances[0]?.title).toBe('2')
+  expect(mock.instances[0]?.title).toBe('等你处理 · 2')
   expect(mock.notifications).toHaveLength(1)
   tray.update([b], healthy, [b.sessionId])
-  expect(mock.instances[0]?.title).toBe('1')
+  expect(mock.instances[0]?.title).toBe('等你处理 · 1')
   mock.instances[0]?.handlers.click?.()
   expect(focus).toHaveBeenLastCalledWith(b)
   tray.update([], healthy, [a.sessionId])
@@ -282,7 +253,7 @@ it('exposes complete file revisions, usage and change-only tray IPC through the 
       await bridge.reportAttention([issue], health, [])
       await bridge.reportAttention([{ ...issue }], health, [])
       expect(host.invoke.mock.calls.filter(([name]) => name === 'monitor:attention')).toHaveLength(2)
-      expect(host.title).toHaveBeenLastCalledWith('1')
+      expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
       expect(host.notify).toHaveBeenCalledOnce()
       const focused = vi.fn()
       const stop = bridge.onAttentionFocus(focused)
@@ -290,7 +261,7 @@ it('exposes complete file revisions, usage and change-only tray IPC through the 
       expect(focused).toHaveBeenCalledWith(issue)
       expect(window.hidden).toBe(false)
       await bridge.reportAttention([], { ...health, claude: 'error' }, [])
-      expect(host.title).toHaveBeenLastCalledWith('1')
+      expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
       await bridge.reportAttention([], health, [])
       expect(host.title).toHaveBeenLastCalledWith('')
       await bridge.reportAttention([issue], health, [])
@@ -334,11 +305,11 @@ it('filters cached menu items while muted approvals remain in the scan list', as
       await settings.set('error', false)
       expect(host.title).toHaveBeenLastCalledWith('')
       await settings.set('approval', true)
-      expect(host.title).toHaveBeenLastCalledWith('1')
+      expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
       await settings.set('claude', false)
       expect(host.title).toHaveBeenLastCalledWith('')
       await settings.set('claude', true)
-      expect(host.title).toHaveBeenLastCalledWith('1')
+      expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
       expect(host.notify).toHaveBeenCalledTimes(1)
       const focus = vi.fn()
       const stop = bridge.onAttentionFocus(focus)
@@ -885,10 +856,10 @@ it('同批原生通知各自跳回来源，失败时定位原卡，静音保留�
   for (const click of mock.noticeClicks) await click()
   expect(open.mock.calls).toEqual([[q.sessionId, q.issueId], [p.sessionId, p.issueId], [permission.sessionId, permission.issueId]])
   expect(focus).toHaveBeenCalledExactlyOnceWith({ ...p, openFailed: true })
-  expect(mock.instances[0]?.title).toBe('等你决定 · 4')
+  expect(mock.instances[0]?.title).toBe('等你处理 · 4')
   tray.update([{ ...q, issueId: 'approval:muted' }], healthy, [q.sessionId], ['approval'])
   expect(mock.notifications).toHaveLength(3)
-  expect(mock.instances[0]?.title).toBe('等你决定 · 2')
+  expect(mock.instances[0]?.title).toBe('等你处理 · 2')
 })
 
 it('菜单显示项目和截断题干，点击原生项核对待办并跳回', async () => {
@@ -916,7 +887,7 @@ it('菜单显示项目和截断题干，点击原生项核对待办并跳回', a
   expect(show).toHaveBeenCalledOnce()
   items.find(item => item.label?.includes('演示 · 出错'))!.click!()
   expect(focus).toHaveBeenLastCalledWith(failure)
-  items.find(item => item.label?.includes('演示 · 待答复'))!.click!()
+  items.find(item => item.label?.includes('演示 · 等你处理'))!.click!()
   expect(focus).toHaveBeenLastCalledWith(ask)
   tray.update([plan], healthy, [plan.sessionId])
   tray.update([{ ...plan, project: '新项目' }], healthy, [plan.sessionId])
@@ -942,7 +913,7 @@ it('同家一份日志读失败时保留旧卡，其他会话当轮提醒，恢�
 
   failed.delete(a)
   await poll()
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
   expect(host.notify).not.toHaveBeenCalled()
   failed.clear()
   await poll()
@@ -951,19 +922,19 @@ it('同家一份日志读失败时保留旧卡，其他会话当轮提醒，恢�
   await writeFile(a, tool('新待办')) // 与原卡字节数不同，不依赖文件时间精度
   await appendFile(b, tool('乙'))
   await poll()
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 2')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 2')
   expect(host.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: '乙' }))
   const last = host.invoke.mock.calls.filter(([name]) => name === 'monitor:attention').at(-1)!
   expect(last[3]).toEqual({ codex: [], claude: ['claude:' + a], antigravity: [] })
 
   await writeFile(b, '{}\n')
   await poll()
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
   // 让甲的改写事件晚于上一轮清单，恢复读取时必须重新核对磁盘。
   changed('change', 'demo/a.jsonl')
   failed.clear()
   expect(await poll()).toBe(true)
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
   expect(host.notify.mock.calls.map(([notice]) => notice.body)).toEqual(['乙', '新待办'])
 
   await writeFile(a, '{}\n')
@@ -1069,7 +1040,7 @@ it('启动时的 Claude 下一步只计数，新题替换后通知并从通知�
   const stop = startMonitor(snapshot => { version = snapshot.sessions.find(s => s.id === 'claude:' + path)?.logVersion })
   onTestFinished(() => { stop(); vi.unstubAllGlobals() })
   expect(await first).toBe(true)
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
   expect(host.notify).not.toHaveBeenCalled()
   const appendAndPoll = async (rows: string) => {
     const previous = version
@@ -1082,7 +1053,7 @@ it('启动时的 Claude 下一步只计数，新题替换后通知并从通知�
   expect.soft(host.notify).not.toHaveBeenCalled()
   await appendAndPoll(receipt('挑一个图标'))
   expect(host.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: '挑一个图标' }))
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
   const opened = Promise.withResolvers<void>()
   host.openExternal.mockImplementationOnce(async () => opened.resolve())
   host.notifications[0]!.emit('click')
@@ -1137,13 +1108,13 @@ it('检查一份日志失败只保留该会话，其他日志当轮通知，失�
   expect(await host.bridge.health()).toMatchObject({ claude: 'ok', failedSessionIds: [first.sessionId] })
   expect(await host.bridge.read(a, 0, 10)).toBeNull()
   await host.bridge.reportAttention([second], healthy, [first.sessionId])
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 2')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 2')
   expect(host.notify).toHaveBeenCalledOnce()
   await rm(a)
   await rename(a + '.saved', a)
   await host.bridge.files()
   await host.bridge.reportAttention([second], healthy, [])
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
 })
 
 it('失败列表溢出只冻结对应来源，其他来源仍能新增和清除', async () => {
@@ -1153,10 +1124,10 @@ it('失败列表溢出只冻结对应来源，其他来源仍能新增和清除'
   await host.bridge.reportAttention([claude], healthy, [])
   const failed = Array(4097).fill(card(b).sessionId)
   await host.bridge.reportAttention([codex], healthy, failed)
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 2')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 2')
   expect(host.notify).toHaveBeenCalledOnce()
   await host.bridge.reportAttention([], healthy, failed)
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
 })
 
 it('相同上报在主进程确认前可重试，确认后才去重', async () => {
@@ -1209,7 +1180,7 @@ it('撤销目录到重新扫描之间只刷新窗口，其他来源和读取失�
   const stop = startMonitor(() => {})
   onTestFinished(() => { stop(); vi.unstubAllGlobals() })
   expect(await first).toBe(true)
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 2 · 关注 1')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 2 · 关注 1')
   fail = true
   await appendFile(a, '{}\n')
   host.window.webContents.send('monitor:changed', undefined)
@@ -1221,10 +1192,10 @@ it('撤销目录到重新扫描之间只刷新窗口，其他来源和读取失�
     await host.bridge.settings!.removeCodexHome(extra)
     expect(reports).toHaveBeenCalledTimes(count)
     expect(await host.invoke('monitor:attention', [], healthy, { codex: [], claude: [], antigravity: [] })).toBe(false)
-    expect(host.title).toHaveBeenLastCalledWith('等你决定 · 2')
+    expect(host.title).toHaveBeenLastCalledWith('等你处理 · 2')
   } finally { barrier.resolve() }
   await vi.waitFor(() => expect(reports.mock.calls.length).toBeGreaterThan(count))
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 2')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 2')
   expect(host.notify).not.toHaveBeenCalled()
 })
 
@@ -1235,7 +1206,7 @@ it('主进程来源目录缺失时，即使渲染层上报正常也保留旧卡'
   await rename(join(a, '../..'), join(a, '../../..', 'removed'))
   await host.bridge.files()
   await host.bridge.reportAttention([], healthy, [])
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
 })
 
 it('图标左键打开唯一原生卡时复用跳回和失败定位', async () => {
@@ -1258,7 +1229,7 @@ it('拒绝非数组或超量提醒整批，超长题干先按字符串长度拦�
   for (const bad of [null, Array(4097).fill(issue)]) {
     expect(validateTrayIssues(bad, discovered)).toBeUndefined()
     expect(await host.invoke('monitor:attention', bad, healthy, { codex: [], claude: [], antigravity: [] })).toBe(false)
-    expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1')
+    expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1')
   }
   const long = '🙂'.repeat(61)
   const from = vi.spyOn(Array, 'from')
@@ -1280,7 +1251,7 @@ it.each(['', '题'.repeat(55)])('菜单同名条目保留卡片的会话短编�
   const labels = bar.menu!.map(item => item.label).filter(label => label?.startsWith('Codex')) as string[]
   expect(new Set(labels).size).toBe(3)
   for (const [i, label] of labels.entries()) {
-    expect(label).toContain(i === 1 ? '22222222' : '11111111')
+    expect(label).toContain(i === 2 ? '22222222' : '11111111')
     expect(Array.from(label).length).toBeLessThanOrEqual(40)
   }
   tray.dispose()
@@ -1296,9 +1267,9 @@ it('没有后续 IPC 时读取失败的有时标卡仍按 24 小时到期，无�
     tray.update([a, b], healthy, [a.sessionId])
     tray.update([], healthy, [a.sessionId], [], new Set([a.sessionId]))
     vi.advanceTimersByTime(5)
-    expect(mock.instances[0]?.title).toBe('等你决定 · 2')
+    expect(mock.instances[0]?.title).toBe('等你处理 · 2')
     vi.advanceTimersByTime(1)
-    expect(mock.instances[0]?.title).toBe('等你决定 · 1')
+    expect(mock.instances[0]?.title).toBe('等你处理 · 1')
   } finally { tray.dispose(); vi.useRealTimers() }
 })
 
@@ -1316,13 +1287,13 @@ it('目录可读但剩余日志全部检查失败时，仅保留失败会话的�
   const stop = startMonitor(value => { snapshot = value })
   onTestFinished(() => { stop(); vi.unstubAllGlobals() })
   expect(await first).toBe(true)
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 2')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 2')
   expect(reports.mock.lastCall?.[0]).toMatchObject([{ timeRecorded: false }, { timeRecorded: false }])
   await rm(b)
   await rename(a, a + '.saved')
   await symlink(a, a)
   wake()
-  await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1'))
+  await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1'))
   expect(snapshot.sessions.filter(session => session.agent === 'claude').map(session => session.id)).toEqual(['claude:' + a])
   expect(reports.mock.lastCall?.[2]).toEqual(['claude:' + a])
   expect(host.notify).not.toHaveBeenCalled()
@@ -1377,19 +1348,20 @@ it('新增和重选 Codex 目录只静默该目录已有卡，同轮其他目录
   }
 })
 
-it('全部原生项和前 30 个非原生项分别列出，剩余关注项可打开监控台', () => {
+it('全部等待项和前 30 个出错项分别列出，剩余出错项可打开监控台', () => {
   const open = vi.fn()
   const tray = new MonitorTray('/icon', open, vi.fn(), vi.fn())
   onTestFinished(() => tray.dispose())
   const base = { source: 'codex', kind: 'approval', project: '', sessionId: 'codex:/a', at: Date.now() } as const
   const native = Array.from({ length: 32 }, (_, i) => ({ ...base, nativeKind: 'plan' as const, question: '计划' + i, issueId: 'approval:' + i }))
-  const other = Array.from({ length: 33 }, (_, i) => ({ ...base, kind: i % 2 ? 'error' as const : 'approval' as const, issueId: 'other:' + i }))
+  const other = Array.from({ length: 35 }, (_, i) => ({ ...base, kind: i < 33 ? 'error' as const : 'approval' as const, issueId: 'other:' + i }))
   tray.update([...native, ...other], healthy, [base.sessionId])
   const bar = mock.instances[0]!
   bar.handlers['right-click']!()
-  expect(bar.title).toBe('等你决定 · 32 · 关注 33')
+  expect(bar.title).toBe('等你处理 · 34 · 关注 33')
   expect(bar.menu!.filter(item => item.label?.includes(' · 计划'))).toHaveLength(32)
-  expect(bar.menu!.filter(item => / · (待答复|出错)/u.test(item.label ?? ''))).toHaveLength(30)
+  expect(bar.menu!.filter(item => item.label?.includes(' · 等你处理'))).toHaveLength(2)
+  expect(bar.menu!.filter(item => item.label?.includes(' · 出错'))).toHaveLength(30)
   bar.menu!.find(item => item.label === '还有 3 项，打开监控台查看')!.click!()
   expect(open).toHaveBeenCalledOnce()
 })
@@ -1417,7 +1389,7 @@ it('自然题干与补短编号后的菜单文字相同，最终每项仍可唯�
 
 it('额度通知按分组、窗口、重置时间和原因去重，点击打开监控台', () => {
   vi.useFakeTimers()
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
   const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime()
   vi.setSystemTime(at(1, 10))
   const open = vi.fn()
@@ -1614,14 +1586,14 @@ it.each([
     expect(latest.sessions[0]?.attentions?.length ?? 0).toBe(interactive ? 2 : 0)
     expect(latest.running).toBe(interactive ? 0 : 1)
     expect(report.mock.lastCall?.[0]).toHaveLength(interactive ? 2 : 0)
-    expect(mock.instances[0]?.title).toBe(interactive ? '等你决定 · 2' : '')
+    expect(mock.instances[0]?.title).toBe(interactive ? '等你处理 · 2' : '')
     const noticesBeforeEnd = interactive && !late ? 2 : 0
     expect(mock.notifications).toHaveLength(noticesBeforeEnd)
     body += row('event_msg', { type: 'agent_message', message: '发布到哪里？' })
     body += row('event_msg', { type: 'task_complete' })
     await poll()
     expect(latest.running).toBe(0)
-    expect(mock.instances[0]?.title).toBe(interactive ? '等你决定 · 1' : '')
+    expect(mock.instances[0]?.title).toBe(interactive ? '等你处理 · 1' : '')
     const offset = Buffer.byteLength(body.split('\n').slice(0, late ? 2 : 3).join('\n') + '\n')
     expect(report.mock.lastCall?.[0].map(item => item.issueId)).toEqual(interactive ? [`approval:${path}:question:byte:${offset}:0`] : [])
     expect(mock.notifications).toHaveLength(noticesBeforeEnd)
@@ -1637,7 +1609,7 @@ it.each([
 
 it('额度重置时间只比上次通知晚超过半小时才重报，原重置点前缺时间仍沿用同一周期', () => {
   vi.useFakeTimers()
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
   const now = Date.now()
   const tray = new MonitorTray('/icon', vi.fn(), vi.fn(), vi.fn())
   const cell = { observedAt: Date.now(), agent: 'codex', window: '5h', kind: 'low', exhausted: false, left: 2 } as const
@@ -1787,7 +1759,7 @@ it.each([['5h', 5], ['week', 168]] as const)('无重置时间的 %s 低额提醒
 
 it.each([['5h', 5], ['week', 168]] as const)('首次补齐 %s 重置时间，以上次实际提醒是否落在本周期含半小时容差内去重', (window, hours) => {
   vi.useFakeTimers()
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
   const start = Date.now()
   const duration = hours * 3_600_000
   for (const delta of [0, 1]) {
@@ -1910,13 +1882,13 @@ it.each(['缺少会话头', '中段仍在追加'] as const)('首轮已有的选�
     growing = false
     vi.setSystemTime(Date.now() + 10_000)
     await poll()
-    expect(mock.instances[0]?.title).toBe('等你决定 · 1')
+    expect(mock.instances[0]?.title).toBe('等你处理 · 1')
     expect(mock.notifications).toHaveLength(0)
     bodies.set('/new', Buffer.from(ask))
     await poll()
     bodies.set('/new', Buffer.from(ask + meta))
     await poll()
-    expect(mock.instances[0]?.title).toBe('等你决定 · 2')
+    expect(mock.instances[0]?.title).toBe('等你处理 · 2')
     expect(mock.notifications).toHaveLength(1)
   } finally { stop(); tray.dispose(); vi.unstubAllGlobals(); vi.useRealTimers() }
 })
@@ -1960,13 +1932,13 @@ it('入口待确认期间同会话的错误照常上报，首次能上报的选�
   await report([error], healthy, [], [question.sessionId])
   expect(host.notify).toHaveBeenCalledTimes(1)
   await report([error, question], healthy, [])
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 1 · 关注 1')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1 · 关注 1')
   expect(host.notify).toHaveBeenCalledTimes(1)
 })
 
 it('复查发生在重置之后时，重置前采集的低额读数仍属旧周期', () => {
   vi.useFakeTimers()
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
   const tray = new MonitorTray('/icon', vi.fn(), vi.fn(), vi.fn())
   onTestFinished(() => tray.dispose())
   const now = Date.now()
@@ -2135,7 +2107,7 @@ it.each([true, false])('首次核对时同会话只静默首次观测末尾之�
   await host.bridge.reportAttention([issue(0), issue(file.size)], healthy, [])
   expect(host.notify).toHaveBeenCalledExactlyOnceWith(native
     ? expect.objectContaining({ body: '如何发布？' })
-    : { title: 'Claude Code', body: '需要答复' })
+    : { title: 'Claude Code', body: '等你处理' })
 })
 
 it('元数据触发长日志重新核对，暂缓后恢复的同一卡只通知一次', async () => {
@@ -2281,7 +2253,7 @@ it.each(['question', 'plan', 'permission', 'assistant', 'error'] as const)('末�
   await host.bridge.reportAttention([old, live], healthy, [])
   await host.bridge.reportAttention([old, live], healthy, [])
   expect(host.notify).toHaveBeenCalledTimes(1)
-  expect(host.notify.mock.calls[0]![0].body).toBe(old.nativeKind ? '新题' : kind === 'error' ? '需要关注' : '需要答复')
+  expect(host.notify.mock.calls[0]![0].body).toBe(old.nativeKind ? '新题' : kind === 'error' ? '出错了' : '等你处理')
 })
 
 it('同位置原生题按完整题干、记录时间及选项辨认，改写同一行时未变的卡保持静默', async () => {
@@ -2324,7 +2296,7 @@ it('同位置原生题按完整题干、记录时间及选项辨认，改写同�
 // 冻结后台定时器，使测试能明确选择先改写或先核对原始卡片。
 function controlCardTimer() {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
 }
 
 async function finishBackgroundCards(path: string) {
@@ -2547,7 +2519,7 @@ it.each(['分片后的后台扫描', '窗口分片', '目录监听', '上报前�
 
 it.each([false, true])('额外目录首次打开失败，恢复后核对入口，按首次可读的内容和末尾通知，同时改写=%s', async rewrite => {
   vi.useFakeTimers({ toFake: ['Date'] })
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
   const { host, c } = await reviewHost()
   const timestamp = Date.now()
   const ask = (call_id: string, question: string) => JSON.stringify({ type: 'response_item', timestamp,
@@ -2597,7 +2569,7 @@ it('Antigravity 同一步更新选项，旧通知跳回最新卡，换代换题�
 
 it('额外目录恢复后后台先读到旧日志，窗口随后读到换代新题时沿用首次可读的身份', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
   const { host, c } = await reviewHost()
   const ask = (question: string) => JSON.stringify({ type: 'response_item', timestamp: Date.now(), payload: {
     type: 'function_call', name: 'request_user_input', call_id: 'q', arguments: JSON.stringify({ questions: [{ question }] }),
@@ -2622,7 +2594,7 @@ it('额外目录恢复后后台先读到旧日志，窗口随后读到换代新�
 
 it('首扫清单后、健康请求前后台读通额外目录，保留失败 ID 和首次可读末尾', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
   const { host, c, card } = await reviewHost()
   await chmod(c, 0)
   expect((await host.bridge.files()).some(file => file.path === c)).toBe(false)
@@ -2699,7 +2671,7 @@ it.each(['最后一批核对', '发送第一张卡'])('十三份日志同时上�
   }
   expect(await host.bridge.reportAttention(issues, healthy, [])).toBe(false)
   expect(host.notify.mock.calls.map(([notice]) => notice.body)).toEqual(issues.filter((_, i) => i !== 1).map(i => i.question))
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 13')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 13')
   await host.bridge.files()
   const current = issues.filter((_, i) => i !== 1)
   await host.bridge.reportAttention([...current, previous], healthy, [])
@@ -2725,7 +2697,7 @@ it('同一日志发出第一张原生卡后写入回执，重算时只补发余�
   await host.bridge.reportAttention(next, healthy, [])
   await host.bridge.reportAttention(next, healthy, [])
   expect(host.notify.mock.calls.map(([notice]) => notice.body)).toEqual(['仍待答', '另一题'])
-  expect(host.title).toHaveBeenLastCalledWith('等你决定 · 2')
+  expect(host.title).toHaveBeenLastCalledWith('等你处理 · 2')
 })
 
 it('第一张通知被点击时第二张仍在核对，提交后跳回点击的卡', async () => {
@@ -2887,10 +2859,14 @@ it.each(['等长改写', '改写后追加并遇到读错', '补齐半行并遇�
     expect(host.notify).not.toHaveBeenCalled()
     const wake = Promise.withResolvers<void>()
     const stop = host.bridge.subscribe(() => wake.resolve())
+    const open = vi.spyOn(fs, 'open')
     try {
-      await vi.advanceTimersByTimeAsync(1500)
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(await host.bridge.reportAttention([issue], healthy, [])).toBe(false)
+      expect(open.mock.calls.some(([path]) => path === a)).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
       await wake.promise
-    } finally { stop() }
+    } finally { open.mockRestore(); stop() }
     await host.bridge.files()
     expect(await host.bridge.reportAttention([issue], healthy, [])).toBe(true)
   } else expect(await report).toBe(true)
@@ -2926,12 +2902,12 @@ it('首扫之后旧卡补算读错时，同会话没有字节位置的新错误�
   const wake = Promise.withResolvers<void>()
   const stop = host.bridge.subscribe(() => wake.resolve())
   try {
-    await vi.advanceTimersByTimeAsync(1500)
+    await vi.advanceTimersByTimeAsync(60_000)
     await wake.promise
   } finally { stop() }
   await host.bridge.files()
   expect(await host.bridge.reportAttention([issue, failure], healthy, [])).toBe(true)
-  expect(host.notify.mock.calls.map(([notice]) => notice.body).sort()).toEqual(['需要关注', '新题'].sort())
+  expect(host.notify.mock.calls.map(([notice]) => notice.body).sort()).toEqual(['出错了', '新题'].sort())
 })
 
 it('额度提醒与等你确认开关互不影响，老用户迁移后保持独立且旧设置文件仍兼容旧版', async () => {
@@ -2977,7 +2953,7 @@ it('额度提醒与等你确认开关互不影响，老用户迁移后保持独�
       expect(await host.bridge.reportAttention([asked], healthy, [])).toBe(true)
     }, { timeout: 5000, interval: 100 })
     expect(host.notify).toHaveBeenCalledTimes(2)
-    expect(host.notify.mock.lastCall?.[0]).toEqual({ title: 'Claude Code · 监控台', body: '等你答复：需要发布吗？' })
+    expect(host.notify.mock.lastCall?.[0]).toEqual({ title: 'Claude Code · 监控台', body: '等你处理：需要发布吗？' })
 
     // monitor-settings.json 只保存旧版可识别的开关数组。
     await settings.setOption('done', true)
@@ -3068,30 +3044,30 @@ it('普通提醒在通知与菜单栏展示项目和摘要，摘要变化只重�
   const plain = { sessionId: 'antigravity:/tmp/c', issueId: 'plain-1', source: 'antigravity', kind: 'error', project: '前端', at: now } as const
   tray.update([ask, err, plain], healthy, [ask.sessionId, err.sessionId, plain.sessionId])
   expect(mock.notifications).toEqual([
-    { title: 'Codex · 支付服务', body: '等你答复：确认发布吗？' },
+    { title: 'Codex · 支付服务', body: '等你处理：确认发布吗？' },
     { title: 'Claude Code', body: '出错了：额度不足' },
-    { title: 'Antigravity · 前端', body: '需要关注' },
+    { title: 'Antigravity · 前端', body: '出错了' },
   ])
   const labels = menu().map(item => item.label)
-  expect(labels).toContain('Codex · 支付服务 · 待答复：确认发布吗？')
+  expect(labels).toContain('Codex · 支付服务 · 等你处理：确认发布吗？')
   expect(labels).toContain('Claude Code · 出错：额度不足')
   expect(labels).toContain('Antigravity · 前端 · 出错 1')
 
   // 同一卡号的 summary 变化时重画菜单，但不重复发通知。
   tray.update([{ ...ask, summary: '改问另一个问题？' }, err, plain], healthy, [ask.sessionId, err.sessionId, plain.sessionId])
   expect(mock.notifications).toHaveLength(3)
-  expect(menu().map(item => item.label)).toContain('Codex · 支付服务 · 待答复：改问另一个问题？')
+  expect(menu().map(item => item.label)).toContain('Codex · 支付服务 · 等你处理：改问另一个问题？')
 
-  // 同会话多条合并提醒：标题用助手和项目名，正文为 N 项需要关注。
+  // 同会话多条合并提醒：按类型分开写清等你处理与出错件数。
   const multiA = { sessionId: 'codex:/tmp/d', issueId: 'm1', source: 'codex', kind: 'approval', project: '后台', summary: '甲', at: now } as const
   const multiB = { sessionId: 'codex:/tmp/d', issueId: 'm2', source: 'codex', kind: 'error', project: '后台', summary: '乙', at: now + 1 } as const
   tray.update([multiA, multiB], healthy, [multiA.sessionId])
-  expect(mock.notifications.at(-1)).toEqual({ title: 'Codex · 后台', body: '2 项需要关注' })
+  expect(mock.notifications.at(-1)).toEqual({ title: 'Codex · 后台', body: '1 件等你处理 · 1 项出错' })
 })
 
 it('完成提醒校验、去重、启动前旧记录不报、开关打开不补发、前台与禁用助手不报，点击定位会话', async () => {
   vi.useFakeTimers()
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
   const start = Date.parse('2026-12-16T03:00:00Z')
   vi.setSystemTime(start)
   const discovered = new Map([['/tmp/s1', { product: 'codex' }], ['/tmp/s2', { product: 'claude' }]])
@@ -3146,7 +3122,7 @@ it('完成提醒校验、去重、启动前旧记录不报、开关打开不补�
 
 it('做完提醒发出前复核日志，没通过时先不记，下一轮通过后补发一次；Antigravity 等过 10 秒补写时间再判断', async () => {
   vi.useFakeTimers()
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
   const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn())
   tray.applySettings([], { done: true })
   const item = { sessionId: 'antigravity:/tmp/a', source: 'antigravity' as const, project: '前端', at: Date.now() + 1000 }
@@ -3174,7 +3150,7 @@ it('普通提醒的摘要遮住认证头里的凭据', () => {
 
 it('开机自动启动且菜单栏可用时不弹主窗口，首扫和后台轮询照常工作，点菜单栏或 Dock 后显示', async () => {
   vi.useFakeTimers()
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
   const home = await mkdtemp(join(tmpdir(), 'dsh-login-launch-'))
   onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const file = join(home, '.claude/projects/demo/one.jsonl')
@@ -3222,30 +3198,33 @@ it('开机自动启动且菜单栏可用时不弹主窗口，首扫和后台轮�
   } finally { noTray.dispose() }
 })
 
-it('菜单栏待拍板包含另开的事，名字写群名加事名，点击定位到那件事', () => {
-  const show = vi.fn(), focus = vi.fn()
-  const tray = new MonitorTray('/synthetic.png', show, vi.fn(), vi.fn(), vi.fn(), undefined, undefined, focus)
-  const native = mock.instances[0]!
-  tray.setGroupAsks([
-    { project: 'cg-1', projectName: '网店', text: '要发版吗？' },
-    { project: 'cg-1', projectName: '网店', thing: { key: 'thing:1', title: '修登录' }, text: '要清缓存吗？' },
+it('菜单栏按等得最久优先混排中台、原生卡、回合末提问和立项，关注只数出错且按最新排', () => {
+  const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn())
+  onTestFinished(() => tray.dispose())
+  const now = Date.now()
+  tray.setPending([{ id: 7, title: '中台较晚', createdAt: now - 30_000 }])
+  tray.setCases([{ id: 'case-mid', key: 'committee:c1', title: '立项居中', at: now - 60_000 }, { id: 'case-old', key: 'committee:c2', title: '立项最早', at: now - 90_000 }])
+  tray.update([
+    { project: '服务', sessionId: 'codex:/a', issueId: 'n1', source: 'codex', kind: 'approval', nativeKind: 'question', question: '原生卡最晚', at: now - 10_000 },
+    { project: '服务', sessionId: 'claude:/b', issueId: 'q1', source: 'claude', kind: 'approval', summary: '回合末无时间', at: now, timeRecorded: false },
+    { project: '旧错', sessionId: 'codex:/e1', issueId: 'e1', source: 'codex', kind: 'error', summary: '旧错误', at: now - 50_000 },
+    { project: '新错', sessionId: 'codex:/e2', issueId: 'e2', source: 'codex', kind: 'error', summary: '新错误', at: now - 5_000 },
+  ], healthy, ['codex:/a', 'claude:/b', 'codex:/e1', 'codex:/e2'])
+  const bar = mock.instances[0]!
+  bar.handlers['right-click']!()
+  expect(bar.title).toBe('等你处理 · 5 · 关注 2')
+  const labels = bar.menu!.map(item => item.label).filter((label): label is string => Boolean(label))
+  const waitSection = labels.slice(1, 6)
+  expect(waitSection).toEqual([
+    '立项最早',
+    '立项居中',
+    '中台较晚',
+    'Codex · 服务 · 原生卡最晚',
+    'Claude Code · 服务 · 等你处理：回合末无时间',
   ])
-  expect(native.title).toBe('等你决定 · 2')
-  native.handlers.click!()
-  expect(native.menu!.map(item => item.label)).toEqual(expect.arrayContaining([
-    '网店：要发版吗？',
-    '网店 · 修登录：要清缓存吗？',
-  ]))
-  native.menu!.find(item => item.label === '网店 · 修登录：要清缓存吗？')!.click!()
-  expect(focus).toHaveBeenCalledExactlyOnceWith('thing:1')
-  expect(show).toHaveBeenCalledOnce()
-
-  // 仅剩一条另开的事待拍板时，左键点击菜单栏图标直接切到那件事。
-  focus.mockClear()
-  tray.setGroupAsks([
-    { project: 'cg-1', projectName: '网店', thing: { key: 'thing:1', title: '修登录' }, text: '要清缓存吗？' },
+  const errSection = labels.slice(6, 8)
+  expect(errSection).toEqual([
+    'Codex · 新错 · 出错：新错误',
+    'Codex · 旧错 · 出错：旧错误',
   ])
-  expect(native.title).toBe('等你决定 · 1')
-  native.handlers.click!()
-  expect(focus).toHaveBeenCalledExactlyOnceWith('thing:1')
 })

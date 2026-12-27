@@ -144,3 +144,29 @@ it('同一区间切出的不同视图只解码一次，不合法参数照常交�
   expect(read).toHaveBeenCalledOnce()
   expect(await tick.read('/log', 0, 1000)).toBe(await tick.read('/log', 0, 2000))
 })
+
+it('换到下一份日志就释放上一份分片，只为本轮打开的对话保留复用', async () => {
+  const read = bridgeOf(() => Buffer.alloc(64_000))
+  const tick = tickReader({ read }, path => path === '/打开')
+  const first = (path: string) => tick.read(path, 0, 64_000)
+  const opened = await first('/打开')
+  for (let i = 0; i < 29; i++) await first('/日志' + i)
+  const last = await first('/日志29')
+  expect(await first('/日志29')).toBe(last)
+  expect(await first('/打开')).toBe(opened)
+  read.mockClear()
+  for (let i = 0; i < 29; i++) await first('/日志' + i)
+  expect(read).toHaveBeenCalledTimes(29)
+})
+
+it('长行跳过已知的最短字节数，混合字符和无效字节仍按原始偏移定位', async () => {
+  const prefix = 'x'.repeat(100_000)
+  const bytes = new Uint8Array(Buffer.concat([Buffer.from(prefix + '\n' + prefix + '中文😀'), Buffer.from([255, 10, 10])]))
+  const offsets: number[] = []
+  const index = vi.spyOn(bytes, 'indexOf')
+  const slice = { data: bytes, bytes: bytes.length, version: '1', size: bytes.length }
+  await new MiddleScan(0).read({ read: async () => slice }, '/log', bytes.length, slice,
+    (_, at) => { offsets.push(at) })
+  expect(offsets).toEqual([0, prefix.length + 1, bytes.length - 1])
+  for (const [, from] of index.mock.calls) expect(from).toBeGreaterThanOrEqual(prefix.length)
+})

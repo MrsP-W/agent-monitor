@@ -2,7 +2,7 @@
  * 6.0 一直要守着的几条。对应的文件还没写的，文件一出现就开始查；每条查法都先拿写错的样子试过，确认拦得住。
  * 谁能联网由 network-boundary.test.cjs 守：没登记的文件一联网就过不了，这里只管巡检联网的写法。
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import ts from 'typescript'
 import { expect, it } from 'vitest'
@@ -57,35 +57,6 @@ it('触发上线和退回只有一个入口，要带摘要', () => {
   expect(releaseProblems(files)).toEqual([])
 })
 
-/** 巡检只看打不打得开：不跟着跳转，不带登录信息，只读。 */
-function watchProblems(code: string) {
-  const problems: string[] = []
-  walk('site-watch.ts', code, node => {
-    if (!ts.isIdentifier(node) || node.text !== 'net' || ts.isImportSpecifier(node.parent)) return
-    const member = node.parent, call = member.parent
-    if (ts.isPropertyAccessExpression(member) && member.expression === node && ts.isCallExpression(call) && call.expression === member) {
-      if (member.name.text === 'isOnline') return
-      const options = call.arguments[0]
-      if (member.name.text === 'request' && options && ts.isObjectLiteralExpression(options) && options.properties.every(item => ts.isPropertyAssignment(item) || ts.isShorthandPropertyAssignment(item))) {
-        const given = Object.fromEntries(options.properties.map(item => [nameOf(item), ts.isPropertyAssignment(item) ? item.initializer.getText().replaceAll('"', "'") : '']))
-        const wanted = given.redirect === "'manual'" && given.credentials === "'omit'" && (given.method === undefined || given.method === "'GET'")
-        if (wanted && Object.keys(given).every(key => ['url', 'redirect', 'credentials', 'method'].includes(key))) return
-      }
-    }
-    problems.push("site-watch.ts 只能写 net.isOnline() 和 net.request({ url, redirect: 'manual', credentials: 'omit' })，选项直接写在里面。")
-  })
-  return problems
-}
-
-it('巡检联网只有一种写法', () => {
-  expect(watchProblems("import { net } from 'electron'; if (net.isOnline()) net.request({ method: 'GET', url, redirect: 'manual', credentials: 'omit' })")).toEqual([])
-  for (const code of ['net.request(url)', 'net.request(options)', "net.request({ url, redirect: 'follow', credentials: 'omit' })", "net.request({ url, redirect: 'manual' })", "net.request({ ...more, url, redirect: 'manual', credentials: 'omit' })",
-    "net.request({ url, redirect: 'manual', credentials: 'omit', method: 'POST' })", "net.request({ url, redirect: 'manual', credentials: 'omit', useSessionCookies: true })", 'net.fetch(url)', 'const other = net', 'const { request } = net']) {
-    expect(watchProblems(code), code).not.toEqual([])
-  }
-  expect(watchProblems(files[main + 'site-watch.ts'] ?? '')).toEqual([])
-})
-
 /** 草稿和备份能引用到的后台文件，连同它们再引用的，都只能是这几份：没有一份能发话、派活。 */
 const quiet = ['record-backup.ts', 'record-quiet.ts', 'write-gate.ts', 'draft-store.ts', 'project-store.ts', 'project-commands.ts', 'committee-proposal.ts', 'roles.ts']
 const loud = /^(?:say|send|sendInputEvent|dispatch|createThing|startStage|resume|spawn|spawnSync|execFile|execFileSync|fork)$/u
@@ -132,10 +103,9 @@ it('草稿和备份碰不到任何发话、派活的函数', () => {
 const technical = /提交号|分支|仓库|进程|哈希|摘要|token|commit|SHA|回滚|部署|脚本|命令行|接口|超时|退出码|沙箱/iu
 const plain = (text: string) => !technical.test(text.replace(/\{\w+\}/gu, ''))
 /** 6.0 以前就有的，只许减少：改好一条就从这里删一条，不许往里加。 */
-const owed = ['model.processEndpoint', 'model.tokens', 'rail.branch', 'dispatch.accept.raw.reply', 'dispatch.rolesNone', 'dispatch.roleContextHelp', 'dispatch.context.tip',
-  'dispatch.compact.tip', 'dispatch.projectRoles.limit', 'dispatch.reason.network', 'dispatch.changes.place.branch', 'dispatch.changes.note.stale.branch', 'dispatch.changes.draft.branch',
-  'dispatch.changes.say.branch', 'dispatch.changes.say.stale.branch', 'usage.note', 'chat.agent.not-installed', 'chat.error.not-installed', 'chat.error.timeout', 'chat.error.launch',
-  'monitor.processCount', 'monitor.processUnavailable', 'monitor.processCli', 'monitor.processAgent', 'explain.fail.timeout', 'explain.usageValue', 'monitor.usageTokens', 'monitor.origin.exec', 'monitor.view.repo']
+const owed = ['model.processEndpoint', 'model.tokens', 'rail.branch', 'dispatch.rolesNone', 'dispatch.roleContextHelp',
+  'chat.agent.not-installed', 'chat.error.not-installed', 'chat.error.timeout', 'chat.error.launch',
+  'monitor.processCount', 'monitor.processUnavailable', 'monitor.processCli', 'monitor.processAgent', 'explain.fail.timeout', 'monitor.origin.exec', 'monitor.view.repo']
 
 it('界面文字里没有技术词，新加的文字文件也算', () => {
   expect(plain('已提交「{title}」（{sha}）')).toBe(true)
@@ -150,7 +120,7 @@ it('界面文字里没有技术词，新加的文字文件也算', () => {
 
 /** 6.0 新加的后台模块里，这几项原样显示给他看。 */
 const shown = ['why', 'what', 'effect', 'blocked']
-const fresh = ['project-store', 'project-commands', 'project-ipc', 'project-check', 'release', 'site-watch', 'record-backup', 'draft-store', 'reminders', 'limits'].map(name => `${main}${name}.ts`)
+const fresh = ['project-store', 'project-commands', 'record-backup', 'draft-store', 'reminders'].map(name => `${main}${name}.ts`)
 function jargon(file: string, code: string, also?: string) {
   const problems: string[] = []
   walk(file, code, (node, source) => {
@@ -171,19 +141,12 @@ it('后台写给他看的原因里也没有技术词', () => {
   expect(jargon('a.ts', "const a = { state: 'failed', why: ok ? '好了' : `${name}的进程退出了` }")).toHaveLength(1)
   expect(jargon('a.ts', "const a = { why: '没有合回', state: 'commit' }")).toEqual([])
   expect(fresh.flatMap(file => files[file] === undefined ? [] : jargon(file, files[file]))).toEqual([])
-  // 检查没跑起来的原因是 runCheck 里的 reason，接在检查输出前面给他看。
-  for (const bad of ['`检查没能跑起来（退出码 ${code}）。`', "ok ? '好了' : `被结束了（${killed}）。`", "'检查的进程没了'"]) expect(jargon('a.ts', `const reason = ${bad}`, 'reason'), bad).not.toEqual([])
-  const check = files[main + 'automations.ts']!
-  expect(check.match(/const reason = /gu), 'runCheck 里的原因换了名字，这里跟着改').toHaveLength(1)
-  expect(jargon('automations.ts', check, 'reason')).toEqual([])
 })
 
-it('上线步骤怎么写：群规矩和写进新项目的那份，关键的几句两边都有', () => {
-  // 以前立的项目只看得到群规矩。只改一边，另一边就照旧写法写，到第一次退回才失败。
-  for (const words of ['git push --force origin 分支名', 'git push --force origin HEAD:refs/heads/release', '网站从哪个分支发布要在平台后台改', '不推代码退回，用平台自己的上线和退回命令',
-    '写成完整位置的软链接（symlink），网页里的网址不算', '第一次上线前就', '推送失败要让步骤也失败，不要在后面加 || true', 'git submodule update --init', 'curl --max-time 20',
-    '写进网站，比如放一个 version.txt 或者写在页面里，核实时到网站上找这个编号', '只看打不打得开、只看远端的编号、拿写死的字或 package.json 的版本号去比，都分不出'])
-    for (const name of ['groups.ts', 'committee-build.ts']) expect.soft(files[main + name], `${name} 里少了「${words}」，两份要一起改`).toContain(words)
+it('新项目不再要求配置旧版上线命令，分阶段计划仍然保留', () => {
+  const build = files[main + 'committee-build.ts']!
+  expect(build).not.toMatch(/commandRules|commandFile|项目命令\.json|git push --force|监控台里点|巡检/u)
+  for (const words of ['只做第一阶段', '## 实施计划', '验收标准', '逐条说明结果和依据']) expect(build).toContain(words)
 })
 
 it('界面不引用只给后台用的摘要', () => {
@@ -197,25 +160,50 @@ const macOnly = (code: string) => !/from '[^']*\/release-fixture\.ts'/u.test(cod
 it('真跑上线步骤的测试都写明只在 Mac 上跑', () => {
   const from = "import { setup } from './release-fixture.ts'\n", skip = "const it = test.skipIf(process.platform !== 'darwin')\n"
   expect([macOnly(from + "it('甲')"), macOnly(from + skip + "test('甲')"), macOnly(from + skip + "it('甲')"), macOnly("it('甲')")]).toEqual([false, false, true, true])
-  const specs = readdirSync('tests', { recursive: true }).map(name => join('tests', String(name))).filter(name => /\.spec\.tsx?$/u.test(name) && name !== join('tests', 'project-guards.spec.ts'))
+  // 只找测试源码，避免递归进并行用例随时会删除的 .临时-* 项目。
+  const specs = globSync('tests/**/*.spec.{ts,tsx}').filter(name => name !== join('tests', 'project-guards.spec.ts'))
   expect(specs.filter(name => !macOnly(readFileSync(name, 'utf8'))), "步骤用 macOS 自带的 zsh 跑，云端的 Linux 上没有。照 release.spec.ts 开头改：从 vitest 引入 it as test，再写 const it = test.skipIf(process.platform !== 'darwin')，用例都用这个 it").toEqual([])
 })
 
-it('打开时先停掉留下的 Claude，再查没送到的话', () => {
-  const code = files[main + 'main.ts']!, at = ['groups.stopLeft()', 'drafts.settle(', 'groups.resume()'].map(words => code.indexOf(words))
-  expect(at.every(place => place > 0), '这三步都要在 main.ts 的 openRecords 里').toBe(true)
-  expect(at, '留下的 Claude 还活着，查完以后才读到那句，就会又放进「没发出去」又被做掉：stopLeft 要排在 drafts.settle 前面').toEqual([...at].sort((a, b) => a - b))
+it('先恢复再读立项，不启动群、旧群迁移或手机指令', () => {
+  const code = files[main + 'main.ts']!, opening = code.slice(code.indexOf('async function openRecords'))
+  const at = ['backup.beforeStart()', 'await committee.initialize()'].map(word => opening.indexOf(word))
+  expect(at.every(place => place > 0)).toBe(true)
+  expect(at).toEqual([...at].sort((a, b) => a - b))
+  expect(code).not.toMatch(/new (?:Rooms|PhoneOrders|Groups|Dispatch|Stages|Releases|Limits|SiteWatch|Automations|Previews|PageShots|ProjectChecks|ProjectCalls)\(/u)
+  expect(code).not.toMatch(/migrate\(root\)|rooms\.|roomCall\(/u)
+  for (const word of ['agentQuotas(', 'disabled: () => settings.disabled', 'copyOrigins(root)', 'committee.working()', 'committee.waiting()']) expect(code).toContain(word)
 })
 
-/** 选填的口子忘了接，类型检查不报，功能却没有了。右边几样只有测试才改。 */
-it.each([['Groups', 'groups.ts', 'GroupsOptions', ['copiesRoot', 'now', 'idleMs', 'lostMs', 'shutdownMs', 'writesMs']], ['Stages', 'project-stage.ts', 'Options', ['now']]] as const)('主程序创建 %s 时，选填的口子一个不漏', (name, file, type, testOnly) => {
-  const optional: string[] = [], given: string[] = []
-  walk(file, files[main + file]!, node => { if (ts.isInterfaceDeclaration(node) && nameOf(node) === type) optional.push(...node.members.filter(one => one.questionToken).map(nameOf)) })
-  walk('main.ts', files[main + 'main.ts']!, node => {
-    const [first] = ts.isNewExpression(node) && node.expression.getText() === name ? node.arguments ?? [] : []
-    if (first && ts.isObjectLiteralExpression(first)) given.push(...first.properties.map(nameOf))
-  })
-  expect(optional.length).toBeGreaterThan(3)
-  expect(given.length).toBeGreaterThan(5)
-  expect(optional.filter(one => !given.includes(one)), `src/main/main.ts 的 new ${name}({ … }) 里漏接了这几样`).toEqual(testOnly.filter(one => optional.includes(one)))
+it('主进程和预加载都不提供群聊动作', () => {
+  for (const file of ['main.ts', 'monitor-preload.ts']) expect(files[main + file]).not.toMatch(/['"]room-|monitor:group-changed/u)
+})
+
+it('打包和成品检查共用当前的委员会、项目和群聊动作清单', () => {
+  const build = readFileSync('scripts/build.sh', 'utf8'), smoke = readFileSync('scripts/smoke-test', 'utf8')
+  const inventory = JSON.parse(readFileSync('tests/fixtures/monitor-ipc.json', 'utf8'))
+  for (const prefix of ['committee', 'project', 'room']) {
+    const key = prefix + 'Actions', count = inventory[key].length
+    expect(build, '打包时检查的动作数要与 monitor-ipc.json 一致').toContain('new Set(' + key + ').size !== ' + count)
+    expect(smoke, '成品要逐项核对主进程和预加载脚本里的动作').toContain("('" + prefix + "',")
+  }
+  expect(build + smoke).not.toMatch(/preview-ipc|agent-monitor\.preview|did-frame-finish-load/u)
+})
+
+/** 群里的「@」点的是岗位。@codex/ui 这种包名不算。 */
+const helperNamed = (code: string) => code.match(/@(?:Codex|Antigravity|Claude Code)(?![\w/-])/giu) ?? []
+it('给人看的文字、群规矩和提示里点名只写岗位，后台和界面都算', () => {
+  expect([helperNamed("'加上 @Codex 再发一次'"), helperNamed('`想换就 @antigravity 说一遍`'), helperNamed("'@Claude Code 点名时'")].map(found => found.length)).toEqual([1, 1, 1])
+  expect(["import '@codex/ui'", "'加上 @核心开发 再发一次'"].flatMap(helperNamed)).toEqual([])
+  const page = ['src/shared', 'src/renderer/workbench'].flatMap(root => readdirSync(root, { recursive: true, encoding: 'utf8' })
+    .filter(name => /\.tsx?$/u.test(name)).map(name => [join(root, name), readFileSync(join(root, name), 'utf8')] as const))
+  expect(page.length).toBeGreaterThan(50)
+  expect([...Object.entries(files), ...page].flatMap(([file, code]) => helperNamed(code).map(found => `${file}：${found}`)),
+    '群里只认岗位名，@ 哪家助手不算点名。写「@岗位名」，要列出现在能点的岗位用 group-quota.ts 的 callable()').toEqual([])
+})
+
+it('项目说明和使用说明保留现行备份入口', () => {
+  const guide = readFileSync('使用说明.md', 'utf8'), docs = readFileSync('docs/项目说明.md', 'utf8')
+  for (const text of [guide, docs]) expect.soft(text).not.toMatch(/backup-restore|`backup-now`/u)
+  for (const action of ['project-backups', 'project-backup-now', 'project-restore']) expect.soft(docs).toContain(action)
 })

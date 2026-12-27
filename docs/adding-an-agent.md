@@ -58,7 +58,7 @@ To catch every case, run `pnpm typecheck` and fix all errors. Then run `grep -rn
 - Make no network requests. The test in `tests/network-boundary.test.cjs` enforces this boundary.
 - In `generation-monitor.ts`, `DENIED` blocks reads of `auth.json`, cookies, files under `Application Support`, and `.sqlite` files. Don’t relax these rules for the new agent. If the agent stores credentials alongside session logs, exclude credential files such as `credentials.json` and `secrets.json` from file matching.
 - For agents that aren’t installed, don’t read or watch their directories.
-- If you know a process is doing work but can’t identify its session, mark it as running and leave the session unset. The UI shows “运行中 · 未关联会话” (Running · No linked session). Don’t guess which session to link it to. If you can’t tell whether the process is doing work, don’t mark it as running.
+- If you know a process is doing work but can’t identify its session, mark it as running and leave the session unset. The UI shows “正在运行 · 还没匹配到对话记录，暂不能点开” (Running · Not matched to a conversation yet). Don’t guess which session to link it to. If you can’t tell whether the process is doing work, don’t mark it as running.
 
 ## Settings file compatibility
 

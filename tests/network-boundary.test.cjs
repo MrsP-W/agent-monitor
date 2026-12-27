@@ -8,20 +8,27 @@ const root = path.resolve(__dirname, '..')
 const networkModule = /^(?:(?:node:)?(?:https?|http2|net|tls|dgram|dns(?:\/promises)?)|undici(?:\/.*)?|ws)$/
 const globals = new Set(['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'sendBeacon', 'WebTransport', 'RTCPeerConnection'])
 
-const watch = 'src/main/site-watch.ts'
-/** 巡检唯一许可的写法：选项直接写在里面，不跟跳转、不带登录信息、只读。 */
-function onlyAsks(call) {
-  const options = call.arguments[0]
-  if (call.arguments.length !== 1 || !ts.isObjectLiteralExpression(options)) return false
-  if (!options.properties.every(item => (ts.isPropertyAssignment(item) || ts.isShorthandPropertyAssignment(item)) && ts.isIdentifier(item.name))) return false
-  const given = Object.fromEntries(options.properties.map(item => [item.name.text, item.initializer && ts.isStringLiteralLike(item.initializer) ? item.initializer.text : undefined]))
-  return Object.keys(given).sort().join() === 'credentials,method,redirect,url' && given.credentials === 'omit' && given.method === 'GET' && given.redirect === 'manual'
+const research = 'src/main/committee-research.ts'
+function socketImport(node) {
+  if (!ts.isImportDeclaration(node) || node.moduleSpecifier.text !== 'node:net') return false
+  const clause = node.importClause, names = clause?.namedBindings
+  if (!names || clause.name || !ts.isNamedImports(names) || names.elements.length !== 1) return false
+  const [name] = names.elements
+  return !name.propertyName && name.name.text === 'createConnection'
+}
+function socketCall(node) {
+  const call = node.parent
+  if (!ts.isCallExpression(call) || call.expression !== node || call.arguments.length !== 1) return false
+  const [options] = call.arguments
+  if (!ts.isObjectLiteralExpression(options) || options.properties.length !== 1) return false
+  const [field] = options.properties
+  return ts.isPropertyAssignment(field) && ts.isIdentifier(field.name) && field.name.text === 'path' &&
+    ts.isPropertyAccessExpression(field.initializer) && field.initializer.expression.kind === ts.SyntaxKind.ThisKeyword && field.initializer.name.text === 'path'
 }
 
 function violations(file, code) {
   const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true)
   const errors = []
-  let asks = 0
   function visit(node) {
     let forbidden
     if (ts.isStringLiteralLike(node)) {
@@ -29,7 +36,8 @@ function violations(file, code) {
       const moduleName = parent.moduleSpecifier === node || ts.isExternalModuleReference(parent) ||
         (ts.isCallExpression(parent) && parent.arguments[0] === node && (parent.expression.kind === ts.SyntaxKind.ImportKeyword ||
           /^(?:require|module\.require|process\.getBuiltinModule)$/.test(parent.expression.getText(source))))
-      if (moduleName && networkModule.test(node.text) && !(file === 'src/main/autoloop.ts' && node.text === 'node:http')) forbidden = node.text
+      if (moduleName && networkModule.test(node.text) && !(file === 'src/main/autoloop.ts' && node.text === 'node:http') &&
+        !(file === research && socketImport(parent))) forbidden = node.text
       if (ts.isElementAccessExpression(parent) && (globals.has(node.text) || node.text === 'net')) forbidden = node.text
     } else if (ts.isIdentifier(node)) {
       const parent = node.parent
@@ -44,21 +52,15 @@ function violations(file, code) {
           forbidden = electronNet || netFetch ? undefined : 'net'
         } else if (node.text === 'fetch' && netFetch) forbidden = undefined
       }
-      if (file === watch && node.text === 'net') {
-        const imported = ts.isImportSpecifier(parent) && !parent.propertyName && parent.parent.parent.parent.moduleSpecifier.text === 'electron'
-        const call = ts.isPropertyAccessExpression(parent) && parent.expression === node && ts.isCallExpression(parent.parent) && parent.parent.expression === parent ? parent.parent : undefined
-        const fine = imported || (call && (parent.name.text === 'isOnline' || (parent.name.text === 'request' && onlyAsks(call) && ++asks === 1)))
-        forbidden = fine ? undefined : 'net'
-      }
     }
-    // 跟着跳转、另加请求头，都会让「只问他填的那个网址、不带登录信息」落空。
-    if (file === watch && (ts.isIdentifier(node) || ts.isStringLiteralLike(node))) {
-      if (node.text === 'followRedirect') forbidden = node.text
-      if (node.text === 'setHeader' && !/\.setHeader\('Cache-Control', 'no-cache'\)$/.test(node.parent.parent.getText(source))) forbidden = node.text
+    if (file === research && (ts.isIdentifier(node) || ts.isStringLiteralLike(node))) {
+      if (node.text === 'connect') forbidden = node.text
+      if (node.text === 'createConnection' && !(ts.isImportSpecifier(node.parent) && socketImport(node.parent.parent.parent.parent)) &&
+        !socketCall(node)) forbidden = node.text
     }
     if (forbidden) {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart(source))
-      errors.push(`${file}:${line + 1} 使用了 ${forbidden}。本机请求卡走 autoloop.ts，OpenAI 解读走 explain.ts 的 net.fetch，看网站打不打得开走 site-watch.ts 的那一处 net.request，界面通过预加载桥调用。`)
+      errors.push(`${file}:${line + 1} 使用了 ${forbidden}。本机请求卡走 autoloop.ts，OpenAI 解读走 explain.ts 的 net.fetch，立项调研只用 committee-research.ts 的本机套接字，界面通过预加载桥调用。`)
     }
     ts.forEachChild(node, visit)
   }
@@ -66,7 +68,7 @@ function violations(file, code) {
   return errors
 }
 
-test('主进程只在 autoloop.ts 使用 node:http、在 explain.ts 使用 Electron net.fetch、在 site-watch.ts 使用一处 net.request，界面和共享模块只走桥接接口', () => {
+test('主进程只在 autoloop.ts 使用 node:http、在 explain.ts 使用 Electron net.fetch，界面和共享模块只走桥接接口', () => {
   const errors = []
   for (const name of fs.readdirSync(path.join(root, 'src'), { recursive: true })) {
     if (!/\.[cm]?[jt]sx?$/.test(name) || name.endsWith('.d.ts')) continue
@@ -91,23 +93,9 @@ test('联网守卫覆盖模块导入、浏览器和 Electron 网络接口', () =
   }
 })
 
-test('巡检的例外只给 site-watch.ts 的一种写法，换个写法照样拦', () => {
-  const load = "import { net } from 'electron'; ", ask = "net.request({ url, method: 'GET', redirect: 'manual', credentials: 'omit' })"
-  assert.deepEqual(violations(watch, `${load}if (net.isOnline()) { const request = ${ask}; request.setHeader('Cache-Control', 'no-cache'); request.end() }`), [])
-  for (const file of ['src/main/main.ts', 'src/main/release.ts', 'src/main/explain.ts', 'src/shared/project.ts', 'src/renderer/renderer.tsx']) assert.ok(violations(file, load + ask).length, file)
-  for (const code of [
-    'net.request(url)', 'net.request(options)', "net['request']({ url })", 'net.fetch(url)', 'net.resolveHost(name)', 'const other = net', 'const { request } = net', 'const request = net.request', 'net.request.call(net, options)', 'new net.WebSocket(url)', 'export { net }', 'use(net)',
-    ask.replace('manual', 'follow'), ask.replace('omit', 'include'), ask.replace('GET', 'POST'), ask.replace("'manual'", 'mode'), ask.replace(", credentials: 'omit'", ''), ask.replace(", redirect: 'manual'", ''),
-    ask.replace('url,', '...more, url,'), ask.replace('url,', 'url, useSessionCookies: true,'), ask.replace('url,', 'url, session: other,'), ask.replace('url,', 'url, headers: { Cookie: cookie },'), ask.replace('redirect:', "'redirect':"), `${ask}; ${ask}`,
-    `${ask}.followRedirect()`, `${ask}['followRedirect']()`, `${ask}.setHeader('Cookie', cookie)`, `${ask}.setHeader(name, value)`, `${ask}['setHeader']('Cookie', cookie)`,
-    "import { net as other } from 'electron'", "require('electron').net.request(url)", "import http from 'node:http'", "import('node:https')", 'fetch(url)', 'new WebSocket(url)',
-  ]) assert.ok(violations(watch, load + code).length, code)
-})
-
 /** 接进应用以后要关掉系统自带的网络错误上报：不关的话，网站在答复里写两个响应头，就能让监控台去访问它指定的别处，拦请求那里还看不到。 */
 function reportProblems(all) {
   const main = 'src/main/main.ts', problems = []
-  if (!/from '\.\/site-watch\.ts'/.test(all[main])) return problems
   let off = 0
   for (const [file, code] of Object.entries(all)) {
     const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true)
@@ -125,19 +113,32 @@ function reportProblems(all) {
     }
     visit(source)
   }
-  if (off !== 1) problems.push("src/main/main.ts 最外层要有、也只能有一句 app.commandLine.appendSwitch('disable-features', 'Reporting,NetworkErrorLogging')：不写，被巡检的网站能让监控台去访问别的地址。")
+  if (off !== 1) problems.push("src/main/main.ts 最外层要有、也只能有一句 app.commandLine.appendSwitch('disable-features', 'Reporting,NetworkErrorLogging')：不写，网站的答复能让监控台去访问别的地址。")
   return problems
 }
 
-test('接上巡检的 main.ts 要关掉网络错误上报', () => {
-  const load = "import { SiteWatch } from './site-watch.ts'\n", off = "app.commandLine.appendSwitch('disable-features', 'Reporting,NetworkErrorLogging')\n"
+test('主进程关闭网络错误上报', () => {
+  const off = "app.commandLine.appendSwitch('disable-features', 'Reporting,NetworkErrorLogging')\n"
   const main = (code, more) => reportProblems({ 'src/main/main.ts': code, ...more })
-  assert.deepEqual(main(''), [])
-  assert.deepEqual(main(load + off), [])
-  assert.deepEqual(main(load + off.replace("Logging'", "Logging,Other'")), [])
+  assert.deepEqual(main(off), [])
+  assert.deepEqual(main(off.replace("Logging'", "Logging,Other'")), [])
   for (const code of ['', off.replace('Reporting,', ''), off.replace(',NetworkErrorLogging', ''), off + off, `// ${off}`, `void app.whenReady().then(() => { ${off} })`, `if (packaged) ${off}`,
-    off + "app.commandLine.appendSwitch('disable-features', 'Other')", off + "app.commandLine.appendSwitch('enable-features', 'Reporting')", off + "app.commandLine.appendArgument('--disable-features=Other')"]) assert.ok(main(load + code).length, code)
-  assert.ok(main(load + off, { 'src/main/preview.ts': "app.commandLine.appendSwitch('disable-features', 'Other')" }).length)
+    off + "app.commandLine.appendSwitch('disable-features', 'Other')", off + "app.commandLine.appendSwitch('enable-features', 'Reporting')", off + "app.commandLine.appendArgument('--disable-features=Other')"]) assert.ok(main(code).length, code)
+  assert.ok(main(off, { 'src/main/preview.ts': "app.commandLine.appendSwitch('disable-features', 'Other')" }).length)
   const files = fs.readdirSync(path.join(root, 'src/main')).filter(name => name.endsWith('.ts'))
   assert.deepEqual(reportProblems(Object.fromEntries(files.map(name => ['src/main/' + name, fs.readFileSync(path.join(root, 'src/main', name), 'utf8')]))), [])
+})
+
+test('立项调研只准直连本机套接字，不能传主机名、端口或转交连接函数', () => {
+  const file = 'src/main/committee-research.ts', load = "import { createConnection } from 'node:net'; "
+  const call = 'createConnection({ path: this.path })'
+  assert.deepEqual(violations(file, load + call), [])
+  assert.ok(violations('src/main/main.ts', load + call).length)
+  for (const code of [
+    'createConnection(443)', "createConnection(80, 'localhost')", 'createConnection(options)', 'createConnection({ path: this.path, port })',
+    'createConnection({ host, path: this.path })', 'createConnection({ ...options, path: this.path })', 'createConnection({ path: this.path }, 80)',
+    'const dial = createConnection', 'createConnection.call(null, 443)', call + '.connect(80)', call + "['connect'](80)",
+    "import { createConnection as dial } from 'node:net'", "import { createConnection, Socket } from 'node:net'", "import net from 'node:net'",
+    "require('node:net')", "import('net')", "import { connect } from 'node:net'", "fetch(url)",
+  ]) assert.ok(violations(file, load + code).length, code)
 })

@@ -27,7 +27,7 @@ const bytes = (text: string) => [...Buffer.from(text)]
 const blob = (model: number[]) => Buffer.from(nested(1, model))
 
 describe('local usage', () => {
-  it.each([0, 135, 12_345.75])('只保留 Codex 的充值额度余额 %s', creditsRemaining => {
+  it.each([0, 135, 12_345.75])('只保留 Codex 的剩余点数 %s', creditsRemaining => {
     const now = Date.now()
     const entries = ['codex', 'antigravity', 'claude'].map(provider => ({ provider, creditsRemaining }))
     const usage = parseWidgetSnapshot({ generatedAt: new Date(now).toISOString(), entries }, now)
@@ -36,7 +36,7 @@ describe('local usage', () => {
     expect(usage.claude).not.toHaveProperty('creditsRemaining')
   })
   it.each([{}, { creditsRemaining: -1 }, { creditsRemaining: '12345' }, { creditsRemaining: null },
-    { creditsRemaining: NaN }, { creditsRemaining: Infinity }])('忽略缺失或无效的充值额度余额 %j', fields => {
+    { creditsRemaining: NaN }, { creditsRemaining: Infinity }])('忽略缺失或无效的剩余点数 %j', fields => {
     const now = Date.now()
     const entry = { provider: 'codex', updatedAt: new Date(now).toISOString(), ...fields }
     expect(parseWidgetSnapshot({ entries: [entry] }, now).codex).toStrictEqual({ state: 'ok', observedAt: now })

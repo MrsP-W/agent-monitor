@@ -1,7 +1,6 @@
 import { filterKeys, isNullable, isPlainObject, pick, mapValues as valueMap, type Dict } from '../cosmokit/misc.ts'
 import { Binary, clone, deepEqual } from '../cosmokit/types.ts'
 import { createVolatile, type Volatile, isVolatile } from '../cosmokit/volatile.ts'
-import '../cosmokit/time.ts'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
 const kSchema = Symbol.for('schemastery')

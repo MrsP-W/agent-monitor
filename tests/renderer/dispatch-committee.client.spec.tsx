@@ -1,39 +1,32 @@
 // @vitest-environment jsdom
-import { act as settling, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act as settling, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CommitteeRow, DispatchCommittee, openCase } from '../../src/renderer/workbench/DispatchCommittee.tsx'
-import { resetDispatchMemory } from '../../src/renderer/workbench/DispatchPage.tsx'
+import { caseLine, openCase, resetCommitteeMemory } from '../../src/renderer/workbench/DispatchCommittee.tsx'
+import { MarkdownDelegateProvider } from '../../src/renderer/primitives/markdown/MarkdownDelegate.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
-import type { CommitteeBridge, CommitteeCase, CommitteeSnapshot } from '../../src/shared/committee.ts'
+import { canAddNote, handoffFiles, maxNote, maxNotes, maxResearch, openingText, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ResearchWhy } from '../../src/shared/committee.ts'
 import type { DispatchBridge } from '../../src/shared/dispatch.ts'
+import { Committee } from './committee-page.tsx'
 import { notesDisk, quits } from './notes-disk.ts'
 
 const t: WorkbenchText = (key, params) => zh[key].replace(/\{(\w+)\}/gu, (_, name) => String(params?.[name]))
-afterEach(() => { cleanup(); resetDispatchMemory() })
+afterEach(() => { cleanup(); resetCommitteeMemory() })
 const at = Date.now()
 const fireAndSettle = (node: HTMLElement) => settling(async () => { fireEvent.click(node) })
-const base = { id: '甲', at, idea: '整理资料', questions: [], answers: [], seats: [], merger: 'claude' as const, picks: {} }
+const base = { id: '甲', at, idea: '整理资料', questions: [], answers: [], seats: [], merger: 'claude' as const, replies: {}, files: [], views: {}, picks: {} }
 const ready: CommitteeCase = { ...base, stage: 'ready', proposal: {
   version: 1, title: '资料整理', verdict: 'do', reason: '便于查找。', days: { smooth: 3, steady: 5 }, cost: 0, goal: '可检索', done: [{ text: '能找到资料' }], deliver: ['说明书'], disputes: [], skip: [], risk: '延期', risks: [],
   bots: [{ kind: 'lead', name: '总负责', duty: '组织验收', agent: 'claude', model: 'opus', effort: 'default', write: true }],
   milestones: [{ id: '一', title: '查看样稿', day: 1, see: '页面', pass: ['页面显示示例资料'] }, { id: '二', title: '交付', day: 3, see: '成品', pass: ['能看到已保存的资料'] }], spares: [], changes: [], absent: [], opinions: [] } }
-const show = (snapshot: Partial<CommitteeSnapshot>) => render(<DispatchCommittee bridge={{} as unknown as CommitteeBridge} voice={{ onHearing: () => () => {} } as unknown as DispatchBridge}
-  snapshot={{ home: '/项目', cases: [], waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] }, ...snapshot }} t={t} now={at} hasGroup={() => false} onBack={vi.fn()} onOpenGroup={vi.fn()} />)
+const show = (snapshot: Partial<CommitteeSnapshot>) => render(<Committee bridge={{} as unknown as CommitteeBridge} voice={{ onHearing: () => () => {} } as unknown as DispatchBridge}
+  snapshot={{ home: '/项目', cases: [], waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] }, ...snapshot }} t={t} now={at} />)
 
 it('额度用完的委员不写「可参加」，读不到恢复时间就照实说未知', () => {
   show({ members: [{ agent: 'claude', model: 'fable' }, { agent: 'codex', model: 'gpt', out: true }, { agent: 'antigravity', model: 'gemini', out: true, backAt: at + 60_000 }] })
   expect(screen.getAllByText(t('dispatch.committee.canJoin'))).toHaveLength(1)
   expect(screen.getByText(t('dispatch.committee.outUnknown'))).toBeTruthy()
   expect(screen.getByText(/额度用完，.*\d+:\d+ 恢复/u)).toBeTruthy()
-})
-
-it('有立项记录读不出来：首页写明几份、去哪找回；没有就不写', () => {
-  const page = show({ lost: 2 })
-  expect(screen.getByRole('note').textContent).toMatch(/^有 2 份立项记录读不出来.*「记录备份」/u)
-  page.unmount()
-  show({})
-  expect(screen.queryByRole('note')).toBeNull()
 })
 
 it('刚换过人的岗位标成刚改的，批准以后不再标', () => {
@@ -44,17 +37,18 @@ it('刚换过人的岗位标成刚改的，批准以后不再标', () => {
   expect(row().textContent).toContain(t('dispatch.committee.changed'))
   expect(screen.getByRole('heading', { name: /总负责/u }).textContent).not.toContain(t('dispatch.committee.changed'))
   page.unmount(); openCase('甲')
-  show({ cases: [{ ...item, stage: 'started', approved: { at, name: '资料册', dir: '/项目/资料册', key: 'dir:/项目/资料册', step: 0 }, build: { done: 5 } }] })
+  show({ cases: [{ ...item, stage: 'started', approved: { at, name: '资料册', dir: '/项目/资料册' }, build: { done: 3 } }] })
   expect(row().textContent).not.toContain(t('dispatch.committee.changed'))
 })
 
 it.each(['agents', 'tools'] as const)('现在不能评估时写明原因、停用提交，历史立项仍能点开看（%s）', blocked => {
   const why = t(`dispatch.committee.blocked.${blocked}`)
+  openCase(null)
   show({ blocked, cases: [ready] })
   fireEvent.change(screen.getByRole('textbox', { name: t('dispatch.committee.idea') }), { target: { value: '新想法' } })
   expect((screen.getByRole('button', { name: t('dispatch.committee.begin') }) as HTMLButtonElement).disabled).toBe(true)
   expect(screen.getByText(why)).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: /资料整理/u }))
+  settling(() => openCase('甲'))
   expect(screen.getByText('便于查找。')).toBeTruthy()
   expect(screen.getByText(why)).toBeTruthy()
   for (const key of ['dispatch.committee.approve', 'dispatch.committee.revise'] as const) expect((screen.getByRole('button', { name: t(key) }) as HTMLButtonElement).disabled, key).toBe(true)
@@ -62,9 +56,10 @@ it.each(['agents', 'tools'] as const)('现在不能评估时写明原因、停�
 
 it.each([
   ['asking', { questions: [{ id: '问', text: '给谁用？', options: ['自己', '团队'] }] }, 'dispatch.committee.ask.go'],
-  ['preparing', { paused: true }, 'dispatch.committee.ask.carryOn'], ['meeting', { paused: true }, 'dispatch.committee.meet.carryOn'],
+  ['preparing', { paused: true }, 'dispatch.committee.ask.carryOn'], ['scoping', { paused: true }, 'dispatch.committee.ask.carryOn'],
+  ['confirming', { research: { question: '有哪些做法？', deep: false, state: 'draft' } }, 'dispatch.committee.research.skip'], ['meeting', { paused: true }, 'dispatch.committee.meet.carryOn'],
   ['short', { missing: ['antigravity'] }, 'dispatch.committee.quota.without'],
-  ['building', { approved: { at, name: '资料册', dir: '/项目/资料册', step: 0 }, build: { done: 1, broken: 'quit' } }, 'dispatch.committee.build.resume'],
+  ['building', { approved: { at, name: '资料册', dir: '/项目/资料册' }, build: { done: 1, broken: 'quit' } }, 'dispatch.committee.build.resume'],
 ] as const)('停在半路的立项也写明为什么现在接不下去（%s）', (stage, more, key) => {
   openCase('甲')
   show({ blocked: 'tools', cases: [{ ...base, stage, ...more } as unknown as CommitteeCase] })
@@ -72,28 +67,20 @@ it.each([
   expect(screen.getByText(t('dispatch.committee.blocked.tools'))).toBeTruthy()
 })
 
-it('左栏数几件等他动手，照后台给的那份名单；助手正在改的不算，也不写「等待审阅」', () => {
-  const paused: CommitteeCase = { ...base, id: '乙', stage: 'meeting', paused: true }, revising: CommitteeCase = { ...ready, id: '丙', revising: true }
-  const row = (cases: CommitteeCase[], waiting: string[]) => render(<CommitteeRow snapshot={{ home: '/项目', cases, waiting, members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }} current={false} t={t} onClick={() => {}} />)
-  let page = row([revising, paused, ready], ['乙', '甲'])
-  expect(screen.getByRole('img', { name: t('dispatch.committee.waitingCount', { n: 2 }) }).textContent).toBe('2')
-  expect(page.container.textContent).toContain(t('dispatch.committee.rowPaused'))
-  page.unmount()
-  page = row([revising], [])
-  expect(screen.queryByRole('img')).toBeNull()
-  expect(page.container.textContent).toContain(t('dispatch.committee.revising'))
-  expect(page.container.textContent).not.toContain(t('dispatch.committee.rowReady'))
-  page.unmount()
-  show({ cases: [revising], waiting: [] })
-  const tag = screen.getByText(t('dispatch.committee.stage.revising'))
-  expect(tag.getAttribute('data-s')).toBe('live')
+const lineOf = (item: CommitteeCase, more: Partial<CommitteeSnapshot> = {}) => caseLine(item, { home: '/项目', cases: [item], waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] }, ...more }, t)
+
+it('助手正在改的立项书，状态写正在改，不写「等待审阅」', () => {
+  const revising: CommitteeCase = { ...ready, revising: true }
+  expect(lineOf(revising)).toBe(t('dispatch.committee.revising'))
+  show({ cases: [revising] })
+  expect(screen.getByText(t('dispatch.committee.stage.revising')).getAttribute('data-s')).toBe('live')
 })
 
 it('提出修改写到一半，输入法选词按 Esc 只取消候选，输入框不收起', () => {
   openCase('甲')
   show({ cases: [ready] })
   fireEvent.click(screen.getByRole('button', { name: t('dispatch.committee.revise') }))
-  const input = () => screen.queryByRole('textbox', { name: t('dispatch.committee.revise.label') }) as HTMLInputElement | null
+  const input = () => screen.queryByRole('textbox', { name: t('dispatch.committee.revise.label') }) as HTMLTextAreaElement | null
   fireEvent.change(input()!, { target: { value: '工期' } })
   fireEvent.keyDown(input()!, { key: 'Escape', isComposing: true })
   expect(input()?.value).toBe('工期')
@@ -104,10 +91,10 @@ it('提出修改写到一半，输入法选词按 Esc 只取消候选，输入�
 const asking = (id: string): CommitteeCase => ({ ...base, id, stage: 'asking', questions: [{ id: '问', text: '给谁用？', options: ['自己', '团队'] }, { id: '钱', text: '花多少？', options: ['不花', '一百'] }] })
 const choice = (name: string) => screen.getByRole('radio', { name }) as HTMLInputElement
 const other = (question: string) => screen.getByRole('textbox', { name: t('dispatch.committee.ask.otherLabel', { question }) }) as HTMLInputElement
-const reviseBox = () => screen.queryByRole('textbox', { name: t('dispatch.committee.revise.label') }) as HTMLInputElement | null
-const calls = { meet: vi.fn(async () => true), revise: vi.fn(async () => true), drop: vi.fn(async () => true) }
-const showing = (cases: CommitteeCase[]) => render(<DispatchCommittee bridge={calls as unknown as CommitteeBridge} voice={{ onHearing: () => () => {} } as unknown as DispatchBridge}
-  snapshot={{ home: '/项目', cases, waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }} t={t} now={at} hasGroup={() => false} onBack={vi.fn()} onOpenGroup={vi.fn()} />)
+const reviseBox = () => screen.queryByRole('textbox', { name: t('dispatch.committee.revise.label') }) as HTMLTextAreaElement | null
+const calls = { meet: vi.fn(async () => true), lookup: vi.fn(async (..._: unknown[]) => true), shelve: vi.fn(async () => true), revise: vi.fn(async () => true), drop: vi.fn(async () => true) }
+const showing = (cases: CommitteeCase[]) => render(<Committee bridge={calls as unknown as CommitteeBridge} voice={{ onHearing: () => () => {} } as unknown as DispatchBridge}
+  snapshot={{ home: '/项目', cases, waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }} t={t} now={at} />)
 
 it('追问选好、手写的回答：换页再回来都还在，两次立项各记各的；交上去以后才清掉', async () => {
   const cases = [asking('甲'), asking('乙')]
@@ -151,12 +138,239 @@ it('提出修改写到一半换页：回来还开着、字还在；收起再开�
   expect(reviseBox()?.value).toBe('')
 })
 
+it('修改意见正在交时不收新的字；换页回来接着写的，交成以后也留着', async () => {
+  let done!: (ok: boolean) => void
+  calls.revise.mockImplementationOnce(() => new Promise<boolean>(resolve => { done = resolve }))
+  openCase('甲')
+  const page = showing([ready])
+  fireEvent.click(screen.getByRole('button', { name: t('dispatch.committee.revise') }))
+  fireEvent.change(reviseBox()!, { target: { value: '版本一' } })
+  await fireAndSettle(screen.getByRole('button', { name: t('dispatch.committee.revise.go') }))
+  expect(reviseBox()!.disabled).toBe(true)
+  page.unmount(); openCase('甲'); showing([ready])
+  fireEvent.change(reviseBox()!, { target: { value: '版本一加上附录' } })
+  await settling(async () => done(true))
+  expect(reviseBox()?.value).toBe('版本一加上附录')
+})
+
+const view = (opinion: string): CommitteeView => ({ opinion, verdict: 'smaller', scope: '只做检索', milestones: ['先看样稿'], bots: ['总负责'], risks: ['资料太散'], cost: 30, answers: '先给自己用' })
+const seat = (agent: 'claude' | 'codex' | 'antigravity', state: CommitteeCase['seats'][number]['state']) => ({ agent, model: '最新版', state })
+const meeting: CommitteeCase = { ...base, stage: 'meeting', since: at - 60_000, seats: [seat('claude', 'done'), seat('codex', 'reading'), seat('antigravity', 'reading')], views: { claude: view('先做检索，标签以后再加。') } }
+const opinion = (name: string) => screen.queryByRole('article', { name })
+const noteBox = () => screen.queryByRole('textbox', { name: t('dispatch.committee.brief.notes') }) as HTMLTextAreaElement | null
+
+it('交回一家意见就显示一家，没交的只留占位，不念给读屏的人听', () => {
+  openCase('甲')
+  const page = showing([meeting])
+  expect(opinion('Claude Code')!.textContent).toContain('先做检索，标签以后再加。')
+  expect(opinion('Codex')!.textContent).toContain(t('dispatch.committee.meet.reading'))
+  expect([...opinion('Codex')!.querySelectorAll('p, li')].filter(node => !node.closest('[aria-hidden]'))).toEqual([])
+  page.unmount(); openCase('甲')
+  showing([{ ...meeting, seats: [seat('claude', 'done'), seat('codex', 'done'), seat('antigravity', 'reading')], views: { ...meeting.views, codex: view('可以做，先定好目录。') } }])
+  expect(opinion('Codex')!.textContent).toContain('可以做，先定好目录。')
+  expect(opinion('Claude Code')!.textContent).toContain('先做检索，标签以后再加。')
+})
+
+it('没参加的委员不占一列，在后面写明', () => {
+  openCase('甲')
+  showing([{ ...meeting, seats: [seat('claude', 'done'), seat('codex', 'reading'), seat('antigravity', 'absent')] }])
+  expect(screen.getAllByRole('article')).toHaveLength(2)
+  expect(opinion('Antigravity')).toBeNull()
+  expect(screen.getByText(t('dispatch.committee.views.absent', { agents: 'Antigravity' }))).toBeTruthy()
+})
+
+describe('各家都评估完、只差汇总', () => {
+  const all: CommitteeCase = { ...meeting, seats: [seat('claude', 'done'), seat('codex', 'done'), seat('antigravity', 'done')], views: { claude: view('甲见'), codex: view('乙见'), antigravity: view('丙见') } }
+  const step = () => document.querySelector('[aria-current="step"]')!.textContent
+  const quota = (item: CommitteeCase) => { cleanup(); openCase('甲'); return show({ cases: [item], members: [{ agent: 'claude', model: '最新版', out: true }, { agent: 'codex', model: '最新版' }, { agent: 'antigravity', model: '最新版' }] }) }
+
+  it.each(['short', 'waiting'] as const)('Claude 的额度在汇总时用完：不说缺它的意见，另一种选法是由 Codex 汇总（%s）', stage => {
+    const page = quota({ ...all, stage, since: undefined, missing: ['claude'] } as unknown as CommitteeCase)
+    expect(step()).toBe(t('dispatch.committee.step.assess'))
+    expect(page.container.textContent).not.toMatch(/缺少|立项书会注明|先由两家评估|开始评估/u)
+    expect(screen.getByRole('button', { name: t('dispatch.committee.quota.byCodexGo') })).toBeTruthy()
+    if (stage === 'short') expect(screen.getByRole('region', { name: t('dispatch.committee.quota.byCodex') }).textContent).toContain('Claude Code、Codex、Antigravity')
+  })
+
+  it('没交意见的那家额度用完，仍写明缺少它的意见；已交的不算缺', () => {
+    quota({ ...all, stage: 'short', seats: [seat('claude', 'done'), seat('codex', 'done'), seat('antigravity', 'reading')], missing: ['claude', 'antigravity'] })
+    expect(step()).toBe(t('dispatch.committee.step.assess'))
+    expect(screen.getByText(t('dispatch.committee.quota.lackNote', { agent: 'Antigravity' }))).toBeTruthy()
+  })
+
+  it('问题还没整理好额度就用完：进度停在「回答问题」，答完以后用完的停在「查资料」，不写立项书几点完成', () => {
+    const page = quota({ ...base, stage: 'waiting', missing: ['claude'] })
+    expect(step()).toBe(t('dispatch.committee.step.answer'))
+    expect(page.container.textContent).toContain(t('dispatch.committee.quota.lineAsk'))
+    expect(page.container.textContent).not.toContain(t('dispatch.committee.quota.lineEnd'))
+    quota({ ...base, stage: 'waiting', missing: ['claude'], questions: [{ id: '问', text: '给谁用？', options: ['自己', '团队'] }] })
+    expect(step()).toBe(t('dispatch.committee.step.research'))
+  })
+
+  it.each([[{ paused: true }, 'mergePaused'], [{ paused: true, trouble: true }, 'mergeTrouble']] as const)('汇总停在半路：进度仍在「分别评估」，补充说明写汇总时考虑（%o）', (more, key) => {
+    const item = { ...all, ...more, since: undefined } as unknown as CommitteeCase
+    openCase('甲')
+    const page = showing([item])
+    expect(step()).toBe(t('dispatch.committee.step.assess'))
+    expect(screen.getByText(t(`dispatch.committee.meet.${key}`))).toBeTruthy()
+    expect(screen.getByRole('button', { name: t('dispatch.committee.meet.carryOnMerge') })).toBeTruthy()
+    expect(screen.getByText(t('dispatch.committee.note.after'))).toBeTruthy()
+    expect(page.container.textContent).not.toMatch(/只补充未完成|分钟/u)
+  })
+})
+
+it('文档写好以后的立项书：右边写每个阶段哪天交付、只渲染一份，不写没有来源的进度；三家意见整份放在一起', () => {
+  const item: CommitteeCase = { ...ready, stage: 'started', approved: { at, name: '资料册', dir: '/项目/资料册' }, build: { done: 3 },
+    views: { claude: view('甲见'), codex: view('乙见'), antigravity: view('丙见') },
+    proposal: { ...ready.proposal!, bots: [{ kind: 'lead', name: '总负责', duty: '组织验收', agent: 'claude', model: 'opus', effort: 'high', write: true }] } }
+  openCase('甲')
+  const page = render(<Committee bridge={{} as unknown as CommitteeBridge} voice={{ onHearing: () => () => {} } as unknown as DispatchBridge}
+    snapshot={{ home: '/项目', cases: [item], waiting: [], members: [], busy: false, models: { claude: [{ id: 'opus', name: 'Opus', efforts: ['high'] }], codex: [], antigravity: [] } }} t={t} now={at} />)
+  const track = screen.getByRole('heading', { name: t('dispatch.committee.track') }).closest('section')!
+  const rows = within(track).getAllByRole('listitem')
+  expect(rows).toHaveLength(item.proposal!.milestones.length)
+  for (const row of rows) { expect(row.textContent).toContain('交付'); expect(row.hasAttribute('data-state')).toBe(false) }
+  expect(rows[0]!.textContent).toContain('查看样稿')
+  expect(within(track.parentElement!).getByRole('heading', { name: t('dispatch.committee.brief') })).toBeTruthy()
+  expect(within(screen.getByRole('heading', { name: t('dispatch.committee.views') }).closest('section')!).getAllByRole('article')).toHaveLength(3)
+  expect(page.container.querySelector('[data-continued]')).toBeNull()
+  // 圆点用不换行空格粘在前一段后面，折行时不落到下一行开头。
+  expect(page.container.textContent).toContain('Claude Code\u00A0· Opus\u00A0· 思考 深')
+  expect(page.container.textContent).not.toContain(' · ')
+})
+
+it('立项书宽侧栏：三家意见时第三家续到第三栏且不重复标题，两家及以下不挂续接标记', () => {
+  const twoViews: CommitteeCase = { ...ready, views: { claude: view('甲见'), codex: view('乙见') } }
+  const threeViews: CommitteeCase = { ...ready, views: { claude: view('甲见'), codex: view('乙见'), antigravity: view('丙见') } }
+  openCase('甲')
+  const page3 = show({ cases: [threeViews] })
+  expect(screen.getAllByRole('heading', { name: t('dispatch.committee.views') })).toHaveLength(1)
+  expect(page3.container.querySelectorAll('[data-continued]')).toHaveLength(1)
+  expect(page3.container.querySelector('[data-continued]')!.textContent).toContain('Antigravity')
+  page3.unmount()
+
+  openCase('甲')
+  const page2 = show({ cases: [twoViews] })
+  expect(screen.getAllByRole('heading', { name: t('dispatch.committee.views') })).toHaveLength(1)
+  expect(page2.container.querySelectorAll('[data-continued]')).toHaveLength(0)
+})
+
+it.each([
+  ['建议缩小范围。他说「先看看。」再定！\n每月约 3.5 元，可以接受', ['建议缩小范围。', '他说「先看看。」再定！', '每月约 3.5 元，可以接受']],
+  ['建议把「先试用。再付费。」写进说明。风险可控。', ['建议把「先试用。再付费。」写进说明。', '风险可控。']],
+  ['建议先试点. 每月约 3.5 元. 见 https://a.cn/?b=1 这页.', ['建议先试点.', '每月约 3.5 元.', '见 https://a.cn/?b=1 这页.']],
+])('委员的总结一句一条，评估中和立项书两页一样：%s', (text, points) => {
+  const listed = () => [...document.querySelectorAll('ol[class*="points"]')].map(list => [...list.children].map(item => item.textContent))
+  openCase('甲')
+  const page = showing([{ ...meeting, seats: [seat('claude', 'done'), seat('codex', 'done')], views: { claude: view(text), codex: view(text) } }])
+  expect(listed()).toEqual([points, points])
+  page.unmount()
+  openCase('甲')
+  showing([{ ...ready, views: { claude: view(text), codex: view(text) } }])
+  expect(listed()).toEqual([points, points])
+})
+
+it('意见放得下时没有「展开全文」，放不下才出现，点开看全文', () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.textContent === '很长的意见' ? 400 : 0 })
+  openCase('甲')
+  showing([{ ...meeting, views: { claude: { ...view('可以做。先做检索。'), scope: '很长的意见' } } }])
+  const more = within(opinion('Claude Code')!).getAllByRole('button', { name: t('dispatch.decisions.unfold') })
+  expect(more).toHaveLength(1)
+  fireEvent.click(more[0]!)
+  expect(screen.getByText('很长的意见').hasAttribute('data-fold')).toBe(false)
+  expect(screen.getByRole('button', { name: t('dispatch.decisions.fold') })).toBeTruthy()
+  height.mockRestore()
+})
+
+describe('评估期间补充说明', () => {
+  const note = vi.fn(async () => true), bridge = { ...calls, note }
+  const go = () => screen.getByRole('button', { name: t('dispatch.committee.note.go') }) as HTMLButtonElement
+  const showNote = (item: CommitteeCase, disk = notesDisk()) => { openCase(item.id); return opening(disk, [item], item.id, bridge) }
+  beforeEach(() => { note.mockReset(); note.mockResolvedValue(true) })
+
+  it('回车交上去，马上清空；没交成放回来，这期间又写的接在后面', async () => {
+    await showNote(meeting)
+    let done!: (ok: boolean) => void
+    note.mockImplementationOnce(() => new Promise<boolean>(resolve => { done = resolve }))
+    await type(noteBox()!, '先只给自己用')
+    await settling(async () => { fireEvent.keyDown(noteBox()!, { key: 'Enter' }) })
+    expect(note).toHaveBeenLastCalledWith('甲', '先只给自己用')
+    expect(noteBox()!.value).toBe('')
+    await type(noteBox()!, '不用做手机版')
+    await settling(async () => { done(false) })
+    expect(noteBox()!.value).toBe('先只给自己用\n不用做手机版')
+    await fireAndSettle(go())
+    expect(note).toHaveBeenLastCalledWith('甲', '先只给自己用\n不用做手机版')
+    expect(noteBox()!.value).toBe('')
+  })
+
+  it('没交成时已经换过一页：字放回到现在这个输入框，接着写不会盖掉', async () => {
+    const disk = notesDisk()
+    await showNote(meeting, disk)
+    let done!: (ok: boolean) => void
+    note.mockImplementationOnce(() => new Promise<boolean>(resolve => { done = resolve }))
+    await type(noteBox()!, '先只给自己用')
+    await fireAndSettle(go())
+    await fireAndSettle(screen.getByRole('button', { name: t('dispatch.committee.drop') }))
+    await fireAndSettle(screen.getByRole('button', { name: t('dispatch.committee.drop.no') }))
+    expect(noteBox()!.value).toBe('')
+    await settling(async () => { done(false) })
+    expect(noteBox()!.value).toBe('先只给自己用')
+  })
+
+  it('两段拼起来超过五百字：写明现在几个字，删短以前不能提交，补充和修改意见都一样', async () => {
+    const long = '字'.repeat(maxNote + 1), says = t('dispatch.committee.tooLong', { max: maxNote, n: maxNote + 1 })
+    await showNote(meeting, notesDisk({ 'note:甲': { text: long } }))
+    expect(screen.getByText(says)).toBeTruthy()
+    expect(go().disabled).toBe(true)
+    fireEvent.keyDown(noteBox()!, { key: 'Enter' })
+    expect(note).not.toHaveBeenCalled()
+    await type(noteBox()!, long.slice(1))
+    expect([go().disabled, screen.queryByText(/请删减后再提交/u)]).toEqual([false, null])
+    await showNote(ready, notesDisk({ 'revise:甲': { text: long, open: true } }))
+    expect(screen.getByText(says)).toBeTruthy()
+    expect((screen.getByRole('button', { name: t('dispatch.committee.revise.go') }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('读屏停在输入框时也念得到那句提示', async () => {
+    await showNote(meeting)
+    const ids = noteBox()!.getAttribute('aria-describedby')!.split(' ')
+    expect(ids.map(id => document.getElementById(id)?.textContent)).toContain(t('dispatch.committee.note.during'))
+  })
+
+  it('输入法选词时回车、Shift 加回车都不提交', async () => {
+    await showNote(meeting)
+    await type(noteBox()!, '先只给')
+    fireEvent.keyDown(noteBox()!, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(noteBox()!, { key: 'Enter', shiftKey: true })
+    expect(note).not.toHaveBeenCalled()
+    expect(noteBox()!.value).toBe('先只给')
+  })
+
+  it.each([
+    [{ stage: 'preparing' }, 'before'], [{ stage: 'meeting' }, 'during'], [{ stage: 'meeting', merging: true }, 'merging'], [{ stage: 'meeting', paused: true }, 'paused'],
+  ] as const)('按现在到了哪一步说明补充会怎么用（%o）', async (more, key) => {
+    await showNote({ ...meeting, ...more })
+    expect(screen.getByText(t(`dispatch.committee.note.${key}`))).toBeTruthy()
+  })
+
+  it('满十条以后不能再补充，写明原因', async () => {
+    const notes = Array.from({ length: maxNotes }, (_, i) => ({ at: at + i, text: `第 ${i + 1} 条补充` }))
+    await showNote({ ...meeting, notes: notes.slice(1) })
+    expect(noteBox()!.disabled).toBe(false)
+    await showNote({ ...meeting, notes })
+    expect([noteBox()!.disabled, go().disabled]).toEqual([true, true])
+    expect(screen.getByText(t('dispatch.committee.note.full', { n: maxNotes }))).toBeTruthy()
+    expect(screen.getByText('第 10 条补充')).toBeTruthy()
+  })
+})
+
 /** 重新打开监控台：记在页面里的全没了，只剩存着的那些。 */
 const opening = async (disk: ReturnType<typeof notesDisk>, cases: CommitteeCase[], to?: string, bridge: object = calls) => {
-  cleanup(); resetDispatchMemory()
-  if (to !== undefined) openCase(to)
-  await settling(async () => { render(<DispatchCommittee bridge={bridge as CommitteeBridge} voice={{ onHearing: () => () => {}, project: disk.project } as unknown as DispatchBridge}
-    snapshot={{ home: '/项目', cases, waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }} t={t} now={at} hasGroup={() => false} onBack={vi.fn()} onOpenGroup={vi.fn()} />) })
+  cleanup(); resetCommitteeMemory()
+  openCase(to ?? null)
+  await settling(async () => { render(<Committee bridge={bridge as CommitteeBridge} voice={{ onHearing: () => () => {}, project: disk.project } as unknown as DispatchBridge}
+    snapshot={{ home: '/项目', cases, waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }} t={t} now={at} />) })
 }
 const ideaBox = () => screen.getByRole('textbox', { name: t('dispatch.committee.idea') }) as HTMLTextAreaElement
 const type = (box: HTMLElement, value: string) => settling(async () => { fireEvent.change(box, { target: { value } }) })
@@ -215,8 +429,64 @@ describe('没写完的，重开后还在', () => {
 
   it('立项已经往下走了，存着的回答不放回，也不留着', async () => {
     const disk = notesDisk({ 'answers:甲': { answers: { 问: '团队' }, others: {} }, 'revise:乙': { text: '工期短点', open: true, name: '新名字' } })
-    await opening(disk, [{ ...base, stage: 'meeting' }, { ...ready, id: '乙', stage: 'started' }], '甲')
+    await opening(disk, [{ ...base, stage: 'meeting' }, { ...ready, id: '乙', stage: 'started', approved: { at, name: '资料册', dir: '/项目/资料册' }, build: { done: 3 } }], '甲')
     expect(disk.saved.size).toBe(0)
+  })
+
+  it.each(quits)('没交的补充说明：%s后重开字还在，不自己交；交上去以后不再出现', async (_, quit) => {
+    const bridge = { ...calls, note: vi.fn(async () => true) }, disk = notesDisk()
+    await opening(disk, [meeting], '甲', bridge)
+    await type(noteBox()!, '先只给自己用')
+    await settling(async () => { await quit() })
+    const next = disk.reopened()
+    await opening(next, [meeting], '甲', bridge)
+    expect(noteBox()!.value).toBe('先只给自己用')
+    expect(bridge.note).not.toHaveBeenCalled()
+    await fireAndSettle(screen.getByRole('button', { name: t('dispatch.committee.note.go') }))
+    expect(next.saved.size).toBe(0)
+  })
+
+  it('交上去、后台还没说收下：框里清空，存着的还留着，这时断电也不丢；收下了才删，这期间又写的照样存', async () => {
+    const note = vi.fn(async () => true), bridge = { ...calls, note }, go = () => screen.getByRole('button', { name: t('dispatch.committee.note.go') }), disk = notesDisk()
+    await opening(disk, [meeting], '甲', bridge)
+    let done!: (ok: boolean) => void
+    note.mockImplementationOnce(() => new Promise<boolean>(resolve => { done = resolve }))
+    await type(noteBox()!, '先只给自己用'); await wait(500)
+    await fireAndSettle(go())
+    expect([noteBox()!.value, disk.saved.get('note:甲')]).toEqual(['', { text: '先只给自己用' }])
+    await opening(disk.reopened(), [meeting], '甲', bridge)
+    expect(noteBox()!.value).toBe('先只给自己用')
+    await settling(async () => { done(true) })
+    // 又写的一句和正在交的一起存；收下以后只剩又写的。
+    const next = notesDisk()
+    await opening(next, [meeting], '甲', bridge)
+    note.mockImplementationOnce(() => new Promise<boolean>(resolve => { done = resolve }))
+    await type(noteBox()!, '先只给自己用'); await fireAndSettle(go())
+    await type(noteBox()!, '不用做手机版'); await wait(500)
+    expect(next.saved.get('note:甲')).toEqual({ text: '先只给自己用\n不用做手机版' })
+    await settling(async () => { done(true) })
+    expect([noteBox()!.value, next.saved.get('note:甲')]).toEqual(['不用做手机版', { text: '不用做手机版' }])
+  })
+
+  it('立项书写好时还没交的补充，接到「提出修改」里打开；重开还在，补充那份不留着', async () => {
+    const disk = notesDisk()
+    await opening(disk, [meeting], '甲')
+    await type(noteBox()!, '先只给自己用'); await wait(500)
+    const next = disk.reopened()
+    await opening(next, [ready], '甲')
+    expect(noteBox()).toBeNull()
+    expect(reviseBox()?.value).toBe('先只给自己用')
+    expect(calls.revise).not.toHaveBeenCalled()
+    await wait(500)
+    expect([...next.saved]).toEqual([['revise:甲', { text: '先只给自己用', open: true }]])
+    await opening(next.reopened(), [ready], '甲')
+    expect(reviseBox()?.value).toBe('先只给自己用')
+  })
+
+  it('页面开着时立项书写好了，写到一半的补充也接过去，不盖掉已写的修改意见', async () => {
+    const disk = notesDisk({ 'note:甲': { text: '后写的补充' }, 'revise:甲': { text: '先写的意见', open: false } })
+    await opening(disk, [ready], '甲')
+    expect(reviseBox()?.value).toBe('先写的意见\n后写的补充')
   })
 
   it.each(quits)('提出修改写了一半：%s后重开还开着、字还在，不抢焦点；交上去以后不再出现', async (_, quit) => {
@@ -246,7 +516,7 @@ describe('没写完的，重开后还在', () => {
   })
 
   it.each([
-    ['想法', 'idea', { text: 3, files: '坏的' }, undefined], ['回答', 'answers:甲', { answers: 5, others: [1] }, '甲'], ['回答的选项已经没有', 'answers:甲', { answers: { 问: '没有这一项', 钱: 7 } }, '甲'], ['修改意见', 'revise:乙', { text: {}, name: 1, open: 'x' }, '乙'],
+    ['想法', 'idea', { text: 3, files: '坏的' }, undefined], ['回答', 'answers:甲', { answers: 5, others: [1] }, '甲'], ['回答的选项已经没有', 'answers:甲', { answers: { 问: '没有这一项', 钱: 7 } }, '甲'], ['修改意见', 'revise:乙', { text: {}, name: 1, open: 'x' }, '乙'], ['补充说明', 'note:乙', { text: 5 }, '乙'],
   ])('存着的%s坏了，页面照常打开', async (_, place, value, to) => {
     await opening(notesDisk({ [place]: value }), [asking('甲'), { ...ready, id: '乙' }], to)
     if (to === undefined) expect(ideaBox().value).toBe('')
@@ -257,7 +527,7 @@ describe('没写完的，重开后还在', () => {
   })
 
   it.each([
-    ['想法', undefined, () => ideaBox()], ['回答', '甲', () => other('花多少？')], ['修改意见', '乙', () => { if (!reviseBox()) fireEvent.click(screen.getByRole('button', { name: t('dispatch.committee.revise') })); return reviseBox()! }],
+    ['想法', undefined, () => ideaBox()], ['回答', '甲', () => other('花多少？')], ['补充说明', '甲', () => noteBox()!], ['修改意见', '乙', () => { if (!reviseBox()) fireEvent.click(screen.getByRole('button', { name: t('dispatch.committee.revise') })); return reviseBox()! }],
   ] as const)('%s没存上，就在旁边写明；存上了收起', async (_, to, box) => {
     const disk = notesDisk()
     disk.broken = true
@@ -267,5 +537,363 @@ describe('没写完的，重开后还在', () => {
     disk.broken = false
     await type(box(), '写了几个字，又几个'); await wait(500)
     expect(screen.queryByText(t('dispatch.notes.lost'))).toBeNull()
+  })
+})
+
+describe('评估前查资料', () => {
+  const draft = { question: '社区旧书交换网站有哪些现成做法？', deep: false, state: 'draft' } as const
+  const withDraft = (more: Partial<CommitteeCase> = {}): CommitteeCase => ({ ...asking('甲'), stage: 'confirming', replies: { 问: '团队' }, research: draft, ...more })
+  const running: CommitteeCase = { ...asking('甲'), stage: 'researching', replies: { 问: '团队' }, research: { ...draft, state: 'running', at: at - 5 * 60_000 } }
+  const report = '## 结论\n\n先做预约领取。来源：[旧书调查](https://example.com/books)'
+  const done = { ...draft, state: 'done', at, text: report } as const
+  const button = (key: Parameters<WorkbenchText>[0]) => screen.queryByRole('button', { name: t(key) }) as HTMLButtonElement | null
+  const box = () => screen.queryByRole('textbox', { name: t('dispatch.committee.research.question') }) as HTMLTextAreaElement | null
+  const step = () => document.querySelector('[aria-current="step"]')!.textContent
+  const bridge = { ...calls, carryOn: vi.fn(async () => true) }
+  const openExternal = vi.fn()
+  const put = (item: CommitteeCase, more: Partial<CommitteeSnapshot> = {}) => {
+    cleanup(); openCase(item.id)
+    return render(<MarkdownDelegateProvider openExternalLink={openExternal}><Committee bridge={bridge as unknown as CommitteeBridge} voice={{ onHearing: () => () => {} } as unknown as DispatchBridge}
+      snapshot={{ home: '/项目', cases: [item], waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] }, ...more }} t={t} now={at} /></MarkdownDelegateProvider>)
+  }
+  beforeEach(() => { for (const call of [...Object.values(calls), bridge.carryOn, openExternal]) call.mockClear() })
+
+  it('改过的问题和查法一起发；默认是普通查，写明只发这一句', async () => {
+    put(withDraft())
+    expect([box()!.value, box()!.maxLength, choice(t('dispatch.committee.research.quick')).checked]).toEqual([draft.question, maxResearch, true])
+    expect(document.getElementById(box()!.getAttribute('aria-describedby')!)!.textContent).toBe(t('dispatch.committee.research.private'))
+    expect(step()).toBe(t('dispatch.committee.step.research'))
+    fireEvent.click(choice(t('dispatch.committee.research.deep')))
+    fireEvent.change(box()!, { target: { value: '  ' } })
+    expect([button('dispatch.committee.research.go')!.disabled, button('dispatch.committee.research.skip')!.disabled]).toEqual([true, false])
+    fireEvent.change(box()!, { target: { value: ' 旧书交换有哪些做法？ ' } })
+    await fireAndSettle(button('dispatch.committee.research.go')!)
+    expect(calls.lookup).toHaveBeenLastCalledWith('甲', { question: '旧书交换有哪些做法？', deep: true })
+  })
+
+  it('正在交的时候再点、再改都不算数，交完不会把后写的弄丢', async () => {
+    const reply = Promise.withResolvers<boolean>()
+    calls.lookup.mockImplementationOnce(() => reply.promise)
+    put(withDraft())
+    fireEvent.click(button('dispatch.committee.research.go')!)
+    fireEvent.click(button('dispatch.committee.research.go')!); fireEvent.click(button('dispatch.committee.research.skip')!)
+    fireEvent.change(box()!, { target: { value: '后来又写的' } }); fireEvent.click(choice(t('dispatch.committee.research.deep')))
+    expect(calls.lookup).toHaveBeenCalledTimes(1)
+    expect([box()!.value, choice(t('dispatch.committee.research.deep')).checked]).toEqual([draft.question, false])
+    await settling(async () => reply.resolve(false))
+    expect(screen.getByText(t('dispatch.committee.research.refused'))).toBeTruthy()
+    fireEvent.change(box()!, { target: { value: '改好的' } })
+    expect(box()!.value).toBe('改好的')
+  })
+
+  it('交成了、页面还没读到下一步时，也不收新的改动', async () => {
+    put(withDraft())
+    await fireAndSettle(button('dispatch.committee.research.go')!)
+    fireEvent.change(box()!, { target: { value: '后来又写的' } }); fireEvent.click(button('dispatch.committee.research.skip')!)
+    expect([box()!.value, calls.lookup.mock.calls.length]).toEqual([draft.question, 1])
+    // 换页回来先拿到的还是旧的样子，照样不收：收了会在读到下一步时跟着清掉。
+    cleanup(); put(withDraft())
+    fireEvent.change(box()!, { target: { value: '换页回来写的' } })
+    expect(box()!.value).toBe(draft.question)
+    // 读到它往下走了，下次再问到时照常能写、能交。
+    cleanup(); put({ ...meeting, id: withDraft().id })
+    cleanup(); put(withDraft())
+    fireEvent.change(box()!, { target: { value: '又问到时写的' } })
+    expect(box()!.value).toBe('又问到时写的')
+    await fireAndSettle(button('dispatch.committee.research.go')!)
+    expect(calls.lookup).toHaveBeenCalledTimes(2)
+  })
+
+  it('没交成时已经换到别的立项，不把提示显示在那一份上', async () => {
+    const reply = Promise.withResolvers<boolean>()
+    calls.lookup.mockImplementationOnce(() => reply.promise)
+    put(withDraft())
+    fireEvent.click(button('dispatch.committee.research.go')!)
+    settling(() => openCase('乙'))
+    await settling(async () => reply.resolve(false))
+    expect(screen.queryByText(t('dispatch.committee.research.refused'))).toBeNull()
+  })
+
+  it('框里看到的换行和发出去的一样', async () => {
+    put(withDraft({ research: { ...draft, question: '第一行\r\n第二行' } }))
+    await fireAndSettle(button('dispatch.committee.research.go')!)
+    expect(calls.lookup.mock.lastCall![1]).toEqual({ question: '第一行\n第二行', deep: false })
+  })
+
+  it('资料里夹着网页标记时照字面显示，不丢内容', () => {
+    const page = put({ ...meeting, research: { ...done, text: '<table><tr><td>每月 30 元</td></tr></table>\n\n<script>alert(1)</script>' } })
+    expect(page.container.textContent).toContain('每月 30 元')
+    expect(page.container.querySelector('script')).toBeNull()
+  })
+
+  it('不查就传 null', async () => {
+    put(withDraft())
+    await fireAndSettle(button('dispatch.committee.research.skip')!)
+    expect(calls.lookup).toHaveBeenLastCalledWith('甲', null)
+  })
+
+  it('追问那一页只管问题；没有问题可答，也能直接继续', async () => {
+    put({ ...asking('甲'), research: draft })
+    expect([box(), button('dispatch.committee.research.go'), button('dispatch.committee.research.skip')]).toEqual([null, null, null])
+    await fireAndSettle(button('dispatch.committee.ask.go')!)
+    expect(calls.meet.mock.lastCall).toEqual(['甲', {}])
+    cleanup(); const page = put({ ...asking('丙'), questions: [] })
+    expect(screen.getByText(t('dispatch.committee.ask.titleStart'))).toBeTruthy()
+    expect(page.container.textContent).not.toMatch(/0 个问题|未选择的问题/u)
+    await fireAndSettle(button('dispatch.committee.ask.start')!)
+    expect([calls.meet.mock.calls.length, calls.meet.mock.lastCall]).toEqual([2, ['丙', {}]])
+  })
+
+  it('正在准备要查的问题：写明在做什么；停在半路时能继续', async () => {
+    const item: CommitteeCase = { ...asking('甲'), stage: 'scoping', since: at - 60_000 }
+    put(item)
+    expect([screen.getByRole('status').textContent, step()]).toEqual([t('dispatch.committee.research.scoping'), t('dispatch.committee.step.research')])
+    expect(button('dispatch.committee.ask.carryOn')).toBeNull()
+    put({ ...item, paused: true })
+    expect(screen.getByText(t('dispatch.committee.research.paused'))).toBeTruthy()
+    await fireAndSettle(button('dispatch.committee.ask.carryOn')!)
+    expect(bridge.carryOn).toHaveBeenLastCalledWith('甲')
+  })
+
+  it('还没定查什么时可以搁置；搁置以后写明回答都在，能接着来', async () => {
+    put(withDraft())
+    await fireAndSettle(button('dispatch.committee.shelve')!)
+    expect(calls.shelve).toHaveBeenLastCalledWith('甲')
+    put(withDraft({ stage: 'shelved' }))
+    expect(screen.getByText(t('dispatch.committee.research.shelvedNote'))).toBeTruthy()
+    await fireAndSettle(button('dispatch.committee.research.unshelve')!)
+    expect(bridge.carryOn).toHaveBeenLastCalledWith('甲')
+  })
+
+  it('名额满了照样能查、能跳过，排着等评估；工具不能用时两个都拦', () => {
+    put(withDraft(), { busy: true })
+    expect([button('dispatch.committee.research.go')!.disabled, button('dispatch.committee.research.skip')!.disabled]).toEqual([false, false])
+    put(withDraft(), { busy: true, blocked: 'tools' })
+    expect([button('dispatch.committee.research.go')!.disabled, button('dispatch.committee.research.skip')!.disabled]).toEqual([true, true])
+    expect(screen.getByText(t('dispatch.committee.blocked.tools'))).toBeTruthy()
+  })
+
+  it('没发出去：写明问题里可能有不能发的内容，改的字还在；跳过没成的仍是原来那句', async () => {
+    put(withDraft())
+    fireEvent.change(box()!, { target: { value: '问问张三' } })
+    calls.lookup.mockResolvedValueOnce(false)
+    await fireAndSettle(button('dispatch.committee.research.go')!)
+    expect(screen.getByRole('alert').textContent).toBe(t('dispatch.committee.research.refused'))
+    expect(box()!.value).toBe('问问张三')
+    calls.lookup.mockResolvedValueOnce(false)
+    await fireAndSettle(button('dispatch.committee.research.skip')!)
+    expect(screen.getByRole('alert').textContent).toBe(t('dispatch.committee.failed'))
+  })
+
+  it('上次改的问题晚读回来时，和刚写的都留着', async () => {
+    const saved = { answers: {}, others: {}, question: '上次改的问题' }, disk = notesDisk({ 'answers:甲': saved }), late = Promise.withResolvers<{ place: string; value: object }[]>()
+    vi.mocked(disk.project.notes!).mockImplementationOnce((() => late.promise) as never)
+    await opening(disk, [withDraft()], '甲')
+    await type(box()!, '刚写的问题')
+    await settling(async () => late.resolve([{ place: 'answers:甲', value: saved }]))
+    expect(box()!.value).toBe('上次改的问题\n刚写的问题')
+  })
+
+  it('改过的问题和查法：换页、重开后都在，交上去就清掉；以前存的没有这两项也读得出来', async () => {
+    vi.useFakeTimers()
+    try {
+      const disk = notesDisk()
+      await opening(disk, [withDraft()], '甲')
+      await type(box()!, '旧书交换怎么运营？'); fireEvent.click(choice(t('dispatch.committee.research.deep')))
+      await wait(500)
+      expect(disk.saved.get('answers:甲')).toEqual({ answers: {}, others: {}, question: '旧书交换怎么运营？', deep: true })
+      put(withDraft())
+      expect([box()!.value, choice(t('dispatch.committee.research.deep')).checked]).toEqual(['旧书交换怎么运营？', true])
+      const next = disk.reopened()
+      await opening(next, [withDraft()], '甲')
+      expect([box()!.value, choice(t('dispatch.committee.research.deep')).checked]).toEqual(['旧书交换怎么运营？', true])
+      await fireAndSettle(button('dispatch.committee.research.go')!)
+      expect(next.saved.size).toBe(0)
+      await opening(notesDisk({ 'answers:甲': { answers: { 问: '团队' }, others: {} } }), [withDraft()], '甲')
+      expect([box()!.value, choice(t('dispatch.committee.research.quick')).checked]).toEqual([draft.question, true])
+      await opening(notesDisk({ 'answers:甲': { answers: {}, others: {}, question: 3, deep: 'x' } }), [withDraft()], '甲')
+      expect([box()!.value, choice(t('dispatch.committee.research.quick')).checked]).toEqual([draft.question, true])
+      const gone = notesDisk({ 'answers:甲': { answers: {}, others: {}, question: '旧的', deep: true } })
+      await opening(gone, [meeting], '甲')
+      expect(gone.saved.size).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('正在查：写明查了多久、查的哪一句，可以不等，也能补充和取消', async () => {
+    const page = put(running)
+    expect(screen.getByText(t('dispatch.committee.research.running'))).toBeTruthy()
+    expect(page.container.textContent).toContain(t('dispatch.committee.spent', { span: t('dispatch.time.minutes', { m: 5 }) }))
+    expect(screen.getByText(draft.question)).toBeTruthy()
+    expect(screen.getByText(t('dispatch.committee.research.quickNote'))).toBeTruthy()
+    expect(step()).toBe(t('dispatch.committee.step.research'))
+    expect(canAddNote('researching') && noteBox() && button('dispatch.committee.drop')).toBeTruthy()
+    await fireAndSettle(button('dispatch.committee.research.stop')!)
+    expect(bridge.carryOn).toHaveBeenLastCalledWith('甲')
+    put({ ...running, research: { ...running.research!, deep: true } })
+    expect(screen.getByText(t('dispatch.committee.research.deepNote'))).toBeTruthy()
+  })
+
+  it.each([[done, 'queued', 'rowResearched'], [{ ...draft, state: 'failed', at, why: 'busy' }, 'queuedFailed', 'rowResearchFailed'], [{ ...draft, state: 'skipped' }, 'queuedSkipped', 'rowQueued']] as const)('查完等空位：没有「不等了」，标题和左栏照实写（%#）', (research, title, line) => {
+    const item: CommitteeCase = { ...running, research }, page = put(item, { busy: true })
+    expect(button('dispatch.committee.research.stop')).toBeNull()
+    expect(screen.getByText(t(`dispatch.committee.research.${title}`))).toBeTruthy()
+    expect(screen.getByText(t('dispatch.committee.stage.queued'))).toBeTruthy()
+    expect(page.container.textContent).not.toContain(t('dispatch.committee.stage.researching'))
+    expect(lineOf(item)).toBe(t(`dispatch.committee.${line}`))
+  })
+
+  const approved = { at, name: '资料册', dir: '/项目/资料册' }
+  it.each<[string, CommitteeCase]>([
+    ['等空位', running], ['额度用完', { ...base, stage: 'short', missing: ['codex'] }], ['等额度', { ...base, stage: 'waiting', missing: ['codex'] }], ['评估中', meeting], ['待审阅', ready],
+    ['搁置', { ...ready, stage: 'shelved' }], ['创建中', { ...ready, stage: 'building', approved, build: { done: 1 } }], ['文档写好', { ...ready, stage: 'started', approved, build: { done: 3 } }],
+  ])('查到的资料一直看得到，来源点了用系统浏览器打开（%s）', async (_, item) => {
+    put({ ...item, research: done })
+    expect(screen.getByRole('heading', { name: t('dispatch.committee.research.found') })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '结论' })).toBeTruthy()
+    await fireAndSettle(screen.getByRole('link', { name: '旧书调查' }))
+    expect(openExternal).toHaveBeenLastCalledWith('https://example.com/books')
+  })
+
+  it('批准前确认那一页也看得到', async () => {
+    cleanup(); openCase('甲')
+    render(<Committee bridge={{ checkName: async () => 'ok' } as unknown as CommitteeBridge} voice={{ onHearing: () => () => {} } as unknown as DispatchBridge}
+      snapshot={{ home: '/项目', cases: [{ ...ready, research: done }], waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }} t={t} now={at} />)
+    await fireAndSettle(button('dispatch.committee.approve')!)
+    expect(screen.getByText(t('dispatch.committee.confirm.title'))).toBeTruthy()
+    expect(screen.getByRole('heading', { name: t('dispatch.committee.research.found') })).toBeTruthy()
+  })
+
+  it('资料长的先收着，点开看全文；键盘走到看不见的来源也会展开', async () => {
+    const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.hasAttribute('data-fold') && this.textContent!.includes('旧书调查') ? 400 : 0 })
+    try {
+      put({ ...meeting, research: done })
+      const box = () => screen.getByRole('link', { name: '旧书调查' }).closest('[id]')!
+      expect(box().hasAttribute('data-fold')).toBe(true)
+      fireEvent.click(button('dispatch.decisions.unfold')!)
+      expect([box().hasAttribute('data-fold'), button('dispatch.decisions.fold') !== null]).toEqual([false, true])
+      fireEvent.click(button('dispatch.decisions.fold')!)
+      const link = screen.getByRole('link', { name: '旧书调查' }), seen = vi.fn()
+      link.scrollIntoView = seen
+      link.focus(); fireEvent.scroll(box())
+      expect(box().hasAttribute('data-fold')).toBe(false)
+      expect(seen).toHaveBeenCalled()
+      // 停在底部淡出的地方不会滚动，用键盘走到也要展开。
+      fireEvent.click(button('dispatch.decisions.fold')!)
+      const again = screen.getByRole('link', { name: '旧书调查' }); again.scrollIntoView = seen
+      again.focus(); fireEvent.keyUp(again, { key: 'Tab' })
+      expect(box().hasAttribute('data-fold')).toBe(false)
+    } finally { height.mockRestore() }
+  })
+
+  it.each<[ResearchWhy, RegExp]>([['permission', /隐私与安全性 → 辅助功能.*Gemini 提问助手/u], ['helper', /没在运行，或者没连上/u], ['busy', /正忙/u], ['timeout', /等了太久/u], ['stopped', /没等它查完/u], ['other', /没有拿到能用的结果/u]])('没查成写明原因，说明不影响评估（%s）', (why, says) => {
+    const page = put({ ...meeting, research: { ...draft, state: 'failed', at, why } })
+    expect(screen.getByText(t('dispatch.committee.research.failed'))).toBeTruthy()
+    expect(page.container.textContent).toMatch(says)
+  })
+
+  it('跳过的不写查资料这一段', () => {
+    put({ ...meeting, research: { ...draft, state: 'skipped' } })
+    expect(screen.queryByText(t('dispatch.committee.research.found'))).toBeNull()
+  })
+})
+
+describe('交给 Claude', () => {
+  const approved = { at, name: '资料册', dir: '/项目/资料册' }, model = (id: string) => ({ id, name: id, efforts: ['high'] })
+  const started = (more: Partial<NonNullable<CommitteeCase['approved']>> = {}, rest: Partial<CommitteeCase> = {}): CommitteeCase => ({ ...ready, stage: 'started', build: { done: 3 }, approved: { ...approved, ...more }, ...rest })
+  const bridge = { handoff: vi.fn(async (): Promise<string> => 'opened'), openFolder: vi.fn(async () => true), back: vi.fn(async () => true), setProjectBot: vi.fn(async (): Promise<string> => 'ok'), approve: vi.fn(async () => true), told: vi.fn(async () => true), checkName: vi.fn(async () => 'taken') }
+  const button = (key: Parameters<WorkbenchText>[0]) => screen.queryByRole('button', { name: t(key) }) as HTMLButtonElement | null
+  const page = (item: CommitteeCase) => <Committee bridge={bridge as unknown as CommitteeBridge} voice={{ onHearing: () => () => {} } as unknown as DispatchBridge}
+    snapshot={{ home: '/项目', cases: [item], waiting: [], members: [], busy: false, models: { claude: [model('opus'), model('sonnet')], codex: [], antigravity: [] } }} t={t} now={at} />
+  const put = (item: CommitteeCase) => { cleanup(); openCase(item.id); return render(page(item)) }
+  const writeText = vi.fn(async () => {})
+  beforeEach(() => { for (const call of Object.values(bridge)) call.mockClear(); writeText.mockClear(); vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } })) })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it.each([
+    ['ready', {}, 'go', 'toHand', 'rowStarted'], ['sent', { handoff: { openedAt: at + 1 } }, 'again', 'sent', 'rowSent'], ['taken', { handoff: { openedAt: at + 1, session: '会话' } }, 'open', 'taken', 'rowTaken'],
+  ] as const)('三种交接情况各写各的，主按钮都去 Claude（%s）', async (state, more, go, tag, line) => {
+    const item = started(more)
+    put(item)
+    expect(document.querySelector('[aria-current="step"]')!.textContent).toBe(t('dispatch.committee.step.handoff'))
+    expect(screen.getByText(t(`dispatch.committee.handoff.${state}Note`))).toBeTruthy()
+    expect(screen.getByText(t(`dispatch.committee.stage.${tag}`))).toBeTruthy()
+    expect(lineOf(item)).toBe(t(`dispatch.committee.${line}`))
+    await fireAndSettle(button(`dispatch.committee.handoff.${go}`)!)
+    expect(bridge.handoff).toHaveBeenLastCalledWith('甲')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('打不开 Claude：给出开场白，能复制，也能打开文件夹', async () => {
+    bridge.handoff.mockResolvedValueOnce('failed')
+    put(started())
+    expect(button('dispatch.committee.handoff.copy')).toBeNull()
+    await fireAndSettle(button('dispatch.committee.handoff.go')!)
+    expect(screen.getByRole('alert').textContent).toContain(t('dispatch.committee.handoff.failed'))
+    expect(screen.getByText(openingText('资料册'))).toBeTruthy()
+    await fireAndSettle(button('dispatch.committee.handoff.copy')!)
+    expect(writeText).toHaveBeenLastCalledWith(openingText('资料册'))
+    expect(screen.getByText(t('dispatch.committee.handoff.copied'))).toBeTruthy()
+    await fireAndSettle(button('dispatch.committee.handoff.folder')!)
+    expect(bridge.openFolder).toHaveBeenLastCalledWith('甲')
+    // 会话已经有了的，不让他再发一遍开场白。
+    bridge.handoff.mockRejectedValueOnce(new Error('没打开'))
+    put(started({ handoff: { openedAt: at + 1, session: '会话' } }))
+    await fireAndSettle(button('dispatch.committee.handoff.open')!)
+    expect(screen.getByRole('alert').textContent).toContain(t('dispatch.committee.handoff.failedTaken'))
+    expect(button('dispatch.committee.handoff.copy')).toBeNull()
+  })
+
+  it('文件夹打不开时写明', async () => {
+    bridge.openFolder.mockResolvedValueOnce(false)
+    put(started())
+    await fireAndSettle(button('dispatch.committee.handoff.folder')!)
+    expect(screen.getByRole('alert').textContent).toBe(t('dispatch.committee.handoff.folderFailed'))
+  })
+
+  it('接手以后重新批准过：提醒把更新告诉 Claude，复制的是更新那一段；复制过就不再提醒', async () => {
+    const handoff = { openedAt: at + 1, session: '会话' }
+    put(started({ docsAt: at + 5, handoff }))
+    expect(screen.getByText(openingText('资料册', true))).toBeTruthy()
+    await fireAndSettle(button('dispatch.committee.handoff.copyUpdated')!)
+    expect(writeText).toHaveBeenLastCalledWith(openingText('资料册', true))
+    expect(screen.getByText(t('dispatch.committee.handoff.copied'))).toBeTruthy()
+    expect(bridge.told).toHaveBeenLastCalledWith('甲')
+    put(started({ docsAt: at + 5, handoff: { ...handoff, toldAt: at + 6 } }))
+    expect(button('dispatch.committee.handoff.copyUpdated')).toBeNull()
+  })
+
+  it('写了哪几份文档：查过资料的多一份；他自己改过、没覆盖的写明是哪几份', () => {
+    put(started())
+    expect(screen.getByText(handoffFiles.product)).toBeTruthy()
+    expect([screen.queryByText(handoffFiles.research), screen.queryByRole('note')]).toEqual([null, null])
+    put(started({ kept: [handoffFiles.product, handoffFiles.staff] }, { research: { question: '有哪些做法？', deep: false, state: 'done', text: '结论', at } }))
+    expect(screen.getByText(handoffFiles.research)).toBeTruthy()
+    expect(screen.getByRole('note').textContent).toContain(`「${handoffFiles.product}」、「${handoffFiles.staff}」`)
+  })
+
+  it.each([['ok', 'dispatch.roleSaved'], ['edited', 'dispatch.projectRoles.edited'], ['failed', 'dispatch.projectRoles.failed']] as const)('换岗位：三种结果各有提示（%s）', async (result, says) => {
+    bridge.setProjectBot.mockResolvedValueOnce(result)
+    put(started({ handoff: { openedAt: at - 1000, session: '会话' }, at: at - 2000 }))
+    const select = screen.getByRole('combobox', { name: t('dispatch.roleModelLabel', { role: '总负责' }) }) as HTMLSelectElement
+    await settling(async () => { fireEvent.change(select, { target: { value: 'sonnet' } }) })
+    expect(bridge.setProjectBot).toHaveBeenLastCalledWith('甲', 'lead', { agent: 'claude', model: 'sonnet', effort: 'high' })
+    expect(screen.getByText(t(says, { role: '总负责' }))).toBeTruthy()
+    // 没换成的退回原来的。
+    expect(select.value).toBe(result === 'ok' ? 'sonnet' : 'opus')
+  })
+
+  it('回去改立项书：文件夹还在，写明重新批准会更新文档；名字不能再改，也不查重名', async () => {
+    put(started())
+    await fireAndSettle(button('dispatch.committee.handoff.back')!)
+    expect(bridge.back).toHaveBeenLastCalledWith('甲')
+    put({ ...started(), stage: 'ready' })
+    expect(screen.getByText(t('dispatch.committee.reopened'))).toBeTruthy()
+    await fireAndSettle(button('dispatch.committee.approve')!)
+    const name = screen.getByRole('textbox', { name: t('dispatch.committee.confirm.name') }) as HTMLInputElement
+    expect([name.value, name.readOnly]).toEqual(['资料册', true])
+    expect(screen.getByText(t('dispatch.committee.confirm.again'))).toBeTruthy()
+    await fireAndSettle(button('dispatch.committee.approve')!)
+    expect(bridge.approve).toHaveBeenLastCalledWith('甲', '资料册', '/项目')
+    expect(bridge.checkName).not.toHaveBeenCalled()
   })
 })

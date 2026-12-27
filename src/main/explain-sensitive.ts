@@ -64,7 +64,7 @@ const fieldValue = valuePattern(String.raw`${bareStart}(?:[^\s"',;，；}\]&]|&(
 const argumentValue = valuePattern(String.raw`(?!\\?["'])(?:\\[^\r\n]|[^\s"'\\;&|<>])+`)
 
 /** 判敏和遮挡共用同一组非空凭据范围。 */
-function* credentialRanges(text: string) {
+export function* credentialRanges(text: string) {
   let covered = 0
   for (const match of text.matchAll(fieldPrefix)) {
     const start = match.index + match[0].length
@@ -75,7 +75,7 @@ function* credentialRanges(text: string) {
     pattern.lastIndex = start
     if (pattern.test(text)) {
       covered = pattern.lastIndex
-      yield {start: match.index, end: covered}
+      yield {start: match.index, value: start, end: covered}
     }
   }
 }
@@ -86,6 +86,8 @@ const email = /(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_.%+-]+@(?:(?:[\p{L}\p{N}_-]+\.)
 const mainlandMobile = /(?<!\d)(?:(?:\+?86|0086)[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)/u
 const hostLabel = String.raw`(?:[a-z\d_-]+|(?<![\p{L}\p{N}_.-])[\p{L}\p{N}_-]+)`
 const privateHostname = new RegExp(String.raw`(?<![a-z\d_.-])(?:[\w-]+\.)*(?:localhost|home\.arpa|${hostLabel}\.(?:local|internal|corp|lan|intranet|localdomain))(?![a-z\d_-]|\.[a-z\d_-])`, 'iu')
+/** 不用看前后文就认得出的登录凭据。 */
+export const credentialValues = [credential, cookie, userinfo]
 const valuePatterns = [credential, cookie, userinfo, privateHostname, email]
 const patterns = [personal, ...valuePatterns]
 
@@ -176,7 +178,7 @@ export function redactExplainText(text: string): string {
     .replace(/(?<!\d)(?:\+?\d{1,3}[ .-]?)?(?:\(\d{2,4}\)|\d{2,4})[ .-]?\d{3,4}[ .-]?\d{3,4}(?!\d)/gu, hidden)
 }
 
-function* jwtTokens(value: string) {
+export function* jwtTokens(value: string) {
   const jwt = /(?<![\w-])([\w-]+)\.[\w-]+\.[\w-]+(?![\w-])/gu
   for (let match = jwt.exec(value); match; match = jwt.exec(value)) {
     try {

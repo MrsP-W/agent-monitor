@@ -1,12 +1,16 @@
-import type { Broken, ProjectStore } from './project-store.ts'
+import { compareWaitingOrder } from '../shared/waiting-order.ts'
+import { ofRemoved, type Broken, type ProjectStore } from './project-store.ts'
+import { removedKeys } from './write-gate.ts'
 
-/** 一件等他定的事。同一件事每次报上来，编号要一样：处理前后靠它认。 */
+/** 一件等他处理的事。同一件事每次报上来，编号要一样：处理前后靠它认。 */
 export interface Waiting {
   id: string
   /** 点开提醒到哪里。 */
   key: string
   title: string
   body: string
+  /** 开始等待的时间；没有记录时回退到首次见到它的时间。 */
+  at?: number
   /** 放着不管也不耽误别的，只提醒一次：改好了等他看、等合回。 */
   once?: true
 }
@@ -44,21 +48,26 @@ export class Reminders {
     const kept = (id: string) => !id.startsWith('case:') && (unsure ? unsure.some(start => id.startsWith(start)) : !whole)
     const saved = await store.update(null, 'reminders', ({ items }) => {
       const at = this.options.now()
-      for (const id of Object.keys(items)) if (!kept(id) && !waiting.some(item => item.id === id)) delete items[id]
+      // 取名单的时候项目还在，这会儿已经删了的不算。
+      const rows = waiting.filter(({ id, key }) => !ofRemoved(id) && !removedKeys.has(key))
+      for (const id of Object.keys(items)) if (!kept(id) && !rows.some(item => item.id === id)) delete items[id]
       // 关着的时候不记次数：再打开时，还没定的照样提醒他一次。
       if (!this.options.on()) return
-      for (const { id } of waiting) items[id] ??= { since: at, times: 0 }
+      for (const { id } of rows) items[id] ??= { since: at, times: 0 }
       const front = this.options.front()
       if (!front && night(at)) return
-      const due = waiting.filter(({ id, once }) => {
+      const due = rows.filter(({ id, once }) => {
         const { times, last } = items[id]!
         return last === undefined || !once && at - last >= (times === 1 ? hour : 4 * hour)
       })
       for (const { id } of due) items[id] = { since: items[id]!.since, times: items[id]!.times + 1, last: at }
       if (front || !due.length) return
-      const first = due.reduce((a, b) => items[b.id]!.since < items[a.id]!.since ? b : a)
+      const first = [...due].sort((a, b) => compareWaitingOrder(
+        { at: a.at ?? items[a.id]!.since, key: a.id },
+        { at: b.at ?? items[b.id]!.since, key: b.id },
+      ))[0]!
       notice = due.length === 1 ? { title: first.title, body: first.body, key: first.key }
-        : { title: `有 ${due.length} 件事等你定`, body: `最早的一件 · ${first.title}`, key: first.key }
+        : { title: `有 ${due.length} 件事等你处理`, body: `最早的一件 · ${first.title}`, key: first.key }
     })
     if (saved.state === 'broken') return saved
     // 先存下次数再弹：存不上还弹，每分钟都会弹一次；弹完才存，中间退出，重开又弹一次。

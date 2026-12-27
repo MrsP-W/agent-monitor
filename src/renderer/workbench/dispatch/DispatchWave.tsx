@@ -3,7 +3,7 @@ import { ActivityChart, type ActivitySlot } from './ActivityChart.tsx'
 import { waveMoving, waveSpan, waveWindow, type WavePalette, type WaveRun, type WaveSpike } from './draw.ts'
 import { createWaveLayers } from './layers.ts'
 import { createWaveLoop, type WaveLoop } from './loop.ts'
-import { bySince, dispatchActivity, dispatchSignature, shortTitle, type DispatchModel, type DispatchNotice } from './model.ts'
+import { byLatest, bySince, dispatchActivity, dispatchSignature, shortTitle, type DispatchModel, type DispatchNotice } from './model.ts'
 import css from './DispatchWave.module.css'
 
 /** 读不到样式变量时用的颜色，和主题里的同名变量一致。 */
@@ -26,6 +26,11 @@ function readPalette(element: Element, night: boolean): WavePalette {
 /** 新记录多久以内到达才算“刚发生”。更早的是切换筛选或补读带出来的旧记录，不冒尖峰。 */
 const FRESH_MS = 15_000
 const SPIKE_MAX = 60
+
+// 画面外保留最近一次变化，它决定最左边那一段。窗口隐藏时也会收到运行状态。
+function trimRuns(list: WaveRun[], since: number) {
+  while (list.length > 1 && list[1]!.at <= since) list.shift()
+}
 
 function subscribeMedia(media: MediaQueryList | undefined, change: () => void) {
   media?.addEventListener('change', change)
@@ -57,9 +62,15 @@ export interface DispatchWaveProps {
   readonly ready: boolean
   /** 近 30 分钟每半分钟做了几步。 */
   readonly activity: readonly ActivitySlot[]
-  /** 放大查看：下面多列一份最近的记录。 */
+  /** 放大查看：另外列出最近的记录。平时不列，下面的事件栏写着同样的内容。 */
   readonly detailed?: boolean
-  /** 波形下面的正在运行清单。 */
+  /** 面板较矮、提醒或展开内容需要空间时收起波形，优先完整显示提醒、按钮与底栏。 */
+  readonly hideCanvas?: boolean
+  /** 点击顶部「等你」或「出错停下」醒目条时，跳到要处理的那一条。 */
+  readonly onSelectNotice?: (kind: 'wait' | 'error', notice: { readonly count: number; readonly sessionId?: string; readonly targetKey?: string }) => void
+  /** 点「不用处理」：这个会话的这次出错不再提醒。 */
+  readonly onDismissError?: (notice: { readonly sessionId?: string; readonly targetKey?: string }) => void
+  /** 波形下面的清单：谁在干活；没人在干活时是最近的会话。 */
   readonly children?: ReactNode
 }
 
@@ -67,7 +78,7 @@ export interface DispatchWaveProps {
  * 调度中心：上面三家助手各一道波形，从右端“现在”往左滚；下面是谁在做什么、近 30 分钟的活动和一行汇总。
  * 只在窗口可见、在前台、页面没隐藏、面板在视口内、系统没要求减少动态效果，并且确实有东西在动时才连续出帧。
  */
-export function DispatchWave({ model, night, visible, foreground, ready, activity: slots, detailed = false, children }: DispatchWaveProps) {
+export function DispatchWave({ model, night, visible, foreground, ready, activity: slots, detailed = false, hideCanvas = false, onSelectNotice, onDismissError, children }: DispatchWaveProps) {
   const box = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null)
   const loop = useRef<WaveLoop | null>(null)
   const wasLive = useRef(false)
@@ -75,8 +86,8 @@ export function DispatchWave({ model, night, visible, foreground, ready, activit
     model, visible, still: true, playing: false, palette: FALLBACK[night ? 'night' : 'day'], paletteNight: undefined as boolean | undefined, width: 0, height: 0,
     epoch: Date.now(), spikes: [] as WaveSpike[], pulses: 0, drawn: '', ratio: 1, revision: 0,
     seen: new Map<string, number>(), live: undefined as DispatchModel['live'] | undefined, scope: model.scope,
-    // 每家运行数的变化点。装上之前的事不知道，按装上时的运行数算。
-    runs: model.sources.map((source): WaveRun[] => [{ at: 0, active: source.active }]),
+    // 按助手记各自运行数的变化点，开关助手时不会串行。
+    runsByAgent: Object.fromEntries(model.sources.map((source): [string, WaveRun[]] => [source.agent, [{ at: 0, active: source.active }]])) as Record<string, WaveRun[]>,
   })
   const media = useMemo(() => typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : undefined, [])
   // 宿主说不清是否要减少动态效果时，按要减少处理。
@@ -101,10 +112,13 @@ export function DispatchWave({ model, night, visible, foreground, ready, activit
       if (!context || !s.visible || s.width < 1 || s.height < 1) { mark(false); return false }
       const { seconds } = waveSpan(s.width), window = waveWindow(seconds)
       s.spikes = s.spikes.filter(spike => now - spike.at < window)
-      // 变化点只留画面里还看得到的，外加窗口之前最近的一个（它决定最左边那一段）。
-      for (const list of s.runs) while (list.length > 1 && now - list[1]!.at >= window) list.shift()
-      layers(context, { width: s.width, height: s.height, now, epoch: s.epoch, palette: s.palette, model: s.model, spikes: s.spikes, runs: s.runs, still: s.still, ratio: s.ratio, revision: s.revision })
-      const moving = !s.still && waveMoving({ model: s.model, spikes: s.spikes, runs: s.runs, now }, seconds)
+      const runs = s.model.sources.map(source => {
+        const list = s.runsByAgent[source.agent] ??= [{ at: 0, active: source.active }]
+        trimRuns(list, now - window)
+        return list
+      })
+      layers(context, { width: s.width, height: s.height, now, epoch: s.epoch, palette: s.palette, model: s.model, spikes: s.spikes, runs, still: s.still, ratio: s.ratio, revision: s.revision })
+      const moving = !s.still && waveMoving({ model: s.model, spikes: s.spikes, runs, now }, seconds)
       // 标记的是“正在连续出帧”：失焦时画面里有东西该动，但实际停着。
       mark(moving && s.playing)
       return moving
@@ -177,9 +191,12 @@ export function DispatchWave({ model, night, visible, foreground, ready, activit
     // 范围变了，旧尖峰和它的文件名属于上一个范围，一并清掉。
     if (s.scope !== model.scope) s.spikes = []
     s.scope = model.scope
-    model.sources.forEach((source, index) => {
-      const list = s.runs[index] ??= []
-      if (list.at(-1)?.active !== source.active) list.push({ at: now, active: source.active })
+    model.sources.forEach((source) => {
+      const list = s.runsByAgent[source.agent] ??= [{ at: 0, active: source.active }]
+      if (list.at(-1)?.active !== source.active) {
+        list.push({ at: now, active: source.active })
+        trimRuns(list, now - waveWindow(waveSpan(s.width).seconds))
+      }
     })
     // 停着的画面一律按静止模式画：等待标记常亮，不会正好停在闪烁变暗的那一下。
     s.model = model; s.visible = shown && onScreen; s.still = !live; s.playing = live
@@ -205,22 +222,38 @@ export function DispatchWave({ model, night, visible, foreground, ready, activit
   }, [live])
 
   const waits = [...model.sources.flatMap(source => source.waiting ? [{ name: source.name, notice: source.waiting }] : []),
-    ...(model.unlinked ? [{ name: '来源未确定', notice: model.unlinked }] : [])].sort((a, b) => bySince(a.notice, b.notice))
-  const fails = model.sources.flatMap(source => source.error ? [{ name: source.name, notice: source.error }] : []).sort((a, b) => bySince(a.notice, b.notice))
+    ...(model.unlinked ? [{ name: '自动化中台', notice: model.unlinked }] : [])].sort((a, b) => bySince(a.notice, b.notice))
+  const fails = model.sources.flatMap(source => source.error ? [{ name: source.name, notice: source.error }] : []).sort((a, b) => byLatest(a.notice, b.notice))
   const total = (items: readonly { notice: { count: number } }[]) => items.reduce((n, item) => n + item.notice.count, 0)
-  const loose = model.sources.reduce((n, source) => n + source.loose, 0), linked = model.active - loose
-  const summary = `运行中 ${linked}${loose ? `，另有 ${loose} 个进程没关联到会话` : ''}，等你 ${total(waits)}，出错停下 ${total(fails)}`
-  return <div ref={box} className={css.wave} data-dispatch-wave="" data-theme={night ? 'night' : 'day'} data-moving="false" data-idle={model.active || waits.length ? undefined : ''} data-detailed={detailed ? '' : undefined}
+  const waitCount = total(waits), failCount = total(fails)
+  const hasUrgent = waitCount > 0 || failCount > 0
+  const loose = model.sources.reduce((n, source) => n + source.loose, 0)
+  const looseHint = loose > 0 ? `其中 ${loose} 个没对上对话记录` : undefined
+  const summary = `运行中 ${model.active}${looseHint ? `（${looseHint}）` : ''}，等你处理 ${waitCount}，出错停下 ${failCount}`
+  return <div ref={box} className={css.wave} data-dispatch-wave="" data-theme={night ? 'night' : 'day'} data-moving="false" data-detailed={detailed ? '' : undefined} data-hide-canvas={!detailed && hideCanvas ? '' : undefined}
     data-dispatch={JSON.stringify({ sessions: model.sessions, active: model.active, sources: model.sources.map(s => ({ count: s.count, active: s.active, waiting: s.waiting?.count ?? 0, errors: s.error?.count ?? 0 })) })}>
-    <canvas ref={canvas} className={css.canvas} role="img" aria-label={`调度中心波形：${summary}`} />
-    {(children || detailed) && <div className={css.lists}>{children}
+    {hasUrgent && <div className={css.urgent} data-dispatch-urgent="">
+      {waitCount > 0 && <button type="button" className={css.urgentItem} data-kind="wait" data-on="" onClick={() => onSelectNotice?.('wait', waits[0]!.notice)}>
+        <span className={css.urgentLead}>等你处理 <b>{waitCount}</b></span>
+        <Notice name={waits[0]!.name} notice={waits[0]!.notice} label={waits[0]!.notice.label} />
+      </button>}
+      {failCount > 0 && <div className={css.urgentPair}>
+        <button type="button" className={css.urgentItem} data-kind="error" data-on="" onClick={() => onSelectNotice?.('error', fails[0]!.notice)}>
+          <span className={css.urgentLead}>出错停下 <b>{failCount}</b></span>
+          <Notice name={fails[0]!.name} notice={fails[0]!.notice} />
+        </button>
+        {fails[0]!.notice.sessionId && <button key={`${fails[0]!.notice.sessionId}\n${fails[0]!.notice.targetKey}`} type="button" className={css.urgentDismiss} onClick={() => onDismissError?.(fails[0]!.notice)}>不用处理</button>}
+      </div>}
+    </div>}
+    <canvas ref={canvas} className={css.canvas} role="img" title={looseHint} aria-label={`调度中心波形：${summary}`} />
+    {(children || detailed) && <div className={css.lists} data-dispatch-lists="">{children}
       {detailed && <section className={css.records} aria-label="最近记录"><h4>最近记录</h4>
         {model.events.length ? <ol>{model.events.map(event => <li key={event.key}><time>{hms(event.at)}</time> <span>{model.sources[event.source]?.name}</span> <b>{event.text}</b></li>)}</ol> : <p>近 30 分钟没有</p>}</section>}</div>}
     <ActivityChart slots={slots} sources={model.sources} />
-    <div className={css.foot}>
-      <p data-dispatch-sources="">运行中 <b>{linked}</b>{loose > 0 && <span>另有 {loose} 个进程没关联到会话</span>}</p>
-      <p data-kind="wait" data-on={waits.length ? '' : undefined}>等你 <b>{total(waits)}</b>{waits[0] && <Notice name={waits[0].name} notice={waits[0].notice} label={waits[0].notice.label} />}</p>
-      <p data-kind="error" data-on={fails.length ? '' : undefined}>出错停下 <b>{total(fails)}</b>{fails[0] && <Notice name={fails[0].name} notice={fails[0].notice} />}</p>
+    <div className={css.foot} data-dispatch-foot="">
+      <p data-dispatch-sources="" title={looseHint}>运行中 <b>{model.active}</b></p>
+      {waitCount === 0 && <p data-kind="wait">等你处理 <b>0</b></p>}
+      {failCount === 0 && <p data-kind="error">出错停下 <b>0</b></p>}
       <p>会话 <b>{model.sessions}</b>{model.subtasks > 0 && <span>另有 {model.subtasks} 个子任务</span>}</p>
     </div>
   </div>

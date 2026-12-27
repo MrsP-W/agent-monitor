@@ -73,12 +73,17 @@ function foldNotificationRows(entries: StreamEntry[]): StreamEntry[] {
   })
 }
 
+/** 一组工具最近一次有动静的时间：回执可能不按调用的先后回来，也可能没记时间。都没记时是 null。 */
+export function toolsAt(items: readonly ToolActivity[]): number | null {
+  const recorded = items.flatMap(item => [item.call?.at, item.result?.at]).filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
+  return recorded.length ? Math.max(...recorded) : null
+}
+
 /** Reading order, oldest first: log positions decide; recorded times refine only the dated positions. */
 export function timelineStream(messages: readonly MonitorMessage[]): StreamEntry[] {
   const rows = foldNotificationRows(groupStream(messages)).map(entry => {
-    const times = entry.kind === 'message' ? [entry.message.at] : entry.items.flatMap(item => [item.call?.at, item.result?.at])
-    const recorded = times.filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
-    return { entry, at: recorded.length ? Math.max(...recorded) : null }
+    const at = entry.kind === 'message' ? entry.message.at : toolsAt(entry.items)
+    return { entry, at: Number.isFinite(at) ? at : null }
   }).sort((a, b) => a.entry.position - b.entry.position)
   const dated = rows.filter(row => row.at !== null).sort((a, b) => a.at! - b.at! || a.entry.position - b.entry.position)
   let next = 0

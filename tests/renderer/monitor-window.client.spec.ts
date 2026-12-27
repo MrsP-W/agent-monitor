@@ -328,7 +328,8 @@ it('matches message IDs across a late turn marker and ignores injected users bet
     ingestLines(draft, rows, 100)
     return (await source.poll()).messages
   }
-  const injections = ['<permissions instructions>', '<environment_context>', '<skills_instructions>', '<turn_aborted>',
+  const injections = ['<permissions instructions></permissions instructions>', '<environment_context></environment_context>',
+    '<skills_instructions></skills_instructions>', '<turn_aborted></turn_aborted>',
     '<scheduled-task>', '<system-reminder>', '# AGENTS.md instructions', '<skill>', '<codex_apps_example>', '<user_instructions>']
   await append(response('legacy') + injections.map(text => item({ type: 'message', role: 'user', content: text })).join('') + event('legacy'))
   expect(source.cursor.messages.map(m => m.text)).toEqual(['legacy'])
@@ -343,7 +344,7 @@ it('matches message IDs across a late turn marker and ignores injected users bet
   expect(draft.replyCount).toBe(3)
 })
 
-it.each(['claude', 'codex', 'antigravity'] as const)('%s 对话跳过纯系统块和未闭合的注入行，仍保留续接摘要', async product => {
+it.each(['claude', 'codex', 'antigravity'] as const)('%s 对话跳过纯系统块，保留续接摘要和 Codex 未闭合的环境标签', async product => {
   const continued = 'This session is being continued from a previous conversation.\n上次的摘要'
   const inputs = [
     ...['environment_context', 'user_instructions', 'task-notification', 'local-command-stdout', 'command-name', 'ide_opened_file']
@@ -356,7 +357,8 @@ it.each(['claude', 'codex', 'antigravity'] as const)('%s 对话跳过纯系统�
   const source = transcript(product === 'codex' ? head('隐藏') : '', product)
   for (const text of inputs) source.append(product === 'codex' ? prompt(text) : JSON.stringify(product === 'claude'
     ? { type: 'user', message: { content: text } } : { type: 'USER_INPUT', source: 'USER', content: text }) + '\n')
-  expect((await source.poll()).messages.map(m => [m.role, m.text])).toEqual([['user', continued], ['user', '修一下书单页']])
+  const visible = product === 'codex' ? ['<environment_context>\n<cwd>/repo</cwd>'] : []
+  expect((await source.poll()).messages.map(m => [m.role, m.text])).toEqual([...visible, continued, '修一下书单页'].map(text => ['user', text]))
 })
 
 it.each(['skills_instructions', 'permissions instructions', 'scheduled-task', 'turn_aborted', 'skill',
@@ -1548,4 +1550,21 @@ it('二轮审查：执行事件细化目录后，命令重放保留子目录，�
   await check('/work/a/sub')
   source.append(execution('/work/b') + command)
   await check('')
+})
+
+it('重复打开已结束的长对话，历史索引不常驻展开的消息，跨窗口重放仍只列一次', async () => {
+  const before = head('thread') + Array.from({ length: 100 }, (_, i) => event('历史'.repeat(300) + i, 'old-' + i)).join('')
+  const source = transcript(before + event('末问？', 'ask') + padding(MONITOR_READ_MAX - 200) +
+    response('末问？', 'ask') + row('event_msg', { type: 'task_complete' }))
+  const logs = new Map<string, LogCursor>()
+  await pollMonitor(source.bridge, logs, 100)
+  const history = logs.get('/rollout')!.windowHistory!
+  const bytes = () => JSON.stringify(history.replies, (_, value) => ArrayBuffer.isView(value) ? 'x'.repeat(value.byteLength) : value).length
+  const retained = bytes()
+  for (let pass = 0; pass < 2; pass++) {
+    const view = await pollConversation(source.bridge, createConversationCursor('/rollout', source.log()), source.log(), history)
+    expect(view.messages.map(m => m.text)).toEqual(['末问？'])
+    expect(view.messages[0]?.id).toContain('byte:' + Buffer.byteLength(before) + ':')
+    expect(bytes()).toBeLessThanOrEqual(retained)
+  }
 })

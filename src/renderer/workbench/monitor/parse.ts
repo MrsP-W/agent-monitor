@@ -9,11 +9,11 @@ import { safeToolText } from './tool-text.ts'
 import { classifyUserText } from '../vendor/agent-timeline/claude.mjs'
 import { decisionMessage, decisionUpdate, parseAutoloopAsks } from './autoloop-messages.ts'
 import { acceptsCodexHeader, codexSurface, codexHeaderMetadata, CodexMessageOccurrences } from './codex-conversation.ts'
-import { hiddenCodexPrompt, isInternal, questionReplyEnvelope } from './prompt-tags.ts'
+import { hiddenCodexPrompt, isContextDump, isInternal, questionReply } from './prompt-tags.ts'
 import { claudeUserBlock, explicitTitleText, humanText, visibleUserText, withoutAttachmentHeader } from './fold.ts'
 import { equalFields } from './equal.ts'
 import { describeFailure, type FailureEvidence } from './failure.ts'
-import { logLineBytes } from './tail.ts'
+import { lineBreak, logLineBytes } from './tail.ts'
 import type {
   MonitorAction,
   MonitorAgent,
@@ -97,7 +97,7 @@ export interface LogDraft {
   planMessageId?: string
   failedSteps: Set<number>
   closedThroughStep?: number
-  /** 需要关注只记录会话明确的终态失败（含超时、登录、额度）。工具退出码只进入事件记录。
+  /** 等你处理只记录会话明确的终态失败（含超时、登录、额度）。工具退出码只进入事件记录。
    * 批准和回合末问题由卡点提供；监控台续跑采用主进程实际返回的终态。 */
   failure?: MonitorAttention
   successAt?: number
@@ -158,9 +158,8 @@ export function quotaSampleTime(windows: LogDraft['quota']): number | undefined 
 
 function record(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const out: Record<string, unknown> = {}
-  for (const [key, item] of Object.entries(value)) out[key] = item
-  return out
+  // 只读解析出的字段，同一行会从多处取值。
+  return value as Record<string, unknown>
 }
 
 function textOf(value: unknown): string {
@@ -237,7 +236,7 @@ function failTurn(draft: LogDraft, at: number, offset: number, evidence: Failure
   draft.terminal = true
   draft.completion = null
   draft.status = 'error'
-  pushStep(draft, { id, at, action: 'command', label, status: 'error', ...(raw && { note: `${label}：${raw}` }) })
+  pushStep(draft, { id, at, action: 'command', label, status: 'error', terminalError: true, ...(raw && { note: `${label}：${raw}` }) })
   draft.failure = { id: 'failure:' + id, kind: 'error', at, stepId: id, label, timeRecorded: draft.currentTimeRecorded,
     ...(draft.sources.record && { sourceCwd: draft.sources.record }) }
 }
@@ -257,7 +256,7 @@ function completeTurn(draft: LogDraft, at: number, normal = true) {
 
 function sameActivity(previous: MonitorStep | undefined, step: MonitorStep): boolean {
   return previous?.status === step.status && previous.action === step.action && previous.label === step.label &&
-    previous.callId === step.callId && previous.labelIsPlaceholder === step.labelIsPlaceholder && previous.command === step.command && previous.note === step.note
+    previous.callId === step.callId && previous.labelIsPlaceholder === step.labelIsPlaceholder && previous.command === step.command && previous.note === step.note && previous.terminalError === step.terminalError
 }
 
 function rememberPriorStep(draft: LogDraft, id: string, previous: MonitorStep | undefined): void {
@@ -357,9 +356,25 @@ function outputText(value: unknown): string {
   return firstFilled(key => textOf(body[key]), ['text', 'content', 'output'])
 }
 
+function readPreview(content: string) {
+  let preview = content
+  if (content.length > 96) {
+    // 旧预览先截原文再折叠空白，凑满第 97 个码元就能确定省略号。
+    let line = ''
+    for (const [word] of clipText(content).matchAll(/\S{1,97}/gu)) {
+      line += (line ? ' ' : '') + word
+      if (line.length > 96) break
+    }
+    // 空字符串会让详情表直接跳过这一行。
+    preview = line.length > 96 ? line.slice(0, 96) + '…' : line || ' '
+  }
+  // 切片可能引用整条记录，按原 UTF-16 码元复制也能保留截在代理对中间的结果。
+  return preview.split('').join('')
+}
+
 function rememberRead(draft: LogDraft, path: string, content: string, at: number): void {
   if (content === '') return
-  const next = { path, name: fileName(path), content: clipText(content), at }
+  const next = { path, name: fileName(path), content: readPreview(content), at }
   const index = draft.reads.findIndex(item => item.path === path)
   if (index >= 0) draft.reads[index] = next
   else draft.reads.push(next)
@@ -384,16 +399,8 @@ function isLogFile(name: string): boolean {
   return /\.jsonl$/iu.test(name) || /^rollout-/iu.test(name)
 }
 
-function isOnlyPath(value: string): boolean {
-  return value !== '' && !/\s/u.test(value) && (value.includes('/') || value.includes('\\'))
-}
-
-function isContextDump(text: string): boolean {
-  const head = text.trim().slice(0, 64).toLowerCase()
-  for (const marker of ['<environment_context', '<permissions', '# agents.md']) {
-    if (head.startsWith(marker)) return true
-  }
-  return false
+export function isOnlyPath(value: string): boolean {
+  return !/[\s<>]/u.test(value) && (value.includes('/') || value.includes('\\'))
 }
 
 /** How many characters of a conversation name the monitor shows. */
@@ -403,9 +410,9 @@ export const CONVERSATION_TITLE_MAX = 24
 const FULL_PATH = /(?<![\w./~-])(?:~|\/(?:Users|home|root|private|tmp|var|opt|etc|usr|Applications|Volumes|Library))(?:\/[^\s/<>，。；：、（）()「」'"`]+)*\/([^\s/<>，。；：、（）()「」'"`]+)\/?/gu
 
 /**
- * 取标题的第一句话，最多显示 {@link CONVERSATION_TITLE_MAX} 个字符。
+ * 取标题的第一句话，最多显示 max 个字符；截短了末尾写「…」，不让人以为话就说到这里。
  */
-export function abbreviateConversation(text: string): string {
+export function abbreviateConversation(text: string, max = CONVERSATION_TITLE_MAX): string {
   // 先去掉密钥再截短，截到一半的网址密码就认不出来了。
   const safe = safeToolText(text.slice(0, 4000))
   // 完整路径只留最后一段：标题只有二十来个字，路径会把真正要说的事全挤掉。
@@ -413,8 +420,8 @@ export function abbreviateConversation(text: string): string {
   if (flat === '') return ''
   const end = flat.search(/[。！？；]/u)
   const clause = end > 0 ? flat.slice(0, end) : flat
-  if (clause.length <= CONVERSATION_TITLE_MAX) return clause
-  return clause.slice(0, CONVERSATION_TITLE_MAX)
+  if (clause.length <= max) return clause
+  return clause.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…'
 }
 
 /** 取第一行有效名称，跳过路径、日志名和工作目录名。 */
@@ -431,8 +438,8 @@ function titleFrom(text: string, cwd: string): string {
   return ''
 }
 
-function promptTitle(text: string, cwd: string): string {
-  const plain = text.replace(/<\/?[A-Za-z_][\w:-]*>/gu, '\n')
+function promptTitle(text: string, cwd: string, agent: MonitorAgent): string {
+  const plain = agent === 'codex' ? text : text.replace(/<\/?[A-Za-z_][\w:-]*>/gu, '\n')
   // Codex 附件提问只用请求正文命名，显式会话名不按提问格式拆分。
   const attachmentHeader = /^\s*# Files mentioned by the user:[ \t]*(?:\r?\n|$)/iu
   const requestHeader = /^## My request:[ \t]*(?:\r?\n|$)/imu
@@ -483,11 +490,11 @@ function rememberUser(draft: LogDraft, message: string): void {
 function rememberPrompt(draft: LogDraft, message: string): void {
   if (draft.prompt !== '') return
   const text = humanText(message, draft.agent)
-  if (text === '' || isContextDump(text)) return
+  if (text === '' || (draft.agent !== 'codex' && isContextDump(text))) return
   storePrompt(draft, text)
 }
 
-function storePrompt(draft: LogDraft, text: string, title = promptTitle(text, draft.cwd)): void {
+function storePrompt(draft: LogDraft, text: string, title = promptTitle(text, draft.cwd, draft.agent)): void {
   draft.prompt = clipText(text)
   if (!draft.titleLocked && title !== '') draft.title = title
 }
@@ -1199,13 +1206,6 @@ function clearUnacknowledgedQuestions(draft: LogDraft) {
   draft.syncQuestions.clear()
 }
 
-function questionReply(text: string): unknown[] | undefined {
-  const match = questionReplyEnvelope.exec(text)
-  if (!match) return
-  const items = parseJson(match[1]!)
-  return Array.isArray(items) ? items : []
-}
-
 const originalQuestions = new WeakMap<NativeQuestion, Omit<NativeQuestion, 'header'>>()
 export function originalNativeQuestion(question: NativeQuestion) {
   return originalQuestions.get(question) ?? question
@@ -1334,7 +1334,7 @@ export function ingestLines(draft: LogDraft, text: string, now: number, liveBoun
     // 有原始字节时按换行字节定位；单独传入的一行才按文字计算字节数。
     let length: number
     if (data) {
-      const newline = index < lines.length - 1 ? data.indexOf(10, lineStart) : data.length
+      const newline = index < lines.length - 1 ? lineBreak(data, lineStart, line.length) : data.length
       length = newline - lineStart
       lineStart = newline + 1
     } else length = logLineBytes(line) - 1

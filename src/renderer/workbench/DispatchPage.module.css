@@ -1,4 +1,4 @@
-/* 调度页：左边群清单，右边一个群的聊天。刻度、等宽字和状态牌沿用左栏用量面板那一套。 */
+/* 调度页共用样式：立项和默认分工共用这里的色板、按钮、状态牌、输入框和分工卡。 */
 .dispatch {
   --ink: var(--dsh-monitor-ink); --muted: var(--dsh-monitor-muted); --edge: var(--dsh-monitor-edge);
   --raised: var(--dsh-monitor-raised); --raised-shadow: var(--dsh-monitor-raised-shadow); --ws: var(--dsh-monitor-workspace);
@@ -13,13 +13,14 @@
   display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; color: var(--ink);
   font: 13px/20px -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', sans-serif;
 }
-/* 夜间：次要灰字和助手名提亮到看得清；气泡比卡片亮一点，不是一块纯黑。 */
+/* 夜间：底色与总览、设置页保持一致；次要灰字和助手名提亮到看得清；气泡和输入框比卡片亮一层，看得出层次。 */
 :global([data-dsh-workbench][data-theme='night']) .dispatch {
+  --raised: var(--dsh-scope-bg);
   --s-dim: rgb(206,205,200); --muted: rgb(222,221,216); --amber: rgb(255,182,70);
   --a-codex: rgb(156,196,255); --a-claude: rgb(252,172,144); --a-ag: rgb(240,178,228); --a-me: rgb(164,218,188);
-  --bubble: color-mix(in srgb, var(--s-ink) 7%, var(--raised)); --on-agent: rgb(10,10,10);
+  --bubble: color-mix(in srgb, var(--s-ink) 9%, var(--raised)); --on-agent: rgb(10,10,10);
 }
-/* 滑出栏和提示盖在整张工作区卡片上（连标题栏），所以让卡片当定位的参照。 */
+/* 浮层和提示盖在整张工作区卡片上（连标题栏），所以让卡片当定位的参照。 */
 :global([data-dsh-workbench][data-monitor]) > section:has(> .dispatch) { position: relative; }
 .dispatch *, .dispatch *::before, .dispatch *::after { box-sizing: border-box; }
 .dispatch button { font: inherit; color: inherit; cursor: pointer; }
@@ -35,8 +36,6 @@
 .dispatch [data-agent='me'] { --c: var(--a-me); }
 /* 监控台自己说的话：不用哪一家的颜色。 */
 .dispatch [data-agent='monitor'] { --c: var(--s-ink); }
-.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.page { position: relative; display: grid; flex: 1; grid-template-columns: var(--groups, clamp(220px, 27%, 300px)) minmax(0, 1fr); gap: 18px; min-height: 0; padding: 4px 6px 6px; }
 
 .btn { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border: 1px solid var(--s-ink); background: transparent; color: var(--s-ink); font: 12px/18px var(--mono); white-space: nowrap; }
 .dispatch .btn { font: 12px/18px var(--mono); color: var(--s-ink); }
@@ -58,64 +57,22 @@
 .tag[data-s='live'] { border-style: dashed; border-color: var(--s-ink); color: var(--s-ink); }
 .tag:is([data-s='summary'], [data-s='asked'], [data-s='done'], [data-s='look']) { font-weight: 400; }
 :global([data-dsh-workbench][data-theme='night']) .dispatch .tag:is([data-s='summary'], [data-s='asked'], [data-s='done'], [data-s='look']) { border-color: color-mix(in srgb, var(--s-ink) 50%, transparent); }
-.dispatch .stall { flex: none; padding: 0 5px; border: 1px dashed var(--s-run); background: transparent; color: var(--s-run); font: 600 12px/16px var(--mono); white-space: nowrap; }
-.src { display: inline-flex; align-items: center; gap: 6px; font: 12px/16px var(--mono); white-space: nowrap; color: var(--s-dim); }
-.src::before { content: ''; width: 8px; height: 8px; background: var(--c); }
-.src b { color: var(--c); }
-.model { min-width: 0; overflow: hidden; color: var(--s-dim); font: 12px/16px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .ava { display: grid; flex: none; place-items: center; width: 32px; height: 32px; background: var(--c); color: var(--on-agent); font: 600 12px/1 var(--mono); letter-spacing: .02em; }
 .ava[data-agent='me'] { font: 600 13px/1 -apple-system, 'PingFang SC', sans-serif; }
 .ava[data-small] { width: 18px; height: 18px; font-size: 8.5px; letter-spacing: 0; }
 .ava[data-small][data-agent='me'] { font-size: 10px; }
-/* 正在干活：三根高低不一的小竖条。项目里不许有循环动画，所以不动。 */
-.busy { display: inline-flex; flex: none; align-items: flex-end; gap: 2px; height: 10px; color: var(--c, currentColor); }
-.busy i { width: 3px; height: 100%; background: currentColor; transform-origin: bottom; }
-.busy i:nth-child(1) { transform: scaleY(.4); }
-.busy i:nth-child(2) { transform: scaleY(.7); }
 .dispatch .more { display: inline-flex; flex: none; align-items: center; gap: 3px; padding: 0; border: 0; background: transparent; color: var(--s-dim); font: 12px/20px var(--mono); white-space: nowrap; }
 .more svg { width: 10px; height: 10px; }
 .dispatch .more[aria-pressed='true'] { color: var(--s-ink); font-weight: 600; }
 
-/* 左边：群清单 */
-.groups { display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
-.gHead { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; height: 44px; padding: 0 2px 6px; border-bottom: 1px solid var(--s-ink); background: var(--ticks) left bottom / 100% 5px no-repeat; }
-.gHead h2 { font: 600 13px/18px var(--mono); letter-spacing: .08em; }
-.dispatch .gHead .btn { height: 24px; padding: 0 9px; }
-.gHead > span { display: flex; flex: none; gap: 6px; }
-/* 还没有项目时，清单下面的一句说明。 */
-.gNone { margin: 10px 4px 0 12px; color: var(--s-dim); font-size: 13px; line-height: 19px; text-wrap: pretty; }
-/* 群清单拖到最窄时两个按钮还要并排放得下：收掉加号和字距。 */
-@container (max-width: 232px) { .gHead .btn svg { display: none; } .gHead h2 { letter-spacing: 0; } .dispatch .gHead .btn { padding: 0 8px; } }
-.groups ul { display: grid; flex: 1; align-content: start; gap: 4px; min-height: 0; margin-top: 10px; padding: 0 2px 4px 0; overflow-y: auto; }
-/* 还没有项目：清单只占自己的高度，说明紧跟在「项目成立委员会」下面，不沉到底。 */
-.groups[data-none] ul { flex: none; }
-.dispatch .group { display: grid; grid-template-columns: 36px minmax(0, 1fr) max-content; gap: 2px 10px; align-items: center; width: 100%; padding: 10px; border: 2px solid transparent; background: transparent; text-align: start; }
-.dispatch .group[aria-current] { border-color: var(--s-ink); background: var(--raised); box-shadow: var(--raised-shadow); }
-.dispatch .group:focus-visible { outline-offset: -2px; }
-.gAva { display: grid; grid-row: 1 / 3; place-items: center; width: 36px; height: 36px; border: 1px solid var(--s-ink); font: 600 15px/1 -apple-system, 'PingFang SC', sans-serif; }
-.group[aria-current] .gAva { background: var(--s-ink); color: var(--s-bg); }
-.group strong { min-width: 0; overflow: hidden; font-size: 14px; line-height: 20px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.group time { color: var(--s-dim); font-size: 12px; line-height: 20px; }
-.gLast { grid-column: 2 / 4; min-width: 0; overflow: hidden; color: var(--muted); font-size: 13px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
-.gLast b { margin-right: 6px; color: var(--c); font-weight: 500; }
-.group .tag, .gRun { grid-column: 2 / 4; justify-self: start; margin-top: 4px; }
-.gRun { display: inline-flex; align-items: center; gap: 6px; color: var(--s-ink); font: 12px/16px var(--mono); }
-/* 群名和它旁边的数字：有几个问题等你拍板。 */
-.gName { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.count { display: inline-grid; flex: none; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; background: var(--s-run); color: var(--s-bg); font: 600 12px/1 var(--mono); }
-/* 「全部项目」（有委员会时连它一起）和下面的群隔开一道线。 */
-.groups li:is(:first-child:not(:has(+ [data-committee])), [data-committee]) { padding-bottom: 4px; border-bottom: 1px dashed var(--s-rule); }
-.group[data-all] .gAva { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--s-ink) 10%, transparent) 0 2px, transparent 2px 6px); }
-.group[data-all][aria-current] .gAva { background: var(--s-ink); }
-
-/* 右边：一个群 */
-.page[data-only] { grid-template-columns: minmax(0, 1fr); }
-.noStage { color: var(--s-dim); font-size: 13px; line-height: 20px; }
+/* 立项页、默认分工页的外框 */
 .chat { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: 12px; background: var(--raised); box-shadow: var(--raised-shadow); overflow: clip; container-type: inline-size; }
+/* 内容有多有少的几页：框收到内容高，大窗口里不剩一大块白的；放不下时照旧占满、里面滚。 */
+.chat:is([data-committee], [data-fit]) { align-self: start; max-height: 100%; }
 .chat[data-blank] { align-items: center; justify-content: center; gap: 14px; padding: 24px; color: var(--muted); font-size: 14px; text-align: center; }
 .cHead { display: flex; flex: none; align-items: center; gap: 10px; min-height: 48px; margin: 0 20px; padding-bottom: 4px; border-bottom: 1px solid var(--s-ink); background: var(--ticks) left bottom / 100% 5px no-repeat; }
 .cHead h2 { min-width: min(4.5em, 30%); overflow: hidden; font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
-/* 挤的时候文件夹名先让，群名至少留几个字。 */
+/* 挤的时候版本号先让，名字至少留几个字。 */
 .cDir { flex: 0 100 auto; min-width: 40px; overflow: hidden; color: var(--s-dim); font: 12px/18px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 @container (max-width: 560px) { .cHead:has(> .btn) .cDir { display: none; } }
 @container (max-width: 340px) { .cHead h2 { min-width: 2.5em; } .dispatch .cHead { gap: 6px; } }
@@ -123,278 +80,72 @@
 @container (max-width: 520px) { .cHead { flex-wrap: wrap; row-gap: 2px; padding-top: 4px; } .cHead h2 { flex: 1 1 4.5em; } }
 @container (max-width: 340px) { .cHead h2 { flex-basis: 2.5em; } }
 .dispatch .back { display: none; flex: none; place-items: center; width: 28px; height: 28px; margin-left: -6px; padding: 0; border: 0; background: transparent; color: var(--s-ink); }
-/* 分工页在宽屏也要有地方退回聊天。 */
+.dispatch .back:has(em) { grid-auto-flow: column; gap: 4px; width: auto; padding: 0 6px; }
+.dispatch .back em { padding: 0 4px; background: var(--s-run); color: var(--s-bg); font: 600 12px/16px var(--mono); }
+/* 子页标题就几个字，挤的时候后面的项目名先让。 */
+.cHead h2[data-page-title] { flex: none; min-width: 0; }
+/* 分工页在宽屏也要有地方退回。 */
 .dispatch .back[data-always] { display: grid; }
 @container (max-width: 760px) { .cHead > .btn { margin-left: auto; } }
 .cHead > .tag { min-width: 0; }
 .sayAlert[data-s='wait'] { color: var(--s-run); }
-/* 「更多」里 Claude Code 那段对话的上下文用量：一行等宽小字、一条细量条和「压缩」。平时是次要信息，快到上限换琥珀，超了换红。 */
-.ctx { position: relative; display: inline-flex; flex: none; align-items: center; gap: 8px; padding-left: 10px; border-left: 1px solid var(--s-rule); }
-.ctxUse { display: inline-flex; align-items: center; gap: 5px; padding: 3px 0; color: var(--s-dim); font: 12px/18px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
-.ctxUse b { color: var(--s-ink); font-weight: 600; }
-.ctxUse:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
-.ctxBar { display: block; flex: none; width: 44px; height: 3px; margin-left: 3px; background: var(--s-rule); }
-.ctxBar i { display: block; height: 100%; min-width: 1px; background: var(--s-ink); }
-.ctxUse[data-level='near'], .ctxUse[data-level='near'] b, .use[data-level='near'] { color: var(--s-run); }
-.ctxUse[data-level='over'], .ctxUse[data-level='over'] b, .use[data-level='over'] { color: var(--s-err); }
-.use[data-level='over'] { font-weight: 600; }
-.ctxUse[data-level='near'] .ctxBar i { background: var(--s-run); }
-.ctxUse[data-level='over'] .ctxBar i { background: var(--s-err); }
-.dispatch .ctx .btn { height: 24px; padding: 0 9px; }
-/* 停在用量上的说明：鼠标和键盘都能看到。 */
-.ctxTip { position: absolute; z-index: 3; top: calc(100% + 9px); right: 0; display: none; width: max-content; max-width: min(320px, 64cqw); padding: 8px 12px 9px; border: 1px solid var(--s-ink); background: var(--raised); color: var(--ink);
-  font: 13px/20px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif; font-weight: 400; white-space: normal; text-align: start; box-shadow: 0 8px 22px rgb(0 0 0 / 18%); }
-.ctxTip span { display: block; margin-top: 4px; color: var(--s-dim); font: 12px/18px var(--mono); }
-.ctxUse:is(:hover, :focus-visible) .ctxTip, .spent:is(:hover, :focus-visible) .ctxTip { display: block; }
-/* 花掉的用量（「更多」里「今天」、每件事的「用了」）：和上下文同一种小字，自己带着是哪种数的那两个字，不带量条，免得两个数混。超过提醒线换警示色。 */
-.spent { position: relative; display: inline-flex; flex: none; align-items: center; padding: 3px 0; color: var(--s-dim); font: 12px/18px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
-.spent[data-over] { color: var(--s-run); font-weight: 600; }
-.spent:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
-/* 没压成的那句话：贴在群头下面靠右，和按钮在一边。 */
-.ctxNote { flex: none; margin: 6px 20px 0; color: var(--s-err); font-size: 13px; line-height: 18px; text-align: end; }
-.ctxNote[data-quiet] { color: var(--s-dim); }
-@container (max-width: 600px) { .ctxBar { display: none; } }
-/* 刚压完的那句：窄了只写「压缩好了」，从多少到多少看停在上面的说明。 */
-.ctxDoneShort { display: none; }
-@container (max-width: 600px) { .ctxDone { display: none; } .ctxDoneShort { display: inline; } }
-@container (max-width: 400px) { .cHead { gap: 8px; } .ctx { gap: 6px; } }
-/* 群头下面：另有对话也在改这个项目。琥珀色的浅底和左边一道竖线，标题可以点。 */
-.rival { display: flex; flex: none; align-items: flex-start; gap: 6px; margin: 8px 20px 0; padding: 7px 6px 8px 12px; border: 1px solid color-mix(in srgb, var(--amber) 55%, transparent); border-left: 3px solid var(--amber);
-  background: color-mix(in srgb, var(--amber) 12%, var(--raised)); color: var(--ink); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
-.rival > p { flex: 1; min-width: 0; margin: 0; }
-.dispatch .rival > .x { margin: -3px 0 -4px; color: var(--ink); }
-.rival b, .dispatch .rival p button { display: inline-block; max-width: min(22em, 100%); overflow: hidden; vertical-align: bottom; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.dispatch .rival p button { padding: 0; border: 0; background: none; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--amber) 80%, var(--ink)); text-underline-offset: 3px; }
-:global([data-dsh-workbench][data-theme='night']) .dispatch .rival { background: color-mix(in srgb, var(--amber) 14%, var(--raised)); border-color: color-mix(in srgb, var(--amber) 45%, transparent); border-left-color: var(--amber); }
-/* 群外派到这个项目的活：虚线框，标题行可以收起。 */
-.outside { flex: none; margin: 8px 20px 0; border: 1px dashed var(--s-rule); }
-:global([data-dsh-workbench][data-theme='night']) .dispatch .outside { border-color: color-mix(in srgb, var(--s-ink) 45%, transparent); }
-.oHead { display: flex; align-items: center; padding-right: 2px; }
-.dispatch .oHead > button:first-child { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 30px; padding: 0 10px; border: 0; background: transparent; color: var(--s-ink); font: 600 12px/18px var(--mono); text-align: start; }
-.oHead > button:first-child > svg { width: 10px; height: 10px; color: var(--s-dim); }
-.outside[data-open] .oHead > button:first-child > svg { transform: rotate(90deg); }
-.outside ul { max-height: 168px; padding: 2px 0 4px; border-top: 1px dashed var(--s-rule); overflow-y: auto; }
-.dispatch .oRun { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 3px 10px; border: 0; background: transparent; font-size: 13px; line-height: 20px; text-align: start; }
-.dispatch .oRun[aria-pressed='true'] { background: color-mix(in srgb, var(--s-ink) 7%, transparent); }
-.oRun > b { flex: none; color: var(--c); font: 600 12px/18px var(--mono); }
-.oTitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.oReason { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--s-err); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.oRun time { flex: none; color: var(--s-dim); font-size: 12px; }
-@container (max-width: 520px) { .oRun > b, .oRun time { display: none; } }
-/* 成果：每件事的右栏和带成果的消息下面都是这一排小块。 */
-.results { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-width: 100%; }
-.results li { min-width: 0; max-width: 100%; }
-.dispatch .result { display: inline-flex; align-items: center; gap: 6px; max-width: min(260px, 100%); min-height: 26px; padding: 2px 10px 2px 8px; border: 1px solid var(--edge); background: var(--raised); color: var(--s-dim); font-size: 13px; line-height: 18px; text-align: start; }
-:global([data-dsh-workbench][data-theme='night']) .dispatch .result { border-color: color-mix(in srgb, var(--s-ink) 35%, transparent); }
-.result svg { width: 14px; height: 14px; }
-.result span { min-width: 0; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; }
-.mBody > .results { margin-top: 2px; }
-/* 核对结果那条消息末尾的「看逐条结果」。 */
-.dispatch .mLook { height: 24px; margin-top: 4px; padding: 0 10px; background: var(--raised); }
+@container (max-width: 400px) { .cHead { gap: 8px; } }
 
-/* 从总看板点过来的那条消息，气泡外面描一圈，几秒后消失。 */
-.msg:focus { outline: none; }
-.msg[data-reveal] .bubble, .note[data-reveal], .charter[data-reveal] { outline: 2px solid var(--amber); outline-offset: 2px; }
-
-/* 总看板：和群聊同一张卡片，各段从上往下排。 */
-.board { position: relative; flex: 1; display: flex; flex-direction: column; gap: 22px; min-height: 0; padding: 14px 20px 24px; overflow-y: auto; overscroll-behavior: contain; }
-.board > .hint { margin: auto; }
-.board > .hint > div { display: flex; justify-content: center; margin-top: 6px; }
+/* 分段标题 */
 .bSec h3 { display: flex; align-items: center; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--s-ink); font: 600 12px/18px var(--mono); letter-spacing: .08em; }
 .bSec h3::before { content: ''; flex: none; width: 8px; height: 8px; border: 1px solid var(--s-ink); }
 .bSec[data-kind='ask'] h3::before { border-color: var(--s-run); background: var(--s-run); }
 .bSec[data-kind='blocked'] h3::before { border-color: var(--s-err); background: var(--s-err); }
 .bSec[data-kind='running'] h3::before { border-style: dashed; }
 .bSec h3 span { color: var(--s-dim); font-weight: 400; letter-spacing: 0; }
-.bItem { padding: 4px 0; border-bottom: 1px solid var(--edge); }
-.dispatch .bMain { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 2px 10px; align-items: start; width: 100%; padding: 6px 6px; border: 0; background: transparent; text-align: start; }
-.dispatch .bMain:disabled { opacity: 1; }
-.dispatch .bMain[aria-pressed='true'] { background: color-mix(in srgb, var(--s-ink) 7%, transparent); }
-.bMain .ava { grid-row: 1 / 3; margin-top: 1px; }
-.bTop { display: flex; align-items: center; gap: 8px; min-width: 0; font: 12px/18px var(--mono); }
-.bProj { min-width: 0; overflow: hidden; color: var(--ink); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.bWho { flex: none; color: var(--c); }
-.bOut { flex: none; padding: 0 5px; border: 1px dashed var(--s-rule); color: var(--s-dim); font-size: 12px; line-height: 16px; }
-.bTop time { flex: none; margin-left: auto; color: var(--s-dim); font-size: 12px; }
-.bText { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
-.bItem[data-kind='blocked'] .bText { color: var(--ink); }
-.bItem[data-kind='done'] .bText { color: var(--muted); }
-.bAsk { margin: -4px 6px 6px 34px; font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
-.bItem .choices { margin: 2px 0 8px 34px; }
-@container (max-width: 520px) { .bWho { display: none; } .bItem .choices { margin-left: 6px; } }
-/* 看板标题栏的四个视图：和输入框旁的两段切换同一种样子，选中的一段涂实。 */
-.views { display: inline-flex; flex: none; height: 26px; margin-left: auto; border: 1px solid var(--s-rule); }
-.dispatch .views button { padding: 0 10px; border: 0; background: transparent; color: var(--s-dim); font: 12px/18px var(--mono); white-space: nowrap; }
-.dispatch .views button + button { border-left: 1px solid var(--s-rule); }
-.dispatch .views button[aria-selected='true'] { background: var(--s-ink); color: var(--s-bg); font-weight: 600; }
-.dispatch .views button:focus-visible { outline-offset: -2px; }
-:global([data-dsh-workbench][data-theme='night']) .dispatch .views, :global([data-dsh-workbench][data-theme='night']) .dispatch .views button + button { border-color: color-mix(in srgb, var(--s-ink) 55%, transparent); }
-:global([data-dsh-workbench][data-theme='night']) .dispatch .views button:not([aria-selected='true']) { color: var(--s-ink); }
-@container (max-width: 400px) { .dispatch .views button { padding: 0 7px; } .chat[data-board] .cHead { gap: 6px; } }
-/* 每日小结和决定记录：标题栏下面一条不跟着滚（翻日子、搜索），再往下和「现在」同一种分段。 */
-.dPanel { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.dBar { display: flex; flex: none; align-items: center; gap: 6px; min-height: 46px; margin: 0 20px; padding: 8px 0; border-bottom: 1px dashed var(--s-rule); }
-.dBar h3 { min-width: 0; margin-left: 6px; overflow: hidden; font-size: 14px; line-height: 20px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.dispatch .dStep { display: grid; flex: none; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid var(--s-rule); background: transparent; color: var(--s-ink); }
-.dispatch .dStep + .dStep { margin-left: -7px; }
-:global([data-dsh-workbench][data-theme='night']) .dispatch .dStep { border-color: color-mix(in srgb, var(--s-ink) 55%, transparent); }
-.dispatch .dBar > .btn { height: 24px; margin-left: auto; padding: 0 9px; }
-/* 新的一天还没读到：旧内容先留着，淡一点。 */
-.board[aria-busy='true'] { opacity: .5; }
-.dSub { margin-top: 10px; }
-.dSub h4 { display: flex; align-items: center; gap: 8px; padding: 0 6px; font-size: 13px; line-height: 18px; font-weight: 600; }
-.dSub h4 span { color: var(--s-dim); font: 400 12px/18px var(--mono); }
-.dSub[data-kind] h4::before { content: ''; flex: none; width: 7px; height: 7px; border: 1px solid var(--s-ink); }
-.dSub[data-kind='ask'] h4::before { border-color: var(--s-run); background: var(--s-run); }
-.dSub[data-kind='blocked'] h4::before { border-color: var(--s-err); background: var(--s-err); }
-.dSub[data-kind='running'] h4::before { border-style: dashed; }
-.dSub li:last-child > .bItem { border-bottom: 0; }
-.bSec[data-kind='todo'] h3::before { background: var(--s-ink); }
-.dMain .ava { grid-row: auto; margin-top: 2px; }
-.dBody { display: grid; gap: 1px; min-width: 0; }
-.dTop { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.dTop time { flex: none; margin-left: auto; color: var(--s-dim); font-size: 12px; }
-.dGoal { display: -webkit-box; min-width: 0; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 14px; line-height: 21px; font-weight: 600; overflow-wrap: anywhere; }
-.dBody > .bText { color: var(--muted); }
-.dRes { margin: 0 6px 6px 34px; }
-/* 后来已经解决的待办：淡下去，状态牌写明。 */
-.bItem[data-settled] :is(.dGoal, .bText, .bProj, .bWho) { color: var(--s-dim); font-weight: 400; }
-.bItem[data-settled] .ava { opacity: .45; }
-/* 决定记录的搜索框和项目筛选。 */
-.dSearch { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--s-ink); background: var(--ws); color: var(--s-dim); }
-.dSearch:focus-within { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
-.dispatch .dSearch input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); font: 14px/20px -apple-system, 'PingFang SC', sans-serif; outline: none; appearance: none; }
-.dSearch input::placeholder { color: var(--s-dim); }
-.dBar > .pick { flex: 0 1 190px; min-width: 96px; }
-/* 一条决定：问题长的先收到三行，回答加粗、左边一道实线。 */
-.dQ { margin: -2px 6px 6px 34px; font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
-.dQ[data-fold] { max-height: 63px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
-.bItem[data-go] :is(.dQ, .dAns) { cursor: pointer; }
-.dQ .pSay { margin: 0; }
-.dispatch .dMore { margin: -4px 0 6px 34px; }
-.permit.dPermit { margin: 0 6px 8px 34px; }
-.dAns { display: flex; align-items: baseline; gap: 10px; margin: 0 6px 8px 34px; padding: 4px 10px 5px; border-left: 3px solid var(--s-ink); background: color-mix(in srgb, var(--s-ink) 5%, transparent); font-size: 14px; line-height: 22px; font-weight: 600; }
-.dAns b { flex: none; color: var(--s-dim); font: 600 12px/22px var(--mono); }
-.dAns span { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.bItem[data-kind='note'] .dAns { border-left-style: dashed; }
-.dRest { display: flex; justify-content: center; }
-/* 成效：两家并排的一张表，下面是最费的几件活，用量画成横条，都从同一条线起、按最费的那件比长短。 */
-.eTable { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.eTable :is(th, td) { padding: 7px 6px; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 21px; font-weight: 400; text-align: start; vertical-align: baseline; overflow-wrap: anywhere; }
-.eTable tbody th { color: var(--muted); }
-.eTable tbody td { font-weight: 600; font-variant-numeric: tabular-nums; }
-.eTable thead th { color: var(--c); font: 600 12px/18px var(--mono); }
-.eTable thead th > span { display: flex; align-items: center; gap: 8px; }
-.eTable small { margin-left: 8px; color: var(--muted); font-size: 13px; font-weight: 400; white-space: nowrap; }
-.eTable .eNone { color: var(--s-dim); font-weight: 400; }
-.eNote { padding: 8px 6px 0; color: var(--s-dim); font-size: 13px; line-height: 18px; }
-.eSay { padding: 8px 6px 0; font-size: 14px; line-height: 21px; }
-.eUse { display: grid; grid-template-columns: minmax(0, 1fr) minmax(76px, max-content) minmax(72px, max-content); align-items: center; gap: 10px; margin-top: 2px; font: 12px/18px var(--mono); }
-.eUse > i { height: 8px; background: color-mix(in srgb, var(--s-ink) 8%, transparent); }
-.eUse > i > i { display: block; min-width: 2px; height: 100%; background: var(--c); }
-.eUse > b { font-weight: 600; text-align: end; white-space: nowrap; }
-.eUse > span { color: var(--s-dim); white-space: nowrap; }
-@container (max-width: 520px) { .eTable small { display: block; margin-left: 0; } }
-@container (max-width: 400px) { .eTable thead > tr > td { width: 30%; } .eTable thead th > span { gap: 4px; } }
-@container (max-width: 520px) { .dQ, .permit.dPermit, .dAns, .dRes { margin-left: 6px; } .dispatch .dMore { margin-left: 6px; } .dBar > .pick { flex-basis: 120px; } }
-.hint { display: grid; gap: 8px; max-width: 440px; margin: auto; text-align: center; text-wrap: balance; }
-.hint h3 { font-size: 17px; line-height: 24px; font-weight: 600; }
-.hint p { color: var(--muted); font-size: 14px; line-height: 22px; }
-
-.msg { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; align-items: start; }
-.mBody { display: grid; justify-items: start; gap: 3px; min-width: 0; }
-.mWho { display: flex; align-items: center; gap: 8px; min-height: 16px; font: 12px/16px var(--mono); }
-.mWho b { color: var(--c); font-weight: 600; }
-.mWho time { color: var(--s-dim); font-size: 12px; }
-.bubble { max-width: min(700px, 100%); padding: 6px 12px 7px; border: 1px solid var(--edge); background: var(--bubble); font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
-.bubble > div { min-width: 0; }
-.bubble[data-more] { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 0 14px; align-items: end; }
-.msg[data-mine] { grid-template-columns: minmax(0, 1fr) 32px; }
-.msg[data-mine] .ava { grid-column: 2; grid-row: 1; }
-/* 自己的话：时间在气泡左边，气泡和头像顶端对齐。 */
-.msg[data-mine] .mBody { display: flex; grid-column: 1; grid-row: 1; align-items: center; justify-content: flex-end; gap: 8px; padding-left: 42px; }
-.msg[data-mine] .mWho { flex: none; }
-.msg[data-mine] .bubble { padding: 5px 13px; border-color: color-mix(in srgb, var(--a-me) 36%, var(--raised)); background: var(--mine); color: var(--ink); font-size: 15px; line-height: 22px; white-space: pre-wrap; }
-/* 还没送到的那句先淡一点。 */
-.msg[data-wait] .bubble { opacity: .6; }
-.plan { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 1px 14px; margin: 5px 0 3px; padding: 4px 0 4px 10px; border-left: 2px solid var(--s-ink); }
-.plan > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
-.plan dt { color: var(--c); font: 600 12px/21px var(--mono); }
-.msg[data-kind='ask'] .bubble { border-color: var(--s-ink); background: color-mix(in srgb, var(--amber) 15%, var(--raised)); }
-.msg[data-kind='failed'] .bubble { border-color: var(--s-err); }
-/* 用量超线的提醒：和「另有对话在改这个项目」同一种琥珀色浅底和左边竖线。 */
-.msg[data-over] .bubble { border-color: color-mix(in srgb, var(--amber) 55%, transparent); border-left: 3px solid var(--amber); background: color-mix(in srgb, var(--amber) 12%, var(--raised)); }
-/* 分工气泡顶上的目标。 */
-.goal { display: flex; gap: 10px; margin-bottom: 4px; padding-bottom: 4px; border-bottom: 1px dashed var(--s-rule); font-weight: 600; }
-.goal b { flex: none; color: var(--s-dim); font: 600 12px/21px var(--mono); }
-/* 记下的长期要求：居中的一行小字。 */
-.note { align-self: center; max-width: min(560px, 100%); padding: 0 12px; color: var(--s-dim); font: 12px/18px var(--mono); text-align: center; overflow-wrap: anywhere; white-space: pre-wrap; }
-.note:focus { outline: none; }
-.charter { align-self: stretch; margin: 0; border: 1px dashed var(--s-rule); font-size: 13px; line-height: 21px; text-align: start; }
-.charter > summary { display: flex; align-items: center; gap: 6px; padding: 6px 12px; color: var(--s-dim); cursor: pointer; list-style: none; }
-.charter > summary::-webkit-details-marker { display: none; }
-.charter[open] > summary svg { transform: rotate(90deg); }
-.charter > p { margin: 0; padding: 2px 12px 10px 28px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.choices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 9px 0 3px; }
-.dispatch .choices .btn { height: auto; min-height: 28px; padding: 3px 14px; text-align: start; white-space: normal; }
-.choices span { margin-left: 6px; color: var(--s-dim); font-size: 12px; }
-/* 权限询问：两个回答一样醒目，都是线框，不替人选好。 */
-.dispatch .choices[data-even] .btn { border-color: var(--s-ink); background: var(--raised); color: var(--s-ink); font-weight: 600; }
-.choices .pLong { margin-left: 0; color: var(--ink); font-weight: 600; }
-.choices .pLong::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; background: var(--amber); }
-.pSay { margin: 3px 0; white-space: pre-wrap; }
-/* 要做的那一步的原文：等宽、照原样换行、太长在框里滚；没滚到底时底下压一条「下面还有」。 */
-.permit { position: relative; max-width: 100%; margin: 6px 0 2px; border: 1px solid var(--s-ink); background: var(--raised); }
-.dispatch .pHead { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 24px; margin: 0; padding: 0 10px; border: 0; background: var(--ticks) left bottom / 100% 4px no-repeat; color: var(--s-dim); font: 12px/18px var(--mono); text-align: start; }
-.pHead b { flex: none; color: var(--s-ink); font-weight: 600; }
-.pHead svg { flex: none; width: 10px; height: 10px; }
-.pHead[aria-expanded='true'] svg { transform: rotate(90deg); }
-/* 折起时露出的第一行不撑宽气泡：有多宽写多宽，写不下就省略。 */
-.pHead span { flex: 1 1 0; width: 0; min-width: 0; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: pre; }
-.dispatch button.pHead[aria-expanded='false'] { background: none; }
-.permit pre { max-height: 172px; margin: 0; padding: 7px 10px 9px; border-top: 1px solid var(--s-rule); overflow: auto; overscroll-behavior: contain; color: var(--ink); font: 13px/19px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
-.permit pre:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: -2px; }
-.pMore { position: absolute; right: 0; bottom: 0; left: 0; padding: 14px 10px 3px; background: linear-gradient(transparent, var(--raised) 55%); color: var(--s-ink); font: 600 12px/16px var(--mono); text-align: center; pointer-events: none; }
-.pMore::before { content: '↓ '; }
-.bPermit { margin: -2px 6px 8px 34px; }
-.bCard { max-width: 676px; margin: -2px 6px 8px 34px; }
-.bPermit .choices { margin: 8px 0 0; }
-.bAsk .pSay { margin: 0; }
-@container (max-width: 520px) { .bPermit, .bCard { margin-left: 6px; } }
-/* 点选项会按哪个来，和输入框旁选的不一样时才有的一小行。 */
-.asLook { margin: 0 0 3px; color: var(--s-dim); font-size: 12px; line-height: 18px; }
-.bubble[data-live] { border-style: dashed; border-color: var(--s-rule); background: transparent; }
-:global([data-dsh-workbench][data-theme='night']) .dispatch .bubble[data-live] { border-color: color-mix(in srgb, var(--s-ink) 45%, transparent); }
-.liveFoot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 3px; color: var(--s-dim); font: 12px/18px var(--mono); }
-.liveFoot .more { margin-left: auto; }
+/* 小标题这一行最右边的按钮：比字高一点，不能把下面的线往下推。 */
+.bSec h3 > .more { margin: -1px 0 -1px auto; letter-spacing: 0; font-weight: 400; }
 
 /* 分工页：和聊天同一张卡片。三家各一段，每个角色一行，右边选模型和思考强度。 */
 .roles { flex: 1; min-height: 0; padding: 14px 20px 24px; overflow-y: auto; overscroll-behavior: contain; }
-/* 默认分工放在「设置」里时没有左边的群清单，自己占满一页；底色、边框、圆角和虚线跟设置里的卡片一样。 */
+/* 默认分工放在「设置」里，自己占满一页；底色、边框、圆角和虚线跟设置里的卡片一样。 */
 .dispatch[data-solo] { --ink: var(--s-ink); --muted: var(--s-dim); --edge: var(--s-rule); --raised: var(--s-bg); }
-.dispatch[data-solo] > .chat { flex: 1; border: 1px solid var(--s-rule); border-radius: var(--dsw-radius-xl); box-shadow: none; }
+.dispatch[data-solo] > .chat { flex: 0 1 auto; align-self: stretch; border: 1px solid var(--s-rule); border-radius: var(--dsw-radius-xl); box-shadow: none; }
 .dispatch[data-solo] .role { border-bottom-style: dashed; }
-.rIntro { max-width: 660px; color: var(--muted); font-size: 14px; line-height: 22px; text-wrap: pretty; }
+.rCols { display: grid; gap: 22px; align-items: start; }
+.rCols > * { min-width: 0; }
+/* 默认分工：每张卡一样宽，一家占几列由它有几个岗位定。 */
+.rCols[data-by='agent'] { --cols: 1; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 22px 12px; align-items: stretch; margin-top: 14px; }
+@container (min-width: 720px) { .rCols[data-by='agent'] { --cols: 2; } }
+@container (min-width: 940px) { .rCols[data-by='agent'] { --cols: 4; } }
+.rCols[data-by='project'] { margin-top: 14px; }
+.rIntro { max-width: 720px; color: var(--muted); font-size: 14px; line-height: 22px; text-wrap: pretty; }
 .rWait { margin-top: 18px; color: var(--s-dim); font-size: 13px; }
-.rGroup { margin-top: 22px; }
+.rGroup { display: grid; grid-template-rows: auto auto 1fr; grid-template-columns: subgrid; grid-column: span min(var(--n), var(--cols)); align-content: start; }
+.rGroup > * { grid-column: 1 / -1; }
 .rGroup h3 { display: flex; align-items: center; gap: 8px; padding-bottom: 7px; border-bottom: 1px solid var(--s-ink); color: var(--c); font: 600 13px/18px var(--mono); letter-spacing: .02em; }
+.rGroup > ul { display: grid; grid-row: 3; grid-template-columns: subgrid; gap: 12px; margin-top: 12px; }
+/* 排两列时一家占一整行，落单的最后一张也占一整行。 */
+@container (min-width: 720px) and (max-width: 939.98px) {
+  .rGroup, .rGroup > ul > li:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
 .rNone { display: inline-block; margin-top: 10px; padding: 1px 8px; border: 1px dashed var(--s-run); color: var(--s-run); font-size: 13px; line-height: 20px; }
 /* 他自己关掉的不是在等他，不用琥珀色。 */
 .rNone[data-off] { border-color: var(--s-rule); color: var(--s-dim); }
-.role { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 4px 24px; align-items: center; padding: 11px 0 12px; border-bottom: 1px solid var(--edge); }
+.role { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 14px; align-content: start; padding: 14px 16px; border: 1px solid var(--edge); background: color-mix(in srgb, var(--s-ink) 2%, var(--raised)); container-type: inline-size; }
+/* 一张卡自己够宽时，左边写它做什么，右边选模型。 */
+.role > * { grid-column: 1 / -1; }
+@container (min-width: 680px) { .role > .rText { grid-column: 1; } .role > .rPick { grid-column: 2; } }
 .rText h4 { display: flex; align-items: center; gap: 8px; min-height: 20px; font-size: 14px; line-height: 20px; font-weight: 600; }
 .rText h4 > span { display: inline-flex; }
-.rText p { margin-top: 1px; color: var(--muted); font-size: 13px; line-height: 19px; text-wrap: pretty; }
-/* 三格定宽，各行的框上下对齐；没有强度或不用恢复默认的格子空着。 */
-.rPick { display: grid; grid-template-columns: 190px 214px 124px 52px; gap: 8px; align-items: center; }
-.rPick > [data-slot='effort'] { grid-column: 2; }
-.rPick > [data-slot='context'] { grid-column: 3; }
-.rPick > button { grid-column: 4; justify-self: start; }
+.rText p { margin-top: 3px; color: var(--muted); font-size: 13px; line-height: 19px; text-wrap: pretty; }
+/* 卡片内的选择框：模型占整行，思考强度和上限并排，恢复默认放左下角。 */
+.rPick { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: center; }
+.rPick > select.pick { grid-column: 1 / -1; }
+.rPick > .pick { max-width: none; }
+.rPick > [data-slot='effort'] { grid-column: auto; }
+.rPick > [data-slot='context'] { grid-column: auto; }
+.rPick > button { grid-column: 1 / -1; justify-self: start; text-decoration: underline; text-underline-offset: 3px; }
 .rShare { color: var(--s-dim); font: 12px/18px var(--mono); }
-.rNote { grid-column: 2; color: var(--s-err); font-size: 13px; line-height: 18px; }
-/* 「上限」是什么意思：写在第一个上限下面，不把右边那一栏撑宽。 */
-.rHint { grid-column: 2; width: 0; min-width: 100%; color: var(--s-dim); font-size: 12px; line-height: 18px; text-wrap: pretty; }
-.pick { display: flex; align-items: center; min-width: 0; height: 30px; border: 1px solid var(--s-ink); border-radius: 0; background-color: var(--raised); color: var(--s-ink); font: 13px/18px var(--mono); }
+.rNote { grid-column: 1 / -1; color: var(--s-err); font-size: 13px; line-height: 18px; }
+/* 「上限」是什么意思：写在卡片底部，不撑宽选择框。 */
+.rHint { grid-column: 1 / -1; width: auto; min-width: 0; color: var(--s-dim); font-size: 12px; line-height: 18px; text-wrap: pretty; }
+.pick { display: flex; align-items: center; min-width: 0; max-width: 360px; height: 30px; border: 1px solid var(--s-ink); border-radius: 0; background-color: var(--raised); color: var(--s-ink); font: 13px/18px var(--mono); }
 .pick > span { flex: none; padding-left: 10px; color: var(--s-dim); }
 /* 自己画的小三角，日间夜间都跟着字的颜色。 */
 select.pick, .pick > select { appearance: none; margin: 0; padding: 0 26px 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
@@ -409,153 +160,67 @@ select.pick:disabled:not([data-readonly]), .pick[data-off] { opacity: .5; }
 .pick[data-readonly] { border-style: dashed; border-color: var(--s-rule); background-color: transparent; color: var(--ink); }
 select.pick[data-readonly], .pick[data-readonly] > select { background-image: none; padding-right: 10px; }
 :global([data-dsh-workbench][data-theme='night']) .dispatch .pick[data-readonly] { border-color: color-mix(in srgb, var(--s-ink) 45%, transparent); }
-@container (max-width: 964px) {
-  .role { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .rNote { grid-column: 1; }
-  .rHint { grid-column: 1; width: auto; min-width: 0; }
-}
-@container (max-width: 640px) {
-  .rPick { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .rPick > [data-slot='effort'] { grid-column: 2; }
-  .rPick > [data-slot='context'] { grid-column: 1; }
-  .rPick > button { grid-column: 2; }
+@container (max-width: 320px) {
+  .rPick { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* 输入框 */
 .sayAlert { flex: none; margin: 0 20px 6px; color: var(--s-err); font-size: 13px; line-height: 18px; }
-.composer { display: flex; flex: none; align-items: flex-end; gap: 10px; margin: 0 20px 18px; padding: 7px 7px 7px 14px; border: 1px solid var(--s-ink); background: var(--ws); }
+.composer { display: flex; flex: none; flex-wrap: wrap; align-items: flex-end; gap: 6px 8px; margin: 0 20px 18px; padding: 7px; border: 1px solid var(--s-ink); background: var(--ws); }
 .composer:focus-within { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; }
-.dispatch .composer textarea { flex: 1; min-width: 0; height: 30px; max-height: 150px; padding: 3px 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); font: 14px/24px -apple-system, 'PingFang SC', sans-serif; resize: none; outline: none; overflow-y: auto; }
+.dispatch .composer textarea { flex: 1; min-width: 0; height: 30px; max-height: 150px; padding: 3px 0 3px 2px; border: 0; border-radius: 0; background: transparent; color: var(--ink); font: 14px/24px -apple-system, 'PingFang SC', sans-serif; resize: none; outline: none; overflow-y: auto; }
 .composer textarea::placeholder { color: var(--s-dim); }
 .dispatch .composer .btn { height: 30px; }
 /* 回形针、话筒：和输入框同高的小方块；录音中整块变红，带计时，不闪。 */
-.composer { flex-wrap: wrap; gap: 6px 8px; padding-left: 7px; }
-.dispatch .composer textarea { padding-left: 2px; }
 .dispatch .tool { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 6px; min-width: 30px; height: 30px; padding: 0 7px; border: 1px solid transparent; background: transparent; color: var(--s-dim); }
 .tool svg { width: 16px; height: 16px; }
 .dispatch .tool[data-on] { padding: 0 10px; border-color: var(--s-err); background: var(--s-err); color: var(--s-bg); font: 600 12px/18px var(--mono); }
 .tool[data-on] svg { width: 10px; height: 10px; }
-/* 动手做｜只看不改：两段连在一起，选中的一段涂实。只看时输入框换成虚线框。 */
-.look { display: inline-flex; flex: none; height: 30px; border: 1px solid var(--s-rule); }
-.dispatch .look button { padding: 0 9px; border: 0; background: transparent; color: var(--s-dim); font: 12px/18px var(--mono); white-space: nowrap; }
-.dispatch .look button[aria-checked='true'] { background: var(--s-ink); color: var(--s-bg); font-weight: 600; }
-.dispatch .look button:focus-visible { outline-offset: -2px; }
-.look:has([aria-checked='true'][data-look='true']) { border-color: var(--s-ink); }
-:global([data-dsh-workbench][data-theme='night']) .dispatch .look { border-color: color-mix(in srgb, var(--s-ink) 55%, transparent); }
-:global([data-dsh-workbench][data-theme='night']) .dispatch .look button:not([aria-checked='true']) { color: var(--s-ink); }
-.composer[data-look] { border-style: dashed; }
-/* 拖着文件经过：输入框换成虚线框和浅底，正中写松手做什么。 */
 .composer[data-drop] { outline: 2px dashed var(--s-ink); outline-offset: 2px; }
-.dropHint { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; margin: 0; background: color-mix(in srgb, var(--s-ink) 10%, var(--ws)); color: var(--s-ink); font: 600 13px/18px var(--mono); pointer-events: none; }
 /* 待发的附件排在输入框里、文字上方。 */
 .tray { display: flex; flex: 1 0 100%; flex-wrap: wrap; order: -1; gap: 8px; margin: 0; padding: 3px 0 8px 2px; border-bottom: 1px dashed var(--s-rule); }
 .chip { position: relative; display: inline-flex; align-items: center; gap: 7px; max-width: min(240px, 100%); height: 40px; padding: 0 2px 0 9px; border: 1px solid var(--edge); background: var(--raised); color: var(--s-dim); }
 .chip > span { display: grid; min-width: 0; }
-.chip b, .card b { overflow: hidden; color: var(--ink); font-size: 13px; line-height: 17px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.chip small, .card small { color: var(--s-dim); font: 12px/16px var(--mono); }
+.chip b { overflow: hidden; color: var(--ink); font-size: 13px; line-height: 17px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.chip small { color: var(--s-dim); font: 12px/16px var(--mono); }
 .chip[data-wait] { border-style: dashed; opacity: .7; }
 .chip[data-image] { width: 40px; padding: 0; }
 .chip img { width: 100%; height: 100%; object-fit: cover; }
 .dispatch .chip[data-image] .x { position: absolute; top: -7px; right: -7px; width: 18px; height: 18px; border-radius: 50%; background: var(--s-ink); color: var(--s-bg); }
 .chip[data-image] .x svg { width: 8px; height: 8px; }
-/* 消息里发过的附件：图片缩略图固定高度，取图前后不跳；其他文件是卡片。 */
-.sent { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 4px 0; white-space: normal; }
-.sent:only-child { margin-bottom: 3px; }
-.dispatch .shot { display: block; height: 120px; padding: 0; border: 1px solid var(--edge); background: color-mix(in srgb, var(--s-ink) 6%, var(--raised)); overflow: hidden; }
-.shot img { height: 100%; max-width: min(240px, 100%); object-fit: cover; }
-.shot span { display: block; width: 160px; height: 100%; }
-.dispatch .card { display: inline-flex; align-items: center; gap: 9px; max-width: min(260px, 100%); padding: 6px 12px 6px 10px; border: 1px solid var(--edge); background: var(--raised); color: var(--s-dim); text-align: start; }
-.card > span { display: grid; min-width: 0; }
 @container (max-width: 520px) { .composer .btn kbd { display: none; } .dispatch .composer .btn { padding: 0 10px; } }
-/* 窄了：输入框自己占一行，回形针留在左下，话筒、切换和发送靠右。 */
+/* 窄了：输入框自己占一行，回形针留在左下，话筒和发送靠右。 */
 @container (max-width: 520px) { .dispatch .composer textarea { flex-basis: 100%; order: -1; } .composer > .tool:first-of-type { margin-right: auto; } }
-/* 打「@」时弹在输入框上方的三家清单。 */
-.composer { position: relative; }
-.at { position: absolute; left: -1px; bottom: calc(100% + 6px); z-index: 2; min-width: 190px; padding: 4px; border: 1px solid var(--s-ink); background: var(--raised); box-shadow: 0 8px 22px rgb(0 0 0 / 18%); }
-.at li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; color: var(--c); font: 600 12px/18px var(--mono); cursor: pointer; }
-.at li[aria-selected='true'] { background: var(--s-ink); color: var(--s-bg); }
-/* 消息里的 @Codex 用那一家的颜色。 */
+/* 消息里的「@岗位名」用现在负责它的那一家的颜色。 */
 .dispatch ::highlight(dispatch-at-claude) { color: var(--a-claude); }
 .dispatch ::highlight(dispatch-at-codex) { color: var(--a-codex); }
 .dispatch ::highlight(dispatch-at-antigravity) { color: var(--a-ag); }
 
-/* 两种停下确认共用：滑出栏底部的「停下这件活」，群头下面的「都停下」。 */
+/* 确认条和关闭按钮 */
 .confirm { flex: none; padding: 12px 20px 16px; border-top: 1px solid var(--s-ink); background: color-mix(in srgb, var(--s-err) 7%, var(--raised)); }
 .chat > .confirm { margin: 0 20px; padding: 10px 14px 12px; border: 1px solid var(--s-ink); border-top: 0; }
 .confirm p { margin: 0 0 10px; font-size: 14px; line-height: 21px; }
 .confirm p b { display: block; overflow-wrap: anywhere; font-size: 15px; }
 .confirm div { display: flex; gap: 8px; }
-.cTop { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.lFacts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-width: 0; margin: 0; color: var(--s-dim); font: 12px/18px var(--mono); }
 .dispatch .x { display: grid; flex: none; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--s-dim); }
 .x svg { width: 12px; height: 12px; }
 
-/* 点开某件活：右边滑出一栏 */
-.drawer { position: absolute; z-index: 4; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column; width: 440px; max-width: 100%; border-left: 1px solid var(--s-ink); background: var(--raised); box-shadow: -14px 0 34px rgb(0 0 0 / 14%); overflow: hidden; }
-.drawer:focus { outline: none; }
-.drawer > header { padding: 16px 12px 14px 20px; border-bottom: 1px solid var(--s-ink); background: repeating-linear-gradient(90deg, var(--s-rule) 0 1px, transparent 1px 8px) left bottom / 100% 5px no-repeat; }
-.drawer > header > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.drawer h2 { display: -webkit-box; margin: 8px 0 0; overflow: hidden; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -.01em; }
-.drawer > header > .dMeta { flex-wrap: wrap; justify-content: flex-start; gap: 2px 10px; margin-top: 6px; }
-.drawerBody { flex: 1; min-height: 0; padding: 4px 20px 16px; overflow: auto; }
-.facts { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 7px 10px; margin: 12px 0 4px; font-size: 13px; }
-.facts dt { color: var(--s-dim); font: 12px/20px var(--mono); }
-.facts dd { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0; min-width: 0; }
-.span { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: center; gap: 8px; width: 100%; font: 12px/18px var(--mono); }
-.span i { height: 7px; border-inline: 1px solid var(--s-ink); background: repeating-linear-gradient(90deg, var(--s-ink) 0 1px, transparent 1px 4px) center / 100% 100%; }
-.sec { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--edge); }
-.sec:first-child { margin-top: 12px; padding-top: 0; border-top: 0; }
-.sec h3 { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 6px; font: 600 12px/18px var(--mono); letter-spacing: .08em; }
-.sec h3 span { color: var(--s-dim); font-weight: 400; letter-spacing: 0; white-space: nowrap; }
-.sec p { margin: 0; overflow-wrap: anywhere; font-size: 14px; line-height: 23px; }
-.sec .nowBig { font-size: 15px; line-height: 24px; }
-.sec .lFacts { margin-top: 6px; font: 12px/18px var(--mono); }
-.sec .none { color: var(--s-dim); }
-.trail { margin: 0; padding: 0; list-style: none; font-size: 14px; line-height: 21px; }
-.trail li { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 10px; padding: 2px 0; overflow-wrap: anywhere; }
-.trail time { color: var(--s-dim); font: 12px/21px var(--mono); }
-.trail li:first-child { font-weight: 600; }
-/* 任务和回报是 Markdown：正文用页面的字，不显示成对话气泡。 */
+/* 正文 Markdown：用页面的字，不显示成对话气泡。 */
 .md { --dsw-alias-label-primary: var(--ink); --dsw-alias-label-secondary: var(--muted); --dsw-alias-label-tertiary: var(--s-dim); --dsw-alias-label-caption: var(--s-dim); --dsw-alias-border-l1: var(--edge); --dsw-alias-border-l2: var(--edge); --dsw-alias-markdown-inline-code: color-mix(in srgb, var(--s-ink) 8%, transparent); --dsw-alias-markdown-code-block: color-mix(in srgb, var(--s-ink) 6%, transparent); --dsw-alias-markdown-code-block-banner: color-mix(in srgb, var(--s-ink) 6%, transparent); min-width: 0; overflow-wrap: anywhere; }
 .md > div { color: var(--ink); font-size: 14px; line-height: 23px; }
 .md > div > :first-child { margin-top: 0; }
 .md > div > :last-child { margin-bottom: 0; }
 .md p { margin: 6px 0; }
 .md pre { max-width: 100%; overflow: auto; }
-.bubble .md > div { font-size: 14px; line-height: 21px; }
-.bubble .md p { margin: 3px 0; }
-.bubble .md :is(ul, ol) { margin: 3px 0; padding-left: 20px; list-style: revert; }
-.drawerFoot { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--edge); }
-.drawerFoot .stop { margin-left: auto; }
-
-/* 没停下来的一句话提示，停在页面底部正中。 */
-.toast { position: absolute; z-index: 6; left: 50%; bottom: 18px; max-width: calc(100% - 40px); margin: 0; padding: 7px 14px; transform: translateX(-50%); border: 1px solid var(--s-err); background: var(--s-err); color: var(--s-bg); font: 13px/18px var(--mono); box-shadow: 0 8px 22px rgb(0 0 0 / 22%); }
-.toast[data-ok] { border-color: var(--s-ink); background: var(--s-ink); }
 
 @media (max-width: 760px) {
-  /* 左栏已收成图标：群清单和聊天只显示一个，聊天头上有返回。 */
-  .page { grid-template-columns: minmax(0, 1fr); padding-inline: 2px; }
-  .dispatch[data-view='chat'] .groups, .dispatch[data-view='list'] .chat { display: none; }
   .dispatch .back { display: grid; }
-  .cHead, .chat > .confirm, .rival, .outside, .ctxNote { margin-inline: 12px; }
-  .board { padding-inline: 12px; }
-  .dBar { margin-inline: 12px; }
+  .cHead, .chat > .confirm { margin-inline: 12px; }
   .roles { padding-inline: 12px; }
   .composer { margin: 0 12px 12px; }
   .sayAlert { margin-inline: 12px; }
-  .msg[data-mine] .mBody { padding-left: 0; }
 }
 @media (hover: hover) {
-  .dispatch .group:not([aria-current]):hover, .dispatch .oHead > button:first-child:hover, .dispatch button.pHead:hover, .dispatch .oRun:not([aria-pressed='true']):hover, .dispatch .bMain:not(:disabled, [aria-pressed='true']):hover { background: color-mix(in srgb, var(--s-ink) 4%, transparent); }
-  .dispatch .views button:not([aria-selected='true']):hover, .dispatch .look button:not([aria-checked='true'], :disabled):hover, .dispatch .dStep:not([aria-disabled='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); color: var(--s-ink); }
-  .dispatch :is(.gHead, .ctx) .btn:not([aria-pressed='true'], [aria-disabled='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
-  .dispatch .rival p button:hover { text-decoration-thickness: 2px; }
   .dispatch .more:hover { color: var(--s-ink); text-decoration: underline; text-underline-offset: 3px; }
-  .at li:not([aria-selected='true']):hover { background: color-mix(in srgb, var(--s-ink) 6%, transparent); }
   .dispatch .tool:not(:disabled, [data-on]):hover { border-color: var(--s-rule); color: var(--s-ink); }
-  .dispatch :is(.shot, .card, .result):hover { border-color: var(--s-ink); }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .drawer { animation: slideIn 160ms ease-out; }
-  @keyframes slideIn { from { transform: translateX(24px); opacity: 0; } }
 }

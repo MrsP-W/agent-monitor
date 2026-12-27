@@ -94,7 +94,7 @@ describe('WorkbenchShell', () => {
     expect(row('antigravity').textContent).not.toContain('检测到的进程')
     expect(row('claude').textContent).toContain('检测到的进程 2')
     fireEvent.click(row('claude').querySelector('summary')!)
-    expect(row('claude').textContent).toContain('PID 2 · 命令行')
+    expect(row('claude').textContent).toContain('编号\u00a02 · 命令行')
     monitor = { ...monitor, processes: { codex: [], antigravity: [{ pid: 4, kind: 'desktop' }], claude: [] } }
     view.rerender(props())
     expect(row('codex').textContent).not.toContain('检测到的进程')
@@ -243,22 +243,28 @@ describe('WorkbenchShell', () => {
     fireEvent.change(view.getByRole('searchbox'), { target: { value: 'src/sync/watcher.ts' } })
     fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /文件 ·/u })[0]!)
     const editor = view.getByLabelText(zh['editor.label'])
-    fireEvent.click(view.getByRole('tab', { name: zh['monitor.input'] }))
-    expect(editor.textContent).toContain('给 demo-app 加上本机文件监听')
-    expect(editor.textContent).toContain('export const before = 0')
-    fireEvent.click(view.getByRole('tab', { name: zh['monitor.outputPane'] }))
+    // 收到的内容和改过的文件同时列着，不用来回切。
+    const input = view.getByRole('article', { name: zh['monitor.input'] })
+    expect(input.textContent).toContain('给 demo-app 加上本机文件监听')
+    expect(input.textContent).toContain('export const before = 0')
     fireEvent.click(document.querySelector('[data-monitor-region="output"] [data-workbench-open-file="src/sync/watcher.ts"]') as Element)
     expect(editor.textContent).toContain('export const watcher = true')
+    // 两张表头各写各的：收到的内容写从哪来，改过的写哪个文件；写完的文件不再标一句「已记录」。
+    expect([input, document.querySelector('[data-monitor-region="output"]')!].map(node => node.querySelector('th:nth-child(2)')?.textContent)).toEqual([zh['monitor.col.from'], zh['monitor.col.file']])
+    expect(editor.textContent).not.toContain('已记录')
+    // 点开的代码能收起来，收起后光标回到清单里的那个文件。
+    fireEvent.click(view.getByRole('button', { name: zh['monitor.previewClose'] }))
+    expect(view.queryByRole('button', { name: zh['monitor.previewClose'] })).toBeNull()
+    expect(document.activeElement?.getAttribute('data-workbench-open-file')).toBe('src/sync/watcher.ts')
     fireEvent.click(view.getByRole('button', { name: /返回总览/u }))
     expect(document.querySelector('[data-monitor-region="output"]')).toBeNull()
     fireEvent.change(view.getByRole('searchbox'), { target: { value: 'C:\\src' } })
     fireEvent.click(within(view.getByRole('region', { name: zh['monitor.searchResults'] })).getAllByRole('button', { name: /文件 ·/u })[0]!)
     const secondEditor = view.getByLabelText(zh['editor.label'])
     expect(secondEditor.textContent).not.toContain('export const watcher = true')
-    fireEvent.click(view.getByRole('tab', { name: zh['monitor.input'] }))
-    expect(secondEditor.textContent).toContain('export const readwin = 1')
-    expect(secondEditor.textContent).not.toContain('export const before = 0')
-    fireEvent.click(view.getByRole('tab', { name: zh['monitor.outputPane'] }))
+    const secondInput = view.getByRole('article', { name: zh['monitor.input'] })
+    expect(secondInput.textContent).toContain('export const readwin = 1')
+    expect(secondInput.textContent).not.toContain('export const before = 0')
     fireEvent.click(secondEditor.querySelector('[data-workbench-open-file]') as Element)
     expect(secondEditor.textContent).toContain('export const win = 1')
     expect(secondEditor.textContent).not.toContain('export const watcher = true')
@@ -289,7 +295,7 @@ describe('WorkbenchShell', () => {
     const bar = within(view.getByRole('group', { name: zh['monitor.filter'] }))
     expect(bar.getAllByRole('button').map(b => b.dataset.state)).toEqual(['running','running','running','running'])
     fireEvent.click(sourceFilter('Codex'))
-    expect(view.getByRole('button', { name: '其他助手还有 1 个卡点 · 看全部' })).toBeTruthy()
+    expect(view.getByRole('button', { name: '其他助手还有 1 件等你处理 · 看全部' })).toBeTruthy()
     fireEvent.click(sourceFilter('Claude Code'))
     expect(view.getByText('等你批准 · 只能在原窗口处理')).toBeTruthy()
     expect(sourceFilter('Claude Code').textContent).toContain('1')
@@ -316,7 +322,7 @@ describe('WorkbenchShell', () => {
     const view = render(mount([failed, active]))
     const bar = within(view.getByRole('group', { name: zh['monitor.filter'] }))
     expect(sourceFilter('Claude Code').dataset.state).toBe('running')
-    expect(view.getByText('需要关注 · 2')).toBeTruthy()
+    expect(view.getByText('出错 · 2')).toBeTruthy()
 
     const at = now - 30 * 60_000 + 1
     const recent = { ...failed, attentions: [
@@ -325,11 +331,11 @@ describe('WorkbenchShell', () => {
     const sessions = [recent, active]
     view.rerender(mount(sessions))
     expect(sourceFilter('Claude Code').dataset.state).toBe('running')
-    expect(view.getByText('需要关注 · 2')).toBeTruthy()
+    expect(view.getByText('出错 · 2')).toBeTruthy()
     clock.mockReturnValue(now + 1)
     view.rerender(mount(sessions))
     expect(sourceFilter('Claude Code').dataset.state).toBe('running')
-    expect(view.getByText('需要关注 · 2')).toBeTruthy()
+    expect(view.getByText('出错 · 2')).toBeTruthy()
   })
 
   it('keeps an unresolved approval through inferred inactivity until the parser clears the call', () => {
@@ -340,13 +346,13 @@ describe('WorkbenchShell', () => {
       useMonitor={select => select({ running: 0, sessions: [session] })} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />
     const view = render(mount(pending))
     expect(sourceFilter('Claude Code').querySelector('b')).toBeTruthy()
-    expect(view.getByText('需要关注 · 1')).toBeTruthy()
+    expect(view.container.querySelector('[data-attention-menu] > summary')?.textContent).toBe('等你处理 · 1')
     view.rerender(mount({ ...pending, status: 'done' }))
     expect(sourceFilter('Claude Code').querySelector('b')).toBeTruthy()
-    expect(view.getByText('需要关注 · 1')).toBeTruthy()
+    expect(view.container.querySelector('[data-attention-menu] > summary')?.textContent).toBe('等你处理 · 1')
     view.rerender(mount({ ...pending, attentions: [] }))
     expect(sourceFilter('Claude Code').querySelector('b')).toBeNull()
-    expect(view.queryByText(/需要关注 ·/u)).toBeNull()
+    expect(view.container.querySelector('[data-attention-menu]')).toBeNull()
   })
 
   it('调度中心装上时拿到当前数据，从设置回来后也是最新的', () => {
@@ -513,7 +519,7 @@ describe('WorkbenchShell', () => {
     const events = () => [...document.querySelectorAll('[data-monitor-region="events"] [data-event-source]')].map(tag => tag.textContent).sort()
     expect([...rail.querySelectorAll('button[data-agent]')].map(button => button.getAttribute('data-agent'))).toEqual(['codex', 'antigravity', 'claude'])
     expect(card('claude')!.getAttribute('aria-label')).toContain('1 个会话运行中')
-    expect(card('codex')!.getAttribute('aria-label')).toBe('Codex，5 小时额度未提供，本周额度剩余 90%，1 天 0 小时后重置，0 个会话运行中')
+    expect(card('codex')!.getAttribute('aria-label')).toBe('Codex，5 小时额度未提供，本周额度剩余 90%，1 天后重置，0 个会话运行中')
     expect(events()).toEqual(['Claude Code', 'Codex'])
 
     fireEvent.click(card('codex')!)
@@ -798,7 +804,9 @@ describe('WorkbenchShell', () => {
     monitor = { ...monitor, conversations: { [second.sessionId]: second } }; view.rerender(props())
     expect(document.querySelectorAll('[data-focus-message="true"]')).toHaveLength(1)
     expect(document.querySelector('[data-focus-message="true"]')?.textContent).toContain('问题一')
-    expect(view.getByText(zh['monitor.focusPartial'])).toBeTruthy()
+    expect(view.getByText(zh['monitor.focused'])).toBeTruthy()
+    // 单看一个会话，那句提示里没写是哪件事，标题就要留着。
+    expect(log.querySelector('[data-title]')?.textContent).toBe('失败会话')
     const calls = scroll.mock.calls.length
     view.rerender(props()); view.rerender(props())
     expect(scroll).toHaveBeenCalledTimes(calls)
@@ -842,8 +850,8 @@ describe('WorkbenchShell', () => {
     ]
     const monitor: MonitorSnapshot = { running: 0, sessions: [{ id: 's', agent: 'claude', surface: 'cli', title: '同一会话', cwd: '', startedAt: now - 10000, status: 'error', prompt: '', files: [], attention: attentions[1]!, attentions, steps: [{ id: 'fail', at: now - 1000, action: 'command', label: 'npm test', status: 'error' }] }], conversations: { ['s']: { sessionId: 's', limited: false, messages: [{ id: 'u1', role: 'user', text: '较早的问题', at: now - 5000 }, { id: 'u2', role: 'user', text: '较晚的问题', at: now - 2000 }] } } }
     const view = render(<WorkbenchShell t={t} useActivity={selector => selector(idle)} useMonitor={selector => selector(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
-    fireEvent.click(view.getByText('需要关注 · 2'))
-    fireEvent.click(view.getByRole('button', { name: /同一会话 · 等待你的答复/u }))
+    fireEvent.click(view.getByText('等你处理 · 1 · 出错 1'))
+    fireEvent.click(view.getByRole('button', { name: /同一会话 · 等你处理/u }))
     expect(document.querySelector('[data-focus-message="true"]')?.textContent).toContain('较早的问题')
     act(() => window.dispatchEvent(new CustomEvent('dsh:monitor-tray-focus', { detail: { sessionId: 's', issueId: 'failure:b', stepId: 'fail', at: now - 1000 } })))
     expect(document.querySelector('[data-focus-message="true"]')?.textContent).toContain('较晚的问题')
@@ -873,9 +881,9 @@ describe('WorkbenchShell', () => {
     const monitor: MonitorSnapshot = { running: 0, sessions: [{ ...session, attentions: [...attentions, quota(now), quota(now - 6000)] },
       { ...session, id: 'other', attentions: [quota(now - 2000)] }] }
     const view = render(<WorkbenchShell t={t} useActivity={selector => selector(idle)} useMonitor={selector => selector(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
-    fireEvent.click(view.getByText('需要关注 · 5'))
-    const menu = within(view.getByText('需要关注 · 5').closest('details')!)
-    expect(menu.getAllByRole('button', { name: /同一会话 · 等待你的答复/u })).toHaveLength(3)
+    fireEvent.click(view.getByText('等你处理 · 3 · 出错 2'))
+    const menu = within(view.getByText('等你处理 · 3 · 出错 2').closest('details')!)
+    expect(menu.getAllByRole('button', { name: /同一会话 · 等你处理/u })).toHaveLength(3)
     expect(menu.getAllByRole('button', { name: /同一会话 · 额度不足/u }).map(button => button.textContent)).toEqual(
       [now, now - 2000].map(at => new Date(at).toLocaleTimeString('zh-CN', { hour12: false }) + ' · 同一会话 · 额度不足'))
   })
@@ -885,8 +893,8 @@ describe('WorkbenchShell', () => {
     const monitor: MonitorSnapshot = { running: 0, sessions: [{ id: 'ask', agent: 'claude', surface: 'cli', title: '待答复', cwd: '', startedAt: Date.now(), status: 'running', prompt: '', files: [], steps: [], attention: { kind: 'approval', at: 0 } }],
       conversations: { ['ask']: { sessionId: 'ask', limited: false, messages: [{ id: 'u', role: 'user', text: '问题', at: Date.now() }] } } }
     const view = render(<WorkbenchShell t={t} useActivity={selector => selector(idle)} useMonitor={selector => selector(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
-    fireEvent.click(view.getByText('需要关注 · 1'))
-    fireEvent.click(view.getByRole('button', { name: /待答复 · 等待你的答复/u }))
+    fireEvent.click(view.container.querySelector('[data-attention-menu] > summary')!)
+    fireEvent.click(view.getByRole('button', { name: /待答复 · 等你处理/u }))
     expect(view.getByText(zh['monitor.focusNoTime'])).toBeTruthy()
     expect(document.querySelector('[data-focus-message="true"]')).toBeNull()
   })
@@ -980,9 +988,11 @@ describe('WorkbenchShell', () => {
     expect(error.textContent).toContain('项目甲')
     expect(error.textContent).not.toContain('中止的')
     expect(error.textContent).not.toMatch(/\d\d:\d\d/u)
-    expect(view.getByText('需要关注 · 2')).toBeTruthy()
-    // 没关联到会话的进程和会话数分开写。
-    expect(wave.querySelector('[data-dispatch-sources]')!.textContent).toBe('运行中 0另有 1 个进程没关联到会话')
+    expect(view.container.querySelector('[data-attention-menu] > summary')?.textContent).toBe('等你处理 · 1 · 出错 1')
+    // 没匹配到对话的进程计入总运行数，说明放在悬停提示里。
+    const sources = wave.querySelector<HTMLElement>('[data-dispatch-sources]')!
+    expect(sources.textContent).toBe('运行中 1')
+    expect(sources.getAttribute('title')).toContain('其中 1 个没对上对话记录')
     // 日志没记文件名的步骤只写“查看文件”，时间带秒。
     fireEvent.click(view.getByRole('button', { name: '放大查看' }))
     const recent = view.getByRole('region', { name: '最近记录' }).textContent!

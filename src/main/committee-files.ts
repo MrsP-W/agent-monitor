@@ -6,7 +6,24 @@ import { writeFileAtomic } from '../shared/atomic-write/index.ts'
 import { recordWrites } from './write-gate.ts'
 import { maxGroupFileBytes, type GroupAttach, type GroupFile } from '../shared/dispatch.ts'
 import { uuid } from './chat-cli.ts'
-import { detectImageMediaType, type GroupAttachInput } from './groups.ts'
+
+/** 直接给 Claude 看图的单张图片上限。 */
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
+export type GroupAttachInput = { path: string } | { name: string; bytes: Uint8Array }
+
+/** 按文件开头魔数判定是否为可直接给 Claude 看的图片，超过 5 MB 一律按普通文件处理。 */
+export function detectImageMediaType(bytes: Uint8Array, size: number): ImageMediaType | null {
+  if (size <= 0 || size > MAX_IMAGE_BYTES) return null
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png'
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
+    && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return 'image/gif'
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp'
+  return null
+}
 
 export const privateFile = { mode: 0o600, dirMode: 0o700 }
 

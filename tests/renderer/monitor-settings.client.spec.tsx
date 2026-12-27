@@ -105,8 +105,8 @@ it('shows the defaults and recovery notice when saved settings, theme and pins a
   expect(view.getByRole('status').textContent).toBe(warning)
   expect(view.getAllByRole('button', { name: '日间', pressed: true })).toHaveLength(2)
   expect(view.getAllByRole('switch', { checked: true })).toHaveLength(6)
-  fireEvent.click(view.getByRole('switch', { name: '等你确认时提醒' }))
-  await view.findByRole('switch', { name: '等你确认时提醒', checked: false })
+  fireEvent.click(view.getByRole('switch', { name: '等你处理时提醒' }))
+  await view.findByRole('switch', { name: '等你处理时提醒', checked: false })
   expect(view.queryByText(warning)).toBeNull()
 })
 
@@ -135,13 +135,13 @@ it('keeps muted types in attention and removes a hidden source from every overvi
     await act(async () => { fireEvent.click(view.getByRole('switch', { name })) })
   }
   await toggle('出错时提醒')
-  await toggle('等你确认时提醒')
+  await toggle('等你处理时提醒')
   click('总览')
-  expect(view.getByText('需要关注 · 2')).toBeTruthy()
+  expect(view.getByText('等你处理 · 1 · 出错 1')).toBeTruthy()
   await open()
   await toggle('显示 Claude Code')
   click('总览')
-  expect(view.getByText('需要关注 · 1')).toBeTruthy()
+  expect(view.getByText('出错 · 1')).toBeTruthy()
   expect(view.getByText(/1 个会话/u)).toBeTruthy()
   const bar = within(view.container.querySelector('[data-monitor-region="source-status"]') as HTMLElement)
   expect(bar.queryByRole('button', { name: /Claude Code/u })).toBeNull()
@@ -157,7 +157,7 @@ it('keeps muted types in attention and removes a hidden source from every overvi
   expect(view.getByRole('switch', { name: '显示 Claude Code' }).closest('label')!.textContent).toContain('会话 1')
   await toggle('显示 Claude Code')
   click('总览')
-  expect(view.getByText('需要关注 · 2')).toBeTruthy()
+  expect(view.getByText('等你处理 · 1 · 出错 1')).toBeTruthy()
 })
 
 it('额外的 Codex 目录失效时，设置里 Codex 那一行写明要重新选择；没有失效时照常显示检查结果', async () => {
@@ -207,4 +207,12 @@ it('额度、做完和开机打开各有开关，登录项待批准时说明去�
   await waitFor(() => expect(view.queryByText(zh['monitor.option.needsApproval'])).toBeNull())
   fireEvent.click(view.getByRole('button', { name: '查看最新版本' }))
   expect(open).toHaveBeenCalledWith('https://github.com/MrsP-W/agent-monitor/releases/latest')
+})
+
+it('设置里的开关都在文字左边：放右边的话，宽窗口里字和开关隔着一大段空', async () => {
+  const { view, open } = mount()
+  await open()
+  const switches = view.getAllByRole('switch')
+  expect(switches.length).toBeGreaterThanOrEqual(6)
+  for (const one of switches) expect(one.closest('label')!.firstElementChild).toBe(one)
 })

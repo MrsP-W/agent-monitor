@@ -158,3 +158,20 @@ it('事件标题栏变窄时先让出统计，标题不折行，「需要关注�
   expect(of('.cardHint'), '旁边的统计要能收缩、截短，地方先留给标题和关注数').toMatchObject({ 'min-width': '0', overflow: 'hidden' })
   expect(sheet, '卡片窄到 460 以内要藏掉统计，否则关注数会被切掉').toMatch(/@container \(max-width: 460px\) \{[^@]*\.eventCard \.cardHint \{ display: none; \}/u)
 })
+
+it('事件行里的「看原命令」不盖住步骤文字、不靠悬停出现，再窄也要能点到', () => {
+  const sheet = readFileSync('src/renderer/workbench/WorkbenchShell.module.css', 'utf8')
+  const blocks = (pattern: RegExp) => [...sheet.matchAll(pattern)].map(match => match[1]).join('\n')
+  // 悬停规则里不再把按钮叠到步骤文字开头，也不平时透明隐藏。
+  for (const match of sheet.matchAll(/@media \(hover: hover\) \{([\s\S]*?)\n\}/gu)) {
+    expect(match[1], '不要在 hover 里盖住步骤文字或切透明度').not.toContain('.eventCommand')
+  }
+  // 平时按钮自己占一列，跟在步骤文字后面；步骤文字那一列能收窄，放不下时截短的是文字。
+  expect(sheet).toMatch(/^\.eventRow > \.eventCommand > \.stuckLink \{[^}]*grid-area: 1 \/ command;/mu)
+  expect(sheet).toMatch(/^\.eventRow \{[^}]*\[description\] minmax\(0, max-content\) \[command\] auto/mu)
+  const narrow = blocks(/@container \(max-width: 460px\) \{([\s\S]*?)\n\}/gu)
+  expect(narrow, '窄栏里「看原命令」接在步骤文字下面另起一行，不挤占也不跳动').toMatch(/\.eventRow > \.eventCommand > \.stuckLink,\s*\.eventRow\[data-lead\] > \.eventCommand > \.stuckLink \{[^}]*grid-area: auto \/ description \/ auto \/ -1;/u)
+  const tiny = blocks(/@container \(max-width: 300px\) \{([\s\S]*?)\n\}/gu)
+  expect(tiny, '缺少 @container (max-width: 300px) 规则').toContain('.eventTime')
+  expect(tiny, '宽度不到 300 也要保留「看原命令」按钮').not.toContain('.stuckLink')
+})

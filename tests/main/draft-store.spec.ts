@@ -21,7 +21,7 @@ it('重开后各处的草稿原样都在，清空了就没有', async () => {
   expect(await store.read()).toEqual({ drafts: [], letters: [], broken: [] })
   const full = draft('写到一半', { look: true, aside: true, quoted: [[0, 2]], filled: { text: '写到', step: 1 }, files: ['图.png'],
     aim: { id: 'a', key: group, title: '首页', task: 't', unread: true, ask: 'q', apart: true, look: true, seen: ['q'] } })
-  const all: [Place, object][] = [[`say:${group}`, full], [`changes:${group}`, { notes: [{ path: 'a.ts', text: '这里不对' }] }], ['idea', { text: '想做一个书架', files: [randomUUID()] }]]
+  const all: [Place, object][] = [[`say:${group}`, full], [`changes:${group}`, { notes: [{ path: 'a.ts', text: '这里不对' }] }], ['idea', { text: '想做一个书架', files: [randomUUID()] }], ['note:立项', { text: '先只给自己用' }]]
   for (const [place, value] of all) expect(await store.save(place, value)).toBe(true)
   reopen()
   const { drafts, broken } = await store.read()
@@ -34,7 +34,7 @@ it('重开后各处的草稿原样都在，清空了就没有', async () => {
   // 本来就没有的，再清一次也算好了。
   expect(await store.save('idea', null)).toBe(true)
   reopen()
-  expect((await store.read()).drafts.map(item => item.place).sort()).toEqual([`changes:${group}`, `say:${group}`])
+  expect((await store.read()).drafts.map(item => item.place).sort()).toEqual([`changes:${group}`, 'note:立项', `say:${group}`])
 })
 
 it('连着存，留下的一定是最后一次；存完改了手里那份也不影响', async () => {

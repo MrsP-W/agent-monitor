@@ -6,15 +6,12 @@ Report them privately through GitHub: open the [Security tab](https://github.com
 
 Only the latest release is supported. Problems in Codex, Claude Code, Antigravity or CodexBar themselves should go to those projects.
 
-Agent Monitor itself makes only these network requests:
+Agent Monitor itself makes only these two kinds of network requests:
 
 - agent-autoloop on your own Mac, if you configured it.
 - OpenAI, when you enable "帮我解读" and click its button.
-- The site address you entered for a project: while site checks are on, every 10 minutes, right away when the app opens, when your Mac wakes, and when you change the address or turn checks on, and again one minute after a failure; also when you ask it to look again, and when it confirms a release. The address must be http or https without a user name or password. The request is a GET without cookies or sign-in details. Redirects are not followed, and the connection closes once the response headers arrive.
 
-If a site's security certificate arrives incomplete, the built-in browser engine may fetch the missing part from the address written in that certificate. That request does not include the address you entered.
-
-Assistants, command-line tools and project pages opened by Preview make their own requests and are not covered by this list.
+Assistants, command-line tools and the local Gemini helper (Gemini 提问助手) make their own requests and are not covered by this list. The helper is sent only the research question you confirm for a proposal.
 
 ---
 
@@ -24,12 +21,9 @@ Assistants, command-line tools and project pages opened by Preview make their ow
 
 只维护最新版本。Codex、Claude Code、Antigravity 或 CodexBar 本身的问题，请报给对应的项目。
 
-监控台自己只会访问这几处：
+监控台自己只会访问这两处：
 
 - 本机上的 agent-autoloop，配置过才有。
 - OpenAI，只有开启「帮我解读」并点了按钮才有。
-- 你给项目填的那个网址：开着巡检时每 10 分钟一次，打开监控台、电脑醒来、改了网址或刚开巡检时马上一次，打不开时隔 1 分钟再一次；你点「现在看一次」和上线后核实时也会访问。只收 http 或 https 网址，不许带账号密码；只读取，不带 Cookie 和登录信息，不跟着跳转，收到响应头就断开。
 
-网站的安全证书给得不全时，内置的浏览器组件可能会按证书里写的地址去取缺的那一段，这次访问不带你填的网址。
-
-助手、命令行工具和「看效果」打开的项目网页会自己联网，不在这份清单里。
+助手、命令行工具和本机的「Gemini 提问助手」会自己联网，不在这份清单里。立项时，只会把你确认过的调研问题交给「Gemini 提问助手」。

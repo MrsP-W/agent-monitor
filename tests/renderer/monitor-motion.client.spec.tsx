@@ -661,7 +661,7 @@ it('shows everything at once and stays at the top without a single frame under r
   arrive(3)
   expect(view.entering()).toEqual([])
   expect(view.log.scrollTop).toBe(0)
-  expect(view.order().slice(0, 2)).toEqual([undefined, 'a-12'])
+  expect(view.order().slice(0, 2)).toEqual(['a-12', 'a-11'])
   view.log.scrollTop = 100
   fireEvent.scroll(view.log)
   const read = view.reading()
@@ -701,9 +701,9 @@ it('shows the running tool step above the newest entry, then execution without a
   const shown = line()
   expect(line()?.querySelector('[data-agent]')).toBeNull()
   expect(line()?.querySelector('time')).toBeNull()
-  // 几条运行提示排在同一条里，这一条是对话区的第一样东西。
-  expect(view.log.firstElementChild).toBe(line()?.parentElement)
-  expect(view.log.firstElementChild?.nextElementSibling?.getAttribute('data-stream-id')).toBe('a#a-3')
+  // 写在最新一条的标题行里，不另占一行。
+  expect(view.log.firstElementChild?.getAttribute('data-stream-id')).toBe('a#a-3')
+  expect(line()?.closest('[data-stream-id]')).toBe(view.log.firstElementChild)
   expect(view.container.querySelector('[data-monitor-region="events"] [data-event-state="running"]')?.textContent).toBe(zh['monitor.lane.running'])
   show({ status: 'running', openTurnStart: 1, steps: [...earlier, step('two', 215, 'done'), step('three', 220, 'running')] })
   expect(line()?.textContent).toBe('正在执行 · 第 3 步')

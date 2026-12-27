@@ -1,12 +1,13 @@
 import { newerSession, questionOptions, sessionDecisionExpired } from '../../../shared/chat-decision.ts'
 import { maxStreams } from '../../../shared/log-slice.ts'
 import { nativeLabels, type NativeDecision } from '../../../shared/native-decision.ts'
+import { compareLatestOrder, compareWaitingOrder } from '../../../shared/waiting-order.ts'
 import { currentSessionIssues } from './model.ts'
 import type { ChatTask } from '../../../shared/chat.ts'
 import type { MonitorConversation, MonitorMessage, MonitorSession } from './model.ts'
 import { decisionMessage, matchingAutoloopCards, parseAutoloopAsks, waitingQuestion } from './autoloop-messages.ts'
-import { streamId, timelineStream } from './stream.ts'
-import { isDismissed } from './dismissed.ts'
+import { streamId, timelineStream, toolsAt } from './stream.ts'
+import { failurePoint, isDismissed } from './dismissed.ts'
 
 const at = (s: MonitorSession) => s.lastRecordedAt ?? s.steps.at(-1)?.at ?? s.startedAt
 
@@ -89,6 +90,14 @@ export type StuckPoint = {
   options?: readonly string[]
 } & ({ kind: 'native'; native: NativeDecision; session: MonitorSession; decisionId: string } |
   { kind: 'question' | 'request'; native?: never })
+
+/** 跨菜单栏、左栏、调度中心与事件菜单共用的稳定排序标识，保证同一时刻决出同一件。 */
+export function pointSortKey(point: StuckPoint): string {
+  if (point.card) return 'autoloop:' + String(point.card.id).padStart(12, '0')
+  if (point.kind === 'native') return 'native:' + point.session.id + ':' + point.decisionId
+  if (point.kind === 'question') return 'question:' + (point.session?.id ?? '') + ':' + (point.decisionId ?? point.key)
+  return point.key
+}
 
 export function sessionRequests(sessions: readonly MonitorSession[], views: Readonly<Record<string, MonitorConversation>>,
   cards: readonly HubCard[], bindings: ReadonlyMap<string, string | null> = new Map(), retired?: ReadonlyMap<string, HubCard | null>,
@@ -216,11 +225,12 @@ export function stuckPoints(sessions: readonly MonitorSession[], waiting: Readon
       ...(owner && { origin: owner.origin }),
       at: card.createdAt, text: [card.title, card.text].filter(Boolean).join('\n') })
   }
-  return points.sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity))
+  return points.sort((a, b) => compareWaitingOrder({ at: a.at, key: pointSortKey(a) }, { at: b.at, key: pointSortKey(b) }))
 }
 
 /** Menu and tray share explicit terminal failures and the same session questions as the deck. */
-export function sessionIssues(sessions: readonly MonitorSession[], points: readonly StuckPoint[], tasks: readonly ChatTask[], now: number) {
+export function sessionIssues(sessions: readonly MonitorSession[], points: readonly StuckPoint[], tasks: readonly ChatTask[], now: number,
+  hidden?: (readonly [sessionId: string, issueId: string])[]) {
   const latest = new Map<string, ChatTask>()
   for (const task of tasks) {
     const prior = latest.get(task.sessionId)
@@ -258,12 +268,32 @@ export function sessionIssues(sessions: readonly MonitorSession[], points: reado
     if (point?.decisionId) add(session, 'question', { id: point.decisionId, kind: 'approval', at: point.at ?? session.startedAt, ...(point.at === null && { timeRecorded: false }), label: '等你回答' })
   }
   const seen = new Set<string>()
-  return items.sort((a, b) => b.issue.at - a.issue.at).filter(({ session, category, issue }) => {
+  const issueTime = (issue: Issue) => issue.timeRecorded === false || !(issue.at > 0) ? null : issue.at
+  const issueSortKey = (session: MonitorSession, issue: Issue, category: string) =>
+    issue.kind === 'approval'
+      ? (issue.native ? 'native:' : 'question:') + session.id + ':' + (issue.id ?? category)
+      : 'error:' + session.id + ':' + (issue.id ?? issue.stepId ?? category)
+  // 同一会话同一类错误先按最新优先去重，只保留最新一条；随后等待项按等得最久在前、出错项按最新在前排序。
+  const deduped = items.sort((a, b) => compareLatestOrder(
+    { at: issueTime(a.issue), key: issueSortKey(a.session, a.issue, a.category) },
+    { at: issueTime(b.issue), key: issueSortKey(b.session, b.issue, b.category) },
+  )).filter(({ session, category, issue }) => {
     if (issue.kind === 'approval') return true
     const key = JSON.stringify([session.id, category])
     if (seen.has(key)) return false
     seen.add(key)
-    return true
+    // 去重以后再看有没有点过「不用处理」，免得消掉这次又露出同一会话更早的那次。
+    if (!isDismissed(failurePoint(session, issue))) return true
+    if (issue.id !== undefined) hidden?.push([session.id, issue.id])
+    return false
+  })
+  return deduped.sort((a, b) => {
+    if (a.issue.kind !== b.issue.kind) return a.issue.kind === 'approval' ? -1 : 1
+    const keyA = issueSortKey(a.session, a.issue, a.category)
+    const keyB = issueSortKey(b.session, b.issue, b.category)
+    return a.issue.kind === 'approval'
+      ? compareWaitingOrder({ at: issueTime(a.issue), key: keyA }, { at: issueTime(b.issue), key: keyB })
+      : compareLatestOrder({ at: issueTime(a.issue), key: keyA }, { at: issueTime(b.issue), key: keyB })
   })
 }
 
@@ -281,7 +311,7 @@ export function mergedOutput(views: readonly MonitorConversation[]) {
       timelines.set(view.messages, entries)
     }
     return entries.map(entry => {
-      const at = entry.kind === 'message' ? entry.message.at : Math.max(...entry.items.map(item => Math.max(item.call?.at ?? -Infinity, item.result?.at ?? -Infinity)))
+      const at = entry.kind === 'message' ? entry.message.at : toolsAt(entry.items)
       if (at !== null && Number.isFinite(at)) preceding = at
       return { sessionId: view.sessionId, entry, id: streamRowId(view.sessionId, streamId(entry)), order: preceding }
     })

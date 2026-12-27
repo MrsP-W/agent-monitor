@@ -38,7 +38,7 @@ it('通知过一阵再点仍然有反应，点过或关掉后不再留着', asyn
   tray.notifyCodexBar('missing', Date.now())
   await tray.update([], healthy, [issue.sessionId])
   await tray.update([issue], healthy, [issue.sessionId])
-  expect(shown.map(item => item.title)).toEqual(['等你决定', '没装 CodexBar', 'Codex'])
+  expect(shown.map(item => item.title)).toEqual(['等你处理', '没装 CodexBar', 'Codex'])
   await collect()
   expect(shown.map(item => item.ref.deref() !== undefined)).toEqual([true, true, true])
   shown[0]!.ref.deref()!.emit('click')

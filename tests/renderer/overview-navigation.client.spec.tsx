@@ -103,7 +103,6 @@ it('会话跨了几天时，详情页的步骤、输入和文件，总览的事�
   const short = ['09:05', ...written.slice(1)]
   expect(days.map(([name]) => rowTime(name + '.ts'))).toEqual(short)
   expect(rowTime('没时间的文件.ts')).toBe('时间未记录')
-  fireEvent.click(view.getByRole('tab', { name: zh['monitor.input'] }))
   expect(days.map(([name]) => rowTime(name + '.md'))).toEqual(short)
   expect(rowTime(zh['monitor.promptName'])).toBe('12/20 09:05')
   click(/返回总览/u)

@@ -53,6 +53,36 @@ async function collect(stage) {
   })
 }
 
+const orca = `Orca
+
+群聊后台改写了以下调度逻辑。
+
+- src/main/rooms/store.ts 和 scheduler.ts 按话题保存岗位会话、登记送达和恢复排队，参考 bot-group-member-sessions.ts、bot-group-delivery.ts 和 bot-group-recovery.ts。
+- src/main/rooms/content.ts 和 scheduler.ts 过滤代码与引用、按回答去重接力、停下后阻断接力，参考 bot-group-mentions.ts 和 bot-group-mention-handoffs.ts。
+- src/main/rooms/scheduler.ts 记录插话承接关系，参考 bot-group-continued-turns.ts。
+
+MIT License
+
+Copyright (c) 2026 Lovecast Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`
+
 async function main() {
   const check = process.argv[2] === '--check'
   if (process.argv.length !== (check ? 3 : 2)) throw new Error('用法：' + command + ' [--check]')
@@ -96,7 +126,7 @@ async function main() {
       '\n请在 licenses/<包名>@<版本>/ 补齐上游许可原文后运行 ' + command)
   const sorted = [...sections.values()].sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : a.version.localeCompare(b.version, 'en'))
-  const content = '第三方运行时依赖许可\n\n' + sorted.map(entry => entry.text).join('\n\n') + '\n'
+  const content = '第三方运行时依赖许可\n\n' + [...sorted.map(entry => entry.text), orca].join('\n\n') + '\n'
   const output = join(root, 'THIRD_PARTY_NOTICES')
   if (check) {
     if (!existsSync(output) || read(output) !== content)

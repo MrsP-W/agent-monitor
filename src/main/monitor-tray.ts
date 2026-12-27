@@ -7,12 +7,12 @@ import {
   type FailedSessions, type NativeKind, type OpenSession, type SessionAttentionReport, type SessionCompletionReport, type SessionFocus,
 } from '../shared/native-decision.ts'
 import { quotaAlertKeys, usageStale, type UsageReport } from '../shared/usage-alerts.ts'
+import { compareLatestOrder, compareWaitingOrder } from '../shared/waiting-order.ts'
 import { usageNotification } from './usage-alerts.ts'
 import { showNotice } from './notice.ts'
 import type { Waiting } from './reminders.ts'
 import type { CodexBarProblem } from './codexbar-recovery.ts'
 import { sessionDecisionExpired, sessionDecisionLifetime } from '../shared/chat-decision.ts'
-import type { BoardItem } from '../shared/dispatch.ts'
 import { randomUUID } from 'node:crypto'
 import { codexHomeCandidates, PRINT_FLUSH_MS, type ListedLog } from './generation-monitor.ts'
 import { homedir } from 'node:os'
@@ -510,8 +510,8 @@ function truncate(text: string, limit: number): string {
 function menuLabel(issue: TrayIssue, ordinal: number, suffix = ''): string {
   const source = names[issue.source]
   const subject = issue.nativeKind ? issue.question || nativeLabels[issue.nativeKind]
-    : issue.summary ? `${issue.kind === 'approval' ? '待答复' : '出错'}：${issue.summary}`
-    : (issue.kind === 'approval' ? '待答复 ' : '出错 ') + ordinal
+    : issue.summary ? `${issue.kind === 'approval' ? '等你处理' : '出错'}：${issue.summary}`
+    : (issue.kind === 'approval' ? '等你处理 ' : '出错 ') + ordinal
   const limit = 40 - suffix.length
   const projectLimit = limit - source.length - 6 - Math.min(10, Array.from(subject).length)
   return truncate([source, issue.project && truncate(issue.project, Math.max(1, projectLimit)), subject].filter(Boolean).join(' · '), limit) + suffix
@@ -604,10 +604,9 @@ export class MonitorTray {
   private homesAwaitingScan: string[] = []
   private expiry: ReturnType<typeof setTimeout> | undefined
   private signature = '[]'
-  private pending: readonly Pick<AutoloopCard, 'id' | 'title'>[] = []
-  private groupAsks: { key: string; label: string }[] = []
-  private cases: { key: string; label: string }[] = []
-  private get asks() { return this.disabled.includes('claude') ? [] : [...this.groupAsks, ...this.cases] }
+  private pending: readonly { id: number; title: string; createdAt?: number | null }[] = []
+  private cases: { key: string; label: string; sortKey: string; at?: number }[] = []
+  private get asks() { return this.disabled.includes('claude') ? [] : this.cases }
   private readonly reportedQuotas = new Map<string, { resetsAt: number | undefined; reportedAt: number }>()
   private usageWasFresh = false
   private staleReportAt: number | undefined
@@ -817,11 +816,15 @@ export class MonitorTray {
     const first = issues[0]!
     const source = names[first.source] + (first.project ? ' · ' + first.project + ' ' : '')
     const title = first.project ? `${names[first.source]} · ${first.project}` : names[first.source]
+    const waitCount = issues.filter(issue => issue.kind === 'approval').length
+    const errorCount = issues.length - waitCount
     const body = issues.length === 1
       ? first.kind === 'approval'
-        ? (first.summary ? `等你答复：${first.summary}` : '需要答复')
-        : (first.summary ? `出错了：${first.summary}` : '需要关注')
-      : `${issues.length} 项需要关注`
+        ? (first.summary ? `等你处理：${first.summary}` : '等你处理')
+        : (first.summary ? `出错了：${first.summary}` : '出错了')
+      : waitCount && errorCount ? `${waitCount} 件等你处理 · ${errorCount} 项出错`
+      : waitCount ? `${waitCount} 件等你处理`
+      : `${errorCount} 项出错`
     const options = first.nativeKind
       ? { title: source + '在' + nativeLabels[first.nativeKind], body: first.question || '打开原会话处理' }
       : { title, body }
@@ -900,25 +903,20 @@ export class MonitorTray {
     else if (!result?.ok) this.focus({ ...current, openFailed: true })
   }
   /** Unanswered agent-autoloop cards: counted in the menu bar and listed first in the menu. */
-  setPending(cards: readonly Pick<AutoloopCard, 'id' | 'title'>[]): void {
-    const next = cards.map(({ id, title }) => ({ id, title }))
+  setPending(cards: readonly (Pick<AutoloopCard, 'id' | 'title'> & { createdAt?: number | null })[]): void {
+    const next = cards.map(({ id, title, createdAt }) => ({ id, title, ...(createdAt !== undefined && { createdAt }) }))
     if (JSON.stringify(next) === JSON.stringify(this.pending)) return
     this.pending = next
     this.render()
   }
-  /** 一个群可能有好几题，每题在菜单里占一行；另开的事显示「群名 · 事名」并跳去那件事。 */
-  setGroupAsks(asks: readonly Pick<BoardItem, 'project' | 'projectName' | 'thing' | 'text'>[]): void {
-    const next = asks.map(({ project, projectName, thing, text }) => {
-      const name = thing ? `${projectName} · ${thing.title}` : projectName
-      return { key: thing?.key ?? project, label: truncate(`${truncate(name, 24)}：${text}`, 40) }
-    })
-    if (JSON.stringify(next) === JSON.stringify(this.groupAsks)) return
-    this.groupAsks = next
-    this.render()
-  }
   /** 立项里等他动手的，和提醒是同几条，字用提醒的标题；key 点了去那份立项书。 */
-  setCases(cases: readonly Pick<Waiting, 'key' | 'title'>[]): void {
-    const next = cases.map(({ key, title }) => ({ key, label: truncate(title, 40) }))
+  setCases(cases: readonly (Pick<Waiting, 'key' | 'title'> & { id?: string; at?: number })[]): void {
+    const next = cases.map(({ id, key, title, at }) => ({
+      key,
+      label: truncate(title, 40),
+      sortKey: 'case:' + (id ?? key),
+      ...(at !== undefined && { at }),
+    }))
     if (JSON.stringify(next) === JSON.stringify(this.cases)) return
     this.cases = next
     this.render()
@@ -929,7 +927,7 @@ export class MonitorTray {
    */
   announce(cards: readonly Pick<AutoloopCard, 'id' | 'title'>[]): void {
     if (!cards.length || this.muted || !Notification.isSupported()) return
-    for (const card of cards) showNotice({ title: '等你决定', body: card.title }, () => this.openCard(card.id))
+    for (const card of cards) showNotice({ title: '等你处理', body: card.title }, () => this.openCard(card.id))
   }
   changeHomes(roots: readonly string[], disabled: readonly MonitorSwitch[], added: readonly string[] = []) {
     this.homesAwaitingScan = this.homesAwaitingScan.filter(path => !roots.includes(path))
@@ -968,44 +966,84 @@ export class MonitorTray {
     this.render()
   }
   private render(): void {
-    const ordinary = this.issues.filter(issue => !issue.nativeKind)
-    const attention = ordinary.length
-    const visible = new Set(ordinary.slice(0, 30))
-    const more = attention > visible.size ? `还有 ${attention - visible.size} 项，打开监控台查看` : ''
-    const decisions = this.pending.length + this.asks.length + this.issues.length - attention
-    const waiting = decisions ? `等你决定 · ${decisions}` : ''
-    this.tray.setTitle(waiting ? waiting + (attention ? ` · 关注 ${attention}` : '') : this.issues.length ? String(this.issues.length) : '')
-    this.tray.setToolTip(['Agent 监控台', waiting, attention ? `${attention} 项需要关注` : ''].filter(Boolean).join(' · '))
+    const approvals = this.issues.filter(issue => issue.kind === 'approval')
+    const errors = this.issues.filter(issue => issue.kind === 'error')
+    const attention = errors.length
+    const sortedErrors = [...errors].sort((a, b) => compareLatestOrder(
+      { at: a.timeRecorded === false ? null : a.at, key: 'error:' + a.sessionId + ':' + (a.issueId ?? a.stepId ?? '') },
+      { at: b.timeRecorded === false ? null : b.at, key: 'error:' + b.sessionId + ':' + (b.issueId ?? b.stepId ?? '') },
+    ))
+    const visibleErrors = sortedErrors.slice(0, 30)
+    const more = attention > visibleErrors.length ? `还有 ${attention - visibleErrors.length} 项，打开监控台查看` : ''
+    const decisions = this.pending.length + this.asks.length + approvals.length
+    const waiting = decisions ? `等你处理 · ${decisions}` : ''
+    this.tray.setTitle(waiting ? waiting + (attention ? ` · 关注 ${attention}` : '') : attention ? String(attention) : '')
+    this.tray.setToolTip(['Agent 监控台', waiting, attention ? `${attention} 项出错` : ''].filter(Boolean).join(' · '))
     if (process.env.DSH_MONITOR_TEST_MARKERS === '1') console.log('DSH_TRAY_STATE ' + JSON.stringify({ count: this.issues.length, bounds: this.tray.getBounds(), displays: screen.getAllDisplays().map(display => display.bounds) }))
+    type WaitingRow =
+      | { at?: number | null; sortKey: string; kind: 'card'; card: { id: number; title: string } }
+      | { at?: number | null; sortKey: string; kind: 'ask'; ask: { key: string; label: string } }
+      | { at?: number | null; sortKey: string; kind: 'issue'; issue: TrayIssue }
+    const orderedWaiting: WaitingRow[] = [
+      ...this.pending.map(card => ({
+        at: card.createdAt ?? null,
+        sortKey: 'autoloop:' + String(card.id).padStart(12, '0'),
+        kind: 'card' as const,
+        card,
+      })),
+      ...this.asks.map(ask => ({
+        at: ask.at ?? null,
+        sortKey: ask.sortKey,
+        kind: 'ask' as const,
+        ask,
+      })),
+      ...approvals.map(issue => ({
+        at: issue.timeRecorded === false ? null : issue.at,
+        sortKey: (issue.nativeKind ? 'native:' : 'question:') + issue.sessionId + ':' + (issue.issueId ?? ''),
+        kind: 'issue' as const,
+        issue,
+      })),
+    ].sort((a, b) => compareWaitingOrder({ at: a.at, key: a.sortKey }, { at: b.at, key: b.sortKey }))
     const occurrences = new Map<TraySource, number>()
     const labels = new Map<string, number>()
     const shortIds = new Map<string, number>()
-    const rows = this.issues.filter(issue => issue.nativeKind || visible.has(issue)).map(issue => {
+    const shownIssues = [
+      ...orderedWaiting.flatMap(row => row.kind === 'issue' ? [row.issue] : []),
+      ...visibleErrors,
+    ]
+    const meta = new Map<TrayIssue, { ordinal: number; label: string; short: string | undefined }>()
+    for (const issue of shownIssues) {
       const ordinal = (occurrences.get(issue.source) ?? 0) + 1
       occurrences.set(issue.source, ordinal)
       const label = menuLabel(issue, ordinal)
       labels.set(label, (labels.get(label) ?? 0) + 1)
       const short = shortSessionId(issue.sessionId)
       if (short) shortIds.set(short, (shortIds.get(short) ?? 0) + 1)
-      return { issue, ordinal, label, short }
-    })
-    const cards = [
-      ...this.pending.map(card => ({ label: truncate(card.title, 40), suffix: '', click: () => this.openCard(card.id) })),
-      ...this.asks.map(ask => ({ label: ask.label, suffix: '', click: () => this.openGroup(ask.key) })),
-    ]
-    const items = rows.map(({ issue, ordinal, label, short }) => {
+      meta.set(issue, { ordinal, label, short })
+    }
+    const formatIssue = (issue: TrayIssue) => {
+      const info = meta.get(issue)!
+      let { label } = info
       let suffix = ''
       if (labels.get(label)! > 1) {
-        const id = short && shortIds.get(short) === 1 ? short : [short, ordinal].filter(Boolean).join(' · ')
+        const id = info.short && shortIds.get(info.short) === 1 ? info.short : [info.short, info.ordinal].filter(Boolean).join(' · ')
         suffix = ' · ' + id
-        label = menuLabel(issue, ordinal, suffix)
+        label = menuLabel(issue, info.ordinal, suffix)
       }
       return { label, suffix, click: () => this.openIssue(issue) }
-    })
-    const entries = uniqueMenuItems([...cards, ...items], [waiting, more, '打开监控台', '退出'].filter(Boolean))
+    }
+    const waitingItems = orderedWaiting.map(row =>
+      row.kind === 'card' ? { label: truncate(row.card.title, 40), suffix: '', click: () => this.openCard(row.card.id) }
+      : row.kind === 'ask' ? { label: row.ask.label, suffix: '', click: () => this.openGroup(row.ask.key) }
+      : formatIssue(row.issue),
+    )
+    const errorItems = visibleErrors.map(formatIssue)
+    const entries = uniqueMenuItems([...waitingItems, ...errorItems], [waiting, more, '打开监控台', '退出'].filter(Boolean))
+    const waitEntries = entries.slice(0, waitingItems.length)
+    const errEntries = entries.slice(waitingItems.length)
     this.menu = Menu.buildFromTemplate([
-      ...(waiting ? [{ label: waiting, enabled: false }] : []), ...entries.slice(0, cards.length), ...(cards.length ? [{ type: 'separator' as const }] : []),
-      ...entries.slice(cards.length), ...(more ? [{ label: more, click: this.open }] : []), ...(items.length ? [{ type: 'separator' as const }] : []),
+      ...(waiting ? [{ label: waiting, enabled: false }] : []), ...waitEntries, ...(waitEntries.length ? [{ type: 'separator' as const }] : []),
+      ...errEntries, ...(more ? [{ label: more, click: this.open }] : []), ...(errEntries.length || more ? [{ type: 'separator' as const }] : []),
       { label: '打开监控台', click: this.open }, { type: 'separator' }, { label: '退出', click: this.quit },
     ])
   }

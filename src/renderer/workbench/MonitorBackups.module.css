@@ -1,0 +1,10 @@
+/* 设置里的「记录备份」：沿用设置页的行，只管确认框和说明文字。 */
+.ask { display: grid; gap: 10px; margin: 0 20px 14px; padding: 12px 14px; border: 1px solid var(--dsh-monitor-ink); border-radius: var(--dsw-radius-sm); font-size: 13px; line-height: 21px; }
+.note { margin: 0 20px 10px; color: var(--dsh-monitor-muted); font-size: 12px; line-height: 1.65; }
+.note h4 { margin: 0; color: var(--dsh-monitor-ink); font: inherit; font-weight: 600; }
+.note ul { margin: 0; padding: 0; list-style: none; }
+.note li { position: relative; padding-left: 12px; overflow-wrap: anywhere; }
+.note li::before { position: absolute; top: 8px; left: 0; width: 4px; height: 4px; background: var(--dsh-monitor-muted); content: ''; }
+.ask p { margin: 0; }
+.ask b { display: block; font-weight: 600; }
+.ask div { display: flex; flex-wrap: wrap; gap: 8px; }

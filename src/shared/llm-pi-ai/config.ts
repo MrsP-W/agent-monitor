@@ -61,8 +61,6 @@ export const DEFAULT_IMAGE_OFFLOAD_COUNT_QUANTUM = 10
 export const DEFAULT_REQUEST_IMAGE_BUDGET_COUNT = 20
 /** Default total-pixel budget preserves the complete 2048px normalized attachment. */
 export const DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET = 2048 * 2048
-/** Fallback hard per-image byte cap when the catalog declares none, before sharing the aggregate budget. */
-export const DEFAULT_REQUEST_IMAGE_MAX_BYTES = 1024 * 1024
 
 /** Context capacity assumed for a model neither configuration nor the catalog sizes. */
 export const DEFAULT_CONTEXT_WINDOW = 1_000_000

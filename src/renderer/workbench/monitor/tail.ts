@@ -65,6 +65,11 @@ export function listedReader(host: Pick<MonitorBridge, 'read'>, size: number): P
   } }
 }
 
+/** UTF-8 每个解码后的码元至少占一个字节。跳过这个下界，仍以原始换行字节为准。 */
+export function lineBreak(data: Uint8Array, start: number, characters: number) {
+  return data.indexOf(10, start + characters)
+}
+
 /** 已换行 JSONL 记录的 UTF-8 字节数，只用于手头没有原始字节的单行。纯 ASCII 行直接使用长度。 */
 export function logLineBytes(line: string): number {
   return (/[^\x00-\x7f]/u.test(line) ? encoder.encode(line).length : line.length) + 1
@@ -117,6 +122,7 @@ export function rolloutHeader(prefix: string) {
 
 export const MIDDLE_SCAN_BYTES = 16 * 1024 * 1024
 const MIDDLE_SCAN_MS = 250
+const CONTINUATION_MS = 60
 export const MAX_RECORD_BYTES = 4 * 1024 * 1024
 
 /**
@@ -220,15 +226,17 @@ export class MiddleScan {
 
   /** 每条完整记录只交给访问者一次，跨批保留未换行的片段。 */
   async read(bridge: Pick<MonitorBridge, 'read'>, path: string, end: number, tail: Pick<LogSlice, 'size' | 'version'>,
-    visit: (line: string, offset: number) => boolean | void, continuing = false, onGap?: (offset: number) => void): Promise<'complete' | 'incomplete' | 'limited' | 'pending' | 'failed'> {
+    visit: (line: string, offset: number) => boolean | void, continuing = false, onGap?: (offset: number) => void,
+    sharing = 1): Promise<'complete' | 'incomplete' | 'limited' | 'pending' | 'failed'> {
     if (this.offset >= end) return this.result
     if (!continuing && end - this.offset > MIDDLE_SCAN_BYTES) return 'limited'
-    const deadline = performance.now() + MIDDLE_SCAN_MS
+    const deadline = performance.now() + (continuing ? CONTINUATION_MS / sharing : MIDDLE_SCAN_MS)
     const timeout = Promise.withResolvers<undefined>()
     const timer = setTimeout(() => timeout.resolve(undefined), MIDDLE_SCAN_MS)
     try {
       while (this.offset < end) {
-        const read = bridge.read(path, this.offset, Math.min(MONITOR_READ_MAX, end - this.offset))
+        const requested = Math.min(MONITOR_READ_MAX, end - this.offset)
+        const read = bridge.read(path, this.offset, requested)
         const part = await Promise.race([read, timeout.promise])
         if (part === undefined) return 'limited'
         if (!part?.bytes || (part.sizeBeforeGrowth ?? part.size) < tail.size) return 'failed'
@@ -240,21 +248,23 @@ export class MiddleScan {
         const lines = textOf(part).split('\n')
         const remainder = lines.pop()!
         for (const line of lines) {
-          const after = start + part.data.indexOf(10, this.offset - start) + 1
+          const after = start + lineBreak(part.data, this.offset - start, line.length) + 1
           if (after - this.lineOffset - 1 > MAX_RECORD_BYTES) this.markMissing(onGap)
           else if (visit(this.fragments.length ? this.fragments.join('') + line : line, this.lineOffset)) {
             return this.result
           }
           this.fragments.length = 0
           this.offset = this.lineOffset = after
-          if (performance.now() >= deadline) return 'limited'
+          // 续读时每次跨进程读取都能让出执行权。先用完已取的分片，避免下轮重新传输它的后半段。
+          if (!continuing && performance.now() >= deadline) return 'limited'
         }
         if (nextOffset - this.lineOffset > MAX_RECORD_BYTES) {
           this.fragments.length = 0
           this.markMissing(onGap)
         } else if (remainder) this.fragments.push(remainder)
         this.offset = nextOffset
-        if (this.offset < end && (continuing || performance.now() >= deadline)) return 'limited'
+        // 短读时保留断点。正常分片末尾最多裁掉三个不完整的 UTF-8 字节。
+        if (this.offset < end && ((continuing && part.bytes < requested - 3) || performance.now() >= deadline)) return 'limited'
       }
       if (this.offset !== this.lineOffset) this.markMissing(onGap)
       return this.result
@@ -273,7 +283,7 @@ export async function findWindowHeader(bridge: Pick<MonitorBridge, 'read'>, path
   if (history) for (const line of head.text.split('\n')) {
     if (offset >= end) break
     history(line, offset)
-    const newline = head.data.indexOf(10, offset)
+    const newline = lineBreak(head.data, offset, line.length)
     offset = newline < 0 ? head.data.length + 1 : newline + 1
   }
   const start = head.data.length
@@ -393,16 +403,21 @@ export async function initialWindow(
 }
 
 /**
- * 一轮刷新内共用的读取：同一路径已读到的字节覆盖请求区间时直接切片，不再向主进程要。
+ * 概要逐份读取，只为稍后还要读对话的路径跨文件保留分片。
  * 只在本轮有效，下一轮重新创建，文件在两轮之间增长或改写不会拿到旧字节。
  * 窗口读取按清单快照交付，同一轮内大小和版本不变，切片与重新读取的结果一致。
  * 读取期间文件增长的分片不复用，它的增长标记只属于那一次读取。
  */
-export function tickReader(host: Pick<MonitorBridge, 'read'>): Pick<MonitorBridge, 'read'> {
+export function tickReader(host: Pick<MonitorBridge, 'read'>, keep?: (path: string) => boolean): Pick<MonitorBridge, 'read'> {
+  let current: string | undefined
   const read = new Map<string, { offset: number; max: number; slice: LogSlice }[]>()
   return { async read(path, offset, max) {
     // 不合法的参数照常交给主进程，由它拒绝。
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(max) || max <= 0) return host.read(path, offset, max)
+    if (current !== path) {
+      if (current !== undefined && !keep?.(current)) read.delete(current)
+      current = path
+    }
     for (const entry of read.get(path) ?? []) {
       const { slice } = entry
       const start = offset - entry.offset
@@ -418,7 +433,7 @@ export function tickReader(host: Pick<MonitorBridge, 'read'>): Pick<MonitorBridg
       return { ...slice, data, bytes: data.length }
     }
     const slice = await host.read(path, offset, max)
-    if (slice && !slice.grew) {
+    if (slice && !slice.grew && (current === path || keep?.(path))) {
       const entries = read.get(path) ?? []
       entries.push({ offset, max, slice })
       read.set(path, entries)

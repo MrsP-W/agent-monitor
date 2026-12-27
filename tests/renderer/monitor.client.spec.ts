@@ -5,7 +5,7 @@ import type { MonitorSnapshot, MonitorBridge, MonitorLog } from '../../src/rende
 import { MONITOR_READ_MAX } from '../../src/renderer/workbench/monitor/model.ts'
 import { createDraft as createLogDraft, deleteOldestKey, ingestLines, publishDrafts, quotaSampleTime } from '../../src/renderer/workbench/monitor/parse.ts'
 import { readWindowLines, splitChunk } from '../../src/renderer/workbench/monitor/tail.ts'
-import { pollMonitor, type LogCursor } from '../../src/renderer/workbench/monitor/poll.ts'
+import { logUsage, pollMonitor, type LogCursor } from '../../src/renderer/workbench/monitor/poll.ts'
 import { startMonitor } from '../../src/renderer/workbench/start-monitor.ts'
 import { longQuestion, longRequest } from '../fixtures/conversation-wrappers.ts'
 
@@ -232,7 +232,7 @@ describe('Codex and Antigravity folds', () => {
       type: 'response_item',
       payload: { type: 'function_call', name: 'read_file', arguments: JSON.stringify({ path: 'long.js', content: long }) },
     }), NOW)
-    expect(draft.reads.find(item => item.name === 'long.js')?.content).toHaveLength(80_000)
+    expect(draft.reads.find(item => item.name === 'long.js')?.content).toBe('x'.repeat(96) + '…')
     const published = publishDrafts([draft], NOW)
     expect(published.sessions[0]?.reads?.[0]?.name).toBe('app.js')
     const writeOnly = createDraft({ path: '/tmp/rollout-write.jsonl', product: 'codex' })
@@ -351,7 +351,8 @@ describe('Codex and Antigravity folds', () => {
         },
       }),
     ].join(''), NOW)
-    expect(wrapped.title).toBe(longQuestion.slice(0, 24))
+    // 截短了末尾带省略号，看得出话还没完。
+    expect(wrapped.title).toBe(longQuestion.slice(0, 23) + '…')
     expect(wrapped.title).toHaveLength(24)
     expect(wrapped.title).not.toContain('USER_REQUEST')
     expect(wrapped.title).not.toContain('纪念书签')
@@ -1371,4 +1372,111 @@ it('正常结束的会话超过 50 条时只上报最新的 50 条', async () =>
     expect(completions[0]?.sessionId).toBe('codex:/done-54.jsonl')
     expect(completions[49]?.sessionId).toBe('codex:/done-5.jsonl')
   } finally { stop(); vi.useRealTimers(); vi.unstubAllGlobals() }
+})
+
+it('读取结果独立保存，空白、码元边界和旧截断位置的详情预览逐字一致', () => {
+  const preview = (value: string) => {
+    const text = value.replace(/\s+/gu, ' ').trim()
+    return text.length > 96 ? text.slice(0, 96) + '…' : text
+  }
+  const draft = createDraft({ path: '/demo', product: 'codex' })
+  const inputs = [' \t\n', ' 空  白\n🙂', '汉'.repeat(96), '文'.repeat(95) + '😀',
+    'x'.repeat(95) + '\t\n末', ' '.repeat(79_998) + '尾😀文', '\u3000'.repeat(80_001) + '不可见',
+    '  开头  \n' + '正文 '.repeat(40000)]
+  for (const [i, content] of inputs.entries()) {
+    const path = 'p' + i
+    ingestLines(draft, line({ type: 'response_item', payload: {
+      type: 'function_call', name: 'read_file', arguments: JSON.stringify({ path, content }),
+    } }), NOW)
+    const read = draft.reads[i]!
+    expect(read.path).toBe(path)
+    expect(read.at).toBe(NOW)
+    expect(read.content.length).toBeGreaterThan(0)
+    expect(read.content.length).toBeLessThanOrEqual(97)
+    expect(preview(read.content)).toBe(preview(content.slice(0, 80_000)))
+  }
+})
+
+it('多个大日志同时续读，每份都能推进，半行在追加换行后只解析一次', async () => {
+  const header = line({ type: 'user', timestamp: NOW, message: { content: 'start' } })
+  const middle = line({ type: 'system', pad: 'x'.repeat(100_000) }).repeat(200)
+  const end = line({ type: 'assistant', timestamp: NOW, message: { content: [{ type: 'text', text: 'done' }] } })
+  let bytes = Buffer.from(header + middle + end.slice(0, -4))
+  const paths = ['/one', '/two', '/three']
+  const cache = {}, cursors = new Map<string, LogCursor>()
+  const bridge = {
+    files: async () => paths.map(path => listed({ path, product: 'claude' }, bytes.length)),
+    read: async (_path: string, offset: number, max: number) => {
+      const data = bytes.subarray(offset, offset + max)
+      return { data, bytes: data.length, size: bytes.length, version: String(bytes.length) }
+    }, readText: async () => null,
+  }
+  const scan = () => pollMonitor(bridge, cursors, NOW, undefined, cache)
+  await scan()
+  const progress = paths.map(path => cursors.get(path)!.middle!.scan.position)
+  await scan()
+  for (const [i, path] of paths.entries()) {
+    const pending = cursors.get(path)!.middle
+    if (pending) expect(pending.scan.position).toBeGreaterThan(progress[i]!)
+  }
+  for (let i = 0; i < 4 && paths.some(path => cursors.get(path)!.middle); i++) await scan()
+  expect(paths.every(path => !cursors.get(path)!.middle)).toBe(true)
+  expect((await scan()).failedSessionIds).toEqual(paths.map(path => 'claude:' + path))
+  bytes = Buffer.concat([bytes, Buffer.from(end.slice(-4))])
+  const done = await scan()
+  expect(done.failedSessionIds).toEqual([])
+  expect(done.sessions.map(session => session.replyCount)).toEqual([1, 1, 1])
+  expect(await scan()).toBe(done)
+})
+
+it('清单单项变化只读对应游标，改写、替换、删除和跨日后重算重复用量', async () => {
+  const logs = new Map<string, { file: MonitorLog; data: Buffer }>()
+  const cache = {}, cursors = new Map<string, LogCursor>()
+  let version = 0
+  function set(path: string, product: 'claude' | 'codex', tokens: number, identity = path) {
+    const timestamp = NOW - tokens
+    const data = Buffer.from(product === 'claude'
+      ? line({ type: 'assistant', timestamp, message: { id: 'shared', usage: { input_tokens: tokens } } })
+      : line({ type: 'session_meta', payload: { id: 'shared' } }) + line({ type: 'event_msg', timestamp,
+        payload: { type: 'token_count', info: { total_token_usage: { total_tokens: tokens } } } }))
+    logs.set(path, { data, file: { ...listed({ path, product }, data.length, String(++version)), identity } })
+  }
+  const bridge = {
+    files: async () => Array.from(logs.values(), entry => entry.file),
+    health: async () => ({ claude: 'ok', codex: 'ok', antigravity: 'ok' } as const),
+    read: async (path: string, offset: number) => {
+      const { data, file } = logs.get(path)!
+      return { data: data.subarray(offset), bytes: data.length - offset, size: data.length, version: file.stamp }
+    }, readText: async () => null,
+  }
+  const scan = (now = NOW) => pollMonitor(bridge, cursors, now, undefined, cache)
+  set('/a', 'claude', 90)
+  set('/b', 'claude', 70)
+  set('/c', 'codex', 80)
+  set('/d', 'codex', 60)
+  expect((await scan()).usage).toMatchObject({ claude: { todayTokens: 90 }, codex: { tokens: 80 } })
+  const unchanged = vi.spyOn(cursors.get('/b')!.draft.claudeUsage, Symbol.iterator)
+  logs.delete('/a')
+  set('/a', 'claude', 30)
+  const changed = await scan()
+  expect(unchanged).not.toHaveBeenCalled()
+  expect(changed.usage?.claude?.todayTokens).toBe(70)
+  set('/c', 'codex', 10, 'replacement')
+  expect((await scan()).usage?.codex?.tokens).toBe(60)
+  logs.delete('/b')
+  logs.delete('/d')
+  expect((await scan()).usage).toMatchObject({ claude: { todayTokens: 30 }, codex: { tokens: 10 } })
+  expect((await scan(NOW + 86_400_000)).usage?.claude).toBeUndefined()
+  expect((await scan()).usage?.claude?.todayTokens).toBe(30)
+})
+
+it('logUsage 遇到相同草稿编号时保留会话和消息各自的最大用量', () => {
+  const codex = [100, 25].map(usageTokens => ({ ...createDraft({ product: 'codex', path: 'a' }), usageTokens }))
+  const claude = [50, 30].map(tokens => {
+    const draft = createDraft({ product: 'claude', path: 'b' })
+    draft.claudeUsage.set('m', { at: NOW, tokens })
+    return draft
+  })
+  claude[0]!.claudeUsage.set('n', { at: NOW, tokens: 7 })
+  expect(logUsage([...codex, ...claude], NOW)).toMatchObject({ codex: { tokens: 100 }, claude: { todayTokens: 57 } })
 })

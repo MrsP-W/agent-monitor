@@ -2,7 +2,6 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'n
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { Groups } from '../../src/main/groups.ts'
 import { agreeSteps } from '../../src/main/project-commands.ts'
 import { groupId, ProjectStore, type CheckResult, type ProjectRecords, type Release } from '../../src/main/project-store.ts'
 
@@ -33,11 +32,6 @@ const full: ProjectRecords = {
   reminders: { version: 1, items: { 'ask:1': { since: at, times: 2, last: at }, 'ask:2': { since: at, times: 0 } } },
 }
 const kinds = Object.keys(full) as (keyof ProjectRecords)[]
-
-it('项目编号和群记录的文件名用同一个算法', () => {
-  const keyHash = (Groups.prototype as unknown as { keyHash(key: string): string }).keyHash
-  for (const key of [group, 'thing:1', '中文']) expect(groupId(key)).toBe(keyHash(key))
-})
 
 it.each(kinds)('%s：没有、写全了、坏了、版本更新，四种都认得', async which => {
   expect(await read(which)).toEqual({ state: 'missing' })

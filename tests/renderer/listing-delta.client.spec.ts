@@ -69,13 +69,13 @@ it('只发变化的新版与每次整份的旧版吃同一串日志事件，逐�
     // 每一步之后应有的会话标题、菜单栏文字和累计通知数。
     const events: [() => Promise<unknown>, string[], string, number][] = [
       [async () => {}, ['开始 a', '开始 b'], '', 0],
-      [() => appendFile(path('a'), ask('q1', '继续处理吗？', now + 1)), ['开始 a', '开始 b'], '等你决定 · 1', 1],
-      [() => writeFile(path('c'), ask('q2', '要删掉旧文件吗？', now + 2)), ['开始 a', '开始 b', 'c.jsonl'], '等你决定 · 2', 2],
-      [() => rm(path('b')), ['开始 a', 'c.jsonl'], '等你决定 · 2', 2],
-      [() => rename(path('c'), path('d')), ['开始 a', 'd.jsonl'], '等你决定 · 2', 3],
-      [() => appendFile(path('a'), line({ type: 'user', timestamp: now + 3, message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: '继续' }] } })), ['开始 a', 'd.jsonl'], '等你决定 · 1', 3],
-      [() => writeFile(path('a'), line({ type: 'user', timestamp: now + 4, message: { content: '重写' } })), ['重写', 'd.jsonl'], '等你决定 · 1', 3],
-      [async () => {}, ['重写', 'd.jsonl'], '等你决定 · 1', 3],
+      [() => appendFile(path('a'), ask('q1', '继续处理吗？', now + 1)), ['开始 a', '开始 b'], '等你处理 · 1', 1],
+      [() => writeFile(path('c'), ask('q2', '要删掉旧文件吗？', now + 2)), ['开始 a', '开始 b', 'c.jsonl'], '等你处理 · 2', 2],
+      [() => rm(path('b')), ['开始 a', 'c.jsonl'], '等你处理 · 2', 2],
+      [() => rename(path('c'), path('d')), ['开始 a', 'd.jsonl'], '等你处理 · 2', 3],
+      [() => appendFile(path('a'), line({ type: 'user', timestamp: now + 3, message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: '继续' }] } })), ['开始 a', 'd.jsonl'], '等你处理 · 1', 3],
+      [() => writeFile(path('a'), line({ type: 'user', timestamp: now + 4, message: { content: '重写' } })), ['重写', 'd.jsonl'], '等你处理 · 1', 3],
+      [async () => {}, ['重写', 'd.jsonl'], '等你处理 · 1', 3],
     ]
     const hosts = { fresh, full }
     const state = (key: keyof typeof snapshots) => ({

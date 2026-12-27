@@ -17,7 +17,7 @@ import { CodexConversation, CodexMessageOccurrences, codexHeaderMetadata } from 
 import { hiddenCodexPrompt, isInternal } from './prompt-tags.ts'
 import { claudeUserBlock, visibleUserText, withoutAttachmentHeader } from './fold.ts'
 import { equalFields } from './equal.ts'
-import { findWindowHeader, initialWindow, listedReader, logLineBytes, MIDDLE_SCAN_BYTES, MiddleScan, readCodexHead, readLogTail, readWindowLines } from './tail.ts'
+import { findWindowHeader, initialWindow, lineBreak, listedReader, logLineBytes, MIDDLE_SCAN_BYTES, MiddleScan, readCodexHead, readLogTail, readWindowLines } from './tail.ts'
 import type { LogSlice } from '../../../shared/log-slice.ts'
 import { claudeUserDispatch, markCodexSaid, observeClaudeSource, deleteOldestKey, saidAt, type LogSource, type Speaker } from './parse.ts'
 
@@ -161,7 +161,7 @@ function feed(cursor: ConversationCursor, text: string, data: Uint8Array, start:
   for (const line of text.split('\n')) {
     const offset = nextOffset
     // 行的字节长度直接按原始字节里的换行定位，不再把文字编回字节。
-    const newline = data.indexOf(10, offset - start)
+    const newline = lineBreak(data, offset - start, line.length)
     nextOffset = start + (newline < 0 ? data.length : newline) + 1
     if (!line.trim()) continue
     cursor.line++
@@ -322,7 +322,7 @@ function observeHistory(occurrences: CodexMessageOccurrences, line: string, offs
 async function restoreWindow(bridge: Pick<MonitorBridge, 'read'>, path: string, history: CodexWindowHistory,
   first: NonNullable<Awaited<ReturnType<MonitorBridge['read']>>>, initialSize: number) {
   let header = history.header
-  const replies = history.replies.copyForTail()
+  const replies = await history.replies.copyForTail()
   const tail = await readLogTail(bridge, path, initialSize)
   if (!tail || tail.size < first.size || ('version' in tail && tail.size === first.size && tail.version !== first.version)) return null
   if ('offset' in tail && tail.aligned && history.start <= tail.offset) {
@@ -333,7 +333,7 @@ async function restoreWindow(bridge: Pick<MonitorBridge, 'read'>, path: string, 
     if (status === 'failed') return null
     if (status === 'complete') return { chunk: tail, start: tail.offset, header, replies, latestSize: tail.size }
   }
-  return { chunk: first, start: history.start, header: history.header, replies: history.replies.copyForTail(), latestSize: tail.size }
+  return { chunk: first, start: history.start, header: history.header, replies: await history.replies.copyForTail(), latestSize: tail.size }
 }
 
 const SPOKEN_ANTIGRAVITY = /"(?:USER|USER_INPUT|USER_EXPLICIT|ASSISTANT|MESSAGE|PLANNER_RESPONSE)"/iu
@@ -371,8 +371,8 @@ async function recallWords(bridge: Pick<MonitorBridge, 'read'>, target: Conversa
     // 提问里可能贴着大图，一直读到这一条的换行。
     const lines = first && await readWindowLines(bridge, path, offset, first, 'claude')
     if (!lines) return false
-    const newline = lines.data.indexOf(10)
-    if (newline >= 0) feed(found, lines.complete.slice(0, lines.complete.indexOf('\n')), lines.data.subarray(0, newline), offset)
+    const end = lines.complete.indexOf('\n')
+    if (end >= 0) feed(found, lines.complete.slice(0, end), lines.data.subarray(0, lineBreak(lines.data, 0, end)), offset)
   }
   // 只为看得见，不带来源目录：中间略过的记录可能换过目录，不能拿它当授权。
   const words = <Key>(rows: Iterable<[Key, MonitorMessage]>) => Array.from(rows).filter(([, message]) => isSpoken(message)).map(([key, message]): [Key, MonitorMessage] => {

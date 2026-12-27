@@ -1,3 +1,4 @@
+import { antigravityCwd } from '../renderer/workbench/monitor/antigravity-steps.ts'
 import { createHash } from 'node:crypto'
 import { newerSession, decisionContent, questionOptions, sessionDecisionExpired } from '../shared/chat-decision.ts'
 import { currentSessionIssues } from '../renderer/workbench/monitor/model.ts'
@@ -365,6 +366,58 @@ export class ChatSessions {
     const colon = id.indexOf(':')
     const file = this.monitor()?.discovered.get(id.slice(colon + 1))
     return file && file.product === id.slice(0, colon) && (!file.grant || currentCodexHome(file.grant)) ? file : undefined
+  }
+
+  private readonly directories = new Map<string, { revision: string; cwd?: string }>()
+
+  /** 每份日志只取会话本身的工作目录。子任务不参与交接，也不参与新项目选址。 */
+  private async workingDirectory(path: string, file: Log) {
+    const revision = revisionOf(file), cached = this.directories.get(path)
+    if (cached?.revision === revision) return cached.cwd
+    const claude = file.product === 'claude', name = basename(path, '.jsonl')
+    if (claude && (!uuid(name) || path.includes(sep + 'subagents' + sep) || file.path.includes(sep + 'subagents' + sep))) return
+    let cwd: string | undefined
+    await readChatLog(file, lines => {
+      for (const line of lines) {
+        let row = jsonRow(line)
+        if (!row) continue
+        if (claude) {
+          if (row.isSidechain || row.agentId) return true
+          if (row.sessionId !== name || !['user', 'assistant'].includes(row.type) || row.isMeta) continue
+        } else if (file.product === 'codex') {
+          if (row.type !== 'session_meta' || !row.payload) continue
+          row = row.payload
+          if (codexSurface(row) === 'subagent') return true
+        }
+        const dir = file.product.startsWith('antigravity') ? antigravityCwd(row) : row.cwd
+        if (typeof dir === 'string' && isAbsolute(dir)) { cwd = dir; return true }
+      }
+    })
+    this.directories.set(path, { revision, ...(cwd && { cwd }) })
+    return cwd
+  }
+
+  async folders() {
+    const files = this.monitor()?.discovered
+    if (!files) return []
+    for (const path of this.directories.keys()) if (!files.has(path)) this.directories.delete(path)
+    const dirs: string[] = []
+    for (const [path, file] of files) {
+      const cwd = await this.workingDirectory(path, file).catch(() => undefined)
+      if (cwd) dirs.push(cwd)
+    }
+    return dirs
+  }
+
+  async projectSession(dir: string, refresh: boolean) {
+    const monitor = this.monitor()
+    // 点击交接时直接列本机记录，避免会话刚建立、窗口还没刷新就又开一份草稿。
+    const files = refresh ? await monitor?.resumeCatalog('claude') : monitor?.discovered
+    if (!files) throw new Error('未能读取 Claude 会话清单')
+    const ordered = [...files].filter(([, file]) => file.product === 'claude').sort((a, b) => b[1].mtime - a[1].mtime)
+    for (const [path, file] of ordered) {
+      if (await this.workingDirectory(path, file) === dir) return { id: 'claude:' + path, file }
+    }
   }
 
   // Reserve the filename identity synchronously, then verify against the metadata before launch.

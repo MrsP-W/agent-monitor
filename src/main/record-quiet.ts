@@ -1,14 +1,17 @@
-import { open, readdir, readFile, realpath } from 'node:fs/promises'
+import { lstat, open, readdir, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Criterion } from '../shared/acceptance.ts'
+import type { Criterion, Proof } from '../shared/acceptance.ts'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import type { GroupMessage } from '../shared/dispatch.ts'
+import { committeeAgents } from '../shared/committee.ts'
+import { maxGroupText, type GroupMessage, type GroupThing } from '../shared/dispatch.ts'
 import { taskParts } from '../shared/group-tasks.ts'
+import { validRoomRecord, type RoomFile } from '../shared/rooms.ts'
+import { readBatches, type Book, type Row } from './rooms/store.ts'
 import { record } from './committee-proposal.ts'
-import type { ThingEntry } from './groups.ts'
+interface ThingEntry extends GroupThing { copy: string; root: string; merging?: unknown; trashing?: unknown; removing?: unknown }
 
 /** 群登记里的一项，只列备份和恢复要用到的。 */
-export interface GroupEntry { dir: string; added?: string; /** 有它才显示成项目。 */ models?: unknown; interrupted?: unknown; holding?: unknown; direct?: unknown; thing?: ThingEntry }
+export interface GroupEntry { dir: string; added?: string; /** 有它才显示成项目。 */ models?: unknown; interrupted?: unknown; holding?: unknown; direct?: unknown; removing?: unknown; thing?: ThingEntry }
 export type GroupIndex = Record<string, GroupEntry>
 
 /** 整份替换，再真正写进磁盘：恢复途中断电，靠它接着做。 */
@@ -23,13 +26,96 @@ export async function readRecord(path: string): Promise<unknown> {
   try { return JSON.parse(await readFile(path, 'utf8')) as unknown } catch { return undefined }
 }
 
-/** 和 groups.ts 的 readIndex() 同一个读法：每一项都要写明文件夹，坏了就用旁边的上一份。 */
-export async function readIndex(root: string): Promise<GroupIndex | undefined> {
-  for (const name of ['groups.json', 'groups.json.bak']) {
-    const index = await readRecord(join(root, 'groups', name))
-    if (record(index) && Object.values(index).every(entry => record(entry) && typeof entry.dir === 'string')) return index as unknown as GroupIndex
+// 按群聊加载顺序读消息，断电时还没追加的最后一批也算。只核对，不向备份补写。
+export async function readRoom(store: string, key: string) {
+  const dir = join(store, key)
+  const data: Book['data'] = JSON.parse(await readFile(join(dir, 'room.json'), 'utf8'))
+  if (!validRoomRecord(data, key)) throw new Error('群的登记不完整')
+  const { room, files, jobs, asks, items, seats } = data
+  const members = new Map(room.members.map(m => [m.name, m.agent]))
+  const topics = new Set(room.threads.map(t => t.id))
+  if (!members.size || !topics.size || members.size !== room.members.length || topics.size !== room.threads.length ||
+    room.members.some(m => !m.name.trim() || !m.agent) || room.threads.some(t => !t.id)) throw new Error('话题或岗位不完整')
+  const rows = new Map<string, Row>()
+  await readBatches(join(dir, 'messages.jsonl'), rows, data)
+  const inTopic = (id: string, thread: string) => {
+    const row = rows.get(id)
+    return row?.thread === thread ? row.entry : undefined
   }
-  return undefined
+  const attached = new Map(files.map(f => [f.id, f]))
+  if (attached.size !== files.length) throw new Error('附件数量不对')
+  const checkFiles = (refs: RoomFile[] = []) => {
+    for (const file of refs) {
+      const saved = attached.get(file.id)
+      if (!saved || saved.name !== file.name || saved.size !== file.size || saved.kind !== file.kind) throw new Error('消息的附件不对')
+    }
+  }
+  for (const topic of room.threads) checkFiles(topic.draft?.files)
+  for (const { entry, thread } of rows.values()) {
+    if (!topics.has(thread) || !entry.id || !['post', 'turn', 'handoff'].includes(entry.type)) throw new Error('消息找不到话题')
+    if (entry.type === 'post' && entry.reply && !inTopic(entry.reply.id, thread)) throw new Error('找不到回复的那句话')
+    if (entry.type === 'handoff') {
+      if (inTopic(entry.turn, thread)?.type !== 'turn') throw new Error('找不到接力的回答')
+    } else checkFiles(entry.files)
+  }
+  // 历史回答和会话可以属于已经离群的岗位，正在做的任务必须找得到现在的岗位。
+  const pending = new Map(jobs.map(job => [job.id, job]))
+  for (const job of jobs) {
+    const turn = inTopic(job.id, job.thread)
+    if (turn?.type !== 'turn' || turn.member !== job.member || members.get(job.member) !== turn.agent ||
+      job.answer && inTopic(job.answer, job.thread)?.type !== 'post') throw new Error('待处理记录不完整')
+  }
+  for (const ask of asks) {
+    const job = pending.get(ask.turn)
+    const turn = job && inTopic(job.id, job.thread)
+    // 新登记只留编号，问的话在那一段回答里。
+    if (turn?.type !== 'turn' || !ask.kind && !turn.asked?.some(a => a.id === ask.id)) throw new Error('找不到提问的岗位或任务')
+  }
+  if (seats.some(s => !topics.has(s.thread)) || items.some(i => !topics.has(i.thread) ||
+    i.source && inTopic(i.source, i.thread)?.type !== 'turn')) throw new Error('会话或事项找不到原来的记录')
+  for (const file of files) {
+    if ([file.id, file.name].some(n => !n || n === '.' || n === '..' || n.includes('/'))) throw new Error('附件位置不对')
+    const info = await lstat(join(dir, 'files', file.id, file.name))
+    if (!info.isFile() || info.size !== file.size) throw new Error('附件不完整')
+  }
+  return { data, rows }
+}
+
+function groupEntry(value: unknown): value is GroupEntry {
+  if (!record(value) || typeof value.dir !== 'string' || !value.dir ||
+    value.added !== undefined && typeof value.added !== 'string') return false
+  const thing = value.thing
+  return thing === undefined || record(thing) && typeof thing.parent === 'string' && typeof thing.title === 'string'
+}
+
+// 主登记能读时只补其中损坏的项。整份换回备用登记会丢掉新群，还会找回已删除的群。
+export async function readIndex(root: string, skipped?: (path: string, error: unknown) => void): Promise<GroupIndex | undefined> {
+  const index: GroupIndex = Object.create(null)
+  let keys: string[] | undefined
+  for (const name of ['groups.json', 'groups.json.bak']) {
+    const file = join(root, 'groups', name)
+    let entries: unknown
+    try {
+      entries = JSON.parse(await readFile(file, 'utf8'))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      if (skipped && !(error instanceof SyntaxError)) throw error
+      skipped?.(file, error)
+      continue
+    }
+    if (!record(entries)) { skipped?.(file, '群登记不完整'); continue }
+    keys ??= Object.keys(entries)
+    const missing: string[] = []
+    for (const key of keys) {
+      const entry = entries[key]
+      if (groupEntry(entry)) index[key] = entry
+      else { missing.push(key); skipped?.(file, key) }
+    }
+    if (!missing.length) return index
+    keys = missing
+  }
+  // 搬迁可以单独跳过坏群，备份不能把不完整的登记算作完好。
+  return skipped ? index : undefined
 }
 
 /** 和 groups.ts 的 log() 同一个读法：读不出来的行跳过。 */
@@ -49,12 +135,15 @@ function quietIndex(index: GroupIndex, copies: ReadonlySet<string>) {
     delete entry.interrupted
     delete entry.holding
     delete entry.direct
+    // 那时正删到一半：恢复就是要它回来，不接着删。同一个位置后来新立的项目也不能让它清掉。
+    delete entry.removing
     const { thing } = entry
     if (!thing) continue
     // 留着「准备中」，启动时会当成没建完，把副本删掉。
     if (thing.state === 'preparing') thing.state = copies.has(thing.copy) ? 'open' : 'failed'
     // 这两个记号在启动时也会删副本。
     delete thing.merging
+    delete thing.trashing
     if (thing.state === 'merged') delete thing.removing
   }
 }
@@ -73,17 +162,23 @@ function quietStandards(book: Record<string, Task>, log: GroupMessage[]) {
   }
 }
 
-interface Case { stage: string; lastAttempt?: number; trusted?: true; approved?: { progress?: { closedAt?: number; confirm?: string; repick?: string } } }
+interface Case { stage: string; research?: unknown; lookup?: unknown; lastAttempt?: number; trusted?: true }
 function quietCase(item: Case) {
+  // 取回的对话不能自己去读。让它和中断的评估一样，等他点继续。
+  if (item.stage === 'researching') {
+    item.stage = 'meeting'
+    delete item.lookup
+    if (record(item.research) && item.research.state === 'running') {
+      item.research.state = 'failed'
+      item.research.why = 'stopped'
+    }
+  }
   // 等额度的那种一恢复就会自己接着开会，改回请他选等不等。其余做到一半的，立项载入时本来就会停下。
   if (item.stage === 'waiting') {
     item.stage = 'short'
     delete item.lastAttempt
     delete item.trusted
   }
-  if (item.stage !== 'started' || !item.approved || item.approved.progress?.closedAt !== undefined) return
-  const { repick: _, ...progress } = item.approved.progress ?? { version: 1, passed: [], started: {} }
-  item.approved.progress = { ...progress, confirm: 'restored' }
 }
 
 /**
@@ -109,6 +204,14 @@ export async function quietDown(root: string, live: string) {
     edit(value as T)
     await putRecord(path, value)
   }
+  for (const key of await readdir(join(root, 'rooms')).catch(error => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })) {
+    if (!/^[a-f0-9-]{36}$/u.test(key)) continue
+    const { data } = await readRoom(join(root, 'rooms'), key)
+    await putRecord(join(root, 'rooms', key, 'room.json'), { ...data, restored: true })
+  }
   if (index) {
     const copies = new Set<string>()
     for (const { thing } of Object.values(index)) if (thing?.state === 'preparing' && await hasCopy(thing.copy)) copies.add(thing.copy)
@@ -130,4 +233,93 @@ export async function quietDown(root: string, live: string) {
     const path = join(root, 'projects', name, 'releases.json')
     await change<Parameters<typeof quietReleases>[0]>(path, value => record(value) && Array.isArray(value.releases) && value.releases.length > 0 && value.releases.every(record), quietReleases)
   }
+}
+
+// 以下两项是旧群聊标准记录与定时自动开工的格式校验，供备份/恢复旧记录时使用。
+const MAX_OBSERVED = 8
+const MAX_CHECK_TEXT = 500
+const MAX_RULES = 5
+const MAX_FIXES = 3
+const CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/u
+const AUTO_STATES = ['checking', 'working', 'waiting', 'passed', 'review', 'done', 'stuck', 'stopped', 'missed', 'skipped', 'failed']
+
+function validProof(proof: Proof) {
+  if (!['me', 'monitor', 'claude', 'codex', 'antigravity'].includes(proof.by) ||
+    typeof proof.text !== 'string' || !Number.isFinite(proof.at)) return false
+  if (proof.kind === 'seen') return proof.by === 'me'
+  return (proof.kind === 'test' || proof.kind === 'file' && typeof proof.name === 'string') && typeof proof.raw === 'string'
+}
+
+function validItem(item: Criterion) {
+  if (typeof item.id !== 'string' || typeof item.text !== 'string' || (item.from !== undefined && typeof item.from !== 'string')) return false
+  if (item.state === 'open' || item.state === 'checking') return true
+  if (item.state === 'unsure') return typeof item.why === 'string' && (item.retry === undefined || item.retry === true)
+  return (item.state === 'met' || item.state === 'unmet' && typeof item.why === 'string') &&
+    Array.isArray(item.proof) && item.proof.length > 0 && item.proof.every(validProof)
+}
+
+const validLook = (look: unknown) => record(look) && (look.kind === 'preview' || look.kind === 'site' ||
+  look.kind === 'thing' && typeof look.key === 'string' || look.kind === 'file' && typeof look.path === 'string')
+
+function validTask(task: Record<string, unknown>) {
+  return record(task) && Array.isArray(task.items) && (task.items as Criterion[]).every(validItem) &&
+    (task.by === undefined || committeeAgents.includes(task.by as (typeof committeeAgents)[number])) && (task.why === undefined || typeof task.why === 'string') &&
+    (task.checkFailed === undefined || task.checkFailed === true) && (task.limited === undefined || task.limited === true) &&
+    (task.took === undefined || record(task.took) && Object.values(task.took).every(took => took === 'seen' || took === 'noted')) &&
+    (task.looks === undefined || record(task.looks) && Object.values(task.looks).every(validLook)) &&
+    (task.origin === undefined || typeof task.origin === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(task.origin)) &&
+    Array.isArray(task.doer) && task.doer.every(agent => ['claude', 'codex', 'antigravity'].includes(agent as string)) &&
+    [task.before, task.stamp, task.round].every(value => value === undefined || typeof value === 'string') &&
+    (task.checkedAt === undefined || Number.isFinite(task.checkedAt)) && (task.reminded === undefined || task.reminded === true) &&
+    (task.unavailable === undefined || task.unavailable === true) &&
+    (task.write === undefined || record(task.write) && typeof task.write.id === 'string' && typeof task.write.dir === 'string' && Number.isFinite(task.write.startedAt)) &&
+    (task.gate === undefined || record(task.gate) && typeof task.gate.id === 'string' && typeof task.gate.stamp === 'string') &&
+    (task.observed === undefined || Array.isArray(task.observed) && task.observed.length <= MAX_OBSERVED &&
+      task.observed.every(t => record(t) && typeof t.stamp === 'string' && typeof t.commandId === 'string' && typeof t.passed === 'boolean' && (t.partial === undefined || typeof t.partial === 'boolean') &&
+        ['测试', '类型检查', '构建', '检查'].includes(t.scope as string) &&
+        record(t.proof) && validProof(t.proof as unknown as Proof) && t.proof.kind === 'test' && t.proof.by === 'monitor' && (t.proof.raw as string).length <= 5000)) &&
+    [task.original, task.seen, task.addedBy ?? {}].every(map => record(map) && Object.values(map).every(value => typeof value === 'string')) &&
+    Array.isArray(task.costs) && task.costs.every(cost => record(cost) && typeof cost.id === 'string' && Number.isFinite(cost.at) &&
+      ['claude', 'codex', 'antigravity'].includes(cost.agent as string) && (typeof cost.run === 'string' || Number.isSafeInteger(cost.tokens)))
+}
+
+/** 整份旧标准记录读不读得出来，供备份校验旧记录。 */
+export function validBook(value: unknown): boolean {
+  try { return record(value) && Object.values(value).every(task => record(task) && validTask(task)) } catch { return false }
+}
+
+function validAutoDraft(value: unknown): boolean {
+  if (!record(value) || Object.keys(value).length !== 3) return false
+  const words = value.kind === 'say' ? value.text : value.kind === 'check' ? value.command : undefined
+  return typeof value.time === 'string' && CLOCK.test(value.time) && typeof words === 'string' && !!words.trim() &&
+    !words.includes('\0') && words.trim().length <= (value.kind === 'say' ? maxGroupText : MAX_CHECK_TEXT)
+}
+
+function validAutoLast(last: unknown): boolean {
+  return record(last) && Number.isFinite(last.at) && AUTO_STATES.includes(last.state as string) &&
+    (last.state === 'skipped' ? ['active', 'quota', 'unread', 'full'].includes(last.why as string) : last.why === undefined) &&
+    (last.thing === undefined || typeof last.thing === 'string' && last.thing.startsWith('thing:')) &&
+    (last.text === undefined || typeof last.text === 'string') &&
+    (last.fixes === undefined || Number.isInteger(last.fixes) && (last.fixes as number) >= 1 && (last.fixes as number) <= MAX_FIXES)
+}
+
+/** 整份旧自动开工安排读不读得出来，供备份校验旧记录。 */
+export function validSchedule(value: unknown): boolean {
+  try {
+    if (!Array.isArray(value)) return false
+    const ids = new Set<string>(), counts = new Map<string, number>()
+    return value.every(row => {
+      if (!record(row) || !record(row.rule) || !Number.isFinite(row.since) || typeof row.parent !== 'string' || !row.parent || row.parent.startsWith('thing:')) return false
+      const { id, paused, createdAt, last, ...draft } = row.rule
+      if (typeof id !== 'string' || !id || ids.has(id) || typeof paused !== 'boolean' || !Number.isFinite(createdAt) ||
+        !validAutoDraft(draft) || (last !== undefined && !validAutoLast(last))) return false
+      ids.add(id)
+      const count = (counts.get(row.parent) ?? 0) + 1
+      counts.set(row.parent, count)
+      const claimed = row.claimed
+      return count <= MAX_RULES && (claimed === undefined || record(claimed) && typeof claimed.day === 'string' && /^\d{4}-\d\d-\d\d$/u.test(claimed.day) &&
+        Array.isArray(claimed.times) && claimed.times.length > 0 && claimed.times.every(time => typeof time === 'string' && CLOCK.test(time))) &&
+        (row.previous === undefined || typeof row.previous === 'string' && row.previous.startsWith('thing:'))
+    })
+  } catch { return false }
 }
