@@ -99,7 +99,7 @@ function interrupted(item: Saved) {
 /** 7.4.0 和更早的版本建项目分五步，后两步是建群和派第一件事，approved.step 记着做到第几阶段。改成现在的样子，读过再存就是新格式。 */
 function upgrade(item: Saved) {
   // 那时没有问题要答、只等确认调研的，也停在 asking。
-  if (item.stage === 'asking' && Array.isArray(item.questions) && !item.questions.length && item.research?.state === 'draft') item.stage = 'confirming'
+  if (item.stage === 'asking' && Array.isArray(item.questions) && !item.questions.length) item.stage = validResearch(item.research) && item.research.state === 'draft' ? 'confirming' : 'scoping'
   const a = item.approved as (NonNullable<Saved['approved']> & { step?: unknown; key?: unknown }) | undefined, b = item.build
   if (!record(a) || a.step === undefined) return
   item.formerApproval ??= structuredClone(a) as Record<string, unknown>
@@ -185,7 +185,7 @@ function waitsFor(item: Saved): { round: string; title: string; body: string } |
   const { stage, build, questions, missing = [], proposal } = item, name = called(item)
   if (item.revising) return
   if (item.paused) return { round: 'paused:' + stage, title: name + '的评估停在半路',
-    body: `${item.trouble ? '这次没评估成' : '上次退出监控台时停下了'}，做完的都留着。点「${stage !== 'meeting' ? '继续' : item.seats.every(seat => seat.state !== 'reading') ? '继续汇总' : '继续评估'}」接着做。` }
+    body: `${item.trouble ? '这次没评估成' : '上次退出监控台时停下了'}，做完的都留着。点「${stage !== 'meeting' ? '继续' : item.seats.length && item.seats.every(seat => seat.state !== 'reading') ? '继续汇总' : '继续评估'}」接着做。` }
   if (build?.broken) return { round: `broken:${build.done}:${build.broken}`, title: name + '没建成，停在半路', body: build.detail ?? '打开看看停在哪一步，处理好以后点「继续创建」。' }
   if (stage === 'started' && !item.approved!.handoff) return { round: 'handoff', title: name + '的项目文档写好了', body: '看过以后，点「交给 Claude」开工。' }
   if (stage === 'confirming') return {

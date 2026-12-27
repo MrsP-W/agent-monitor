@@ -153,6 +153,16 @@ it('修改意见正在交时不收新的字；换页回来接着写的，交成�
   expect(reviseBox()?.value).toBe('版本一加上附录')
 })
 
+it('批准还没返回时换页去写的修改意见，批准成功后还留着', () => {
+  openCase('甲')
+  const page = showing([ready])
+  fireEvent.click(screen.getByRole('button', { name: t('dispatch.committee.revise') }))
+  fireEvent.change(reviseBox()!, { target: { value: '再加一条' } })
+  page.unmount(); showing([{ ...ready, stage: 'started', approved: { at, name: '资料册', dir: '/项目/资料册' }, build: { done: 3 } }]).unmount()
+  showing([ready])
+  expect(reviseBox()?.value).toBe('再加一条')
+})
+
 const view = (opinion: string): CommitteeView => ({ opinion, verdict: 'smaller', scope: '只做检索', milestones: ['先看样稿'], bots: ['总负责'], risks: ['资料太散'], cost: 30, answers: '先给自己用' })
 const seat = (agent: 'claude' | 'codex' | 'antigravity', state: CommitteeCase['seats'][number]['state']) => ({ agent, model: '最新版', state })
 const meeting: CommitteeCase = { ...base, stage: 'meeting', since: at - 60_000, seats: [seat('claude', 'done'), seat('codex', 'reading'), seat('antigravity', 'reading')], views: { claude: view('先做检索，标签以后再加。') } }
@@ -427,10 +437,12 @@ describe('没写完的，重开后还在', () => {
     expect(next.saved.size).toBe(0)
   })
 
-  it('立项已经往下走了，存着的回答不放回，也不留着', async () => {
+  it('立项已经往下走了，存着的回答和项目名不留着，没交的修改意见留着', async () => {
     const disk = notesDisk({ 'answers:甲': { answers: { 问: '团队' }, others: {} }, 'revise:乙': { text: '工期短点', open: true, name: '新名字' } })
     await opening(disk, [{ ...base, stage: 'meeting' }, { ...ready, id: '乙', stage: 'started', approved: { at, name: '资料册', dir: '/项目/资料册' }, build: { done: 3 } }], '甲')
-    expect(disk.saved.size).toBe(0)
+    expect([...disk.saved.keys()]).toEqual(['revise:乙'])
+    expect(disk.saved.get('revise:乙')).toMatchObject({ text: '工期短点' })
+    expect(disk.saved.get('revise:乙')).not.toHaveProperty('name')
   })
 
   it.each(quits)('没交的补充说明：%s后重开字还在，不自己交；交上去以后不再出现', async (_, quit) => {

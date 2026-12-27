@@ -160,11 +160,12 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
   // 立项已经往下走了的，存着的回答、要查的问题、修改意见就不用了。
   useEffect(() => {
     for (const item of snapshot?.cases ?? []) {
-      const { id, stage } = item, unsent = unsentOf(id), { answers, others, note, revise, name } = unsent
+      const { id, stage } = item, unsent = unsentOf(id), { answers, others, note, name } = unsent
       const before = stage === 'preparing' || stage === 'asking', asks = before || stage === 'scoping' || stage === 'confirming' || stage === 'shelved' && !item.proposal
       if (!before && Object.keys(answers).length + Object.keys(others).length > 0) keepUnsent(id, NO_ANSWERS, true)
       if (!asks && askEdited(unsent)) keepUnsent(id, NO_LOOKUP, true)
-      if (stage === 'started' && (revise ?? name ?? note) !== undefined) keepUnsent(id, { ...NO_NOTE, ...NO_REVISE }, true)
+      // 修改意见留着：可能是批准还没返回时刚写的，改立项书时还用得上。
+      if (stage === 'started' && (name ?? note) !== undefined) keepUnsent(id, { ...NO_NOTE, name: undefined }, true)
       else if ((stage === 'ready' || stage === 'shelved' && item.proposal) && !item.revising && note?.trim()) { noteToRevise(item, note); setMoved(n => n + 1) }
     }
   }, [snapshot, returned, failed])

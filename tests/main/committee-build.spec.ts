@@ -202,3 +202,24 @@ it('手工改回更早写过的那一版也是用户改的，照留并说明', a
   expect(await readFile(file, 'utf8')).toBe(first)
   expect(item.approved!.kept).toEqual(['产品说明.md'])
 })
+
+it('核对以后、换上以前刚存进去的手改，留用户的；旧版只记摘要的也认得出是自己写的', async () => {
+  const { item, dir, dot, run } = await project(), file = join(dir, '产品说明.md')
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  await run('folder'); await run('docs')
+  const journal = join(dot, 'monitor-written')
+  await writeFile(journal, (await readFile(journal, 'utf8')).replaceAll(/ .+$/gmu, ''))
+  item.proposal!.goal = '第二版目标'; await run('docs')
+  expect(await readFile(file, 'utf8')).toContain('第二版目标')
+  item.proposal!.goal = '第三版目标'
+  let raced = false
+  vi.mocked(readFile).mockImplementation((async (path: string, ...rest: never[]) => {
+    const text = await fs.readFile(path, ...rest)
+    if (path === file && !raced) { raced = true; await fs.writeFile(file, '刚存的手改') }
+    return text
+  }) as never)
+  try { await run('docs') } finally { vi.mocked(readFile).mockImplementation(fs.readFile as never) }
+  expect(raced).toBe(true)
+  expect(await readFile(file, 'utf8')).toBe('刚存的手改')
+  expect(item.approved!.kept).toEqual(['产品说明.md'])
+})

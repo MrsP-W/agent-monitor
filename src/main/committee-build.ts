@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFile, chmod, link, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, link, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '../shared/atomic-write/index.ts'
 import { agentNames, costText, effortNames, handoffFiles, milestoneDate, projectRole, schedule, type Bot, type BotKind, type BuildProblem, type BuildStep, type CommitteeCase } from '../shared/committee.ts'
@@ -148,6 +148,20 @@ async function createFile(path: string, content: string) {
   }
 }
 
+/** 把 before 换成 content。先把原文件挪开再核对，核对以后、换上以前刚存进去的字不会被盖掉；对不上就放回去。 */
+async function replaceFile(path: string, before: string, content: string) {
+  const old = join(dirname(path), '.git', 'monitor-' + randomUUID())
+  await rename(path, old)
+  let done = false
+  try { done = await readFile(old, 'utf8') === before && await createFile(path, content) }
+  finally {
+    // 放不回去，是又有人新写了一份：留他新写的。
+    if (!done) await link(old, path).catch(error => { if (error.code !== 'EEXIST') throw error })
+    await rm(old, { force: true })
+  }
+  return done
+}
+
 async function folder(dir: string, id: string, create: boolean, recover: boolean) {
   const dot = join(dir, '.git'), marker = join(dot, 'monitor-case')
   const occupied = new BuildError('occupied', '项目文件夹与立项记录不符')
@@ -186,7 +200,9 @@ async function writeDocuments(home: string, approval: Approval, files: Record<st
   // 每份只认最近写进去的那一版：用户手工改回更早的样子，也是他改的。
   const journal = join(dir, '.git', 'monitor-written')
   const digest = (name: string, content: string) => createHash('sha256').update(name + '\0' + content).digest('hex')
-  const written = new Map((await readFile(journal, 'utf8').catch(() => '')).split('\n').map(line => [line.slice(65), line.slice(0, 64)]))
+  const lines = (await readFile(journal, 'utf8').catch(() => '')).split('\n'), written = new Map(lines.map(line => [line.slice(65), line.slice(0, 64)]))
+  // 7.4.0 和更早的只记摘要，不记文件名。
+  const ours = (name: string, now: string) => written.has(name) ? written.get(name) === digest(name, now) : lines.includes(digest(name, now))
   const wrote = async (name: string, content: string) => { await appendFile(journal, `${digest(name, content)} ${name}\n`); paths.push(name) }
   const paths: string[] = [], kept = (approval.kept ?? []).filter(name => !Object.hasOwn(files, name))
   for (const [name, content] of Object.entries(files)) {
@@ -197,10 +213,8 @@ async function writeDocuments(home: string, approval: Approval, files: Record<st
     const now = (await info(path))?.isFile() ? await readFile(path, 'utf8') : undefined
     // 退回后改过立项书再批准，上次写的那份要换成新的。用户改过的，不论提交没有，都保留。
     // 已经一样的，是写进去以后没来得及记下。
-    if (now !== undefined && (now === content || written.get(name) === digest(name, now))) {
-      if (now !== content) await writeFileAtomic(path, content, { mode: 0o644 })
-      await wrote(name, content)
-    } else if (!ongoing.includes(name)) kept.push(name)
+    if (now !== undefined && (now === content || ours(name, now) && await replaceFile(path, now, content))) await wrote(name, content)
+    else if (!ongoing.includes(name)) kept.push(name)
   }
   if (kept.length) approval.kept = kept
   else delete approval.kept
