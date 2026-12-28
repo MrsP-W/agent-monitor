@@ -905,7 +905,44 @@ describe('交给 Claude', () => {
     expect([name.value, name.readOnly]).toEqual(['资料册', true])
     expect(screen.getByText(t('dispatch.committee.confirm.again'))).toBeTruthy()
     await fireAndSettle(button('dispatch.committee.approve')!)
-    expect(bridge.approve).toHaveBeenLastCalledWith('甲', '资料册', '/项目')
+    expect(bridge.approve).toHaveBeenLastCalledWith('甲', '资料册', '/项目', 'ask')
     expect(bridge.checkName).not.toHaveBeenCalled()
+  })
+})
+
+describe('先试现成的办法', () => {
+  const day = 86_400_000, trial = { tool: '网站自带的翻译加通知', steps: ['打开通知'], look: ['是否一分钟内收到'], enough: '三天都及时收到', days: 3, cost: 0 }
+  const offered: CommitteeCase = { ...ready, proposal: { ...ready.proposal!, trial } }
+  const bridge = { tryFirst: vi.fn(async () => true), approve: vi.fn(async () => true), checkName: vi.fn(async () => 'ok') }
+  const put = (item: CommitteeCase) => { cleanup(); openCase('甲'); return render(<Committee bridge={bridge as unknown as CommitteeBridge} voice={{ onHearing: () => () => {} } as unknown as DispatchBridge}
+    snapshot={{ home: '/项目', cases: [item], waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }} t={t} now={at} />) }
+  const button = (key: Parameters<typeof t>[0], values = {}) => screen.queryByRole('button', { name: t(key, values) })
+
+  it('有现成办法的先给试用，也能直接批准；没有的照旧', () => {
+    put(offered)
+    expect(screen.getByText(trial.tool)).toBeTruthy()
+    fireEvent.click(button('dispatch.committee.trial.go.start', { n: 3 })!)
+    expect(bridge.tryFirst).toHaveBeenLastCalledWith('甲', 'start')
+    expect(button('dispatch.committee.approve')).toBeTruthy()
+    put(ready)
+    expect(button('dispatch.committee.trial.go.start', { n: 3 })).toBeNull()
+  })
+
+  it.each([['on', { at, until: at + day }, ['enough', 'short'], ['more', 'reopen']], ['due', { at: at - day, until: at }, ['enough', 'short', 'more'], ['reopen']],
+    ['enough', { at, until: at + day, enough: true }, ['reopen'], ['enough', 'short', 'more']]] as const)('试用的几种情形各有各的按钮（%s）', (state, trying, has, no) => {
+    put({ ...offered, stage: 'shelved', trying })
+    expect(screen.getByText(t(`dispatch.committee.trial.tag.${state}`))).toBeTruthy()
+    for (const key of has) expect(button(`dispatch.committee.trial.go.${key}`), key).toBeTruthy()
+    for (const key of no) expect(button(`dispatch.committee.trial.go.${key}`), key).toBeNull()
+    expect(button('dispatch.committee.approve')).toBeNull()
+  })
+
+  it('批准时默认审过就上线，改选的随批准一起交', async () => {
+    put(ready)
+    await fireAndSettle(button('dispatch.committee.approve')!)
+    expect((screen.getByRole('radio', { name: new RegExp(t('dispatch.committee.release.auto'), 'u') }) as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(screen.getByRole('radio', { name: new RegExp(t('dispatch.committee.release.local'), 'u') }))
+    await fireAndSettle(button('dispatch.committee.approve')!)
+    expect(bridge.approve).toHaveBeenLastCalledWith('甲', '资料整理', '/项目', 'local')
   })
 })

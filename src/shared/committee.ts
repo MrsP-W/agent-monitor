@@ -142,6 +142,24 @@ export function botBlocks(bots: readonly Bot[], kind: BotKind, off: readonly Com
   return blocks
 }
 
+/** 可能已经够用的现成办法：先试几天，再定要不要立项。 */
+export interface Trial {
+  /** 用什么，一句话。 */
+  tool: string
+  /** 照着做就能试起来的几步。 */
+  steps: string[]
+  /** 试的时候看什么，每条都能答是或否。 */
+  look: string[]
+  /** 试成什么样就不用立项了。 */
+  enough: string
+  days: number
+  /** 试用要花几元，不花写 0。 */
+  cost: number
+}
+/** 做好以后怎么上线：auto 审查和测试通过就上线；local 先装到他电脑上，他说发布才公开；ask 每次先问。 */
+export const releases = ['auto', 'local', 'ask'] as const
+export type Release = typeof releases[number]
+
 export interface ProposalLine { text: string; changed?: true }
 export interface Proposal {
   version: number
@@ -160,6 +178,7 @@ export interface Proposal {
   skip: string[]
   deliver: string[]
   milestones: Milestone[]
+  trial?: Trial
   bots: Bot[]
   /** 默认没安排、可以再加的岗位。 */
   spares: Bot[]
@@ -250,8 +269,14 @@ export interface CommitteeCase {
   reviseKept?: string
   /** 每处分歧选了哪个：分歧 id → 选法 id。 */
   picks: Record<string, string>
+  /** 正在试现成的办法，这时 stage 是 shelved。到了 until 就请他定；enough 是他说够用，不立项了。 */
+  trying?: { at: number; until: number; enough?: true }
+  /** 试过、不够用：试的是什么，从哪天试起。改过立项书也留着。 */
+  tried?: { at: number; tool: string }
   approved?: {
     at: number
+    /** 旧记录没有，按每次先问算。 */
+    release?: Release
     name: string
     dir: string
     /** 开工后改过的岗位分工；没改过时没有，按立项书的。立项书保留批准时的记录，不跟着改。 */
@@ -363,10 +388,12 @@ export interface CommitteeBridge {
   setBot(id: string, kind: BotKind, change: BotChange): Promise<boolean>
   revise(id: string, text: string): Promise<boolean>
   shelve(id: string): Promise<boolean>
+  /** 现成的办法：start 开始试，more 再试两天，enough 够用、不立项，short 不够用、回到立项书。 */
+  tryFirst(id: string, how: 'start' | 'more' | 'enough' | 'short'): Promise<boolean>
   /** 名称是否已占用。退回的立项可以接回自己的文件夹。 */
   checkName(name: string, id: string): Promise<'ok' | 'taken'>
   /** 批准并开始建项目；只有这一步之后才动磁盘。 */
-  approve(id: string, name: string, home: string): Promise<boolean>
+  approve(id: string, name: string, home: string, release: Release): Promise<boolean>
   /** 从断的那一步接着建。 */
   resume(id: string): Promise<boolean>
   /** 创建中断后，或文档写好以后要改立项书时，回到立项书。已经创建的内容和交接情况都保留，重新批准时更新文档。 */

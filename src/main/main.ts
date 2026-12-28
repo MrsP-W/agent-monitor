@@ -236,7 +236,8 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
       case 'committee-revise': return args.length === 3 && committee.revise(id, text)
       case 'committee-shelve': return args.length === 2 && committee.shelve(id)
       case 'committee-check-name': return args.length === 3 ? committee.checkName(id, text) : 'taken'
-      case 'committee-approve': return args.length === 4 && committee.approve(id, text, ask)
+      case 'committee-approve': return args.length === 5 && committee.approve(id, text, ask, args[4])
+      case 'committee-try-first': return args.length === 3 && committee.tryFirst(id, text)
       case 'committee-resume': return args.length === 2 ? committee.resume(id) : args.length === 3 && text === 'back' && committee.back(id)
       default: return null
     }

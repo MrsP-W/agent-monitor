@@ -6,7 +6,7 @@
   "committeeActions": [
     "committee-read", "committee-attach", "committee-discard", "committee-begin", "committee-meet", "committee-lookup", "committee-settle",
     "committee-note", "committee-carry-on", "committee-drop", "committee-pick", "committee-set-bot", "committee-set-project-bot", "committee-revise", "committee-shelve",
-    "committee-check-name", "committee-approve", "committee-resume", "committee-handoff", "committee-open-folder", "committee-told"
+    "committee-check-name", "committee-approve", "committee-resume", "committee-handoff", "committee-open-folder", "committee-told", "committee-try-first"
   ],
   "projectActions": ["project-backups", "project-backup-now", "project-restore", "project-notes", "project-note-save"],
   "roomActions": [],

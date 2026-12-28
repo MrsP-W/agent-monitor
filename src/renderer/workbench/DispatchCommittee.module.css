@@ -234,6 +234,13 @@
 .changes ul { display: grid; gap: 4px; margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
 
 /* 要他定的那一处：没选时垫一层底色。 */
+.trial { padding: 12px; border: 1px solid var(--s-ink); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
+.trialTool { display: grid; gap: 2px; margin: 10px 0; }
+.trialTool > span { color: var(--muted); }
+.trialParts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px 24px; margin-bottom: 10px; }
+.trialParts :is(ol, ul) { display: grid; gap: 4px; margin: 4px 0 0; padding-left: 20px; }
+.trialParts ol { list-style: decimal; }
+.trialParts ul { list-style: square; }
 .dispute { min-width: 0; margin: 0; padding: 0 12px 4px; border: 1px solid var(--s-rule); }
 .dispute[data-open] { border-color: var(--s-ink); background: color-mix(in srgb, var(--amber) 15%, var(--raised)); }
 .dispute legend { float: left; width: 100%; padding: 9px 0 7px; font-size: 14px; line-height: 21px; font-weight: 600; text-wrap: pretty; }

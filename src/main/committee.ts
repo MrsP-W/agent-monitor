@@ -5,7 +5,7 @@ import { access, constants, copyFile, mkdir, readFile, readdir, rm, stat } from 
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { docsNewer, invalidReview, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
+import { docsNewer, invalidReview, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, releases, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
 import { maxGroupFiles, maxGroupText, type AgentQuota, type RolesSnapshot } from '../shared/dispatch.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import { uuid } from './chat-cli.ts'
@@ -13,7 +13,7 @@ import { BuildError, buildStep, ownsFolder, updateStaff } from './committee-buil
 import { DraftFiles, privateFile, type GroupAttachInput } from './committee-files.ts'
 import type { Waiting } from './reminders.ts'
 import { recordWrites } from './write-gate.ts'
-import { assessment, changeBot, proposal, questions, record, stageCriteria, validText, type Reports } from './committee-proposal.ts'
+import { assessment, changeBot, proposal, questions, record, stageCriteria, validText, validTrial, type Reports } from './committee-proposal.ts'
 import { carbon, evaluate, Exhausted, MeetingProcess, prepare, scope, researchRules, sources, synthesis } from './committee-run.ts'
 import { firstLookup, ResearchJob, researchPath, validLookup, validResearch, type Lookup } from './committee-research.ts'
 import { isExplainSensitive } from './explain-sensitive.ts'
@@ -130,6 +130,10 @@ function restored(item: Saved, id: string) {
   if (item.stage !== 'researching' || item.research?.state !== 'running' || !validLookup(item.lookup)) delete item.lookup
   if ((item.stage === 'confirming' || item.parked === 'confirming') && item.research?.state !== 'draft') return false
   if (item.parked && (item.stage !== 'shelved' || !['scoping', 'confirming'].includes(item.parked))) return false
+  if (item.proposal?.trial !== undefined && !validTrial(item.proposal.trial)) delete item.proposal.trial
+  if (item.trying !== undefined && !(item.stage === 'shelved' && item.proposal?.trial && Number.isFinite(item.trying?.at) && Number.isFinite(item.trying.until))) delete item.trying
+  if (item.tried !== undefined && !(Number.isFinite(item.tried?.at) && typeof item.tried.tool === 'string')) delete item.tried
+  if (item.approved?.release !== undefined && !releases.includes(item.approved.release)) delete item.approved.release
   if (item.waitingRound !== undefined && typeof item.waitingRound !== 'string') delete item.waitingRound
   if (item.waitingAt !== undefined && (!Number.isFinite(item.waitingAt) || item.waitingAt <= 0)) delete item.waitingAt
   for (const report of Object.values(item.reports)) assessment(report)
@@ -172,7 +176,7 @@ function members(settings: RolesSnapshot | null) {
 
 const unreadable = (id: string, what: string, effect: string): Broken => ({ state: 'broken', id: `committee/${id}/case.json`, what, effect })
 
-const minute = 60_000, retryUnknown = 30 * minute
+const day = 86_400_000, minute = 60_000, retryUnknown = 30 * minute
 const running = (item: Saved) => !item.paused && (item.stage === 'preparing' || item.stage === 'scoping' || item.stage === 'meeting')
 const queued = (item: Saved) => item.stage === 'researching' && item.research?.state !== 'running'
 const editable = (item: Saved) => !item.revising && (item.stage === 'ready' || item.stage === 'shelved')
@@ -181,7 +185,7 @@ const called = (item: Saved) => `「${firstSentence(item.approved?.name ?? item.
 const unrevised = (item: Saved) => ({ title: called(item) + '的立项书没改成', body: '还是上一版，你写的修改意见留着。可以点「提出修改」再交一次，或者就按这一版批准。' })
 
 /** 他不动手就没法往下走的，要他做什么。正在评估、正在修改、正在建、等额度自己恢复的，都不算；搁置的是他自己放下的，也不算。 */
-function waitsFor(item: Saved): { round: string; title: string; body: string } | undefined {
+function waitsFor(item: Saved, now: number): { round: string; title: string; body: string; at?: number } | undefined {
   const { stage, build, questions, missing = [], proposal } = item, name = called(item)
   if (item.revising) return
   if (item.paused) return { round: 'paused:' + stage, title: name + '的评估停在半路',
@@ -195,6 +199,8 @@ function waitsFor(item: Saved): { round: string; title: string; body: string } |
   if (stage === 'asking') return { round: 'asking:' + questions[0]!.id, title: `${name}有 ${questions.length} 个问题要你答`, body: '没选的问题由委员会决定。' }
   if (stage === 'short') return { round: 'short:' + missing.join('+'), title: name + '要你选：等不等额度恢复',
     body: `${missing.map(agent => agentNames[agent]).join('、')} 的额度用完了。点「等待恢复」${canGoWithout({ ...item, merger: merger(item) }) ? `，或者点「${onlyMerge(item, missing) ? '由 Codex 汇总' : '先由两家评估'}」` : '，恢复了会自己接着做'}。` }
+  if (item.trying && !item.trying.enough && item.trying.until <= now) return { round: 'trial:' + item.trying.until, at: item.trying.until,
+    title: name + '试用到期，等你定', body: '现成的办法够用，就不立项了；不够用，再回来批准。' }
   if (stage !== 'ready') return
   if (item.reviseFailed) return { round: `ready:${proposal!.version}:failed`, ...unrevised(item) }
   return { round: 'ready:' + proposal!.version, title: name + '的立项书写好了，等你看', body: '看过以后，可以批准、提出修改，或者先搁置。' }
@@ -202,7 +208,7 @@ function waitsFor(item: Saved): { round: string; title: string; body: string } |
 
 /** 同步当前轮次的开始等待时间：新进入一轮等待时记下当前时刻，离开等待时清除。 */
 function syncWaiting(item: Saved, now: number) {
-  const waits = waitsFor(item)
+  const waits = waitsFor(item, now)
   if (!waits) {
     delete item.waitingRound
     delete item.waitingAt
@@ -230,6 +236,8 @@ export class Committee {
   private writes = Promise.resolve()
   private pending = 0
   private timer: NodeJS.Timeout | undefined
+  /** 最近一份试用到期的时候叫一声，页面和菜单栏才会跟着变。 */
+  private trialTimer: NodeJS.Timeout | undefined
   private closed = false
 
   constructor(private options: Options) {
@@ -259,8 +267,8 @@ export class Committee {
   /** 等他动手的那几份。提醒、菜单栏、左栏都只认这一份名单。同一轮的编号每次一样，换一轮才变。 */
   waiting(): Waiting[] {
     return [...this.items.values()].flatMap(item => {
-      const waits = waitsFor(item)
-      const at = typeof item.waitingAt === 'number' && Number.isFinite(item.waitingAt) && item.waitingAt > 0 ? item.waitingAt : undefined
+      const waits = waitsFor(item, this.now())
+      const at = waits?.at ?? (typeof item.waitingAt === 'number' && Number.isFinite(item.waitingAt) && item.waitingAt > 0 ? item.waitingAt : undefined)
       return waits ? [{ id: `case:${item.id}:${waits.round}`, key: committeeFocus + item.id, title: waits.title, body: waits.body, ...(at !== undefined && { at }) }] : []
     }).sort((a, b) => compareWaitingOrder({ at: a.at, key: a.id }, { at: b.at, key: b.id }))
   }
@@ -301,6 +309,10 @@ export class Committee {
     if (waiting && !this.full()) this.openMeetings()
     if (waiting && !this.timer) this.timer = setInterval(() => void this.tick(), minute)
     if (!waiting && this.timer) { clearInterval(this.timer); this.timer = undefined }
+    clearTimeout(this.trialTimer)
+    const now = this.now(), next = Math.min(...[...this.items.values()].flatMap(({ trying }) => trying && !trying.enough && trying.until > now ? [trying.until] : []))
+    // 电脑睡过去时计时会停，所以最多隔一分钟看一次。
+    if (!this.closed && Number.isFinite(next)) this.trialTimer = setTimeout(() => { if (this.now() >= next) this.options.changed(); this.schedule() }, Math.min(next - now, minute))
   }
 
   /** 调研结果先存盘。每次有空位就试着开评，工具暂时不可用时由 tick 再试。 */
@@ -490,7 +502,7 @@ export class Committee {
     }
     if (item.trouble && !before?.trouble || item.reviseFailed && !before?.reviseFailed) {
       // 名单里没有的只有一种：搁置着让改，没改成。
-      const waits = waitsFor(item), { title, body } = waits ?? unrevised(item)
+      const waits = waitsFor(item, this.now()), { title, body } = waits ?? unrevised(item)
       this.options.notify(item.id, title, body, waits !== undefined)
     }
   }
@@ -811,6 +823,7 @@ export class Committee {
   revise(id: unknown, text: unknown) {
     return this.change(id, async item => {
       if (!editable(item) || !item.proposal || !validText(text, 500) || !await this.supported()) return false
+      if (item.trying) { delete item.trying; item.stage = 'ready' }
       item.revising = true
       item.revision = text
       delete item.reviseFailed
@@ -819,8 +832,31 @@ export class Committee {
     })
   }
 
-  approve(id: unknown, name: unknown, shownHome: unknown) {
+  tryFirst(id: unknown, how: unknown) {
+    return this.change(id, item => {
+      const { proposal, trying } = item, now = this.now()
+      if (how === 'start') {
+        if (!editable(item) || !proposal?.trial || trying || item.tried || item.approved) return false
+        item.trying = { at: now, until: now + proposal.trial.days * day }
+        item.stage = 'shelved'
+        return true
+      }
+      if (!trying || item.revising) return false
+      if (how === 'more') item.trying = { at: trying.at, until: Math.max(now, trying.until) + 2 * day }
+      else if (how === 'enough') item.trying = { ...trying, enough: true }
+      else if (how === 'short') {
+        item.tried = { at: trying.at, tool: proposal!.trial!.tool }
+        delete item.trying
+        item.stage = 'ready'
+      } else return false
+      return true
+    })
+  }
+
+  approve(id: unknown, name: unknown, shownHome: unknown, release: unknown = 'ask') {
     return this.change(id, async item => {
+      const way = releases.find(one => one === release)
+      if (!way || item.trying) return false
       const p = item.proposal
       if (!editable(item) || !p || clashes(p.bots) || p.bots.some(invalidReview) || typeof name !== 'string' || name.length > 40 || nameProblem(name) ||
         p.disputes.some(d => !d.options.some(o => o.id === item.picks[d.id])) || !await this.supported()) return false
@@ -839,7 +875,7 @@ export class Committee {
       if (!settings || p.bots.some(bot => this.off(bot.agent))) return false
       for (const bot of p.bots) bot.modelName = modelText(settings.models, bot)
       const handoff = item.approved?.handoff
-      item.approved = { at: this.now(), name, dir, ...(handoff && { handoff }) }
+      item.approved = { at: this.now(), release: way, name, dir, ...(handoff && { handoff }) }
       item.build = { done: 0 }
       item.stage = 'building'
       return true

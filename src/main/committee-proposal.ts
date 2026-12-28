@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { agentNames, modelText, botModels, projectRole, committeeAgents as agents, maxBots, nameProblem, steadyDays, type Bot, type BotKind, type CommitteeAgent, type CommitteeQuestion, type CommitteeView, type Proposal } from '../shared/committee.ts'
+import { agentNames, modelText, botModels, projectRole, committeeAgents as agents, maxBots, nameProblem, steadyDays, type Bot, type BotKind, type CommitteeAgent, type CommitteeQuestion, type CommitteeView, type Proposal, type Trial } from '../shared/committee.ts'
 import { botKinds, posts } from '../shared/room-posts.ts'
 import type { RolesSnapshot } from '../shared/dispatch.ts'
 import { roleDefaults } from './roles.ts'
@@ -192,6 +192,14 @@ function disputes(value: unknown, reports: Reports, cost: number, milestones: Pr
   return found
 }
 
+function trial(value: unknown): Trial | undefined {
+  if (value === undefined || value === null) return
+  const row = object(value, 'trial')
+  return { tool: line(row.tool, 'trial 的 tool', 80), steps: lines(row.steps, 'trial 的 steps', 1, 5, 100), look: lines(row.look, 'trial 的 look', 1, 4, 60),
+    enough: line(row.enough, 'trial 的 enough', 100), days: amount(row.days, 'trial 的 days', 7, 1), cost: amount(row.cost, 'trial 的 cost', 10000) }
+}
+export function validTrial(value: unknown) { try { return trial(value) !== undefined } catch { return false } }
+
 export function proposal(value: unknown, settings: RolesSnapshot, reports: Reports, old?: Proposal, off: readonly CommitteeAgent[] = []): Proposal {
   const row = object(value, '立项书'), title = line(row.title, '项目名', 40)
   check(!nameProblem(title), '项目名限二十字，只用文字和数字，不能带日期')
@@ -214,10 +222,11 @@ export function proposal(value: unknown, settings: RolesSnapshot, reports: Repor
     const risk = object(entry, '风险')
     return { text: line(risk.text, '风险说明'), plan: line(risk.plan, '应对措施') }
   })
+  const first = trial(row.trial)
   const { bots, spares, notes } = staff(row.bots, settings, old?.bots, off)
   return { title, version: (old?.version ?? 0) + 1, verdict: verdict(row.verdict), reason: line(row.reason, 'reason'),
     cost, risk: line(row.risk, 'risk'), goal: line(row.goal, 'goal'), done,
-    skip: lines(row.skip, 'skip', 0), deliver: lines(row.deliver, 'deliver'), risks, milestones,
+    skip: lines(row.skip, 'skip', 0), deliver: lines(row.deliver, 'deliver'), risks, milestones, ...(first && { trial: first }),
     days: { smooth, steady: steadyDays(smooth, waits), ...(old && old.days.smooth !== smooth && { changed: true }) },
     disputes: disputes(row.disputes, reports, cost, milestones, old), bots, spares,
     opinions: agents.flatMap(agent => reports[agent] ? [{ agent, text: reports[agent].opinion }] : []),

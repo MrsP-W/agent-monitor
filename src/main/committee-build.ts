@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, chmod, link, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { withFileLock } from '../shared/atomic-write/index.ts'
-import { agentNames, costText, effortNames, handoffFiles, milestoneDate, projectRole, schedule, type Bot, type BotKind, type BuildProblem, type BuildStep, type CommitteeCase } from '../shared/committee.ts'
+import { agentNames, costText, effortNames, handoffFiles, milestoneDate, projectRole, schedule, type Bot, type BotKind, type BuildProblem, type BuildStep, type CommitteeCase, type Release } from '../shared/committee.ts'
 import { posts, reviewerFor } from '../shared/room-posts.ts'
 import { commands, environment, GitError, hasIdentity } from './changes.ts'
 
@@ -13,7 +13,7 @@ export class BuildError extends Error {
 type Approval = NonNullable<CommitteeCase['approved']>
 const bullets = (lines: string[], indent = '') => lines.length ? lines.map(line => indent + '- ' + line).join('\n') : '无'
 const ignore = '.DS_Store\n.env\n.env.*\nnode_modules/\n'
-type Project = Pick<CommitteeCase, 'id' | 'approved' | 'proposal' | 'picks' | 'idea' | 'questions' | 'replies' | 'notes' | 'research'> & { pinned?: BotKind[] }
+type Project = Pick<CommitteeCase, 'id' | 'approved' | 'proposal' | 'picks' | 'idea' | 'questions' | 'replies' | 'notes' | 'research' | 'tried'> & { pinned?: BotKind[] }
 
 const deliverables: Record<BotKind, string> = {
   lead: '逐条列出验收结果、依据和未完成的事项。',
@@ -63,6 +63,13 @@ function dateText(at: Date) {
   return `${at.getFullYear()}年${at.getMonth() + 1}月${at.getDate()}日`
 }
 
+/** 写进给 Claude 的规矩。没选过的旧立项照原来的，每次先问。 */
+const releaseRules: Record<Release, string> = {
+  auto: '审查和测试都通过，就直接上线，不用再问用户。上线后核对线上结果，再向用户汇报。',
+  local: '审查和测试都通过，就直接装到用户这台电脑上，不用再问。用户说「发布」，才公开发布。',
+  ask: '每次上线或公开发布前，先问用户，得到明确同意再做。',
+}
+
 function product(item: Project) {
   const p = item.proposal!, approval = item.approved!, { picks, research } = item
   const plan = schedule(p, picks)
@@ -89,6 +96,8 @@ function product(item: Project) {
     '## 已选方案和理由', p.reason, ...(choices.length ? ['以下为批准的选择。与上文不一致时，以这里为准。', bullets(choices)] : []),
     '## 风险', p.risk, bullets(p.risks.map(risk => `${risk.text}\n  应对措施：${risk.plan}`)),
     '## 费用', `做好以后每月费用：${costText(plan.cost)}。`,
+    ...(item.tried ? ['## 现成的办法', item.tried.tool, `用户从${dateText(new Date(item.tried.at))}起试过，不够用，所以立项。`]
+      : p.trial ? ['## 现成的办法', p.trial.tool, '批准时还没有实际试过。开工中发现它已经够用，先停下来告诉用户。'] : []),
     ...(research?.state === 'failed' ? ['## 尚未查实的事项', research.question, '本次调研未取得结果，涉及这些事项的判断有待核实。'] : []),
     '## 已经定过的事', '### 原想法', item.idea,
     '### 追问和回答', bullets(item.questions.map(q => q.text + '\n  - ' + (item.replies[q.id] ?? '由委员会决定。'))),
@@ -114,7 +123,9 @@ function documents(item: Project) {
 
 按「${handoffFiles.progress}」里的格式随做随记。实施计划改过的，按新的阶段更新这份文件，已经开始的阶段保留原来的内容。
 
-花钱、删数据、上线、对外发消息、修改权限或密钥前，须逐项询问用户并取得明确同意。
+上线：${releaseRules[item.approved!.release ?? 'ask']}
+
+花钱、删数据、对外发消息、修改权限或密钥前，须逐项询问用户并取得明确同意。
 `,
     'CLAUDE.md': '@AGENTS.md\n',
     [brief]: product(item),

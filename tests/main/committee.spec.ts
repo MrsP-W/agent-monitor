@@ -905,7 +905,7 @@ it('搁置后确认两次只建一个项目，先保存批准再逐步通知，�
   })
   expect(await Promise.all([c.approve(id, name, dirname(dir)), c.approve(id, name, dirname(dir))])).toEqual([true, false])
   const built = await wait(id, 'started')
-  expect(built.approved).toEqual({ at: state.now, name, dir, docsAt: state.now })
+  expect(built.approved).toEqual({ at: state.now, release: 'ask', name, dir, docsAt: state.now })
   expect(built.build).toEqual({ done: 3 })
   expect(seen).toEqual([0, 1, 2, 3])
   // 写好了等他交给 Claude，由提醒名单统一弹，不再另弹一次。
@@ -1808,4 +1808,40 @@ it('多份待处理立项都带上开始等待时间，按等得最久的排前'
     ['committee:' + first, firstAt],
     ['committee:' + second, secondAt],
   ])
+})
+
+const trial = { tool: '网站自带的翻译加通知', steps: ['打开通知'], look: ['是否一分钟内收到'], enough: '三天都及时收到', days: 3, cost: 0 }
+it('先试现成的办法：到期才提醒，再试两天就收回，重开还在；不够用回到立项书，文档写明试过', async () => {
+  const day = 86_400_000, { c, config, state, wait, start, name, dir, id } = await building()
+  expect(await c.tryFirst(id, 'start')).toBe(false)
+  await config({ 修改立项书: { ...book, changes: ['加上现成的办法'], trial } })
+  expect(await c.revise(id, '看看有没有现成的')).toBe(true)
+  const offered = await wait(id, item => item.stage === 'ready' && item.proposal?.trial)
+  const dispute = offered.proposal!.disputes[0]!
+  expect(await c.pick(id, dispute.id, dispute.options[0]!.id)).toBe(true)
+  const began = state.now
+  expect(await c.tryFirst(id, 'start')).toBe(true)
+  expect(await c.tryFirst(id, 'start')).toBe(false)
+  expect(await c.approve(id, name, dirname(dir), 'auto')).toBe(false)
+  expect(c.waiting()).toEqual([])
+  state.now = began + 3 * day
+  expect(c.waiting()).toEqual([expect.objectContaining({ at: began + 3 * day, title: expect.stringContaining('试用到期') })])
+  expect(await c.tryFirst(id, 'more')).toBe(true)
+  expect(c.waiting()).toEqual([])
+  await c.shutdown()
+  const next = start()
+  expect((await wait(id, 'shelved', next)).trying).toEqual({ at: began, until: began + 5 * day })
+  expect(await next.tryFirst(id, 'enough')).toBe(true)
+  state.now = began + 9 * day
+  expect(next.waiting()).toEqual([])
+  expect(await next.tryFirst(id, 'short')).toBe(true)
+  expect(await next.tryFirst(id, 'start')).toBe(false)
+  expect(await next.approve(id, name, dirname(dir), '随便')).toBe(false)
+  expect(await next.approve(id, name, dirname(dir), 'local')).toBe(true)
+  await wait(id, 'started', next)
+  const [product, rules] = await Promise.all(['产品说明.md', 'AGENTS.md'].map(file => readFile(join(dir, file), 'utf8')))
+  expect(product).toContain(trial.tool)
+  expect(product).toContain('起试过，不够用')
+  expect(rules).toContain('用户说「发布」，才公开发布')
+  expect(rules).toContain('花钱、删数据、对外发消息、修改权限或密钥前')
 })

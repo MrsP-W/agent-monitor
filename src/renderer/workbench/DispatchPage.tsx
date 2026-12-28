@@ -47,7 +47,7 @@ export function DispatchPage({ bridge, voice, snapshot, t }: { bridge: Committee
         <div className={css.rows}>{snapshot && groups.map(({ kind, items }) => <section key={kind} aria-label={t(`dispatch.list.${kind}`)}>
           <h3>{t(`dispatch.list.${kind}`)}</h3>
           <ul>{items.map(item => <li key={item.id}><button type="button" className={css.row} aria-current={item.id === open ? 'true' : undefined} onClick={() => pick(item.id)}>
-            <b>{titleOf(item)}</b><small data-need={kind === 'waiting' ? '' : undefined}>{caseLine(item, snapshot, t)}</small></button></li>)}</ul>
+            <b>{titleOf(item)}</b><small data-need={kind === 'waiting' ? '' : undefined}>{caseLine(item, snapshot, t, now)}</small></button></li>)}</ul>
         </section>)}</div>
       </nav>}
       {!empty && width > 0 && <div className={css.split}><PaneSplit pane="cases" axis="x" label={t('dispatch.list.resize')} fit={fit} onResize={resize} onReset={() => resize()} /></div>}

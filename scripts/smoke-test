@@ -127,8 +127,8 @@ def check(bundle):
     channels = set(inventory['requests'])
     events = set(inventory['events'])
     require((len(channels), len(events)) == (21, 11), 'IPC 清单应包含 21 个请求和 11 个推送')
-    require(tuple(len(set(inventory[key])) for key in ('committeeActions', 'projectActions', 'roomActions')) == (21, 5, 0),
-            '调度应保留 21 个委员会动作、5 个项目动作，移除全部群聊动作')
+    require(tuple(len(set(inventory[key])) for key in ('committeeActions', 'projectActions', 'roomActions')) == (22, 5, 0),
+            '调度应保留 22 个委员会动作、5 个项目动作，移除全部群聊动作')
     check_model_schemas(app / 'model-schemas.json')
     require((app / 'model-resolver.cjs').is_file(), '缺少离线模型解析器')
     preload = (app / 'preload.cjs').read_text()
