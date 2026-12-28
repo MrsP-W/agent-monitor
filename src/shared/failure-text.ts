@@ -60,7 +60,9 @@ const phrases: Record<FailureCause, readonly string[]> = {
     status(401, 'unauth'), '(?:未|没有?)登录(?!页|框|按钮|接口|功能|的|时|提示|拦截|跳转|弹窗)', '(?:请先?|需要(?:重新)?|请?重新)登录(?!页|框|按钮|接口|功能)', '登录已?(?:过期|失效)',
   ],
   offline: [
-    'econnreset', 'econnrefused', 'enotfound', 'eai_again', 'ehostunreach', 'enetunreach', 'fetch failed', 'network error', 'socket hang up', 'connection (?:reset|refused|closed|failed)', '网络错误',
+    'econnreset', 'econnrefused', 'enotfound', 'eai_again', 'ehostunreach', 'enetunreach', 'fetch failed', 'network error', 'socket hang up', 'connection (?:reset|refused|closed|failed|lost|dropped)(?: mid-response)?', '网络错误',
+    // 电脑休眠或中途掉线，和断网归为一类。
+    '(?:your )?computer went to sleep mid-response',
     // Claude Code 自己连不上服务时的几种写法，后一种是服务不认这台电脑现在的网络。
     'unable to connect to api', 'connection error(?=\\s*(?:$|[.\\n]))', 'network this request came from isn[\'’]t allowed',
   ],
@@ -72,3 +74,114 @@ const bare: Partial<Record<FailureCause, string>> = { quota: bareStatus(429), 's
 /** 前后连着路径、文件名或别的单词的不算，例如 src/login.tsx、rate-limit.ts。lead 是前面必须先有的写法。 */
 export const failureText = (cause: FailureCause, lead = '') =>
   new RegExp(`${lead}(?<![\\w/.-])(?:${[...phrases[cause], ...!lead && bare[cause] ? [bare[cause]] : []].join('|')})(?![\\w/-]|\\.\\w)`, 'iu')
+
+/** 一轮没做完就停下的原因。超时和断网面向用户统一归为网络断了。 */
+export type StoppedReason = 'quota' | 'signed-out' | 'offline' | 'error'
+
+export interface StoppedInfo {
+  readonly reason: StoppedReason
+  readonly resetsAt?: number
+}
+
+export const STOPPED_RESET_NOTICE_BODY = '额度恢复了，可以接着做'
+
+const QUOTA_RESET_RE = /\bresets\s+(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)\s*\(([^()\r\n]{1,64})\)/iu
+const IANA_TIMEZONE_RE = /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/u
+
+function zonedParts(ms: number, formatter: Intl.DateTimeFormat) {
+  let year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0
+  for (const part of formatter.formatToParts(new Date(ms))) {
+    if (part.type === 'year') year = Number(part.value)
+    else if (part.type === 'month') month = Number(part.value)
+    else if (part.type === 'day') day = Number(part.value)
+    else if (part.type === 'hour') hour = Number(part.value) % 24
+    else if (part.type === 'minute') minute = Number(part.value)
+    else if (part.type === 'second') second = Number(part.value)
+  }
+  return { year, month, day, hour, minute, second }
+}
+
+function matchesWallClock(
+  ms: number, year: number, month: number, day: number, hour: number, minute: number, formatter: Intl.DateTimeFormat,
+): boolean {
+  const check = zonedParts(ms, formatter)
+  return check.year === year && check.month === month && check.day === day
+    && check.hour === hour && check.minute === minute && check.second === 0
+}
+
+function wallTimeToUtc(
+  year: number, month: number, day: number, hour: number, minute: number, formatter: Intl.DateTimeFormat, after: number,
+): number | undefined {
+  const targetWallMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0)
+  let guess = targetWallMs
+  for (let i = 0; i < 4; i++) {
+    const p = zonedParts(guess, formatter)
+    const actualWallMs = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second, 0)
+    const diff = targetWallMs - actualWallMs
+    if (diff === 0) break
+    guess += diff
+  }
+  if (!matchesWallClock(guess, year, month, day, hour, minute, formatter)) return undefined
+  // 处理夏令时回拨导致同一钟面时刻出现两次的情况，优先取晚于报错的最早一次。
+  const candidates = [guess - 3_600_000, guess, guess + 3_600_000]
+    .filter(ms => ms > after && matchesWallClock(ms, year, month, day, hour, minute, formatter))
+  return candidates[0]
+}
+
+/** 从额度报错原文解析恢复时间，按写明的时区算出报错之后最近的那个时刻；读不准就返回 undefined。 */
+export function parseQuotaResetAt(text: string, errorAt: number): number | undefined {
+  if (!Number.isFinite(errorAt) || errorAt <= 0) return undefined
+  const match = QUOTA_RESET_RE.exec(text)
+  if (!match) return undefined
+  const rawHour = Number(match[1])
+  const minute = match[2] !== undefined ? Number(match[2]) : 0
+  const meridiem = match[3]!.toLowerCase()
+  const tz = match[4]!.trim()
+  if (tz !== 'UTC' && !IANA_TIMEZONE_RE.test(tz)) return undefined
+  let formatter: Intl.DateTimeFormat
+  try {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    })
+  } catch {
+    return undefined
+  }
+  const hour = meridiem === 'am' ? (rawHour === 12 ? 0 : rawHour) : (rawHour === 12 ? 12 : rawHour + 12)
+  const base = zonedParts(errorAt, formatter)
+  for (let dayOffset = 0; dayOffset <= 1; dayOffset++) {
+    const dayDate = new Date(Date.UTC(base.year, base.month - 1, base.day + dayOffset))
+    const candidate = wallTimeToUtc(
+      dayDate.getUTCFullYear(), dayDate.getUTCMonth() + 1, dayDate.getUTCDate(),
+      hour, minute, formatter, errorAt,
+    )
+    if (candidate !== undefined) return candidate
+  }
+  return undefined
+}
+
+/** 格式化为本机 24 小时制时钟（如 21:50）。 */
+export function formatLocalClock(at: number): string {
+  const date = new Date(at)
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
+/** 停下原因的中文说明，供通知和待处理卡片共用。 */
+export function stoppedReasonText(stopped: StoppedInfo): string {
+  if (stopped.reason === 'quota') {
+    return stopped.resetsAt !== undefined ? `额度用完，${formatLocalClock(stopped.resetsAt)} 恢复` : '额度用完'
+  }
+  if (stopped.reason === 'signed-out') return '需要重新登录'
+  if (stopped.reason === 'offline') return '网络断了'
+  return '服务出错'
+}
+
+/** 停下通知正文。 */
+export function stoppedNoticeBody(stopped: StoppedInfo): string {
+  return `没做完，停下了：${stoppedReasonText(stopped)}`
+}
+
+/** 停下续跑核对用的稳定摘要内容，主进程和界面必须一致。 */
+export function stoppedDecisionText(stopped: StoppedInfo): string {
+  return stopped.resetsAt !== undefined ? `stopped:${stopped.reason}:${stopped.resetsAt}` : `stopped:${stopped.reason}`
+}

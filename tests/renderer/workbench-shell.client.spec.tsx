@@ -309,7 +309,7 @@ describe('WorkbenchShell', () => {
     const old = now - 2 * 60 * 60_000
     const draft = createDraft({ identity: '/rename.jsonl', path: '/rename.jsonl', product: 'claude' })
     ingestLines(draft, [
-      { timestamp: old, type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', id: 'cmd', input: { command: 'npm test' } }] } },
+      { timestamp: old, type: 'assistant', entrypoint: 'sdk-cli', message: { content: [{ type: 'tool_use', name: 'Bash', id: 'cmd', input: { command: 'npm test' } }] } },
       { timestamp: old, type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'cmd', is_error: true }] } },
       { timestamp: old, type: 'result', subtype: 'error_during_execution', is_error: true },
       { timestamp: now, type: 'custom-title', customTitle: '改名后的会话' },

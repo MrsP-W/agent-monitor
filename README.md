@@ -12,8 +12,8 @@ The interface is currently available in Simplified Chinese only.
 
 - Shows everything all sessions said in the last 30 minutes as one timeline, newest first, with collapsible tool activity. Click the session count at the top to open any other session.
 - Shows remaining 5-hour and weekly quotas when available, and alerts you when less than 10% remains or usage is projected to run out before the reset.
-- Collects what needs you. Multiple-choice questions, plan confirmations, end-of-turn questions and proposals that need your input are counted together in the menu bar under "等你处理" (Waiting for you), oldest first. Clicking a native card tries to return to its session: in Terminal it switches to the tab; for other terminal apps and Antigravity it only brings the app to the front. Failed sessions are counted separately under "关注" and open in Agent Monitor.
-- Optional notification when a task finishes, and optional launch at login straight to the menu bar. Both are off by default.
+- Collects what needs you. Multiple-choice questions, plan confirmations, end-of-turn questions, interrupted turns and proposals that need your input are counted together in the menu bar under "等你处理" (Waiting for you), oldest first. Clicking a native card tries to return to its session: in Terminal it switches to the tab; for other terminal apps and Antigravity it only brings the app to the front. Failed sessions are counted separately under "关注" and open in Agent Monitor.
+- Optional notification when a task finishes or stops mid-turn, and optional launch at login straight to the menu bar. Both are off by default.
 - When you come back after a while, lists the sessions that started waiting for you, failed or finished while you were away. Click one to open it.
 - "Usage by project" charts daily token usage for the last 7 days and breaks down today's and the last 7 days' usage by project and session.
 - Project proposals under Dispatch (调度): describe an idea and answer up to three questions. The assistants assess it separately, and you get one proposal covering whether to build it, how long it takes, monthly cost and stages. Where they disagree, you choose. You can also ask for changes.
@@ -21,7 +21,7 @@ The interface is currently available in Simplified Chinese only.
 - After you approve a proposal, Agent Monitor creates the project folder and writes the project documents. "交给 Claude" (Hand to Claude) opens a new Claude session with the opening message filled in. Work starts only after you send it.
 - Proposal records are backed up daily, and you can go back to any of the last 14 days.
 - Change default model and thinking-effort assignments under Settings (设置 → 默认分工). They apply when you delegate work directly in Claude and to roles in new projects that follow the defaults.
-- Quick replies: on a question at the end of a Codex or Claude Code reply, clicking "继续" (Continue) or an option sends it immediately. This uses that assistant's quota and lets it edit files in the project.
+- Quick replies: on a question at the end of a Codex or Claude Code reply, or when a turn stops mid-way, clicking "继续" (Continue) or an option sends it immediately. This uses that assistant's quota and lets it edit files in the project.
 - Optional "帮我解读" (Explain): when you click it, asks OpenAI to explain a pending question or recent activity. Off by default.
 
 ![Session list in the dark theme](docs/images/sessions.png)

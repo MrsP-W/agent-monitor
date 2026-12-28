@@ -6,6 +6,8 @@ import { afterEach, expect, it } from 'vitest'
 import { WorkbenchShell, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 import { createDraft, ingestLines, publishDrafts } from '../../src/renderer/workbench/monitor/parse.ts'
 import { describeFailure } from '../../src/renderer/workbench/monitor/failure.ts'
+import { stoppedSessions } from '../../src/renderer/workbench/monitor/finished.ts'
+import { parseQuotaResetAt, stoppedNoticeBody, stoppedReasonText } from '../../src/shared/failure-text.ts'
 import { safeToolText } from '../../src/renderer/workbench/monitor/tool-text.ts'
 import type { MonitorLog } from '../../src/renderer/workbench/monitor/model.ts'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
@@ -195,4 +197,176 @@ it('认不出原因时，事件和需要关注里写报错原文，密钥去掉�
   const known = page('Request timed out while calling the model')
   expect(known.row).toContain('会话超时')
   expect(known.row + known.menu).not.toContain('Request timed out')
+})
+
+it('解析三种真实额度恢复时间写法与跨过午夜，读不准时不猜', () => {
+  // 2026-04-10 20:10 Asia/Taipei (= 12:10 UTC)
+  const evening = Date.parse('2026-04-10T12:10:00Z')
+  expect(parseQuotaResetAt("You've hit your 5-hour limit · resets 9:50pm (Asia/Taipei)", evening))
+    .toBe(Date.parse('2026-04-10T13:50:00Z'))
+  expect(parseQuotaResetAt('resets 9pm (Asia/Taipei)', evening))
+    .toBe(Date.parse('2026-04-10T13:00:00Z'))
+  // 2026-04-10 10:15 Asia/Taipei (= 02:15 UTC)
+  const morning = Date.parse('2026-04-10T02:15:00Z')
+  expect(parseQuotaResetAt('resets 11:30am (Asia/Taipei)', morning))
+    .toBe(Date.parse('2026-04-10T03:30:00Z'))
+  // 跨过午夜：2026-04-10 22:30 Asia/Taipei (= 14:30 UTC)，resets 1:15am -> 2026-04-11 01:15 Asia/Taipei (= 2026-04-10T17:15:00Z)
+  const lateNight = Date.parse('2026-04-10T14:30:00Z')
+  expect(parseQuotaResetAt('resets 1:15am (Asia/Taipei)', lateNight))
+    .toBe(Date.parse('2026-04-10T17:15:00Z'))
+  // 跨过月末与年末午夜：2026-12-31 23:20 Asia/Taipei (= 15:20 UTC)，resets 12:30am -> 2027-01-01 00:30 Asia/Taipei (= 2026-12-31T16:30:00Z)
+  const newYearEve = Date.parse('2026-12-31T15:20:00Z')
+  expect(parseQuotaResetAt('resets 12:30am (Asia/Taipei)', newYearEve))
+    .toBe(Date.parse('2026-12-31T16:30:00Z'))
+  // 读不准当没有，不猜
+  expect(parseQuotaResetAt('resets 9:50pm', evening)).toBeUndefined()
+  expect(parseQuotaResetAt('resets 9:50pm (PST)', evening)).toBeUndefined()
+  expect(parseQuotaResetAt('resets 9:50pm (Mars/Olympus)', evening)).toBeUndefined()
+  expect(parseQuotaResetAt('resets 13:00pm (Asia/Taipei)', evening)).toBeUndefined()
+  expect(parseQuotaResetAt('Try again later', evening)).toBeUndefined()
+})
+
+it('停下原因复用分类，休眠和连接断开都归为网络断了', () => {
+  const at = Date.parse('2026-04-10T12:10:00Z')
+  const withReset = describeFailure({ errors: ["You've hit your 5-hour limit · resets 9:50pm (Asia/Taipei)"] }, at)
+  expect(withReset.stopped).toEqual({ reason: 'quota', resetsAt: Date.parse('2026-04-10T13:50:00Z') })
+  expect(stoppedNoticeBody(withReset.stopped)).toMatch(/^没做完，停下了：额度用完，\d{2}:\d{2} 恢复$/u)
+
+  const noReset = describeFailure({ errors: ['You have reached your weekly limit'] }, at)
+  expect(noReset.stopped).toEqual({ reason: 'quota' })
+  expect(stoppedNoticeBody(noReset.stopped)).toBe('没做完，停下了：额度用完')
+
+  const signedOut = describeFailure({ errors: ['Please run /login'] }, at)
+  expect(signedOut.stopped).toEqual({ reason: 'signed-out' })
+  expect(stoppedNoticeBody(signedOut.stopped)).toBe('没做完，停下了：需要重新登录')
+
+  for (const text of [
+    'Your computer went to sleep mid-response',
+    'Connection lost while streaming',
+    'Connection dropped mid-response',
+    'Request timed out after 30s',
+  ]) {
+    const net = describeFailure({ errors: [text] }, at)
+    expect(net.stopped, text).toEqual({ reason: 'offline' })
+    expect(stoppedNoticeBody(net.stopped), text).toBe('没做完，停下了：网络断了')
+    // 单行 reply（含句首 your）同样认得出
+    expect(describeFailure({ reply: text }, at).stopped, `reply:${text}`).toEqual({ reason: 'offline' })
+  }
+
+  const other = describeFailure({ errors: ['unexpected 500 internal error'] }, at)
+  expect(other.stopped).toEqual({ reason: 'error' })
+  expect(stoppedNoticeBody(other.stopped)).toBe('没做完，停下了：服务出错')
+  expect(stoppedReasonText(other.stopped)).toBe('服务出错')
+})
+
+it('不该报停下的情形：工具出错、用户打断、正常结束、子任务、exec、非交互、中台派活、之后又动起来', () => {
+  const now = Date.parse('2026-04-10T12:10:00Z')
+  const since = now - 10 * 60_000
+  const run = (product: MonitorLog['product'], path: string, rows: object[]) => {
+    const draft = createDraft({ identity: path, product, path })
+    ingestLines(draft, rows.map(row => JSON.stringify({ timestamp: now - 1000, ...row })).join('\n'), now)
+    return publishDrafts([draft], now).sessions
+  }
+  // 1. 工具步骤出错（不是 failTurn）
+  const toolErr = run('claude', '/tool-err.jsonl', [
+    { type: 'user', cwd: '/proj/a', entrypoint: 'cli', message: { content: '跑测试' } },
+    { type: 'assistant', cwd: '/proj/a', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } },
+    { type: 'user', cwd: '/proj/a', message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: 'exit 1' }] } },
+  ])
+  expect(stoppedSessions(toolErr, [], since, now)).toEqual([])
+
+  // 2. 用户自己打断（turn_aborted）
+  const aborted = run('codex', '/aborted.jsonl', [
+    { type: 'session_meta', payload: { id: 'aborted', cwd: '/proj/b', source: 'cli' } },
+    { type: 'event_msg', payload: { type: 'user_message', message: '改代码' } },
+    { type: 'event_msg', payload: { type: 'turn_aborted' } },
+  ])
+  expect(stoppedSessions(aborted, [], since, now)).toEqual([])
+
+  // 3. 正常结束
+  const done = run('claude', '/done.jsonl', [
+    { type: 'user', cwd: '/proj/c', entrypoint: 'cli', message: { content: '写完' } },
+    { type: 'assistant', cwd: '/proj/c', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '已写完。' }] } },
+  ])
+  expect(stoppedSessions(done, [], since, now)).toEqual([])
+
+  // 4. 子任务
+  const sub = run('claude', '/sub.jsonl', [
+    { type: 'user', cwd: '/proj/d', isSidechain: true, message: { content: '子任务' } },
+    { type: 'assistant', isSidechain: true, isApiErrorMessage: true, message: { content: [{ type: 'text', text: 'rate_limit' }] } },
+  ])
+  expect(stoppedSessions(sub, [], since, now)).toEqual([])
+
+  // 5. codex exec
+  const exec = run('codex', '/exec.jsonl', [
+    { type: 'session_meta', payload: { id: 'exec-1', cwd: '/proj/e', source: 'exec' } },
+    { type: 'event_msg', payload: { type: 'turn.failed', error: { message: 'quota exceeded' } } },
+  ])
+  expect(stoppedSessions(exec, [], since, now)).toEqual([])
+
+  // 6. Claude 非交互命令（sdk-cli）
+  const sdk = run('claude', '/sdk.jsonl', [
+    { type: 'user', cwd: '/proj/f', entrypoint: 'sdk-cli', message: { content: '单次执行' } },
+    { type: 'assistant', isApiErrorMessage: true, message: { content: [{ type: 'text', text: 'Connection lost' }] } },
+  ])
+  expect(stoppedSessions(sdk, [], since, now)).toEqual([])
+
+  // 7. 中台派的活
+  const hub = run('claude', '/hub.jsonl', [
+    { type: 'user', cwd: '/proj/g', entrypoint: 'cli', message: { content: 'Agent 自动化中台按规则「巡检」把这件活派给你。' } },
+    { type: 'assistant', isApiErrorMessage: true, message: { content: [{ type: 'text', text: 'Connection lost' }] } },
+  ])
+  expect(stoppedSessions(hub, [], since, now)).toEqual([])
+
+  // 8. 停下之后用户又说话或会话动起来，不再算停下
+  const resumedClaude = run('claude', '/resumed-c.jsonl', [
+    { type: 'user', cwd: '/proj/h', entrypoint: 'cli', timestamp: now - 5000, message: { content: '第一轮' } },
+    { type: 'assistant', cwd: '/proj/h', timestamp: now - 4000, isApiErrorMessage: true, message: { content: [{ type: 'text', text: 'Connection lost' }] } },
+    { type: 'user', cwd: '/proj/h', entrypoint: 'cli', timestamp: now - 2000, message: { content: '继续' } },
+  ])
+  expect(stoppedSessions(resumedClaude, [], since, now)).toEqual([])
+
+  const resumedCodex = run('codex', '/resumed-k.jsonl', [
+    { type: 'session_meta', timestamp: now - 5000, payload: { id: 'k1', cwd: '/proj/i', source: 'cli' } },
+    { type: 'event_msg', timestamp: now - 4000, payload: { type: 'turn.failed', error: { message: 'Connection lost' } } },
+    { type: 'event_msg', timestamp: now - 2000, payload: { type: 'user_message', message: '继续' } },
+  ])
+  expect(stoppedSessions(resumedCodex, [], since, now)).toEqual([])
+})
+
+const row = (type: string, payload: object = {}) => ({ type: 'event_msg', payload: { type, ...payload } })
+function stops(product: MonitorLog['product'], rows: object[], path = '/停.jsonl') {
+  const now = Date.now(), draft = createDraft({ identity: path, product, path })
+  ingestLines(draft, rows.map((one, index) => JSON.stringify({ timestamp: now - 60_000 + index * 1000, ...one })).join('\n') + '\n', now)
+  const { sessions } = publishDrafts([draft], now)
+  return { sessions, found: stoppedSessions(sessions, [], now - 600_000, now) }
+}
+const codexHead = [{ type: 'session_meta', payload: { id: '甲', cwd: '/项目', source: 'cli' } }, row('user_message', { message: '改代码' })]
+
+it.each([['推理', row('agent_reasoning', { text: '接着想' })], ['新回复', row('item_completed', { item: { type: 'AgentMessage', text: '好了' } })], ['又开始一步', row('item_started')],
+  ['自己重试', row('error', { will_retry: true, message: '重试' })], ['跑命令', row('exec_command_begin')]] as const)('Codex 报错后自己接着做了，不算停下（%s）', (_, next) => {
+  const failed = [...codexHead, row('error', { message: 'Connection lost' })]
+  expect(stops('codex', failed).found).toHaveLength(1)
+  expect(stops('codex', [...failed, next]).found).toEqual([])
+})
+
+it('用户自己打断的，带着退出码也不算停下', () => {
+  expect(stops('codex', [...codexHead, row('turn_aborted', { reason: 'interrupted', exit_code: 130 })]).found).toEqual([])
+})
+
+it('同一轮接连几条报错只算一次停下，恢复时间留着；他再发一句又断了，算新的一次', () => {
+  const head = { type: 'user', cwd: '/项目', entrypoint: 'cli', message: { content: '改代码' } }
+  const quota = failures.claude("You've hit your 5-hour limit · resets 9:50pm (Asia/Taipei)"), other = failures.claude('unexpected 500 internal error')
+  const [first] = stops('claude', [head, quota]).found, [both] = stops('claude', [head, quota, other]).found
+  expect(first!.stopped.resetsAt).toBeGreaterThan(0)
+  expect([both!.issue.id, both!.stopped.reason, both!.stopped.resetsAt !== undefined]).toEqual([first!.issue.id, 'quota', true])
+  expect(stops('claude', [head, quota, { ...head, message: { content: '继续' } }, other]).found[0]!.issue.id).not.toBe(first!.issue.id)
+})
+
+it('同一个项目里先开的会话停下了，也照样提醒；点了继续还在跑时不再算', () => {
+  const rows = (id: string) => [{ type: 'user', cwd: '/项目', sessionId: id, entrypoint: 'cli', message: { content: id } }, failures.claude('Connection lost')]
+  const old = stops('claude', rows('甲'), '/甲.jsonl').sessions, later = stops('claude', rows('乙').slice(0, 1), '/乙.jsonl').sessions, now = Date.now()
+  expect(stoppedSessions([...old, ...later], [], now - 600_000, now).map(({ session }) => session.id)).toEqual([old[0]!.id])
+  const task = { taskId: '一', requestId: '一', mode: 'resume' as const, agent: 'claude' as const, sessionId: old[0]!.id, phase: 'sent' as const, startedAt: now }
+  expect(stoppedSessions(old, [task], now - 600_000, now)).toEqual([])
 })

@@ -1,3 +1,5 @@
+import type { StoppedInfo } from './failure-text.ts'
+
 export type NativeKind = 'question' | 'plan' | 'permission'
 export interface NativeQuestion {
   question: string
@@ -75,6 +77,7 @@ export interface SessionAttentionReport {
   source: AttentionSource
   kind: 'error' | 'approval'
   nativeKind?: NativeKind
+  stopped?: StoppedInfo
   question?: string
   summary?: string
   timeRecorded?: boolean
@@ -86,6 +89,7 @@ export interface SessionCompletionReport {
   source: AttentionSource
   project: string
   at: number
+  stopped?: StoppedInfo
 }
 
 export interface SessionFocus {

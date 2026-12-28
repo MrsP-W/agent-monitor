@@ -15,7 +15,8 @@ import { quotaSampleTime } from './monitor/parse.ts'
 import { codexSessionHome, revokedCodexSession } from '../../shared/codex-records.ts'
 import { equalFields } from './monitor/equal.ts'
 import { subscribeDismissed } from './monitor/dismissed.ts'
-import { finishedSessions, unfinishedSessions } from './monitor/finished.ts'
+import { stoppedDecisionText, stoppedReasonText } from '../../shared/failure-text.ts'
+import { finishedSessions, stoppedSessions, unfinishedSessions } from './monitor/finished.ts'
 import { logUsage, pollMonitor, type LogCursor, type PollCache } from './monitor/poll.ts'
 export { zh } from './locales/workbench.ts'
 
@@ -216,7 +217,7 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
       const views = snapshot.conversations ?? {}
       const requests = sessionRequests(snapshot.sessions, views, [])
       const hidden: StuckPoint[] = [], hiddenErrors: (readonly [string, string])[] = []
-      const points = stuckPoints(snapshot.sessions, requests.waitingMessages, requests.owners, [], views, {}, now, hidden)
+      const points = stuckPoints(snapshot.sessions, requests.waitingMessages, requests.owners, [], views, {}, now, hidden, snapshot.resumeTasks ?? [])
       // Native decisions are listed in full by the tray, so ordinary reminders never crowd them out of the capped report.
       const ranked = sessionIssues(snapshot.sessions, points, snapshot.resumeTasks ?? [], now, hiddenErrors)
         .filter(({ session, category }) => {
@@ -231,26 +232,40 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
         ...latestFirst.filter(entry => !entry.issue.native && entry.issue.kind === 'approval'),
         ...latestFirst.filter(entry => entry.issue.kind !== 'approval'),
       ].slice(0, attentionLimit).map(({ session, issue }) => {
-        const summary = issue.native ? undefined : traySummary(issue.kind === 'approval' ? questions.get(session.id)?.text : issue.label, issue.kind === 'approval')
+        const isStopped = issue.kind === 'approval' && issue.stopped !== undefined
+        const summary = issue.native ? undefined
+          : isStopped ? traySummary(stoppedReasonText(issue.stopped!), false)
+          : traySummary(issue.kind === 'approval' ? questions.get(session.id)?.text : issue.label, issue.kind === 'approval')
         return {
-          ...(issue.id?.includes(':byte:') && { recordContent: JSON.stringify(issue.native?.questions ??
-            (issue.kind === 'approval' ? questions.get(session.id)?.text : issue.label) ?? '') }),
-          project: trayProject((issue.native || issue.kind === 'error' ? issue.sourceCwd : questions.get(session.id)?.sourceCwd) || session.cwd),
+          ...(issue.id?.includes(':byte:') && { recordContent: JSON.stringify(isStopped ? stoppedDecisionText(issue.stopped!)
+            : issue.native?.questions ?? (issue.kind === 'approval' ? questions.get(session.id)?.text : issue.label) ?? '') }),
+          project: trayProject((issue.native || issue.kind === 'error' || isStopped ? issue.sourceCwd : questions.get(session.id)?.sourceCwd) || session.cwd),
           sessionId: session.id, source: session.agent, kind: issue.kind, at: issue.at,
           ...(issue.timeRecorded === false && { timeRecorded: false }),
           ...(issue.native && { nativeKind: issue.native.kind, question: Array.from(issue.native.questions[0]?.question ?? '').slice(0, 60).join('') }),
+          ...(isStopped && { stopped: issue.stopped }),
           ...(summary && { summary }),
           ...(issue.id && { issueId: issue.id }), ...(issue.stepId && { stepId: issue.stepId }),
         }
       })
-      const completions = finishedSessions(snapshot.sessions, unfinishedSessions(ranked, requests.waitingMessages, snapshot.resumeTasks), now - COMPLETION_WINDOW_MS, now)
-        .slice(0, COMPLETION_LIMIT)
-        .map(({ session, completion }) => ({
-          sessionId: session.id,
-          source: session.agent,
-          project: trayProject(completion.sourceCwd || session.cwd),
-          at: completion.at,
-        }))
+      const hiddenStoppedIds = new Set(hidden.filter((point): point is Extract<StuckPoint, { kind: 'stopped' }> => point.kind === 'stopped').map(point => point.session.id))
+      const completions = [
+        ...finishedSessions(snapshot.sessions, unfinishedSessions(ranked, requests.waitingMessages, snapshot.resumeTasks), now - COMPLETION_WINDOW_MS, now)
+          .map(({ session, completion }) => ({
+            sessionId: session.id,
+            source: session.agent,
+            project: trayProject(completion.sourceCwd || session.cwd),
+            at: completion.at,
+          })),
+        ...stoppedSessions(snapshot.sessions, snapshot.resumeTasks, now - COMPLETION_WINDOW_MS, now, hiddenStoppedIds)
+          .map(({ session, issue, stopped }) => ({
+            sessionId: session.id,
+            source: session.agent,
+            project: trayProject(issue.sourceCwd || session.cwd),
+            at: issue.at,
+            stopped,
+          })),
+      ].sort((a, b) => b.at - a.at).slice(0, COMPLETION_LIMIT)
       const status = (agent: MonitorAgent) => {
         const source = snapshot.health?.[agent]
         return source?.directoryStatus ?? source?.status ?? 'unchecked'

@@ -227,9 +227,18 @@ function openTurn(draft: LogDraft) {
   delete draft.completion
 }
 
+/** 报错以后又出现这些，说明它自己接着做了，不算停下。 */
+const carriesOn = new Set(['user_message', 'user', 'item_started', 'item_completed', 'reasoning', 'agent_reasoning', 'agent_message',
+  'function_call', 'custom_tool_call', 'tool_call', 'exec_command_begin'])
+function goOn(draft: LogDraft) {
+  if (!draft.failure) return
+  delete draft.failure
+  openTurn(draft)
+}
+
 function failTurn(draft: LogDraft, at: number, offset: number, evidence: FailureEvidence, position = offset) {
-  const { label, raw } = describeFailure(evidence)
-  const id = recordId(draft.identity, offset, 'error')
+  const { label, raw, stopped } = describeFailure(evidence, draft.currentTimeRecorded ? at : undefined)
+  const id = recordId(draft.identity, offset, 'error'), earlier = draft.failure
   draft.decision = undefined
   draft.decisionPosition = position
   clearUnacknowledgedQuestions(draft)
@@ -237,7 +246,12 @@ function failTurn(draft: LogDraft, at: number, offset: number, evidence: Failure
   draft.completion = null
   draft.status = 'error'
   pushStep(draft, { id, at, action: 'command', label, status: 'error', terminalError: true, ...(raw && { note: `${label}：${raw}` }) })
-  draft.failure = { id: 'failure:' + id, kind: 'error', at, stepId: id, label, timeRecorded: draft.currentTimeRecorded,
+  // 同一轮接连写下几条报错算同一次停下，只提醒一次；先写明的原因和恢复时间留着。
+  if (earlier) {
+    if (earlier.stopped?.reason === 'error') draft.failure = { ...earlier, label, stopped }
+    return
+  }
+  draft.failure = { id: 'failure:' + id, kind: 'error', at, stepId: id, label, timeRecorded: draft.currentTimeRecorded, stopped,
     ...(draft.sources.record && { sourceCwd: draft.sources.record }) }
 }
 
@@ -596,6 +610,8 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
     lockTitle(draft, firstFilled(key => textOf(payload[key]), ['thread_name', 'name']))
     return
   }
+  if (carriesOn.has(kind) || (kind === 'error' && (payload.will_retry === true || payload.willRetry === true))
+    || (kind === 'message' && textOf(payload.role) === 'assistant')) goOn(draft)
   if (kind === 'user_message' || kind === 'user') {
     rememberUser(draft, firstFilled(key => blockText(payload[key]), ['message', 'content', 'text', 'text_elements']))
     return
@@ -610,6 +626,7 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
   if (kind === 'message' && textOf(payload.role) === 'user' && authoredByUser(payload)) {
     const text = blockText(payload.content)
     const replies = questionReply(text)
+    goOn(draft)
     if (replies) {
       rememberPrompt(draft, text)
       for (const reply of replies) {
@@ -639,15 +656,10 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
     clearUnacceptedAsync(draft)
     return
   }
-  if (draft.failure && (kind === 'function_call' || kind === 'custom_tool_call' ||
-    (kind === 'message' && payload.role === 'assistant'))) {
-    delete draft.failure
-    openTurn(draft)
-  }
   const ended = ['task_complete', 'turn_complete', 'turn.completed', 'turn_aborted', 'shutdown'].includes(kind)
   const exitFailed = typeof payload.exit_code === 'number' && payload.exit_code !== 0
   if (kind === 'turn.failed' || kind === 'turn_failed' || kind === 'error' || kind === 'turn_timeout'
-    || (ended && (exitFailed || !!payload.error || ['error', 'failed', 'timeout', 'timed_out'].includes(status)
+    || (ended && !(kind === 'turn_aborted' && textOf(payload.reason) === 'interrupted') && (exitFailed || !!payload.error || ['error', 'failed', 'timeout', 'timed_out'].includes(status)
       || /timeout|timed.out/iu.test(textOf(payload.reason))))) {
     // 最后一段回复也在这条记录里，它不是报错，不拿来判断原因。
     failTurn(draft, at, offset, { codes: [kind, status, payload.code, payload.codex_error_info, payload.codexErrorInfo],
@@ -661,6 +673,7 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
   }
   if (kind === 'turn_aborted' || kind === 'shutdown') {
     clearUnacknowledgedQuestions(draft)
+    if (kind === 'turn_aborted') delete draft.failure
     draft.decision = undefined
     draft.terminal = true
     draft.status = draft.failure || kind === 'turn_aborted' ? 'error' : 'done'
@@ -845,7 +858,10 @@ function applyAntigravity(draft: LogDraft, value: Record<string, unknown>, at: n
     failTurn(draft, at, offset, { codes: [typeName], errors: [value.error, modelReply ? '' : said], ...(modelReply && { reply: said }) }, position)
     return
   }
-  if ((hasTools || status === 'running') && !draft.failure) openTurn(draft)
+  if (hasTools || status === 'running') {
+    delete draft.failure
+    openTurn(draft)
+  }
   if (chat?.role === 'assistant' && ['', 'DONE', 'COMPLETED'].includes(statusText) && !hasTools) completeTurn(draft, at)
   if (!Array.isArray(calls)) return
   const questions: NativeQuestion[] = []
@@ -1080,13 +1096,14 @@ function applyClaude(draft: LogDraft, value: Record<string, unknown>, at: number
     openTurn(draft); draft.turnStart = draft.steps.length; delete draft.failure
   }
   const ended = claudeTurnEnded(value)
+  const apiError = kind === 'assistant' && (value.isApiErrorMessage === true || !!textOf(value.error))
   // 桌面钩子或后续工具调用也能在没有新用户输入时开启回合。
-  if (draft.terminal && !ended && claudeStartsWork(kind, content)) {
+  if (draft.terminal && !ended && !(apiError && draft.failure) && claudeStartsWork(kind, content)) {
     openTurn(draft)
     draft.turnStart = draft.steps.length
     delete draft.failure
   }
-  if (failedResult || (kind === 'assistant' && (value.isApiErrorMessage === true || !!textOf(value.error)))) {
+  if (failedResult || apiError) {
     failTurn(draft, at, offset, { codes: [value.subtype], errors: [value.error, blockText(content), value.errors], reply: textOf(value.result) })
     return
   }
@@ -1260,6 +1277,7 @@ function applyCodexUserTurn(draft: LogDraft, value: Record<string, unknown>, off
         draft.hubDispatched = HUB_DISPATCH.test(match.text.trimStart())
       }
       draft.codexUserTurn = match.turn
+      goOn(draft)
       draft.pendingApprovals.clear()
       clearUnacknowledgedQuestions(draft)
     }

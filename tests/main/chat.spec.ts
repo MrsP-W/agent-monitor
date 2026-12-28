@@ -20,6 +20,9 @@ import { ChatMonitor, chatQuit } from '../../src/main/chat.ts'
 import type { ChatAgent, ChatTask } from '../../src/shared/chat.ts'
 import { selectCodexHome, standaloneFixture } from './monitor-standalone-fixture.ts'
 import { decisionContent } from '../../src/shared/chat-decision.ts'
+import { stoppedDecisionText } from '../../src/shared/failure-text.ts'
+import { createDraft, ingestLines, publishDrafts } from '../../src/renderer/workbench/monitor/parse.ts'
+import { stoppedFailure } from '../../src/renderer/workbench/monitor/finished.ts'
 import { CHAT_TEXT_LIMIT } from '../../src/shared/chat.ts'
 
 vi.mock('../../src/main/login-shell-environment.ts', async importOriginal => ({
@@ -974,4 +977,131 @@ it('同批最后一个占用查询期间首个会话撤权，返回前逐个收�
   const ids = [f.id('claude'), 'claude:' + path]
   const result = await f.chat.state(ids)
   expect(result.targets).toMatchObject([{ sessionId: ids[0], canResume: false, reason: 'missing' }, { sessionId: ids[1], canResume: true }])
+})
+
+describe('中途停下会话继续前的主进程日志核对', () => {
+  async function stoppedRequest(f: Awaited<ReturnType<typeof fixture>>, file: string, product: 'codex' | 'claude', sessionId: string) {
+    await f.monitor.files(new Date())
+    const listed = f.monitor.discovered.get(file)!
+    const raw = await readFile(file, 'utf8')
+    const draft = createDraft({ identity: logIdentity(listed), path: file, product })
+    ingestLines(draft, raw, Date.now())
+    const published = publishDrafts([draft], Date.now()).sessions[0]!
+    const failure = stoppedFailure(published, Date.now())!
+    const at = failure.timeRecorded === false || !(failure.at > 0) ? null : failure.at
+    return {
+      requestId: randomUUID(),
+      mode: 'resume' as const,
+      sessionId,
+      choice: 'continue' as const,
+      decision: {
+        kind: 'question' as const,
+        id: failure.id,
+        at,
+        digest: digest(stoppedDecisionText(failure.stopped!)),
+      },
+    }
+  }
+
+  it.each(['codex', 'claude'] as const)('%s 因一轮中断停下时，核对通过可发「继续」', async agent => {
+    const f = await fixture()
+    const errAt = Date.now() - 30_000
+    if (agent === 'codex') {
+      await writeFile(f.kfile, jsonl(
+        { type: 'session_meta', timestamp: errAt - 1000, payload: { id: f.kid, cwd: f.cwd, source: 'cli' } },
+        { type: 'event_msg', timestamp: errAt - 500, payload: { type: 'user_message', message: '改完测试' } },
+        { type: 'event_msg', timestamp: errAt, payload: { type: 'turn.failed', error: { message: 'Connection lost' } } },
+      ))
+    } else {
+      await writeFile(f.cfile, jsonl(
+        { type: 'user', timestamp: errAt - 1000, cwd: f.cwd, sessionId: f.cid, entrypoint: 'cli', message: { content: '改完测试' } },
+        { type: 'assistant', timestamp: errAt, cwd: f.cwd, sessionId: f.cid, isApiErrorMessage: true, message: { content: [{ type: 'text', text: 'Connection lost' }] } },
+      ))
+    }
+    const req = await stoppedRequest(f, agent === 'codex' ? f.kfile : f.cfile, agent, f.id(agent))
+    const sent = await f.chat.send(req)
+    expect(sent.ok && (await f.terminal(sent.task.taskId)).phase).toBe('done')
+    const calls = (await readFile(join(f.home, 'calls'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    expect(calls.at(-1)?.text).toBe('继续')
+  })
+
+  it('Codex 中途换过目录，或者停下以后有一行读不出来，都不从这里发', async () => {
+    const f = await fixture(), errAt = Date.now() - 30_000, stopped = { type: 'event_msg', timestamp: errAt, payload: { type: 'turn.failed', error: { message: 'Connection lost' } } }
+    const head = { type: 'session_meta', timestamp: errAt - 1000, payload: { id: f.kid, cwd: f.cwd, source: 'cli' } }
+    await writeFile(f.kfile, jsonl(head, { type: 'turn_context', timestamp: errAt - 500, payload: { cwd: '/别的目录' } }, stopped))
+    expect(await f.chat.send(await stoppedRequest(f, f.kfile, 'codex', f.id('codex')))).toMatchObject({ ok: false })
+    await writeFile(f.kfile, jsonl(head, stopped))
+    const request = await stoppedRequest(f, f.kfile, 'codex', f.id('codex'))
+    await writeFile(f.kfile, jsonl(head, stopped) + '{"type":"event_msg","payl\n')
+    expect(await f.chat.send(request)).toMatchObject({ ok: false })
+  })
+
+  it('已经接着做、同项目有更新会话、id/时间/摘要不符或额度未到恢复时间时，主进程一律拒绝', async () => {
+    const f = await fixture()
+    const errAt = Date.now() - 30_000
+    await writeFile(f.cfile, jsonl(
+      { type: 'user', timestamp: errAt - 1000, cwd: f.cwd, sessionId: f.cid, entrypoint: 'cli', message: { content: '继续处理' } },
+      { type: 'assistant', timestamp: errAt, cwd: f.cwd, sessionId: f.cid, isApiErrorMessage: true, message: { content: [{ type: 'text', text: 'Connection lost' }] } },
+    ))
+    const base = await stoppedRequest(f, f.cfile, 'claude', f.id('claude'))
+
+    // 1. id 对不上
+    expect(await f.chat.send({ ...base, requestId: randomUUID(), decision: { ...base.decision, id: base.decision.id + ':wrong' } }))
+      .toEqual({ ok: false, error: 'stale' })
+    // 2. 时间对不上
+    expect(await f.chat.send({ ...base, requestId: randomUUID(), decision: { ...base.decision, at: errAt - 1 } }))
+      .toEqual({ ok: false, error: 'stale' })
+    // 3. 摘要对不上
+    expect(await f.chat.send({ ...base, requestId: randomUUID(), decision: { ...base.decision, digest: digest('其他内容') } }))
+      .toEqual({ ok: false, error: 'stale' })
+
+    // 4. 同项目有更新的交互会话
+    const newerId = randomUUID()
+    const newerFile = join(f.projects, newerId + '.jsonl')
+    await writeFile(newerFile, jsonl({ type: 'user', timestamp: errAt + 5000, cwd: f.cwd, sessionId: newerId, entrypoint: 'cli', message: { content: '新会话' } }))
+    expect(await f.chat.send({ ...base, requestId: randomUUID() })).toEqual({ ok: false, error: 'stale' })
+    await rm(newerFile)
+
+    // 5. 会话已经接着做（用户刚发新消息报 busy，助手再回复结束后报 stale）
+    await appendFile(f.cfile, jsonl({ type: 'user', timestamp: errAt + 5000, cwd: f.cwd, sessionId: f.cid, entrypoint: 'cli', message: { content: '我自己继续了' } }))
+    expect(await f.chat.send({ ...base, requestId: randomUUID() })).toEqual({ ok: false, error: 'busy' })
+    await appendFile(f.cfile, jsonl({ type: 'assistant', uuid: 'done-later', timestamp: errAt + 6000, cwd: f.cwd, sessionId: f.cid, message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: '已接着做完。' }] } }))
+    expect(await f.chat.send({ ...base, requestId: randomUUID() })).toEqual({ ok: false, error: 'stale' })
+
+    // 6. 额度未到恢复时间
+    const futureReset = new Date(Date.now() + 2 * 3600_000)
+    const tz = 'Asia/Taipei'
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', hour12: true }).formatToParts(futureReset)
+    const hour = parts.find(p => p.type === 'hour')?.value ?? '9'
+    const minute = parts.find(p => p.type === 'minute')?.value ?? '50'
+    const dayPeriod = (parts.find(p => p.type === 'dayPeriod')?.value ?? 'pm').toLowerCase()
+    const quotaText = `You've hit your 5-hour limit · resets ${hour}:${minute}${dayPeriod} (${tz})`
+    await writeFile(f.kfile, jsonl(
+      { type: 'session_meta', timestamp: errAt - 1000, payload: { id: f.kid, cwd: f.cwd, source: 'cli' } },
+      { type: 'event_msg', timestamp: errAt, payload: { type: 'turn.failed', error: { message: quotaText } } },
+    ))
+    const quotaReq = await stoppedRequest(f, f.kfile, 'codex', f.id('codex'))
+    expect(await f.chat.send(quotaReq)).toEqual({ ok: false, error: 'stale' })
+  })
+
+  it('Antigravity 中途停下会话仍是只读，不能通过快捷回复继续', async () => {
+    const f = await fixture()
+    const agyDir = join(f.home, '.gemini/antigravity/brain/demo/.system_generated/logs')
+    await mkdir(agyDir, { recursive: true })
+    const agyFile = join(agyDir, 'transcript.jsonl')
+    const errAt = Date.now() - 20_000
+    await writeFile(agyFile, jsonl({ type: 'ERROR', source: 'SYSTEM', status: 'ERROR', timestamp: errAt, error: 'Connection lost' }))
+    await f.monitor.files(new Date())
+    const sessionId = 'antigravity:' + agyFile
+    const state = await f.chat.state([sessionId])
+    expect(state.targets).toMatchObject([{ sessionId, canResume: false, reason: 'read-only' }])
+    const res = await f.chat.send({
+      requestId: randomUUID(),
+      mode: 'resume',
+      sessionId,
+      choice: 'continue',
+      decision: { kind: 'question', id: 'failure:' + agyFile + ':error:byte:0:0', at: errAt, digest: digest(stoppedDecisionText({ reason: 'offline' })) },
+    })
+    expect(res).toEqual({ ok: false, error: 'invalid' })
+  })
 })
