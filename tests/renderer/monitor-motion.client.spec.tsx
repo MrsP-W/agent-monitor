@@ -696,7 +696,7 @@ it('shows the running tool step above the newest entry, then execution without a
 
   // The second tool of the turn that began at 200 is running. The event list reads the same step.
   show({ status: 'running', openTurnStart: 1, steps: [...earlier, step('two', 215, 'running')] })
-  expect(line()?.textContent).toBe('正在执行 · 第 2 步')
+  expect(line()?.textContent).toBe('正在执行 · 已操作 2 次')
   // It drops in because the stream was already on screen; the next step changes the number in the same line.
   expect(line()?.hasAttribute('data-enter')).toBe(true)
   const shown = line()
@@ -707,11 +707,11 @@ it('shows the running tool step above the newest entry, then execution without a
   expect(line()?.closest('[data-stream-id]')).toBe(view.log.firstElementChild)
   expect(view.container.querySelector('[data-monitor-region="events"] [data-event-state="running"]')?.textContent).toBe(zh['monitor.lane.running'])
   show({ status: 'running', openTurnStart: 1, steps: [...earlier, step('two', 215, 'done'), step('three', 220, 'running')] })
-  expect(line()?.textContent).toBe('正在执行 · 第 3 步')
+  expect(line()?.textContent).toBe('正在执行 · 已操作 3 次')
   expect(line()).toBe(shown)
 
   show({ status: 'error', openTurnStart: 1, steps: [...earlier, step('two', 216, 'error'), step('three', 220, 'running')] })
-  expect(line()?.textContent).toBe('正在执行 · 第 3 步')
+  expect(line()?.textContent).toBe('正在执行 · 已操作 3 次')
   expect(view.container.querySelector('[data-event-state="running"]')).toBeTruthy()
 
   // The tool returns while the session is still executing.
@@ -724,7 +724,7 @@ it('shows the running tool step above the newest entry, then execution without a
 
   // The all-sources view also shows the second session, even before its stream loads.
   view.publish({ running: 1, sessions: [session('a', { steps: earlier }), session('b', { status: 'running', openTurnStart: 0, steps: [step('else', 300, 'running')] })], conversations: { [body.sessionId]: body } })
-  expect(line()?.textContent).toContain('第 1 步')
+  expect(line()?.textContent).toContain('已操作 1 次')
 })
 
 it('renders only the arriving row of a 3000-message desktop session with an autoloop bridge', { timeout: 0 }, async () => {

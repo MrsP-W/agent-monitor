@@ -2651,7 +2651,7 @@
 }
 .shell[data-monitor] .eventCard .cardHeading { flex: none; color: inherit; font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: .08em; white-space: nowrap; }
 .sideTabs { flex: none; display: flex; gap: 14px; }
-.sideTabs button { padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--dsh-scope-dim); font: inherit; font-size: 15px; line-height: 22px; letter-spacing: .08em; cursor: pointer; }
+.sideTabs button { white-space: nowrap; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--dsh-scope-dim); font: inherit; font-size: 15px; line-height: 22px; letter-spacing: .08em; cursor: pointer; }
 .sideTabs button[aria-pressed='true'] { color: var(--dsh-scope-ink); font-weight: 600; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px; }
 .sideTabs button:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
 .shell[data-monitor] .eventCard .cardHint { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsh-scope-dim); font-size: 12px; white-space: nowrap; }

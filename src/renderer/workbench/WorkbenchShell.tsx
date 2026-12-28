@@ -1,6 +1,6 @@
 import { sessionDecisionLifetime } from '../../shared/chat-decision.ts'
 import { equalFields } from './monitor/equal.ts'
-import { MinuteText } from './monitor/minute.ts'
+import { MinuteText, useMinuteValue } from './monitor/minute.ts'
 import { foregroundSnapshot, subscribeVisible, useForeground, useVisible, visibleSnapshot } from './foreground.ts'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ComponentType, CSSProperties, KeyboardEvent, PointerEvent, ReactNode } from 'react'
@@ -2185,27 +2185,31 @@ function openPoint(point: StuckPoint & { session: MonitorSession }, issue: Monit
 }
 
 /** 只在看进度时才算，数据没变就不重算。 */
-function ProgressPane({ input, catalog, t, onFocus, onOpenCard }: Pick<MonitorBoardProps, 'catalog' | 't' | 'onFocus'> & { onOpenCard: (id: number) => void
+function ProgressPane({ input, catalog, ready, searching, t, onFocus, onOpenSession, onOpenCard }: Pick<MonitorBoardProps, 'catalog' | 'ready' | 'searching' | 't' | 'onFocus' | 'onOpenSession'> & { onOpenCard: (id: number) => void
   input: Pick<Parameters<typeof progressRows>[0], 'sessions' | 'running' | 'waitingMessages' | 'tasks' | 'now'> & { points: readonly StuckPoint[]; all: boolean } }) {
   const { sessions, running, points, all, waitingMessages, tasks, now } = input
-  const { rows, titles } = useMemo(() => {
+  const today = useMinuteValue(now, at => new Date(at).setHours(0, 0, 0, 0))
+  const { rows, nameOf } = useMemo(() => {
     const waiting = points.filter(point => point.session ? sessions.includes(point.session) : all)
-    const rows = progressRows({ sessions, running, waiting, issues: sessionIssues(sessions, waiting, tasks ?? [], now), waitingMessages, tasks, now })
+    const rows = progressRows({ sessions, running, waiting, issues: sessionIssues(sessions, waiting, tasks ?? [], now), waitingMessages, tasks, today, now })
     const shown = [...rows.waiting, ...rows.failed, ...rows.active, ...rows.done].flatMap(({ session }) => session ? [session] : [])
-    return { rows, titles: sessionTitles(shown, catalog, t) }
-  }, [sessions, running, points, all, waitingMessages, tasks, now, catalog, t])
-  return <ProgressList rows={rows} now={now} t={t} nameOf={session => titles.get(session.id)!} clock={at => messageClock(at, t)}
+    const titles = sessionTitles(shown, catalog, t), projects = new Map<string, Set<string>>()
+    for (const session of shown) { const title = titles.get(session.id)!.title; projects.set(title, (projects.get(title) ?? new Set()).add(projectPath(session.cwd))) }
+    // 不同项目里的同名对话，后面写上项目。
+    return { rows, nameOf: (session: MonitorSession) => { const name = titles.get(session.id)!; return projects.get(name.title)!.size > 1 ? { ...name, project: pathTail(projectPath(session.cwd)) } : name } }
+  }, [sessions, running, points, all, waitingMessages, tasks, today, now, catalog, t])
+  return <ProgressList rows={rows} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
     onPoint={point => { if (point.card) onOpenCard(point.card.id); else openPoint({ ...point, session: point.session! }, point.approval, undefined, onFocus) }}
     onFailed={({ session, issue }) => onFocus({ ...session, attention: issue }, session.steps.find(step => step.id === issue.stepId) ?? issue.step, undefined, undefined, undefined, true)}
-    onSession={session => onFocus(session)} />
+    onSession={onOpenSession} />
 }
 
 const SIDE_VIEW = 'dsh-monitor-side-view'
-/** 右下那张卡：各对话进度，或者逐条的事件。点到某一条记录、某次出错时先翻到事件，换回来就回到他选的那一栏。 */
-function SideCard({ focus, failed, t, progress, events }: Pick<MonitorBoardProps, 'focus' | 't'> & { failed: boolean; progress: ReactNode; events: (tabs: ReactNode) => ReactNode }) {
+/** 右下那张卡：各对话进度，或者逐条的事件。点到某一条记录、某次出错时才先翻到事件，换回来就回到他选的那一栏。 */
+function SideCard({ focus, t, progress, events }: Pick<MonitorBoardProps, 'focus' | 't'> & { progress: ReactNode; events: (tabs: ReactNode) => ReactNode }) {
   const [saved, setSaved] = useState(() => { try { return localStorage.getItem(SIDE_VIEW) === 'events' ? 'events' : 'progress' } catch { return 'progress' } })
   const [left, setLeft] = useState<number>()
-  const asked = focus && (focus.stepId || failed) ? focus.sequence : undefined
+  const asked = focus && (focus.stepId || focus.error) ? focus.sequence : undefined
   const view = asked !== undefined && asked !== left ? 'events' : saved
   const tabs = <div className={css.sideTabs} role="group" aria-label={t('progress.views')}>{(['progress', 'events'] as const).map(name =>
     <button key={name} type="button" aria-pressed={view === name} onClick={() => { setLeft(asked); setSaved(name); try { localStorage.setItem(SIDE_VIEW, name) } catch { /* 记不住时下次仍先看进度。 */ } }}>{t(name === 'events' ? 'monitor.events' : 'progress.title')}</button>)}</div>
@@ -2452,8 +2456,8 @@ function MonitorBoard({
         </>} noAssistants={noAssistants} onHold={onHold} runningState={runningState} catalog={catalog} shown={shown} unlisted={unlisted} opening={opening} filter={filter} conversations={conversations} focus={focus} restore={restore} onRestored={onRestored}
           onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
           reading={reading.current} points={points} resume={resume} />
-        <SideCard focus={focus} failed={focusFailed} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now }}
-          catalog={catalog} t={t} onFocus={onFocus} onOpenCard={id => autoloop?.reveal(id)} />} events={tabs => <RecentEvents tabs={tabs} runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
+        <SideCard focus={focus} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now }}
+          catalog={catalog} ready={ready} searching={searching} t={t} onFocus={onFocus} onOpenSession={onOpenSession} onOpenCard={id => autoloop?.reveal(id)} />} events={tabs => <RecentEvents tabs={tabs} runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
           waiting={visibleWaiting}
           attentionItems={attentionItems}
           openCard={id => autoloop?.reveal(id)} />} sessions={sessions} catalog={catalog} now={now} t={t} focus={focus} failed={focusFailed} onFocus={onFocus} scope={eventScope} searching={searching} ready={ready} />} />

@@ -65,8 +65,14 @@ export interface LogDraft {
   }
   claudeNextStepIds?: Set<string>
   plan?: MonitorSession['plan']
+  /** 他后来又说了话、清单还没动过：这一轮要是就这么结束，说明已经换了事，旧清单不再算数。 */
+  planStale?: boolean
   recap?: string
-  /** 上面两样最近一次整份写下的位置，中间有读不到的记录时用来判断还作不作数。 */
+  /** 这一轮最近一段正文，没写收尾小结时拿它当结果。 */
+  reply?: string
+  /** 已经算过的清单和收尾调用，重复写入的不再算一遍。 */
+  progressCalls?: Set<string>
+  /** 清单和小结最近一次整份写下的位置，中间有读不到的记录时用来判断还作不作数。 */
   progressOffset?: number
   claudeCwdOffset?: number
   claudeUserOffset?: number
@@ -923,12 +929,21 @@ export const CLAUDE_PLAN = 'mcp__ccd_turn__update_plan'
 /** 步骤清单和收尾结果。清单分几次报：先整份，再逐步往下走；收尾时清单就算走完。 */
 export function observeClaudeProgress(draft: LogDraft, row: Record<string, unknown>, turn: ReturnType<typeof observeClaudeTurn>, offset: number) {
   if (turn === 'replay' || draft.surface === 'subagent') return
-  if (turn === 'user') delete draft.recap
+  if (turn === 'user') {
+    delete draft.recap
+    delete draft.reply
+    draft.planStale = true
+  }
   const content = record(row.message)?.content
   if (row.type !== 'assistant' || !Array.isArray(content)) return
   for (const block of content) {
-    if (block?.type !== 'tool_use') continue
+    if (block?.type === 'text' && textOf(block.text).trim()) draft.reply = textOf(block.text).trim().slice(0, 400)
+    if (block?.type !== 'tool_use' || (block.name !== CLAUDE_WRAP_UP && block.name !== CLAUDE_PLAN)) continue
+    const callId = textOf(block.id), calls = draft.progressCalls ??= new Set()
+    if (callId && calls.has(callId)) continue
+    if (callId) calls.add(callId)
     const input = record(block.input)
+    draft.planStale = false
     if (block.name === CLAUDE_WRAP_UP) {
       delete draft.plan
       draft.recap = textOf(input?.recap).trim()
@@ -938,25 +953,29 @@ export function observeClaudeProgress(draft: LogDraft, row: Record<string, unkno
     const at = timeOf(row.timestamp, 0), before = draft.plan
     if (Array.isArray(input.items)) {
       const items = input.items.map(item => ({ text: textOf(item?.content).trim(), status: item?.status })).filter(item => item.text)
-      setPlan(draft, items.map(({ text, status }) => ({ text, done: status === 'completed' })), items.findIndex(item => item.status === 'in_progress'), at)
+      setPlan(draft, items.map(({ text, status }) => ({ text, done: status === 'completed' })), items.findIndex(item => item.status === 'in_progress'), at,
+        // 重写清单时手上还是同一步，就接着算时间。
+        current => before?.steps[before.current]!.text === items[current]!.text)
       delete draft.recap
       draft.progressOffset = offset
     } else if (before) {
       const finished = new Set<unknown>(Array.isArray(input.done) ? input.done : [])
       if (input.advance === true) finished.add(before.current + 1)
       setPlan(draft, before.steps.map((step, index) => finished.has(index + 1) ? { ...step, done: true } : step),
-        typeof input.start === 'number' ? input.start - 1 : finished.has(before.current + 1) ? -1 : before.current, at)
+        typeof input.start === 'number' ? input.start - 1 : finished.has(before.current + 1) ? -1 : before.current, at, current => current === before.current)
     }
   }
 }
 
-function setPlan(draft: LogDraft, steps: NonNullable<MonitorSession['plan']>['steps'], wanted: number, at: number) {
+function setPlan(draft: LogDraft, steps: NonNullable<MonitorSession['plan']>['steps'], wanted: number, at: number, same: (current: number) => boolean) {
   const current = steps[wanted] ? wanted : steps.findIndex(step => !step.done), before = draft.plan
   if (current < 0) { delete draft.plan; return }
-  // 重写清单时手上还是同一步，就接着算时间。
-  const same = before?.steps[before.current]!.text === steps[current]!.text
-  draft.plan = { steps, current, at: same ? before!.at : at }
+  draft.plan = { steps, current, at: before && same(current) ? before.at : at }
 }
+
+/** 没写收尾小结时，取最后那段话的头一行。 */
+const firstLine = (text: string) => text.split('\n').map(line => line.replace(/^[\s#>*-]+|\*\*|`/gu, '').trim()).find(Boolean)
+
 export function inClaudeNextStepTurn(draft: LogDraft, offset?: number): boolean {
   const step = draft.claudeNextStep
   return !!step && (step.nextTurnOffset === undefined || (offset !== undefined && offset < step.nextTurnOffset))
@@ -1557,6 +1576,7 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
     const attentions = draft.replaying ? [] : snapshotRows(
       [...approvals, ...(draft.failure ? [draft.failure] : [])].sort((a, b) => b.at - a.at), previous?.session.attentions)
     const attention = attentions[0]
+    const recap = draft.recap || (draft.completion && draft.reply ? firstLine(draft.reply) : undefined)
     const next: MonitorSession = {
       id: draft.id,
       ...(draft.successAt !== undefined && { successAt: draft.successAt }),
@@ -1572,8 +1592,8 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
       startedAt: draft.startedAt,
       status: publishedStatus(draft, now),
       prompt: draft.prompt,
-      ...(draft.plan && !draft.replaying && { plan: draft.plan }),
-      ...(draft.recap && !draft.replaying && { recap: draft.recap }),
+      ...(draft.plan && !draft.replaying && !(draft.planStale && draft.completion) && { plan: draft.plan }),
+      ...(recap && !draft.replaying && { recap }),
       ...(draft.hubDispatched && { hubDispatched: true }),
       ...((draft.agSteps?.nonInteractive ?? draft.nonInteractive) && { nonInteractive: true }),
       ...(parentId !== undefined ? { parentId } : {}),
