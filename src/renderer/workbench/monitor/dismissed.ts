@@ -1,3 +1,4 @@
+import { stoppedDecisionText, type StoppedInfo } from '../../../shared/failure-text.ts'
 import { attentionRecord, physicalIdentity } from '../../../shared/native-decision.ts'
 import type { MonitorSession } from './model.ts'
 import type { StuckPoint } from './stuck.ts'
@@ -8,7 +9,7 @@ const changed = 'dsh:monitor-dismissed'
 /** 只留最近这么多条。按条数而不按天数清，没有记录时间的卡才不会过几天又冒出来。 */
 const KEEP = 500
 
-type Dismissible = Pick<StuckPoint, 'native' | 'session' | 'decisionId' | 'at' | 'text'> & { kind: StuckPoint['kind'] | 'error' }
+type Dismissible = Pick<StuckPoint, 'native' | 'session' | 'decisionId' | 'at' | 'text'> & { kind: StuckPoint['kind'] | 'error'; stopped?: StoppedInfo }
 type Saved = ReadonlyMap<string, number | null>
 
 /** 53 位同步摘要，只用来比对题目有没有换，本机不另存一份原文。 */
@@ -27,8 +28,9 @@ function digest(text: string): string {
 /** 和托盘用同一条规则认题：日志改写次数不算，原位置换了题干或选项就是新题。 */
 function keyOf(point: Dismissible): string {
   const record = attentionRecord(point.decisionId)
+  const content = point.stopped ? stoppedDecisionText(point.stopped) : (point.native?.questions ?? point.text)
   return digest(JSON.stringify([point.session?.id, point.native?.kind ?? point.kind,
-    record ? [physicalIdentity(record.identity), record.position] : point.decisionId, point.native?.questions ?? point.text]))
+    record ? [physicalIdentity(record.identity), record.position] : point.decisionId, content]))
 }
 
 /** 出错停下的会话，按那一次出错来认；以后再出错会重新提醒。 */

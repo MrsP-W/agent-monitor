@@ -22,6 +22,7 @@ function promptOf(point: StuckPoint) {
 }
 
 export function cardExplainParts(point: StuckPoint): {questions: ExplainQuestion[]} | undefined {
+  if (point.kind === 'stopped') return
   if (point.card?.incompleteQuestion || point.card?.kind === 'notice') return
   if (point.kind === 'native' && point.native.questions.length) {
     const {native} = point

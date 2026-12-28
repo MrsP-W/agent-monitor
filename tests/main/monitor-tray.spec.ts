@@ -30,6 +30,7 @@ vi.mock('electron', () => ({
 import { GenerationMonitor } from '../../src/main/generation-monitor.ts'
 import { pinCodexHome } from '../../src/main/codex-home-grant.ts'
 import { MonitorTray, validateCompletions, validateDismissed, validateFailedSessionIds, validateTrayIssues } from '../../src/main/monitor-tray.ts'
+import { formatLocalClock, STOPPED_RESET_NOTICE_BODY } from '../../src/shared/failure-text.ts'
 
 const defaultOptions = { quota: true, done: false, openAtLogin: 'off' as const }
 
@@ -410,7 +411,7 @@ it('posts a new log failure to the tray through normal polling after the window 
     const path = join(home, '.claude/projects/demo/claude.jsonl')
     await mkdir(join(path, '..'), { recursive: true })
     const timestamp = Date.now()
-    await writeFile(path, JSON.stringify({ type: 'user', timestamp, message: { content: '开始' } }) + '\n')
+    await writeFile(path, JSON.stringify({ type: 'user', entrypoint: 'sdk-cli', timestamp, message: { content: '开始' } }) + '\n')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const host = await standaloneFixture(home, () => { throw new Error('Recursive watch unavailable') })
     host.pageDocument.documentElement.dataset.foreground = 'false'
@@ -3227,4 +3228,135 @@ it('菜单栏按等得最久优先混排中台、原生卡、回合末提问和�
     'Codex · 新错 · 出错：新错误',
     'Codex · 旧错 · 出错：旧错误',
   ])
+})
+
+it('中途停下通知走 done 开关、不受 error 开关影响，四类正文与点开会话准确，额度到点再弹一次且各只弹一次', async () => {
+  vi.useFakeTimers()
+  const start = Date.parse('2026-04-10T12:00:00Z')
+  vi.setSystemTime(start)
+  const focus = vi.fn()
+  const tray = new MonitorTray('/synthetic.png', vi.fn(), focus, vi.fn())
+  onTestFinished(() => { tray.dispose(); vi.useRealTimers() })
+
+  const resetsAt = start + 15 * 60_000
+  const resetClock = formatLocalClock(resetsAt)
+  const sessions = ['codex:/q1', 'codex:/q2', 'claude:/l1', 'claude:/o1', 'codex:/e1']
+  // 先完成首扫基线。
+  await tray.update([], healthy, sessions)
+
+  // done 关着时（即使 error 开着）不弹停下通知，但菜单栏仍把停下项算进「等你处理」，不同时算「关注」。
+  tray.applySettings([], { ...defaultOptions, done: false })
+  const stoppedIssue = {
+    project: '站点', sessionId: 'codex:/q1', issueId: 'failure:/q1:error:byte:10:0', source: 'codex' as const,
+    kind: 'approval' as const, at: start + 1000, summary: `额度用完，${resetClock} 恢复`,
+    stopped: { reason: 'quota' as const, resetsAt },
+  }
+  const stoppedCompletion = {
+    sessionId: 'codex:/q1', source: 'codex' as const, project: '站点', at: start + 1000,
+    stopped: { reason: 'quota' as const, resetsAt },
+  }
+  await tray.update([stoppedIssue], healthy, sessions, [], new Set(), new Set(), undefined, undefined, [stoppedCompletion])
+  expect(mock.notifications).toHaveLength(0)
+  expect(mock.instances[0]!.title).toBe('等你处理 · 1')
+
+  // 打开 done、关掉 error：同一次中断只弹一条新说法；点通知打开那个会话。
+  tray.applySettings(['error'], { ...defaultOptions, done: true })
+  const batch = [
+    { sessionId: 'codex:/q1', source: 'codex' as const, project: '站点', at: start + 2000, stopped: { reason: 'quota' as const, resetsAt } },
+    { sessionId: 'codex:/q2', source: 'codex' as const, project: '后端', at: start + 2000, stopped: { reason: 'quota' as const } },
+    { sessionId: 'claude:/l1', source: 'claude' as const, project: '脚本', at: start + 2000, stopped: { reason: 'signed-out' as const } },
+    { sessionId: 'claude:/o1', source: 'claude' as const, project: '文档', at: start + 2000, stopped: { reason: 'offline' as const } },
+    { sessionId: 'codex:/e1', source: 'codex' as const, project: '工具', at: start + 2000, stopped: { reason: 'error' as const } },
+  ]
+  const issueBatch = batch.map((item, i) => ({
+    project: item.project, sessionId: item.sessionId, issueId: `failure:s${i}`, source: item.source,
+    kind: 'approval' as const, at: item.at, stopped: item.stopped,
+  }))
+  await tray.update(issueBatch, healthy, sessions, [], new Set(), new Set(), undefined, undefined, batch)
+  expect(mock.notifications).toEqual([
+    { title: 'Codex · 站点', body: `没做完，停下了：额度用完，${resetClock} 恢复` },
+    { title: 'Codex · 后端', body: '没做完，停下了：额度用完' },
+    { title: 'Claude Code · 脚本', body: '没做完，停下了：需要重新登录' },
+    { title: 'Claude Code · 文档', body: '没做完，停下了：网络断了' },
+    { title: 'Codex · 工具', body: '没做完，停下了：服务出错' },
+  ])
+  // 点第一条通知打开对应会话。
+  mock.noticeClicks[0]!()
+  expect(focus).toHaveBeenCalledWith({ sessionId: 'codex:/q1', whole: true })
+  // 同一批重复上报，第一条通知不会重复弹；同时开启 error 也不多弹。
+  tray.applySettings([], { ...defaultOptions, done: true })
+  await tray.update(issueBatch, healthy, sessions, [], new Set(), new Set(), undefined, undefined, batch)
+  expect(mock.notifications).toHaveLength(5)
+  expect(mock.instances[0]!.title).toBe('等你处理 · 5')
+
+  // 到了恢复时间且会话还停着，再弹一次「额度恢复了，可以接着做」，且只弹一次。
+  await vi.advanceTimersByTimeAsync(15 * 60_000)
+  expect(mock.notifications).toHaveLength(6)
+  expect(mock.notifications.at(-1)).toEqual({ title: 'Codex · 站点', body: STOPPED_RESET_NOTICE_BODY })
+  await tray.update(issueBatch, healthy, sessions, [], new Set(), new Set(), undefined, undefined, batch)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(mock.notifications).toHaveLength(6)
+})
+
+it('额度恢复到点前已继续、应用当时没开或用户正在看监控台时，不弹恢复通知', async () => {
+  vi.useFakeTimers()
+  const start = Date.parse('2026-04-10T14:00:00Z')
+  vi.setSystemTime(start)
+  let foreground = false
+  const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn(), undefined, undefined, () => foreground)
+  onTestFinished(() => { tray.dispose(); vi.useRealTimers() })
+  tray.applySettings([], { ...defaultOptions, done: true })
+  const sessions = ['codex:/past', 'codex:/resumed', 'codex:/fg']
+  await tray.update([], healthy, sessions)
+
+  // 1. 到点时应用没开（resetsAt <= startedAt）：下次打开不补弹。
+  await tray.update([{
+    project: '旧项目', sessionId: 'codex:/past', issueId: 'failure:past', source: 'codex', kind: 'approval',
+    at: start - 10_000, stopped: { reason: 'quota', resetsAt: start - 1000 },
+  }], healthy, sessions, [], new Set(), new Set(), undefined, undefined, [{
+    sessionId: 'codex:/past', source: 'codex', project: '旧项目', at: start - 10_000,
+    stopped: { reason: 'quota', resetsAt: start - 1000 },
+  }])
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(mock.notifications).toHaveLength(0)
+
+  // 2. 到点前会话已恢复（从停下列表消失）：到点不再弹。
+  const resetA = Date.now() + 5 * 60_000
+  await tray.update([{
+    project: '恢复项目', sessionId: 'codex:/resumed', issueId: 'failure:r', source: 'codex', kind: 'approval',
+    at: Date.now() + 1, stopped: { reason: 'quota', resetsAt: resetA },
+  }], healthy, sessions, [], new Set(), new Set(), undefined, undefined, [{
+    sessionId: 'codex:/resumed', source: 'codex', project: '恢复项目', at: Date.now() + 1,
+    stopped: { reason: 'quota', resetsAt: resetA },
+  }])
+  expect(mock.notifications).toHaveLength(1)
+  await tray.update([], healthy, sessions)
+  await vi.advanceTimersByTimeAsync(6 * 60_000)
+  expect(mock.notifications).toHaveLength(1)
+
+  // 3. 到点时用户正在看监控台（foreground=true）：不弹恢复通知，之后切后台也不补弹。
+  const resetB = Date.now() + 5 * 60_000
+  await tray.update([{
+    project: '前台项目', sessionId: 'codex:/fg', issueId: 'failure:fg', source: 'codex', kind: 'approval',
+    at: Date.now() + 1, stopped: { reason: 'quota', resetsAt: resetB },
+  }], healthy, sessions, [], new Set(), new Set(), undefined, undefined, [{
+    sessionId: 'codex:/fg', source: 'codex', project: '前台项目', at: Date.now() + 1,
+    stopped: { reason: 'quota', resetsAt: resetB },
+  }])
+  expect(mock.notifications).toHaveLength(2)
+  foreground = true
+  await vi.advanceTimersByTimeAsync(6 * 60_000)
+  expect(mock.notifications).toHaveLength(2)
+  foreground = false
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(mock.notifications).toHaveLength(2)
+})
+
+it('校验 completions 和 issues 里的 stopped 字段，非法结构直接拒收', () => {
+  const known = new Map([['/tmp/a', { product: 'codex' }]])
+  expect(validateCompletions([{ sessionId: 'codex:/tmp/a', source: 'codex', project: '示例', at: 1000, stopped: { reason: 'offline' } }], known)).toHaveLength(1)
+  expect(validateCompletions([{ sessionId: 'codex:/tmp/a', source: 'codex', project: '示例', at: 1000, stopped: { reason: 'offline', resetsAt: 2000 } }], known)).toEqual([])
+  expect(validateCompletions([{ sessionId: 'codex:/tmp/a', source: 'codex', project: '示例', at: 1000, stopped: { reason: 'unknown' } }], known)).toEqual([])
+  expect(validateTrayIssues([{ sessionId: 'codex:/tmp/a', source: 'codex', project: '示例', kind: 'approval', at: 1000, stopped: { reason: 'quota', resetsAt: 2000 } }], known)).toHaveLength(1)
+  expect(validateTrayIssues([{ sessionId: 'codex:/tmp/a', source: 'codex', project: '示例', kind: 'error', at: 1000, stopped: { reason: 'quota' } }], known)).toEqual([])
 })

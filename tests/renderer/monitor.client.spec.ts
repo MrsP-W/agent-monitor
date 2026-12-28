@@ -1140,7 +1140,11 @@ it('上报非原生项 summary（首句或错误标签、脱敏且限 60 码点�
       } }),
     ].join('')],
     ['/err.jsonl', [
-      line({ type: 'session_meta', timestamp: now - 2000, payload: { id: 'codex-err', cwd: '/work/pay', source: 'cli' } }),
+      line({ type: 'session_meta', timestamp: now - 2000, payload: { id: 'codex-err', cwd: '/work/pay', source: 'exec' } }),
+      line({ type: 'turn.failed', timestamp: now - 1000, error: { message: 'quota exceeded' } }),
+    ].join('')],
+    ['/stopped.jsonl', [
+      line({ type: 'session_meta', timestamp: now - 2000, payload: { id: 'codex-stop', cwd: '/work/pay', source: 'cli' } }),
       line({ type: 'turn.failed', timestamp: now - 1000, error: { message: 'quota exceeded' } }),
     ].join('')],
     ['/native.jsonl', [
@@ -1154,6 +1158,7 @@ it('上报非原生项 summary（首句或错误标签、脱敏且限 60 码点�
     listed({ product: 'claude', path: '/long.jsonl' }, Buffer.byteLength(filesByPath.get('/long.jsonl')!)),
     listed({ product: 'claude', path: '/code.jsonl' }, Buffer.byteLength(filesByPath.get('/code.jsonl')!)),
     listed({ product: 'codex', path: '/err.jsonl' }, Buffer.byteLength(filesByPath.get('/err.jsonl')!)),
+    listed({ product: 'codex', path: '/stopped.jsonl' }, Buffer.byteLength(filesByPath.get('/stopped.jsonl')!)),
     listed({ product: 'claude', path: '/native.jsonl' }, Buffer.byteLength(filesByPath.get('/native.jsonl')!)),
   ]
   const report = vi.fn<NonNullable<MonitorBridge['reportAttention']>>(async () => true)
@@ -1177,12 +1182,14 @@ it('上报非原生项 summary（首句或错误标签、脱敏且限 60 码点�
     const ask = items.find(item => item.sessionId === 'claude:/ask.jsonl')
     const long = items.find(item => item.sessionId === 'claude:/long.jsonl')
     const err = items.find(item => item.sessionId === 'codex:/err.jsonl')
+    const stopped = items.find(item => item.sessionId === 'codex:/stopped.jsonl')
     const native = items.find(item => item.sessionId === 'claude:/native.jsonl')
     expect(ask?.summary).toBe('先确认 api_key=[redacted:credential] 需要发布吗？')
     expect(ask?.summary).not.toContain('第二行')
     expect(Array.from(long?.summary ?? '')).toHaveLength(60)
     expect(items.find(item => item.sessionId === 'claude:/code.jsonl')?.summary).toBe('「保留？」和 a!=b 都要改吗？')
     expect(err?.summary).toBe('额度不足')
+    expect(stopped).toMatchObject({ kind: 'approval', summary: '额度用完', stopped: { reason: 'quota' } })
     expect(native?.nativeKind).toBe('question')
     expect(native?.summary).toBeUndefined()
   } finally { stop(); vi.useRealTimers(); vi.unstubAllGlobals() }

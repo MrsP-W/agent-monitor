@@ -71,6 +71,7 @@ import type { WorkbenchKey } from './locales/workbench.ts'
 import { DispatchWave } from './dispatch/DispatchWave.tsx'
 import { dispatchModel, erroredSessions, type DispatchEvent } from './dispatch/model.ts'
 import { nativeLabels } from '../../shared/native-decision.ts'
+import { stoppedReasonText } from '../../shared/failure-text.ts'
 import { safeToolText } from './monitor/tool-text.ts'
 import { isEscape } from './monitor/keys.ts'
 import { setSources } from './monitor/sources.ts'
@@ -456,7 +457,7 @@ function SessionPicker({ sessions, catalog, conversations, tasks, running, curre
     const found = new Map<string, 'waiting' | 'error'>()
     if (!open) return found
     const requests = sessionRequests(catalog, conversations ?? {}, [])
-    for (const { session, issue } of sessionIssues(catalog, stuckPoints(catalog, requests.waitingMessages, requests.owners, [], conversations ?? {}, {}, now), tasks ?? [], now)) {
+    for (const { session, issue } of sessionIssues(catalog, stuckPoints(catalog, requests.waitingMessages, requests.owners, [], conversations ?? {}, {}, now, undefined, tasks ?? []), tasks ?? [], now)) {
       if (issue.kind === 'approval') found.set(session.id, 'waiting')
       else if (!found.has(session.id)) found.set(session.id, 'error')
     }
@@ -781,10 +782,10 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
     catalog, counts, sessions, running: runningState.counts, loose, last, active: enabledRunning.length, focused: focusedAgent, scope, unlinked,
     title: session => titles.get(session.id)!.title, started: session => titles.get(session.id)!.started,
     errored,
-    // 每条等待用卡片上同样的说法：原生的批准、选择、确认计划各是各的，其余是回答、决定或确认。
+    // 每条等待用卡片上同样的说法：原生的批准、选择、确认计划各是各的，其余是停下、回答、决定或确认。
     waiting: waiting.map(point => ({
       key: pointSortKey(point), session: point.session, at: point.at,
-      label: point.kind === 'native' ? nativeLabels[point.native.kind] : t(point.kind === 'request' ? (point.card?.kind === 'notice' ? 'deck.notice' : 'deck.ask') : 'deck.question'),
+      label: point.kind === 'native' ? nativeLabels[point.native.kind] : point.kind === 'stopped' ? t('deck.stopped') : t(point.kind === 'request' ? (point.card?.kind === 'notice' ? 'deck.notice' : 'deck.ask') : 'deck.question'),
       ...(!point.session && { title: safeToolText(point.card?.title ?? point.text) }),
     })),
     eventCount: count, events: recent.map(toEvent), fresh,
@@ -2191,7 +2192,7 @@ function AttentionMenu({ waiting, attentionItems, openCard, catalog, t, onFocus 
     const matched = approvalByKey.get(session.id + '\u0000' + (point.decisionId ?? ''))
     const issue = matched?.issue ?? point.approval
     const step = issue ? (session.steps.find(candidate => candidate.id === issue.stepId) ?? issue.step) : undefined
-    const label = issue?.label ?? (issue?.native ? nativeLabels[issue.native.kind] : point.kind === 'question' ? t('deck.question') : t('monitor.attention'))
+    const label = point.kind === 'stopped' ? stoppedReasonText(point.stopped) : issue?.label ?? (issue?.native ? nativeLabels[issue.native.kind] : point.kind === 'question' ? t('deck.question') : t('monitor.attention'))
     const title = `${displayName(session, catalog)} · ${label}`
     titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1)
     return { kind: 'session' as const, point, session, issue, step, title }
@@ -2530,6 +2531,7 @@ export function WorkbenchShell({
       if (session.decisionMessage?.at) expires(session.decisionMessage.at + sessionDecisionLifetime + 1)
       for (const issue of session.attentions ?? (session.attention ? [session.attention] : [])) {
         if (issue.timeRecorded !== false && issue.at > 0) expires(issue.at + sessionDecisionLifetime + 1)
+        if (issue.stopped?.resetsAt) expires(issue.stopped.resetsAt + 1)
       }
     }
     expires(nextChatExpiry(monitor.sessions, timeNow))
@@ -2543,8 +2545,8 @@ export function WorkbenchShell({
   const activeAutoloop = autoloop.available ? autoloop : undefined
   const requests = useSessionRequests({ allSessions, conversations: monitor?.conversations, autoloop: activeAutoloop })
   const resume = useResume(chatBridge)
-  const rawPoints = useMemo(() => stuckPoints(allSessions, requests.waitingMessages, requests.owners, activeAutoloop?.shown ?? [], monitor?.conversations ?? {}, activeAutoloop?.records, timeNow)
-    .filter(point => !point.session || agents.includes(point.session.agent)), [allSessions, requests, activeAutoloop?.shown, activeAutoloop?.records, monitor?.conversations, timeNow, agents, dismissed])
+  const rawPoints = useMemo(() => stuckPoints(allSessions, requests.waitingMessages, requests.owners, activeAutoloop?.shown ?? [], monitor?.conversations ?? {}, activeAutoloop?.records, timeNow, undefined, monitor?.resumeTasks ?? [])
+    .filter(point => !point.session || agents.includes(point.session.agent)), [allSessions, requests, activeAutoloop?.shown, activeAutoloop?.records, monitor?.conversations, monitor?.resumeTasks, timeNow, agents, dismissed])
   const retainedPoints: StuckPoint[] = Object.entries(resume.attempts).flatMap(([key, { sessionId, at }]) => {
     const session = catalog.find(item => item.id === sessionId)
     return session && !rawPoints.some(point => point.key === key) ? [{ key, session, kind: 'question', at, text: '' }] : []
@@ -2689,7 +2691,7 @@ export function WorkbenchShell({
             : detail.issueId && (item.decisionMessage?.id === detail.issueId || activeWaiting.some(point => point.session?.id === item.id && point.decisionId === detail.issueId))
               ? { decisionId: detail.issueId } : undefined
         focusOn(issue ? { ...item, attention: issue } : item, item.steps.find(step => step.id === detail.stepId) ?? issue?.step,
-          undefined, detail.at, native, issue?.kind === 'error' && !detail.whole, origin, trayFocus.sequence)
+          undefined, detail.at, native, issue?.kind === 'error' && !issue.stopped && !detail.whole, origin, trayFocus.sequence)
         if (detail.whole) setFocus(value => value && { ...value, whole: true })
       }
     }

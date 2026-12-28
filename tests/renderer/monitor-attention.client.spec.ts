@@ -185,7 +185,8 @@ it.each([
   const draft = createDraft({ identity: '/ag', product: 'antigravity', path: '/ag' })
   ingestLines(draft, JSON.stringify({ source: 'MODEL', status: 'ERROR', timestamp: 1, ...row }), 1)
   const sessions = publishDrafts([draft], 1).sessions
-  expect(sessionIssues(sessions, [], [], 1).map(item => item.issue.label)).toEqual(label ? [label] : [])
+  const points = stuckPoints(sessions, new Map(), new Map(), [], {}, {}, 1)
+  expect(sessionIssues(sessions, points, [], 1).map(item => item.issue.label)).toEqual(label ? [label] : [])
 })
 
 it('drops attention issues recorded more than 24 hours ago, keeping undated ones', async () => {

@@ -5,6 +5,7 @@ import { MarkdownText, type MarkdownLabels } from '../primitives/markdown/Markdo
 import { parseGfm } from '../primitives/markdown/parse.ts'
 import { useCallback, useReducer, useEffect, useRef, useState } from 'react'
 import { nativeLabels, shortSessionId, type OpenSession } from '../../shared/native-decision.ts'
+import { formatLocalClock, stoppedDecisionText, stoppedReasonText } from '../../shared/failure-text.ts'
 import { decisionContent, hashContent } from '../../shared/chat-decision.ts'
 import type { ChatBridge, ChatError, ChatTarget, ChatTask } from '../../shared/chat.ts'
 import { RequestCard, type AutoloopState } from './Autoloop.tsx'
@@ -85,12 +86,15 @@ export function useResume(bridge?: ChatBridge) {
     if (!bridge || !point.session || (last && !last.retryable)) return
     const requestId = crypto.randomUUID()
     const id = point.decisionId
-    if (!id || point.kind !== 'question') return
+    if (!id || (point.kind !== 'question' && point.kind !== 'stopped')) return
     attempts[point.key] = { sessionId: point.session.id, at: point.at }
     save(point.key, { phase: 'starting', requestId, ...(point.session.logVersion && { logVersion: point.session.logVersion }) })
     try {
-      const digest = await hashContent(decisionContent(point.text, point.options))
-      const decision = { kind: point.kind, id, at: point.at, digest }
+      const content = point.kind === 'stopped'
+        ? decisionContent(stoppedDecisionText(point.stopped), [])
+        : decisionContent(point.text, point.options)
+      const digest = await hashContent(content)
+      const decision = { kind: 'question' as const, id, at: point.at, digest }
       const result = await bridge.send({ requestId, mode: 'resume', sessionId: point.session.id, decision, choice })
       if (result.ok) accept(result.task)
       else if (receipts[point.key]?.requestId === requestId && !receipts[point.key]?.delivered && !receipts[point.key]?.final) {
@@ -113,8 +117,9 @@ function ResumeButtons({ point, resume, target, t, openSession, terminal }: { op
   const session = point.session!
   const name = t(agentKey(session.agent))
   const reason = target?.reason
-  const elsewhere = session.agent === 'antigravity' || reason === 'running' || reason === 'open-elsewhere'
-  const blocked = elsewhere ? t('chat.elsewhere', { name })
+  const older = point.kind === 'stopped' && point.older === true
+  const elsewhere = older || session.agent === 'antigravity' || reason === 'running' || reason === 'open-elsewhere'
+  const blocked = older ? t('deck.stopped.older') : elsewhere ? t('chat.elsewhere', { name })
     : target?.problem ? t(`chat.agent.${target.problem}`, { name })
     : reason ? t(`chat.block.${reason}`) : target?.canResume && target.agent === session.agent ? '' : t('chat.block.unknown')
   const last = resume.delivery(point)
@@ -220,7 +225,7 @@ function StuckCard({ point, resume, target, hub, t, now, focused, openSession, p
     if (focused !== undefined) {
       setAnswer(true)
       article.current?.scrollIntoView?.({ block: 'nearest' })
-      if (point.kind === 'native' || point.kind === 'question') article.current?.focus({ preventScroll: true })
+      if (point.kind === 'native' || point.kind === 'question' || point.kind === 'stopped') article.current?.focus({ preventScroll: true })
     }
   }, [focused, point.kind])
   const last = resume.delivery(point)
@@ -236,10 +241,16 @@ function StuckCard({ point, resume, target, hub, t, now, focused, openSession, p
     <SourceLabel session={point.session} t={t} nameOnly /><span>{conclusion(point, { resume, hub, t, now })}</span></div>
   const text = point.kind === 'question' && point.session?.agent === 'codex' ? splitCodexReply(point.text)?.body ?? point.text : point.text
   const terminal = !!point.session && !!processes?.[point.session.agent].some(p => p.terminal && p.sessionId === point.session!.id)
+  const waitingQuotaReset = point.kind === 'stopped' && point.stopped.reason === 'quota' && point.stopped.resetsAt !== undefined && now < point.stopped.resetsAt
   return <article ref={article} tabIndex={point.native || focused !== undefined ? -1 : undefined} className={css.stuckCard} data-kind={point.native?.kind ?? point.kind} data-focused={focused !== undefined ? '' : undefined}>
     <header><strong>▲ {pendingLabel(point, t)}</strong>
       <SourceLabel session={point.session} cwd={cwd} t={t} />{point.native && point.session && <span className={css.sourceLabel}>{nativeSessionTitle(point.session)}</span>}<small>{point.at === null ? '等待时间未知' : <MinuteText now={now} format={time => `已等 ${Math.max(0, Math.floor((time - point.at!) / 60_000))} 分钟`} />}</small></header>
-    {point.kind === 'native' ? <NativeCardBody key={focused} openFailed={focused === undefined ? undefined : nativeFocus?.openFailed} point={point} t={t} openSession={openSession} terminal={terminal} /> : <><p className={css.stuckSummary}>{summaryText(text)}</p>
+    {point.kind === 'native' ? <NativeCardBody key={focused} openFailed={focused === undefined ? undefined : nativeFocus?.openFailed} point={point} t={t} openSession={openSession} terminal={terminal} />
+      : point.kind === 'stopped' ? <><p className={css.stuckSummary}>{stoppedReasonText(point.stopped)}</p>
+        {point.session.agent !== 'antigravity' && (waitingQuotaReset
+          ? <div className={css.stuckActions}><button type="button" disabled>{`${formatLocalClock(point.stopped.resetsAt!)} 恢复后可以继续`}</button></div>
+          : <ResumeButtons point={point} resume={resume} target={target} t={t} openSession={openSession} terminal={terminal} />)}</>
+      : <><p className={css.stuckSummary}>{summaryText(text)}</p>
     {point.card ? !settled && <div className={css.stuckActions}><button type="button" aria-expanded={open} onClick={() => setAnswer(!open)}>{open ? '收起回答' : '去回答'}</button></div>
       : <ResumeButtons point={point} resume={resume} target={target} t={t} openSession={openSession} terminal={terminal} />}
     <OriginalText text={text} options={point.card?.options} /></>}
@@ -272,12 +283,28 @@ export function StuckDeck({ points, filter, showAll, ...props }: DeckProps & {
       setExpanded(true)
     }
   }, [focus, nativeFocus, points])
+  const [nowTick, setNowTick] = useState<{ base: number; offset: number }>({ base: props.now, offset: 0 })
+  const effectiveNow = nowTick.base === props.now ? props.now + nowTick.offset : props.now
   const visible = points.filter(point => filter === 'all' || point.session?.agent === filter)
+  // 额度停下的卡片到达恢复时刻后自动解锁「继续」按钮。
+  useEffect(() => {
+    let nextReset = Infinity
+    for (const point of visible) {
+      if (point.kind !== 'stopped' || point.stopped.reason !== 'quota' || point.stopped.resetsAt === undefined) continue
+      if (point.stopped.resetsAt > effectiveNow) nextReset = Math.min(nextReset, point.stopped.resetsAt)
+    }
+    if (!Number.isFinite(nextReset)) return
+    const wait = Math.min(2_147_483_647, Math.max(0, nextReset - effectiveNow) + 1)
+    const timer = setTimeout(() => setNowTick({ base: props.now, offset: nextReset - props.now }), wait)
+    return () => clearTimeout(timer)
+  }, [visible, effectiveNow, props.now])
   const others = points.filter(point => point.session && filter !== 'all' && point.session.agent !== filter && isWaiting(point, resume, hub)).length
   const latest = visible[0]
-  const summary = latest ? [conclusion(latest, props), latest.native?.questions[0]?.question].filter(Boolean).join(' · ') : ''
+  const summary = latest ? [conclusion(latest, props), latest.native?.questions[0]?.question ?? (latest.kind === 'stopped' && !resume.delivery(latest) ? stoppedReasonText(latest.stopped) : undefined)].filter(Boolean).join(' · ') : ''
   const shown = expanded ? visible : []
-  const sessionIds = JSON.stringify([...new Set(shown.flatMap(point => isWaiting(point, resume, hub) && point.kind === 'question' && point.session && point.session.agent !== 'antigravity' ? [point.session.id] : []))].sort())
+  const sessionIds = JSON.stringify([...new Set(shown.flatMap(point => isWaiting(point, resume, hub)
+    && (point.kind === 'question' || (point.kind === 'stopped' && !(point.stopped.reason === 'quota' && point.stopped.resetsAt !== undefined && effectiveNow < point.stopped.resetsAt)))
+    && point.session && point.session.agent !== 'antigravity' ? [point.session.id] : []))].sort())
   const [targets, setTargets] = useState<ReadonlyMap<string, ChatTarget>>(new Map())
   const chat = props.chat
   const foreground = useForeground()
@@ -311,7 +338,7 @@ export function StuckDeck({ points, filter, showAll, ...props }: DeckProps & {
       <span className={css.stackToggle}>{props.t(expanded ? 'deck.collapse' : 'deck.expand')}</span>
     </button>}
     {(shown.length > 0 || others > 0) && <div className={css.stuckList}>
-      {shown.map(point => <StuckCard key={point.key} point={point} {...props} target={point.session && targets.get(point.session.id)}
+      {shown.map(point => <StuckCard key={point.key} point={point} {...props} now={effectiveNow} target={point.session && targets.get(point.session.id)}
         focused={nativeFocus?.decisionId && point.decisionId === nativeFocus.decisionId ? nativeFocus.sequence : point.card && focus?.id === point.card.id ? focus.sequence : undefined} />)}
       {!!others && <button type="button" className={css.stuckLink} onClick={showAll}>其他助手还有 {others} 件等你处理 · 看全部</button>}
     </div>}

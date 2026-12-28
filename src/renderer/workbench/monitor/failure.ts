@@ -1,4 +1,4 @@
-import { failureText, type FailureCause } from '../../../shared/failure-text.ts'
+import { failureText, parseQuotaResetAt, type FailureCause, type StoppedInfo, type StoppedReason } from '../../../shared/failure-text.ts'
 import { safeToolText } from './tool-text.ts'
 
 export type FailureLabel = '会话超时' | '额度不足' | '需要登录' | '会话错误'
@@ -17,6 +17,8 @@ const CAUSES: readonly { label: FailureLabel; cause: FailureCause; whole: RegExp
 const inError = CAUSES.map(({ cause }) => failureText(cause))
 const REPLY_LEAD = '^(?:(?:api )?error[:\\s]+)?(?:(?:you(?:[\'’]ve| have| are)?|your|(?:the )?request|individual|oauth|claude ai|please|(?:the )?operation was aborted)\\s+)?'
 const inReply = CAUSES.map(({ cause }) => failureText(cause, REPLY_LEAD))
+const offlineError = failureText('offline')
+const offlineReply = failureText('offline', REPLY_LEAD)
 
 /** 报错里的全部文字。整段是 JSON 的拆开取里面的内容。 */
 function texts(value: unknown, depth = 0): string[] {
@@ -31,13 +33,28 @@ function texts(value: unknown, depth = 0): string[] {
 const RAW_LENGTH = 120
 
 /** 归类和给人看的原文。认得出原因时不带原文，认不出时带上报错的第一句，密钥去掉。 */
-export function describeFailure({ codes = [], errors = [], reply = '' }: FailureEvidence): { label: FailureLabel; raw?: string } {
+export function describeFailure(
+  { codes = [], errors = [], reply = '' }: FailureEvidence,
+  at?: number,
+): { label: FailureLabel; raw?: string; stopped: StoppedInfo } {
   const found = texts(errors), all = [...texts(codes), ...found], said = reply.trim()
   const known = CAUSES.find((cause, index) => all.some(text => cause.whole.test(text) || inError[index]!.test(text))
     || (!said.includes('\n') && inReply[index]!.test(said)))
-  if (known) return { label: known.label }
+  if (known) {
+    const reason: StoppedReason = known.cause === 'timeout' ? 'offline' : known.cause === 'quota' ? 'quota' : 'signed-out'
+    let resetsAt: number | undefined
+    if (reason === 'quota' && at !== undefined && at > 0) {
+      for (const text of [...all, said]) {
+        resetsAt = parseQuotaResetAt(text, at)
+        if (resetsAt !== undefined) break
+      }
+    }
+    return { label: known.label, stopped: { reason, ...(resetsAt !== undefined && { resetsAt }) } }
+  }
+  const isOffline = all.some(text => offlineError.test(text)) || (!said.includes('\n') && offlineReply.test(said))
+  const stopped: StoppedInfo = { reason: isOffline ? 'offline' : 'error' }
   if (all.some(text => /flagged for possible cybersecurity risk/iu.test(text))) {
-    return { label: '会话错误', raw: '内容被判为可能有网络安全风险，没做完就停了。换个说法重新发一次' }
+    return { label: '会话错误', raw: '内容被判为可能有网络安全风险，没做完就停了。换个说法重新发一次', stopped }
   }
   // 一句话才算原文，光一个代码或数字说明不了什么。
   const isSentence = (text: string) => /\p{L}/u.test(text) && /\s|\p{Script=Han}/u.test(text)
@@ -45,5 +62,5 @@ export function describeFailure({ codes = [], errors = [], reply = '' }: Failure
   const sentence = found.find(isSentence) ?? (!/[\r\n]/u.test(said) && isSentence(said) ? said : undefined)
   const line = sentence && safeToolText(sentence).split(/[\r\n]/u).map(part => part.replace(/\p{Cc}/gu, ' ').replace(/\s+/gu, ' ').trim()).find(Boolean)
   const characters = Array.from(line ?? '')
-  return { label: '会话错误', ...(line && { raw: characters.slice(0, RAW_LENGTH).join('') + (characters.length > RAW_LENGTH ? '…' : '') }) }
+  return { label: '会话错误', stopped, ...(line && { raw: characters.slice(0, RAW_LENGTH).join('') + (characters.length > RAW_LENGTH ? '…' : '') }) }
 }

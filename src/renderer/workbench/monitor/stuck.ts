@@ -1,11 +1,13 @@
 import { newerSession, questionOptions, sessionDecisionExpired } from '../../../shared/chat-decision.ts'
+import { stoppedReasonText, type StoppedInfo } from '../../../shared/failure-text.ts'
 import { maxStreams } from '../../../shared/log-slice.ts'
 import { nativeLabels, type NativeDecision } from '../../../shared/native-decision.ts'
 import { compareLatestOrder, compareWaitingOrder } from '../../../shared/waiting-order.ts'
 import { currentSessionIssues } from './model.ts'
 import type { ChatTask } from '../../../shared/chat.ts'
-import type { MonitorConversation, MonitorMessage, MonitorSession } from './model.ts'
+import type { MonitorAttention, MonitorConversation, MonitorMessage, MonitorSession } from './model.ts'
 import { decisionMessage, matchingAutoloopCards, parseAutoloopAsks, waitingQuestion } from './autoloop-messages.ts'
+import { isInteractiveMainSession, latestInteractiveSessions, stoppedFailure } from './finished.ts'
 import { streamId, timelineStream, toolsAt } from './stream.ts'
 import { failurePoint, isDismissed } from './dismissed.ts'
 
@@ -89,12 +91,14 @@ export type StuckPoint = {
   origin?: string
   options?: readonly string[]
 } & ({ kind: 'native'; native: NativeDecision; session: MonitorSession; decisionId: string } |
+  { kind: 'stopped'; native?: never; session: MonitorSession; decisionId: string; stopped: StoppedInfo; failure: MonitorAttention; /** 同一个项目里有更新的会话，只能回原会话接着做。 */ older?: true } |
   { kind: 'question' | 'request'; native?: never })
 
 /** 跨菜单栏、左栏、调度中心与事件菜单共用的稳定排序标识，保证同一时刻决出同一件。 */
 export function pointSortKey(point: StuckPoint): string {
   if (point.card) return 'autoloop:' + String(point.card.id).padStart(12, '0')
   if (point.kind === 'native') return 'native:' + point.session.id + ':' + point.decisionId
+  if (point.kind === 'stopped') return 'stopped:' + point.session.id + ':' + point.decisionId
   if (point.kind === 'question') return 'question:' + (point.session?.id ?? '') + ':' + (point.decisionId ?? point.key)
   return point.key
 }
@@ -193,12 +197,42 @@ export function nativePoints(sessions: readonly MonitorSession[], views: Readonl
   return points
 }
 
+function stoppedCardPoint(session: MonitorSession, failure: MonitorAttention): Extract<StuckPoint, { kind: 'stopped' }> {
+  const at = failure.timeRecorded === false || !(failure.at > 0) ? null : failure.at
+  return {
+    key: JSON.stringify([session.id, 'stopped', failure.id]),
+    kind: 'stopped',
+    session,
+    decisionId: failure.id,
+    at,
+    sourceCwd: failure.sourceCwd,
+    text: stoppedReasonText(failure.stopped!),
+    stopped: failure.stopped!,
+    failure,
+  }
+}
+
 export function stuckPoints(sessions: readonly MonitorSession[], waiting: ReadonlyMap<string, MonitorMessage>,
   owners: ReadonlyMap<HubCard, HubOwner | null>, cards: readonly HubCard[],
   views: Readonly<Record<string, MonitorConversation>>, records: Readonly<Record<string, { origin?: string | undefined }>> = {}, now = Date.now(),
-  /** 收下点过「不用处理」而没列出的卡。 */ hidden?: StuckPoint[]): StuckPoint[] {
+  /** 收下点过「不用处理」而没列出的卡。 */ hidden?: StuckPoint[], tasks: readonly ChatTask[] = []): StuckPoint[] {
   const points: StuckPoint[] = []
   points.push(...nativePoints(sessions, views, now, hidden))
+  const hasStopped = sessions.some(session => session.status === 'error' && (session.attention?.stopped !== undefined || session.attentions?.some(issue => issue.stopped !== undefined) === true))
+  if (hasStopped) {
+    const latestTask = new Map<string, ChatTask>()
+    for (const task of tasks) {
+      const prior = latestTask.get(task.sessionId)
+      if (!prior || task.startedAt >= prior.startedAt) latestTask.set(task.sessionId, task)
+    }
+    const latestInteractive = latestInteractiveSessions(sessions)
+    for (const session of sessions) {
+      const failure = stoppedFailure(session, now, latestTask.get(session.id))
+      if (!failure?.stopped) continue
+      const point = { ...stoppedCardPoint(session, failure), ...(!latestInteractive.has(session.id) && { older: true as const }) }
+      ;(isDismissed(point) ? hidden : points)?.push(point)
+    }
+  }
   for (const session of waiting.size ? questionSessions(sessions, waiting) : []) {
     // 核实来源和原始位置后才建立可操作的末问卡。
     if (session.codexEntryUnconfirmed || session.claudeTurnUnconfirmed) continue
@@ -237,6 +271,7 @@ export function sessionIssues(sessions: readonly MonitorSession[], points: reado
     if (!prior || task.startedAt >= prior.startedAt) latest.set(task.sessionId, task)
   }
   const approvals = new Set(points.map(point => point.approval))
+  const stoppedPoints = new Map(points.filter((p): p is Extract<StuckPoint, { kind: 'stopped' }> => p.kind === 'stopped').map(p => [p.session.id + '\u0000' + p.decisionId, p]))
   const questions = new Map(points.filter(p => p.kind === 'question').map(p => [p.session?.id, p]))
   type Issue = NonNullable<MonitorSession['attention']>
   const items: { session: MonitorSession; category: string; issue: Issue }[] = []
@@ -245,9 +280,16 @@ export function sessionIssues(sessions: readonly MonitorSession[], points: reado
   }
   for (const session of sessions) {
     const task = latest.get(session.id)
-    for (const issue of currentSessionIssues(session, now)) {
+    const current = currentSessionIssues(session, now)
+    const hasNative = current.some(issue => issue.kind === 'approval')
+    for (const issue of current) {
       if (issue.kind === 'approval') {
         if (approvals.has(issue)) add(session, issue.native?.kind ?? 'approval', issue)
+      } else if (issue.stopped !== undefined && !hasNative && isInteractiveMainSession(session)) {
+        // 交互主会话的一轮中断归入「等你处理」，不能再同时落入「关注」。
+        const point = issue.id ? stoppedPoints.get(session.id + '\u0000' + issue.id) : undefined
+        if (point) add(session, 'stopped', { ...point.failure, kind: 'approval', stopped: point.stopped })
+        else if (issue.id && isDismissed(stoppedCardPoint(session, { ...issue, id: issue.id }))) hidden?.push([session.id, issue.id])
       } else if (!(task?.phase === 'done' && !task.exitCode && !task.signal && (task.endedAt ?? 0) > issue.at)) {
         add(session, issue.label ?? '会话错误', issue)
       }
@@ -271,7 +313,7 @@ export function sessionIssues(sessions: readonly MonitorSession[], points: reado
   const issueTime = (issue: Issue) => issue.timeRecorded === false || !(issue.at > 0) ? null : issue.at
   const issueSortKey = (session: MonitorSession, issue: Issue, category: string) =>
     issue.kind === 'approval'
-      ? (issue.native ? 'native:' : 'question:') + session.id + ':' + (issue.id ?? category)
+      ? (issue.native ? 'native:' : issue.stopped ? 'stopped:' : 'question:') + session.id + ':' + (issue.id ?? category)
       : 'error:' + session.id + ':' + (issue.id ?? issue.stepId ?? category)
   // 同一会话同一类错误先按最新优先去重，只保留最新一条；随后等待项按等得最久在前、出错项按最新在前排序。
   const deduped = items.sort((a, b) => compareLatestOrder(

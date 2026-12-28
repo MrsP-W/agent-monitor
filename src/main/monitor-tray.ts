@@ -3,6 +3,9 @@ import { readFile, realpath } from 'node:fs/promises'
 import { isHomeGrant, matchesCodexHome, matchesPinnedCodexHome, pinCodexHome, pinCodexHomeAsync, type CodexHomeGrant } from './codex-home-grant.ts'
 import { revokedCodexSession as sessionInCodexHomes } from '../shared/codex-records.ts'
 import {
+  STOPPED_RESET_NOTICE_BODY, stoppedNoticeBody, stoppedReasonText, type StoppedInfo, type StoppedReason,
+} from '../shared/failure-text.ts'
+import {
   addFailedSession, attentionLimit, attentionRecord, physicalIdentity, attentionSources, limitFailedSessions, nativeLabels, sessionSource, shortSessionId,
   type FailedSessions, type NativeKind, type OpenSession, type SessionAttentionReport, type SessionCompletionReport, type SessionFocus,
 } from '../shared/native-decision.ts'
@@ -507,9 +510,28 @@ function truncate(text: string, limit: number): string {
   return chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : text
 }
 
+const STOPPED_REASONS: readonly StoppedReason[] = ['quota', 'signed-out', 'offline', 'error']
+const STOPPED_RESET_MAX_WINDOW_MS = 48 * 3_600_000
+
+function validateStopped(value: unknown, at: number): { ok: true; value?: StoppedInfo } | { ok: false } {
+  if (value === undefined) return { ok: true }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false }
+  const raw = value as Record<string, unknown>
+  const keys = Object.keys(raw)
+  if (keys.length === 0 || keys.length > 2 || !keys.every(key => key === 'reason' || key === 'resetsAt')) return { ok: false }
+  const { reason, resetsAt } = raw
+  if (typeof reason !== 'string' || !STOPPED_REASONS.includes(reason as StoppedReason)) return { ok: false }
+  if (resetsAt !== undefined) {
+    if (reason !== 'quota' || typeof resetsAt !== 'number' || !Number.isFinite(resetsAt) || resetsAt <= 0) return { ok: false }
+    if (at <= 0 || resetsAt <= at || resetsAt > at + STOPPED_RESET_MAX_WINDOW_MS) return { ok: false }
+  }
+  return { ok: true, value: { reason: reason as StoppedReason, ...(resetsAt !== undefined && { resetsAt }) } }
+}
+
 function menuLabel(issue: TrayIssue, ordinal: number, suffix = ''): string {
   const source = names[issue.source]
   const subject = issue.nativeKind ? issue.question || nativeLabels[issue.nativeKind]
+    : issue.stopped ? `没做完，停下了：${stoppedReasonText(issue.stopped)}`
     : issue.summary ? `${issue.kind === 'approval' ? '等你处理' : '出错'}：${issue.summary}`
     : (issue.kind === 'approval' ? '等你处理 ' : '出错 ') + ordinal
   const limit = 40 - suffix.length
@@ -545,7 +567,7 @@ export function validateTrayIssues(value: unknown, discovered: DiscoveredLogs): 
   const issues: TrayIssue[] = []
   for (const item of value) {
     if (!item || typeof item !== 'object') continue
-    const { sessionId, stepId, issueId, source, nativeKind, question, summary, contentDigest, kind, at, timeRecorded, project } = item as Record<string, unknown>
+    const { sessionId, stepId, issueId, source, nativeKind, stopped, question, summary, contentDigest, kind, at, timeRecorded, project } = item as Record<string, unknown>
     if (summary !== undefined && (typeof summary !== 'string' || summary.length > 120 || Array.from(summary).length > 60)) return
     if (typeof sessionId !== 'string' || discoveredSource(sessionId, discovered) !== source || typeof at !== 'number' || !Number.isFinite(at)
       || (source !== 'codex' && source !== 'antigravity' && source !== 'claude') || (kind !== 'error' && kind !== 'approval')
@@ -556,6 +578,8 @@ export function validateTrayIssues(value: unknown, discovered: DiscoveredLogs): 
       || (issueId !== undefined && (typeof issueId !== 'string' || issueId.length > 8192))) continue
     if (nativeKind !== undefined && (kind !== 'approval' || typeof nativeKind !== 'string' || !Object.hasOwn(nativeLabels, nativeKind) ||
       typeof issueId !== 'string' || !issueId.startsWith('approval:') || typeof question !== 'string' || question.length > 120 || Array.from(question).length > 60)) continue
+    const checkedStopped = validateStopped(stopped, timeRecorded === false ? 0 : at)
+    if (!checkedStopped.ok || (checkedStopped.value && (kind !== 'approval' || nativeKind !== undefined))) continue
     const log = discovered.get(sessionId.slice(sessionId.indexOf(':') + 1))
     const generation = log?.rewrites
     const cleanSummary = typeof summary === 'string' ? Array.from(redactExplainText(summary.replace(/\p{Cc}/gu, ' ').trim())).slice(0, 60).join('') : ''
@@ -563,6 +587,7 @@ export function validateTrayIssues(value: unknown, discovered: DiscoveredLogs): 
       ...(generation && typeof issueId === 'string' && attentionRecord(issueId) && { recordRevision: recordEpoch(generation) }),
       ...(typeof contentDigest === 'string' && { contentDigest }),
       ...(nativeKind && { nativeKind: nativeKind as NativeKind, question: (question as string).replace(/\p{Cc}/gu, ' ').trim() }),
+      ...(checkedStopped.value && { stopped: checkedStopped.value }),
       ...(!nativeKind && cleanSummary && { summary: cleanSummary }),
       source, kind, at, ...(timeRecorded === false && { timeRecorded }), ...(typeof stepId === 'string' ? { stepId } : {}), ...(typeof issueId === 'string' ? { issueId } : {}) })
   }
@@ -581,12 +606,14 @@ export function validateCompletions(value: unknown, discovered: DiscoveredLogs, 
   if (!Array.isArray(value) || value.length > 50) return
   return value.flatMap(item => {
     if (!item || typeof item !== 'object') return []
-    const { sessionId, source, project, at } = item as Record<string, unknown>
+    const { sessionId, source, project, at, stopped } = item as Record<string, unknown>
     if (typeof sessionId !== 'string' || discoveredSource(sessionId, discovered) !== source
       || (source !== 'codex' && source !== 'antigravity' && source !== 'claude')
       || typeof project !== 'string' || project.length > 80 || Array.from(project).length > 40
       || typeof at !== 'number' || !Number.isFinite(at) || at <= 0 || at > now + 5_000) return []
-    return [{ sessionId, source, project: project.replace(/\p{Cc}/gu, '').trim(), at }]
+    const checkedStopped = validateStopped(stopped, at)
+    if (!checkedStopped.ok) return []
+    return [{ sessionId, source, project: project.replace(/\p{Cc}/gu, '').trim(), at, ...(checkedStopped.value && { stopped: checkedStopped.value }) }]
   })
 }
 
@@ -612,6 +639,8 @@ export class MonitorTray {
   private staleReportAt: number | undefined
   private readonly startedAt = Date.now()
   private readonly lastCompletedAt = new Map<string, number>()
+  private readonly stoppedResetTimers = new Map<string, { at: number; resetsAt: number; timer: ReturnType<typeof setTimeout> }>()
+  private readonly notifiedResets = new Map<string, number>()
   private disabled: readonly MonitorSwitch[] = []
   private muted = false
   private quotaEnabled = true
@@ -720,7 +749,8 @@ export class MonitorTray {
       const changed = typeof result === 'boolean' ? result : await result
       if (verification && !verification.current()) return false
       if (changed === undefined) unresolved.add(issue.sessionId)
-      else if (changed && !disabled.includes(issue.source) && !disabled.includes(issue.kind)) fresh.push(issue)
+      // 一轮停下只走完成上报通知，不经出错或等你处理通道重复弹窗。
+      else if (changed && !issue.stopped && !disabled.includes(issue.source) && !disabled.includes(issue.kind)) fresh.push(issue)
     }
     // 一条通知只依赖一份日志。原生卡按上报顺序逐张发送，普通提醒按会话合并。
     const notices = fresh.filter(issue => issue.nativeKind).map(issue => [issue])
@@ -808,9 +838,58 @@ export class MonitorTray {
       this.lastCompletedAt.set(item.sessionId, item.at)
       if (!wanted) continue
       const title = item.project ? `${names[item.source]} · ${item.project}` : names[item.source]
-      showNotice({ title, body: '做完了' }, () => this.focus({ sessionId: item.sessionId, whole: true }))
+      const body = item.stopped ? stoppedNoticeBody(item.stopped) : '做完了'
+      showNotice({ title, body }, () => this.focus({ sessionId: item.sessionId, whole: true }))
     }
     return pending ? 'pending' : 'sent'
+  }
+  /** 维护额度用完停下会话的到点再提醒定时器：仍在停下且到点时通知一次，过期或不在线不补弹。 */
+  private syncStoppedResetTimers(): void {
+    const now = Date.now()
+    const wanted = new Map<string, { issue: TrayIssue; resetsAt: number }>()
+    for (const issue of this.cached) {
+      const resetsAt = issue.stopped?.reason === 'quota' ? issue.stopped.resetsAt : undefined
+      if (resetsAt === undefined || issue.timeRecorded === false || !(issue.at > 0)) continue
+      if (resetsAt <= this.startedAt) continue
+      if ((this.notifiedResets.get(issue.sessionId) ?? 0) >= issue.at) continue
+      const prior = wanted.get(issue.sessionId)
+      if (!prior || issue.at > prior.issue.at) wanted.set(issue.sessionId, { issue, resetsAt })
+    }
+    for (const [id, entry] of this.stoppedResetTimers) {
+      const next = wanted.get(id)
+      if (!next || next.issue.at !== entry.at || next.resetsAt !== entry.resetsAt) {
+        clearTimeout(entry.timer)
+        this.stoppedResetTimers.delete(id)
+      }
+    }
+    const fire = (sessionId: string, at: number, resetsAt: number) => {
+      const entry = this.stoppedResetTimers.get(sessionId)
+      if (entry && entry.at === at && entry.resetsAt === resetsAt) this.stoppedResetTimers.delete(sessionId)
+      const current = this.cached.find(item =>
+        item.sessionId === sessionId && item.at === at && item.stopped?.reason === 'quota' && item.stopped.resetsAt === resetsAt)
+      if (!current) return
+      const currentNow = Date.now()
+      if (currentNow < resetsAt) {
+        const timer = setTimeout(() => fire(sessionId, at, resetsAt), Math.min(resetsAt - currentNow, 2_147_483_647))
+        this.stoppedResetTimers.set(sessionId, { at, resetsAt, timer })
+        return
+      }
+      if ((this.notifiedResets.get(sessionId) ?? 0) >= at) return
+      this.notifiedResets.set(sessionId, at)
+      if (!this.doneEnabled || this.disabled.includes(current.source) || this.isForeground() || !Notification.isSupported()) return
+      const title = current.project ? `${names[current.source]} · ${current.project}` : names[current.source]
+      showNotice({ title, body: STOPPED_RESET_NOTICE_BODY }, () => this.focus({ sessionId: current.sessionId, whole: true }))
+    }
+    for (const [sessionId, { issue, resetsAt }] of wanted) {
+      if (resetsAt <= now) {
+        fire(sessionId, issue.at, resetsAt)
+        continue
+      }
+      const existing = this.stoppedResetTimers.get(sessionId)
+      if (existing && existing.at === issue.at && existing.resetsAt === resetsAt) continue
+      const timer = setTimeout(() => fire(sessionId, issue.at, resetsAt), Math.min(resetsAt - now, 2_147_483_647))
+      this.stoppedResetTimers.set(sessionId, { at: issue.at, resetsAt, timer })
+    }
   }
   private notifyIssues(issues: TrayIssue[], settled?: Promise<void>) {
     const first = issues[0]!
@@ -936,6 +1015,11 @@ export class MonitorTray {
     for (const id of this.firstObservation.keys()) if (sessionInCodexHomes(id, roots)) this.firstObservation.delete(id)
     for (const id of this.deferredSessions.keys()) if (sessionInCodexHomes(id, roots)) this.deferredSessions.delete(id)
     for (const id of this.lastCompletedAt.keys()) if (sessionInCodexHomes(id, roots)) this.lastCompletedAt.delete(id)
+    for (const id of this.notifiedResets.keys()) if (sessionInCodexHomes(id, roots)) this.notifiedResets.delete(id)
+    for (const [id, entry] of this.stoppedResetTimers) if (sessionInCodexHomes(id, roots)) {
+      clearTimeout(entry.timer)
+      this.stoppedResetTimers.delete(id)
+    }
     for (const [key, issue] of this.heldIssueKeys) if (sessionInCodexHomes(issue.sessionId, roots)) this.heldIssueKeys.delete(key)
     this.cached = this.cached.filter(issue => !sessionInCodexHomes(issue.sessionId, roots))
     this.applySettings(disabled)
@@ -959,8 +1043,9 @@ export class MonitorTray {
     this.muted = disabled.includes('approval')
     if (options?.quota !== undefined) this.quotaEnabled = options.quota
     if (options?.done !== undefined) this.doneEnabled = options.done
-    this.issues = this.cached.filter(item => !disabled.includes(item.source) && (item.nativeKind || !disabled.includes(item.kind)))
-    const signature = JSON.stringify(this.issues.map(issue => JSON.stringify([issueKey(issue), issue.stepId, issue.at, issue.source, issue.kind, issue.project, issue.nativeKind, issue.question, issue.summary, issue.timeRecorded])).sort())
+    this.syncStoppedResetTimers()
+    this.issues = this.cached.filter(item => !disabled.includes(item.source) && (item.nativeKind || item.stopped || !disabled.includes(item.kind)))
+    const signature = JSON.stringify(this.issues.map(issue => JSON.stringify([issueKey(issue), issue.stepId, issue.at, issue.source, issue.kind, issue.project, issue.nativeKind, issue.stopped, issue.question, issue.summary, issue.timeRecorded])).sort())
     if (signature === this.signature && previousAsks === this.asks.length) return
     this.signature = signature
     this.render()
@@ -999,7 +1084,7 @@ export class MonitorTray {
       })),
       ...approvals.map(issue => ({
         at: issue.timeRecorded === false ? null : issue.at,
-        sortKey: (issue.nativeKind ? 'native:' : 'question:') + issue.sessionId + ':' + (issue.issueId ?? ''),
+        sortKey: (issue.nativeKind ? 'native:' : issue.stopped ? 'stopped:' : 'question:') + issue.sessionId + ':' + (issue.issueId ?? ''),
         kind: 'issue' as const,
         issue,
       })),
@@ -1047,5 +1132,10 @@ export class MonitorTray {
       { label: '打开监控台', click: this.open }, { type: 'separator' }, { label: '退出', click: this.quit },
     ])
   }
-  dispose(): void { clearTimeout(this.expiry); this.tray.destroy() }
+  dispose(): void {
+    clearTimeout(this.expiry)
+    for (const entry of this.stoppedResetTimers.values()) clearTimeout(entry.timer)
+    this.stoppedResetTimers.clear()
+    this.tray.destroy()
+  }
 }

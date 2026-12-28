@@ -88,6 +88,7 @@ export interface MonitorAttention {
   readonly step?: MonitorStep
   readonly label?: string
   readonly native?: import('../../../shared/native-decision.ts').NativeDecision
+  readonly stopped?: import('../../../shared/failure-text.ts').StoppedInfo
 }
 
 export function currentSessionIssues(session: MonitorSession, now: number) {
