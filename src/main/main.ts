@@ -83,6 +83,8 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
 }, (key, on) => {
   if (!on && key === 'antigravity') { void agy.cancel(); void roles.cancel() }
+  // 开关一家助手会影响立项能不能用、谁能上岗，调度页要跟着变。
+  if (attentionSources.some(agent => agent === key)) mainWindow?.webContents.send('monitor:committee-changed')
 })
 const modelSettings = createModelSettings(join(__dirname, 'model-schemas.json'))
 const explainKeys = createExplainKeys(app.getPath('userData'), modelSettings.installed, settings)

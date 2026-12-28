@@ -413,7 +413,8 @@ export function paintUnder(c: Canvas, S: WaveScene): void {
           ? Math.max(cy - half + 3, cy - tall / 2 + TEXT_EDGE, L.top + 13)
           : waitText
             ? Math.min(cy + half - 3, cy + tall / 2 - TEXT_EDGE)
-            : Math.min(cy + tall / 2 - TEXT_EDGE, Math.max(cy, L.top + 13))
+            // 写在线的上方，不让波形从字中间穿过去；上面放不下就写到下方。
+            : cy - TEXT - 1 >= Math.max(cy - tall / 2 + TEXT_EDGE, L.top + 13) ? cy - TEXT - 1 : Math.min(cy + tall / 2 - TEXT_EDGE, cy + TEXT + 1)
         const clearOfTags = (!errorText || eY - idleY >= TEXT + 6)
           && (!waitText || (idleY - wY >= TEXT + 6 && idleY >= L.top + 13))
         if (clearOfTags) {

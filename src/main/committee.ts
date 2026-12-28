@@ -61,6 +61,9 @@ interface Saved extends Omit<CommitteeCase, 'merger' | 'views'> {
   waitingAt?: number
 }
 
+/** 项目文件夹被删掉或移走了。上一层也不在的多半是硬盘没插，不算。 */
+const vanished = async (dir: string) => await stat(dir).then(() => false, error => error.code === 'ENOENT') && await stat(dirname(dir)).then(() => true, () => false)
+
 const merger = (item: Saved) => item.substitute ? 'codex' : 'claude'
 function visible(saved: Saved): CommitteeCase {
   const { lookup, parked, pinned, returnedDirs, formerApproval, files, reports, substitute, revision, lastAttempt, trusted, waitingRound, waitingAt, ...item } = saved
@@ -134,6 +137,7 @@ function restored(item: Saved, id: string) {
   if (item.trying !== undefined && !(item.stage === 'shelved' && item.proposal?.trial && Number.isFinite(item.trying?.at) && Number.isFinite(item.trying.until))) delete item.trying
   if (item.tried !== undefined && !(Number.isFinite(item.tried?.at) && typeof item.tried.tool === 'string')) delete item.tried
   if (item.approved?.release !== undefined && !releases.includes(item.approved.release)) delete item.approved.release
+  if (item.release !== undefined && !releases.includes(item.release)) delete item.release
   if (item.waitingRound !== undefined && typeof item.waitingRound !== 'string') delete item.waitingRound
   if (item.waitingAt !== undefined && (!Number.isFinite(item.waitingAt) || item.waitingAt <= 0)) delete item.waitingAt
   for (const report of Object.values(item.reports)) assessment(report)
@@ -376,24 +380,24 @@ export class Committee {
     await this.initialize()
     const location = await this.location()
     const item = uuid(id) && this.items.get(id)
-    if (item && item.approved) return item.approved.name === name && await ownsFolder(item.approved.dir, item.id) ? 'ok' : 'taken'
+    if (item && item.approved && !await vanished(item.approved.dir)) return item.approved.name === name && await ownsFolder(item.approved.dir, item.id) ? 'ok' : 'taken'
     if (item && await this.rejoining(item, join(location.home, name))) return 'ok'
-    return await this.taken(location, name) ? 'taken' : 'ok'
+    return await this.taken(location, name, item || undefined) ? 'taken' : 'ok'
   }
 
   private rejoining(item: Saved, dir: string) {
     return !item.approved && !!item.returnedDirs?.includes(dir) && ownsFolder(dir, item.id)
   }
 
-  private async taken({ home, folders }: { home: string; folders: string[] }, name: string) {
+  private async taken({ home, folders }: { home: string; folders: string[] }, name: string, own?: Saved) {
     const names = await readdir(home).catch(error => {
       if (error.code === 'ENOENT') return []
       throw error
     })
     const same = (entry: string) => entry.normalize().toLowerCase() === name.normalize().toLowerCase()
-    return names.some(same) || folders.some(dir => dirname(dir) === home && same(basename(dir))) ||
-      [...this.items.values()].some(({ approved }) =>
-        approved && dirname(approved.dir) === home && same(approved.name))
+    return names.some(same) || folders.some(dir => dir !== own?.approved?.dir && dirname(dir) === home && same(basename(dir))) ||
+      [...this.items.values()].some(({ id, approved }) =>
+        id !== own?.id && approved && dirname(approved.dir) === home && same(approved.name))
   }
 
   private async quotas() {
@@ -440,7 +444,7 @@ export class Committee {
       }, undefined)
     }
     const items = [...this.items.values()].reverse().sort((a, b) => b.at - a.at), lost = (await this.lost()).length
-    const cases = items.map(visible)
+    const cases = await Promise.all(items.map(async item => ({ ...visible(item), ...(item.approved && item.stage !== 'building' && await vanished(item.approved.dir) && { folderGone: true as const }) })))
     return { home, busy: this.full(), ...(blocked && { blocked }), ...(lost && { lost }), models: settings ? this.models(settings) : { claude: [], codex: [], antigravity: [] }, cases, waiting: this.waiting().map(({ key }) => key.slice(committeeFocus.length)), members: members(settings).map(member => {
       const used = out.find(q => q.agent === member.agent), backAt = used?.resetsAt
       return { ...member, ...(used && { out: true as const }), ...(backAt !== undefined && { backAt }), ...(this.off(member.agent) && { off: true as const }) }
@@ -870,16 +874,19 @@ export class Committee {
         this.options.changed()
         return false
       }
-      const dir = item.approved?.dir ?? join(home, name)
-      if (item.approved) {
-        if (item.approved.name !== name || !await ownsFolder(dir, item.id)) return false
-      } else if (!await this.rejoining(item, dir) && await this.taken(location, name)) return false
+      // 文件夹已经不在了的，当没建过，重新起名新建。
+      const made = item.approved && !await vanished(item.approved.dir) ? item.approved : undefined
+      const dir = made?.dir ?? join(home, name)
+      if (made) {
+        if (made.name !== name || !await ownsFolder(dir, item.id)) return false
+      } else if (!await this.rejoining(item, dir) && await this.taken(location, name, item)) return false
       if (p.bots.some(b => !agents.includes(b.agent))) return false
       const settings = this.seen?.[0] ?? await this.options.roles.read()
       // 前面几步要等，等的时候也可能刚关掉一家。
       if (!settings || p.bots.some(bot => this.off(bot.agent))) return false
       for (const bot of p.bots) bot.modelName = modelText(settings.models, bot)
-      const handoff = item.approved?.handoff
+      const handoff = made?.handoff
+      delete item.release
       item.approved = { at: this.now(), release: way, name, dir, ...(handoff && { handoff }) }
       item.build = { done: 0 }
       item.stage = 'building'
@@ -904,6 +911,7 @@ export class Committee {
         item.proposal!.bots = bots
         delete item.approved!.bots
       }
+      item.release = item.approved!.release ?? 'ask'
       if (item.stage === 'building' && !handoff) {
         item.returnedDirs = [...new Set([...item.returnedDirs ?? [], dir])]
         delete item.approved

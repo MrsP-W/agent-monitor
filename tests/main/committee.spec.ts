@@ -1889,3 +1889,23 @@ it('项目不建到立项记录目录里；以前建进去的，那份立项删�
   expect(await c.drop(id, true)).toBe(false)
   expect(await readdir(join(store, id))).toContain('记账本')
 })
+
+it('项目文件夹被删掉以后：页面读得到，能用原名重新批准、新建一个，上线办法还记得', async () => {
+  const { c, id, name, dir, wait, start } = await building()
+  expect(await c.approve(id, name, dirname(dir), 'local')).toBe(true)
+  await wait(id, 'started')
+  expect((await c.read())!.cases[0]!.folderGone).toBeUndefined()
+  await rm(dir, { recursive: true })
+  expect((await c.read())!.cases[0]!.folderGone).toBe(true)
+  expect(await c.back(id)).toBe(true)
+  await c.shutdown()
+  const next = start(), item = (await next.read())!.cases[0]!
+  expect([item.release, item.folderGone]).toEqual(['local', true])
+  expect(await next.checkName(name, id)).toBe('ok')
+  expect(await next.approve(id, name, dirname(dir), 'local')).toBe(true)
+  await wait(id, 'started', next)
+  expect(await readdir(dir)).toContain('产品说明.md')
+  const built = (await next.read())!.cases[0]!
+  expect([built.folderGone, built.approved!.handoff]).toEqual([undefined, undefined])
+  await next.shutdown()
+})

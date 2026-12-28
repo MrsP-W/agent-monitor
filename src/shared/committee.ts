@@ -280,6 +280,10 @@ export interface CommitteeCase {
   trying?: { at: number; until: number; enough?: true }
   /** 试过、不够用：试的是什么，从哪天试起。改过立项书也留着。 */
   tried?: { at: number; tool: string }
+  /** 退回立项书以前选的上线办法，重新批准时先选好它。 */
+  release?: Release
+  /** 建好的项目文件夹已经不在了；只在读出来给页面看时有。 */
+  folderGone?: true
   approved?: {
     at: number
     /** 旧记录没有，按每次先问算。 */

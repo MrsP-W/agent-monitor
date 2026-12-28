@@ -181,8 +181,6 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
   latest.current = open
   /** 做一件事，没做成就说一声。已经换到别的立项的不说，免得算到那一份头上。 */
   const act = async (work: Promise<boolean>, says: 'failed' | 'research.refused' = 'failed') => { const from = latest.current; setFailed(false); const ok = await work.catch(() => false); if (!ok && latest.current === from) setFailed(says); return ok }
-  /** 退回立项书，上线办法还照上次选的。 */
-  const back = async ({ id, approved }: CommitteeCase) => { if (await act(bridge.back(id))) keepUnsent(id, { release: approved?.release ?? 'ask' }) }
   /** 交上去的回答和要查的问题：交完以前不再收新的，没交成就放开。 */
   const hand = ({ id, stage }: CommitteeCase, work: () => Promise<boolean>, done: Partial<Unsent>, says?: 'research.refused') => {
     if (handing.has(id)) return
@@ -219,12 +217,12 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
     if (item.stage === 'researching') return <Researching item={item} snapshot={snapshot} blocked={blocked} now={now} t={t} onCarryOn={carryOn} />
     if (item.stage === 'short' || item.stage === 'waiting') return <Quota item={item} snapshot={snapshot} stop={stop} now={now} t={t} onSettle={how => void act(bridge.settle(item.id, how))} />
     if (item.stage === 'meeting') return <Meeting item={item} snapshot={snapshot} stop={stop} now={now} t={t} onCarryOn={carryOn} />
-    if (item.stage === 'building' && item.approved) return <Building item={item} models={snapshot.models} blocked={blocked} now={now} t={t} onResume={() => void act(bridge.resume(item.id))} onBack={() => void back(item)} />
+    if (item.stage === 'building' && item.approved) return <Building item={item} models={snapshot.models} blocked={blocked} now={now} t={t} onResume={() => void act(bridge.resume(item.id))} onBack={() => void act(bridge.back(item.id))} />
     if (!item.proposal) return <Shelved item={item} snapshot={snapshot} blocked={blocked} now={now} t={t} onCarryOn={carryOn} />
     if (sure) return <Confirm key={item.id} item={item} proposal={item.proposal} home={snapshot.home} models={snapshot.models} bridge={bridge} now={now} t={t} onBack={() => setConfirming(false)}
       onApprove={async (name, release) => { if (await act(bridge.approve(item.id, name, snapshot.home, release))) setConfirming(false) }} />
     if (item.stage === 'started') return <ProposalView key={item.id} item={item} proposal={item.proposal} t={t} now={now}
-      lead={<Handoff item={item} bridge={bridge} models={snapshot.models} off={off} now={now} t={t} onBack={() => void back(item)} />} />
+      lead={<Handoff item={item} bridge={bridge} models={snapshot.models} off={off} now={now} t={t} onBack={() => void act(bridge.back(item.id))} />} />
     return <ProposalView key={item.id} item={item} proposal={item.proposal} models={snapshot.models} off={off} t={t} now={now}
       onPick={(dispute, option) => void act(bridge.pick(item.id, dispute, option))} onBot={(kind, change) => act(bridge.setBot(item.id, kind, change)).then(ok => ok ? 'ok' : 'failed')}
       foot={focusProblem => <Actions key={item.id} item={item} returned={returned} proposal={item.proposal!} off={off} blocked={blocked} now={now} t={t} onProblem={focusProblem} onApprove={() => setConfirming(true)} onTry={how => void act(bridge.tryFirst(item.id, how))}
@@ -856,7 +854,7 @@ function ProposalView({ item, proposal, models, off = [], t, now, lead, onPick, 
         <Figures proposal={proposal} picks={item.picks} base={base} fresh={fresh} t={t} />
         {proposal.changes.length > 0 && fresh && <div className={own.changes} role="status"><b>{t('dispatch.committee.changes', { n: proposal.changes.length })}</b><ul>{proposal.changes.map(change => <li key={change}>{change}</li>)}</ul></div>}
       </section>
-      {proposal.trial && (item.tried || !item.approved) && <TryFirst trial={proposal.trial} item={item} now={now} t={t} />}
+      {(item.tried || proposal.trial && !item.approved) && <TryFirst trial={proposal.trial} item={item} now={now} t={t} />}
       {proposal.disputes.map(dispute => readOnly ? <p key={dispute.id} className={own.settled}><b>{t('dispatch.committee.decided')}</b><span>{dispute.question}</span><strong>{dispute.options.find(option => option.id === item.picks[dispute.id])?.title}</strong>
           <small>{t('dispatch.committee.unpicked', { titles: dispute.options.filter(option => option.id !== item.picks[dispute.id]).map(option => option.title).join('、') })}</small></p>
         : <fieldset key={dispute.id} className={own.dispute} data-dispute={dispute.id} data-open={item.picks[dispute.id] === undefined ? '' : undefined}>
@@ -960,11 +958,13 @@ export function Bots({ proposal, models, off, t, locked, fixed = false, onBot }:
 }
 
 /** 可能已经够用的现成办法：怎么试、看什么、试成什么样就不用做。 */
-function TryFirst({ trial, item, now, t }: { trial: Trial; item: CommitteeCase; now: number; t: WorkbenchText }) {
+function TryFirst({ trial, item, now, t }: { trial: Trial | undefined; item: CommitteeCase; now: number; t: WorkbenchText }) {
   const { trying, tried } = item, state = trying && trialState(trying, now)
-  return <section className={`${css.bSec} ${own.trial}`} data-state={state}>
+  // 试过的写当时试的那个，新一版立项书可能换了别的办法。
+  if (tried) return <section className={`${css.bSec} ${own.trial}`}><h3>{t('dispatch.committee.trial')}</h3><p className={own.trialTool}><strong>{tried.tool}</strong><span>{t('dispatch.committee.trial.tried')}</span></p></section>
+  return trial && <section className={`${css.bSec} ${own.trial}`} data-state={state}>
     <h3>{t('dispatch.committee.trial')}</h3>
-    <p className={own.trialTool}><strong>{trial.tool}</strong><span>{state ? t(`dispatch.committee.trial.${state}`, { date: dateText(trying!.until, 0, t) }) : tried ? t('dispatch.committee.trial.tried') : t('dispatch.committee.trial.offer', { n: trial.days, cost: costText(trial.cost) })}</span></p>
+    <p className={own.trialTool}><strong>{trial.tool}</strong><span>{state ? t(`dispatch.committee.trial.${state}`, { date: dateText(trying!.until, 0, t) }) : t('dispatch.committee.trial.offer', { n: trial.days, cost: costText(trial.cost) })}</span></p>
     <div className={own.trialParts}>
       <div><h4>{t('dispatch.committee.trial.steps')}</h4><ol>{trial.steps.map(step => <li key={step}>{step}</li>)}</ol></div>
       <div><h4>{t('dispatch.committee.trial.look')}</h4><ul>{trial.look.map(point => <li key={point}>{point}</li>)}</ul></div>
@@ -1019,7 +1019,7 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
   const trial = item.tried || item.approved ? undefined : proposal.trial
   return <div className={own.foot}>
     {item.reviseFailed && <p className={own.dim} role="alert">{t('dispatch.committee.reviseFailed')}</p>}
-    {item.approved && <p className={own.dim}>{t('dispatch.committee.reopened')}</p>}
+    {item.approved && <p className={own.dim}>{t(item.folderGone ? 'dispatch.committee.folderGone' : 'dispatch.committee.reopened')}</p>}
     {blocked && <p className={own.dim} role="status">{blocked}</p>}
     {trial && <button type="button" className={css.btn} data-solid="" onClick={() => onTry('start')}>{t('dispatch.committee.trial.go.start', { n: trial.days })}</button>}
     <button type="button" className={css.btn} data-solid={trial ? undefined : ''} disabled={blocked !== undefined} aria-disabled={why !== undefined || undefined} aria-describedby={why ? whyId : undefined} onClick={() => why ? onProblem() : onApprove()}>{t('dispatch.committee.approve')}</button>
@@ -1032,7 +1032,7 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
 
 function Confirm({ item, proposal, home, models, bridge, now, t, onBack, onApprove }: { item: CommitteeCase; proposal: Proposal; home: string; models: CommitteeSnapshot['models']; bridge: CommitteeBridge; now: number; t: WorkbenchText; onBack: () => void; onApprove: (name: string, release: Release) => Promise<void> }) {
   // 文件夹已经建过的，名字就是那个文件夹，不再改。
-  const made = item.approved, [name, setNameNow] = useState(made?.name ?? unsentOf(item.id).name ?? proposal.title), [taken, setTaken] = useState<string>(), [sending, setSending] = useState(false), [release, setRelease] = useState<Release>(unsentOf(item.id).release ?? made?.release ?? (made ? 'ask' : 'auto'))
+  const made = item.folderGone ? undefined : item.approved, [name, setNameNow] = useState(made?.name ?? unsentOf(item.id).name ?? item.approved?.name ?? proposal.title), [taken, setTaken] = useState<string>(), [sending, setSending] = useState(false), [release, setRelease] = useState<Release>(unsentOf(item.id).release ?? item.release ?? item.approved?.release ?? (item.approved ? 'ask' : 'auto'))
   const noteId = useId(), inputId = useId(), input = useRef<HTMLInputElement>(null)
   const setName = (next: string) => { keepUnsent(item.id, { name: next }); setNameNow(next) }
   const problem = made ? undefined : nameProblem(name)
@@ -1127,10 +1127,10 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
   }
   const docs = [[handoffFiles.product, 'product'], [handoffFiles.staff, 'staff'], [handoffFiles.progress, 'progress'], ...(item.research?.state === 'done' ? [[handoffFiles.research, 'research'] as const] : []), ['AGENTS.md', 'rules']] as const
   return <>
-    <Lead item={item} at="handoff" title={t(`dispatch.committee.handoff.${state}`)} note={t(`dispatch.committee.handoff.${state}Note`)} now={now} t={t} />
+    <Lead item={item} at="handoff" title={t(`dispatch.committee.handoff.${item.folderGone ? 'gone' : state}`)} note={t(`dispatch.committee.handoff.${item.folderGone ? 'gone' : state}Note`)} now={now} t={t} />
     <div className={own.actions}>
-      <button type="button" className={css.btn} data-solid="" disabled={opening} onClick={() => void open()}>{t(({ ready: 'dispatch.committee.handoff.go', sent: 'dispatch.committee.handoff.again', taken: 'dispatch.committee.handoff.open' } as const)[state])}</button>
-      <button type="button" className={css.btn} onClick={() => void folder()}>{t('dispatch.committee.handoff.folder')}</button>
+      <button type="button" className={css.btn} data-solid="" disabled={opening || item.folderGone} onClick={() => void open()}>{t(({ ready: 'dispatch.committee.handoff.go', sent: 'dispatch.committee.handoff.again', taken: 'dispatch.committee.handoff.open' } as const)[state])}</button>
+      <button type="button" className={css.btn} disabled={item.folderGone} onClick={() => void folder()}>{t('dispatch.committee.handoff.folder')}</button>
       <button type="button" className={css.btn} data-quiet="" onClick={onBack}>{t('dispatch.committee.handoff.back')}</button>
     </div>
     {failed === 'folder' && <p className={own.alert} role="alert">{t('dispatch.committee.handoff.folderFailed')}</p>}

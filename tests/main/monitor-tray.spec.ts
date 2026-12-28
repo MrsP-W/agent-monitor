@@ -3230,7 +3230,7 @@ it('菜单栏按等得最久优先混排中台、原生卡、回合末提问和�
   ])
 })
 
-it('中途停下通知走 done 开关、不受 error 开关影响，四类正文与点开会话准确，额度到点再弹一次且各只弹一次', async () => {
+it('中途停下通知在 done 或 error 任一打开时发，四类正文与点开会话准确，额度到点再弹一次且各只弹一次', async () => {
   vi.useFakeTimers()
   const start = Date.parse('2026-04-10T12:00:00Z')
   vi.setSystemTime(start)
@@ -3244,8 +3244,8 @@ it('中途停下通知走 done 开关、不受 error 开关影响，四类正文
   // 先完成首扫基线。
   await tray.update([], healthy, sessions)
 
-  // done 关着时（即使 error 开着）不弹停下通知，但菜单栏仍把停下项算进「等你处理」，不同时算「关注」。
-  tray.applySettings([], { ...defaultOptions, done: false })
+  // done 和 error 都关着时不弹停下通知，但菜单栏仍把停下项算进「等你处理」，不同时算「关注」。
+  tray.applySettings(['error'], { ...defaultOptions, done: false })
   const stoppedIssue = {
     project: '站点', sessionId: 'codex:/q1', issueId: 'failure:/q1:error:byte:10:0', source: 'codex' as const,
     kind: 'approval' as const, at: start + 1000, summary: `额度用完，${resetClock} 恢复`,
@@ -3255,7 +3255,7 @@ it('中途停下通知走 done 开关、不受 error 开关影响，四类正文
     sessionId: 'codex:/q1', source: 'codex' as const, project: '站点', at: start + 1000,
     stopped: { reason: 'quota' as const, resetsAt },
   }
-  await tray.update([stoppedIssue], healthy, sessions, [], new Set(), new Set(), undefined, undefined, [stoppedCompletion])
+  await tray.update([stoppedIssue], healthy, sessions, ['error'], new Set(), new Set(), undefined, undefined, [stoppedCompletion])
   expect(mock.notifications).toHaveLength(0)
   expect(mock.instances[0]!.title).toBe('等你处理 · 1')
 
@@ -3296,6 +3296,20 @@ it('中途停下通知走 done 开关、不受 error 开关影响，四类正文
   await tray.update(issueBatch, healthy, sessions, [], new Set(), new Set(), undefined, undefined, batch)
   await vi.advanceTimersByTimeAsync(60_000)
   expect(mock.notifications).toHaveLength(6)
+})
+
+it('只开着出错提醒、没开做完提醒：中途停下照样通知，正常做完不通知', async () => {
+  const start = Date.now()
+  const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn())
+  onTestFinished(() => tray.dispose())
+  tray.applySettings([], { ...defaultOptions, done: false })
+  const sessions = ['codex:/stop', 'claude:/ok']
+  await tray.update([], healthy, sessions)
+  await tray.update([], healthy, sessions, [], new Set(), new Set(), undefined, undefined, [
+    { sessionId: 'codex:/stop', source: 'codex', project: '站点', at: start + 1000, stopped: { reason: 'offline' } },
+    { sessionId: 'claude:/ok', source: 'claude', project: '脚本', at: start + 1000 },
+  ])
+  expect(mock.notifications).toEqual([{ title: 'Codex · 站点', body: '没做完，停下了：网络断了' }])
 })
 
 it('额度恢复到点前已继续、应用当时没开或用户正在看监控台时，不弹恢复通知', async () => {

@@ -323,7 +323,7 @@ test('检查留下自成一组的后台程序时，照样出结果，不一直�
 test('检查留下的后台程序，出结果前就关掉，不会再改项目文件', async () => {
   const dir = mkdtempSync(join(tmpdir(), '核对-'))
   writeFileSync(join(dir, '后台.cjs'), "setInterval(() => require('fs').writeFileSync('生成的', '旧内容'), 50)")
-  writeFileSync(join(dir, '检查.cjs'), "require('child_process').spawn(process.execPath, ['后台.cjs'], { detached: true, stdio: 'ignore' }).unref(); setTimeout(() => {}, 400)")
+  writeFileSync(join(dir, '检查.cjs'), "require('child_process').spawn(process.execPath, ['后台.cjs'], { detached: true, stdio: 'ignore' }).unref(); const wait = setInterval(() => { if (require('fs').existsSync('生成的')) clearInterval(wait) }, 20)")
   try {
     const { result } = runCheck(dir, dir, process.env.PATH, { run: 'node 检查.cjs', detail: '', digest: '' })
     expect((await result).state).toBe('passed')

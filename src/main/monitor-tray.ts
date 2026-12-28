@@ -826,7 +826,7 @@ export class MonitorTray {
     for (const item of latest.values()) {
       const previous = this.lastCompletedAt.get(item.sessionId)
       if (previous !== undefined && item.at <= previous) continue
-      const wanted = item.at > this.startedAt && this.doneEnabled && !disabled.includes(item.source) && !this.isForeground() && Notification.isSupported()
+      const wanted = item.at > this.startedAt && (this.doneEnabled || !!item.stopped && !disabled.includes('error')) && !disabled.includes(item.source) && !this.isForeground() && Notification.isSupported()
       // Antigravity 一次性运行的标记写在另一份日志里，可能比转录晚出现。等过补写时间再判断。
       if (wanted && item.source === 'antigravity' && Date.now() < item.at + PRINT_FLUSH_MS) { pending = true; continue }
       // 日志还在变或入口还没判明时先不记，下一轮重新判断。
@@ -876,7 +876,7 @@ export class MonitorTray {
       }
       if ((this.notifiedResets.get(sessionId) ?? 0) >= at) return
       this.notifiedResets.set(sessionId, at)
-      if (!this.doneEnabled || this.disabled.includes(current.source) || this.isForeground() || !Notification.isSupported()) return
+      if (!this.doneEnabled && this.disabled.includes('error') || this.disabled.includes(current.source) || this.isForeground() || !Notification.isSupported()) return
       const title = current.project ? `${names[current.source]} · ${current.project}` : names[current.source]
       showNotice({ title, body: STOPPED_RESET_NOTICE_BODY }, () => this.focus({ sessionId: current.sessionId, whole: true }))
     }
