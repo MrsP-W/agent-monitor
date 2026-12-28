@@ -788,7 +788,7 @@ describe('第 3 条与审查 #11：设置页使用真实字段的 10 个开关�
       expect(input.closest('label')?.firstElementChild).toBe(input)
     }
 
-    fireEvent.click(screen.getByRole('switch', { name: '出错时提醒' }))
+    fireEvent.click(screen.getByRole('switch', { name: '出错或中途停下时提醒' }))
     await waitFor(() => expect(screen.getAllByRole<HTMLInputElement>('switch').every(input => input.disabled)).toBe(true))
     for (const input of screen.getAllByRole<HTMLInputElement>('switch')) {
       expect(input.nextElementSibling?.hasAttribute('data-disabled')).toBe(true)

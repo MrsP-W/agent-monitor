@@ -134,7 +134,7 @@ it('keeps muted types in attention and removes a hidden source from every overvi
   async function toggle(name: string) {
     await act(async () => { fireEvent.click(view.getByRole('switch', { name })) })
   }
-  await toggle('出错时提醒')
+  await toggle('出错或中途停下时提醒')
   await toggle('等你处理时提醒')
   click('总览')
   expect(view.getByText('等你处理 · 1 · 出错 1')).toBeTruthy()
@@ -196,8 +196,8 @@ it('额度、做完和开机打开各有开关，登录项待批准时说明去�
   fireEvent.click(view.getByRole('button', { name: zh['rail.settings'] }))
   const toggle = (name: string, checked: boolean) => view.findByRole('switch', { name, checked })
   await toggle('额度快用完时提醒', true)
-  fireEvent.click(await toggle('任务做完或中途停下时提醒', false))
-  await toggle('任务做完或中途停下时提醒', true)
+  fireEvent.click(await toggle('任务做完时提醒', false))
+  await toggle('任务做完时提醒', true)
   fireEvent.click(await toggle('开机时自动打开', false))
   await toggle('开机时自动打开', true)
   expect(setOption.mock.calls).toEqual([['done', true], ['openAtLogin', true]])

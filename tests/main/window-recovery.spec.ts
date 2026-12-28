@@ -187,7 +187,7 @@ it('今天没备份成，说一声', async () => {
   app.emit('before-quit', {})
 })
 
-it('立项没评估成、没改成：名单里有的只由名单弹；名单关着、名单里没有的，照「出错时提醒」弹', async () => {
+it('立项没评估成、没改成：名单里有的只由名单弹；名单关着、名单里没有的，照「出错或中途停下时提醒」弹', async () => {
   const { app, win } = await launch()
   win.isFocused = () => false
   await vi.waitFor(() => expect(state.told).toHaveBeenCalledOnce())

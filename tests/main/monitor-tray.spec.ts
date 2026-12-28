@@ -3244,7 +3244,7 @@ it('中途停下通知在 done 或 error 任一打开时发，四类正文与点
   // 先完成首扫基线。
   await tray.update([], healthy, sessions)
 
-  // done 和 error 都关着时不弹停下通知，但菜单栏仍把停下项算进「等你处理」，不同时算「关注」。
+  // error 关着时不弹停下通知，但菜单栏仍把停下项算进「等你处理」，不同时算「关注」。
   tray.applySettings(['error'], { ...defaultOptions, done: false })
   const stoppedIssue = {
     project: '站点', sessionId: 'codex:/q1', issueId: 'failure:/q1:error:byte:10:0', source: 'codex' as const,
@@ -3259,8 +3259,8 @@ it('中途停下通知在 done 或 error 任一打开时发，四类正文与点
   expect(mock.notifications).toHaveLength(0)
   expect(mock.instances[0]!.title).toBe('等你处理 · 1')
 
-  // 打开 done、关掉 error：同一次中断只弹一条新说法；点通知打开那个会话。
-  tray.applySettings(['error'], { ...defaultOptions, done: true })
+  // 打开 error：同一次中断只弹一条新说法；点通知打开那个会话。
+  tray.applySettings([], { ...defaultOptions, done: false })
   const batch = [
     { sessionId: 'codex:/q1', source: 'codex' as const, project: '站点', at: start + 2000, stopped: { reason: 'quota' as const, resetsAt } },
     { sessionId: 'codex:/q2', source: 'codex' as const, project: '后端', at: start + 2000, stopped: { reason: 'quota' as const } },
@@ -3283,7 +3283,7 @@ it('中途停下通知在 done 或 error 任一打开时发，四类正文与点
   // 点第一条通知打开对应会话。
   mock.noticeClicks[0]!()
   expect(focus).toHaveBeenCalledWith({ sessionId: 'codex:/q1', whole: true })
-  // 同一批重复上报，第一条通知不会重复弹；同时开启 error 也不多弹。
+  // 同一批重复上报，第一条通知不会重复弹；同时开启 done 也不多弹。
   tray.applySettings([], { ...defaultOptions, done: true })
   await tray.update(issueBatch, healthy, sessions, [], new Set(), new Set(), undefined, undefined, batch)
   expect(mock.notifications).toHaveLength(5)
@@ -3310,6 +3310,24 @@ it('只开着出错提醒、没开做完提醒：中途停下照样通知，正�
     { sessionId: 'claude:/ok', source: 'claude', project: '脚本', at: start + 1000 },
   ])
   expect(mock.notifications).toEqual([{ title: 'Codex · 站点', body: '没做完，停下了：网络断了' }])
+})
+
+it('关掉出错或中途停下提醒、只开做完提醒：正常做完才通知，中途停下和额度恢复都不通知', async () => {
+  vi.useFakeTimers()
+  const start = Date.parse('2026-09-20T10:00:00')
+  vi.setSystemTime(start)
+  const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn())
+  onTestFinished(() => { tray.dispose(); vi.useRealTimers() })
+  tray.applySettings(['error'], { ...defaultOptions, done: true })
+  const sessions = ['codex:/stop', 'claude:/ok'], stopped = { reason: 'quota' as const, resetsAt: start + 5 * 60_000 }
+  await tray.update([], healthy, sessions, ['error'])
+  await tray.update([{ project: '站点', sessionId: 'codex:/stop', issueId: 'failure:/stop:error:byte:10:0', source: 'codex', kind: 'approval', at: start + 1000, stopped }],
+    healthy, sessions, ['error'], new Set(), new Set(), undefined, undefined, [
+      { sessionId: 'codex:/stop', source: 'codex', project: '站点', at: start + 1000, stopped },
+      { sessionId: 'claude:/ok', source: 'claude', project: '脚本', at: start + 1000 },
+    ])
+  await vi.advanceTimersByTimeAsync(6 * 60_000)
+  expect(mock.notifications).toEqual([{ title: 'Claude Code · 脚本', body: '做完了' }])
 })
 
 it('同一次失败先按出错弹过，判明是交互会话以后不再按中途停下弹一次', async () => {
