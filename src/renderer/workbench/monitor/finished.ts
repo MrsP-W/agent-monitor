@@ -57,28 +57,30 @@ export function unfinishedSessions(issues: ReturnType<typeof sessionIssues>, wai
 const CHILD_QUIET_MS = 2 * 60 * 60_000
 export const activeAt = (session: MonitorSession) => session.activityAt || session.lastRecordedAt || session.startedAt
 
-/** 子任务还没做完的主对话，和子任务最近一次动静。 */
-export function busyParents(sessions: readonly MonitorSession[], now: number): ReadonlyMap<string, number> {
-  const byId = new Map(sessions.map(session => [session.id, session])), busy = new Map<string, number>()
+/** 主对话等着的子任务。busy：还在跑的，和最近一次动静；unsettled：主对话停下后，有子任务没正常做完（出错、被打断或没了动静）。 */
+export function childWork(sessions: readonly MonitorSession[], now: number): { busy: ReadonlyMap<string, number>; unsettled: ReadonlySet<string> } {
+  const byId = new Map(sessions.map(session => [session.id, session])), busy = new Map<string, number>(), unsettled = new Set<string>()
   for (const child of sessions) {
     if (!child.parentId) continue
-    const open = child.agent === 'codex' && child.openTurnStart !== undefined && !child.completion && child.status !== 'error' && activeAt(child) > now - CHILD_QUIET_MS
-    if (!open && !logRunning(child, now)) continue
+    const at = activeAt(child), succeeded = !!child.completion || (child.surface === 'exec' && child.successAt !== undefined)
+    const running = logRunning(child, now) || (child.agent === 'codex' && child.openTurnStart !== undefined && !succeeded && child.status !== 'error' && at > now - CHILD_QUIET_MS)
+    if (!running && succeeded) continue
     const seen = new Set<string>()
     for (let id: string | undefined = child.parentId; id && !seen.has(id); id = byId.get(id)?.parentId) {
       seen.add(id)
-      busy.set(id, Math.max(busy.get(id) ?? 0, activeAt(child)))
+      if (running) busy.set(id, Math.max(busy.get(id) ?? 0, at))
+      else if (at > (byId.get(id)?.completion?.at ?? Infinity)) unsettled.add(id)
     }
   }
-  return busy
+  return { busy, unsettled }
 }
 
 /** 从 since 起正常结束一轮、子任务也都回来了的交互会话，新的在前。「做完了」的通知、离开后的汇总和进度用同一条规则。 */
-export function finishedSessions(sessions: readonly MonitorSession[], unfinished: ReadonlySet<string>, since: number, now: number, busy = busyParents(sessions, now)) {
+export function finishedSessions(sessions: readonly MonitorSession[], unfinished: ReadonlySet<string>, since: number, now: number, children = childWork(sessions, now)) {
   return sessions.flatMap(session => {
     const { completion } = session
     if (!completion || !Number.isFinite(completion.at) || completion.at <= 0 || completion.at < since) return []
     if (!isInteractiveMainSession(session)) return []
-    return !unfinished.has(session.id) && !busy.has(session.id) && !currentSessionIssues(session, now).length && !logRunning(session, now) ? [{ session, completion }] : []
+    return !unfinished.has(session.id) && !children.busy.has(session.id) && !children.unsettled.has(session.id) && !currentSessionIssues(session, now).length && !logRunning(session, now) ? [{ session, completion }] : []
   }).sort((a, b) => b.completion.at - a.completion.at)
 }

@@ -88,8 +88,8 @@ it('only groups data needed by the current page for 500 sessions and 400 visible
   view.publish({ ...snapshot, conversations: { [appended.sessionId]: { ...appended } }, unread: { s0: 1 } })
   const unchanged = counts()
   const noWork = { events: 0, parents: 0, repos: 0, stream: 0 }
-  // 会话清单变了才数会话：顶部、对话栏的排序各一遍，调度中心两遍（数各家有几个、没人在跑时挑最近的几个）。清单没变时一遍也不数。
-  expect({ switched, added, unchanged }).toEqual({ switched: { ...noWork, parents: 4, stream: 1 }, added: { ...noWork, stream: 1 }, unchanged: noWork })
+  // 会话清单变了才数会话：顶部、对话栏的排序各一遍，调度中心三遍（数各家有几个、没人在跑时挑最近的几个、看子任务做完没有）。清单没变时一遍也不数。
+  expect({ switched, added, unchanged }).toEqual({ switched: { ...noWork, parents: 5, stream: 1 }, added: { ...noWork, stream: 1 }, unchanged: noWork })
 
   reset()
   fireEvent.click(nav.getByRole('button', { name: zh['rail.settings'] }))

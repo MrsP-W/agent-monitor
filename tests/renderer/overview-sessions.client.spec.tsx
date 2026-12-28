@@ -156,7 +156,7 @@ it('调度中心和事件列表里的同名会话也写明各自什么时候开�
 it('没人在干活时调度中心列最近的会话，写明几点做完、停下还是出错，点一下打开它的对话；有人在干活时让给正在运行的清单', () => {
   const at = new Date(); at.setHours(9, 5, 0, 0)
   const early = { startedAt: at.getTime() - minute, lastRecordedAt: at.getTime() }
-  const list = [session('甲', 0, { ...early, completion: { at: at.getTime() } }), session('乙', 0, { ...early, agent: 'codex' }), session('子', 0, { parentId: '甲', surface: 'subagent' })]
+  const list = [session('甲', 0, { ...early, completion: { at: at.getTime() } }), session('乙', 0, { ...early, agent: 'codex' }), session('子', 0, { parentId: '甲', surface: 'subagent', completion: { at: at.getTime() } })]
   const { view, show } = mount(snapshot(...list))
   const rows = () => [...view.container.querySelectorAll('[data-resting-session]')]
   expect(rows().map(row => row.textContent)).toEqual(['任务甲小店Claude Code' + '09:05 做完', '任务乙小店Codex' + '09:05 停下'])

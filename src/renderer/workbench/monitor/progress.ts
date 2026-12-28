@@ -1,4 +1,4 @@
-import { activeAt, busyParents, finishedSessions, unfinishedSessions } from './finished.ts'
+import { activeAt, childWork, finishedSessions, unfinishedSessions } from './finished.ts'
 import { currentSessionIssues, isMainSession, type MonitorSession, type MonitorSnapshot } from './model.ts'
 import type { RunningItem } from './running.ts'
 import type { sessionIssues, StuckPoint } from './stuck.ts'
@@ -16,18 +16,18 @@ export function progressRows({ sessions, catalog, running, waiting, issues, wait
   issues: ReturnType<typeof sessionIssues>; waitingMessages: Parameters<typeof unfinishedSessions>[1]; tasks: MonitorSnapshot['resumeTasks']; now: number
   /** 今天零点。 */ today: number
 }) {
-  const own = new Set(running.map(item => item.session?.id)), busy = busyParents(catalog, now)
+  const own = new Set(running.map(item => item.session?.id)), children = childWork(catalog, now), { busy, unsettled } = children
   waiting = waiting.filter(point => point.kind !== 'stopped' || !own.has(point.session.id))
   const listed = new Set(waiting.flatMap(point => point.session ? [point.session.id] : []))
   const failed = issues.filter(({ session, issue }) => issue.kind === 'error' && isMainSession(session) && !own.has(session.id) && !listed.has(session.id) && listed.add(session.id))
   // 清单没走完、后台还有活，或者这一轮没说结束就没了动静的，都不算做完。
-  const unfinished = (session: MonitorSession) => (session.plan || session.background || session.openTurnStart !== undefined && !session.completion && (session.prompt || session.steps.length))
+  const unfinished = (session: MonitorSession) => (session.plan || session.background || unsettled.has(session.id) || session.openTurnStart !== undefined && !session.completion && (session.prompt || session.steps.length))
     && activeAt(session) >= now - QUIET_MS && !currentSessionIssues(session, now).length
   const active = sessions.filter(session => !listed.has(session.id) && isConversation(session) && (own.has(session.id) || busy.has(session.id) || unfinished(session)))
     .map(session => ({ session, running: own.has(session.id) || busy.has(session.id), at: Math.max(busy.get(session.id) ?? 0, activeAt(session)) }))
     .sort((a, b) => Number(b.running) - Number(a.running) || b.at - a.at)
   for (const { session } of active) listed.add(session.id)
-  const done = finishedSessions(sessions, unfinishedSessions(issues, waitingMessages, tasks), today, now, busy).filter(({ session }) => !listed.has(session.id))
+  const done = finishedSessions(sessions, unfinishedSessions(issues, waitingMessages, tasks), today, now, children).filter(({ session }) => !listed.has(session.id))
   return { waiting, failed, active, done }
 }
 

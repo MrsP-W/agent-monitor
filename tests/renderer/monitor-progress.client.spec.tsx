@@ -92,6 +92,14 @@ it('活派到后台就先停下的，等全部回来才算做完；写了收尾�
   expect(wrapped.completion, '完成时间按最后收尾算').toMatchObject({ at: now - 7 * MIN })
   expect(finishedSessions([read(...lines)], new Set(), 0, now), '通知「做完了」走的也是这条').toEqual([])
   expect(finishedSessions([wrapped], new Set(), 0, now)).toHaveLength(1)
+  // 开始时间记在别的字段或没记，都不当成早就过期；只提问没写结果的，也还在等。
+  for (const time of [{ time: new Date(now - 20 * MIN).toISOString() }, {}]) {
+    const started2 = JSON.stringify({ ...JSON.parse(lines[1]!), timestamp: undefined, ...time }) + '\n'
+    expect(read(lines[0]!, started2, said(now - 18 * MIN)), JSON.stringify(time)).toMatchObject({ background: true })
+  }
+  const only = read(...lines.slice(0, 2), call(now - 19 * MIN, 'wrap_up', { ask: '发布吗？' }), said(now - 18 * MIN))
+  expect(only.background).toBe(true)
+  expect(only.completion).toBeUndefined()
   // 正文里抄了一段通知，不当成真的结束。
   expect(read(...one, user(now - 8 * MIN, '看这段 ' + note('a1')), said(now - 7 * MIN)).background).toBe(true)
   expect(read(...lines, call(now - 5 * MIN, 'wrap_up', { recap: '好了' })).background).toBeUndefined()
@@ -146,6 +154,22 @@ it('没清单又没说结束的停久了仍列着；子任务没做完，主对�
   expect(rows.waiting.map(point => point.session!.title)).toEqual(['断网的'])
   expect([rows.failed, rows.done]).toEqual([[], []])
   expect(finishedSessions(catalog, new Set(), 0, now)).toEqual([])
+})
+
+it('主对话停下后，子任务正常做完才算做完；出错或被打断的不报，改写停着', () => {
+  const main = session('派活的', { agent: 'codex', ...finished(now - 30 * MIN), activityAt: now - 30 * MIN })
+  const child = (over: Partial<MonitorSession>) => session('子任务', { id: 'codex:子', agent: 'codex', surface: 'subagent', parentId: main.id, activityAt: now - 10 * MIN, ...over })
+  const rows = (item: MonitorSession) => { const all = [main, item]
+    return progressRows({ now, today: new Date(now).setHours(0, 0, 0, 0), waitingMessages: new Map(), tasks: [], sessions: all, catalog: all, running: [], waiting: [], issues: [] }) }
+  for (const [name, over] of [['出错', { status: 'error' }], ['被打断', {}], ['没了动静', { openTurnStart: 0, activityAt: now - 3 * 60 * MIN }]] as const) {
+    const item = child(over), old = name === '没了动静' ? { ...main, ...finished(now - 200 * MIN) } : main
+    expect(finishedSessions([old, item], new Set(), 0, now), name).toEqual([])
+  }
+  expect(rows(child({ status: 'error' })).active.map(item => [item.session.title, item.running])).toEqual([['派活的', false]])
+  expect(finishedSessions([main, child(finished(now - 10 * MIN))], new Set(), 0, now)).toHaveLength(1)
+  expect(finishedSessions([main, child({ status: 'error', activityAt: now - 40 * MIN })], new Set(), 0, now), '主对话停下前就出过错的，它自己处理过了').toHaveLength(1)
+  const view = mount({ running: 0, sessions: [main, child({ status: 'error' })] })
+  expect(view.container.querySelector('[data-resting-session]')!.textContent, '调度中心也不写做完').not.toContain('做完')
 })
 
 it('回合末提问取最后一句问话，没有问号照原文；选择题列出每道题，停下的写原因', () => {

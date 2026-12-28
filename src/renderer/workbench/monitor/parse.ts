@@ -71,6 +71,8 @@ export interface LogDraft {
   planHidden?: boolean
   /** 派到后台、还没说结束的活：各自开始的时间和写在哪。 */
   background?: Map<string, { at: number; offset: number }>
+  /** 后台有一件回来了，助手下一次开口就是接着做。 */
+  backgroundBack?: true
   /** 后台还有活就先停下的，记停下的时间；助手回来接着做之前都算在等。 */
   waitingAt?: number
   recap?: string
@@ -189,6 +191,9 @@ function timeOf(value: unknown, fallback: number): number {
   return Number.isNaN(parsed) ? fallback : parsed
 }
 
+/** 各家日志记时间用的字段不一样。 */
+const rowTime = (row: Record<string, unknown>) => row.timestamp ?? row.time ?? row.created_at ?? record(row.payload)?.timestamp
+
 function fileName(path: string): string {
   const parts = path.split(/[/\\]/u).filter(part => part !== '')
   return parts.at(-1) ?? path
@@ -242,6 +247,7 @@ function openTurn(draft: LogDraft) {
   draft.terminal = false
   delete draft.completion
   delete draft.waitingAt
+  delete draft.backgroundBack
 }
 
 /** 报错以后又出现这些，说明它自己接着做了，不算停下。 */
@@ -956,12 +962,13 @@ export function observeClaudeProgress(draft: LogDraft, row: Record<string, unkno
     const input = record(block.input)
     if (block.name === CLAUDE_WRAP_UP) {
       delete draft.plan
-      delete draft.background
       draft.recap = textOf(input?.recap).trim()
+      // 只提问、没写结果的不算收尾，后台的活还在等。
+      if (draft.recap) delete draft.background
       draft.progressOffset = offset
     }
     if (block.name !== CLAUDE_PLAN || !input) continue
-    const at = timeOf(row.timestamp, 0), before = draft.plan
+    const at = timeOf(rowTime(row), 0), before = draft.plan
     if (Array.isArray(input.items)) {
       const items = input.items.map(item => ({ text: textOf(item?.content).trim(), status: item?.status })).filter(item => item.text)
       setPlan(draft, items.map(({ text, status }) => ({ text, done: status === 'completed' })), items.findIndex(item => item.status === 'in_progress'), at,
@@ -985,7 +992,7 @@ export function observeClaudeProgress(draft: LogDraft, row: Record<string, unkno
 function observeBackground(draft: LogDraft, row: Record<string, unknown>, offset: number) {
   const result = record(row.toolUseResult)
   const id = textOf(result?.backgroundTaskId) || (result?.status === 'async_launched' ? textOf(result.agentId) || textOf(result.taskId) : '')
-  if (id) (draft.background ??= new Map()).set(id, { at: timeOf(row.timestamp, 0), offset })
+  if (id) (draft.background ??= new Map()).set(id, { at: timeOf(rowTime(row), Infinity), offset })
   if (!draft.background?.size) return
   const content = row.type === 'queue-operation' ? row.content : row.type === 'attachment' ? record(row.attachment)?.prompt : row.type === 'user' && record(row.origin)?.kind === 'task-notification' ? record(row.message)?.content : undefined
   for (const block of Array.isArray(content) ? content : [content]) {
@@ -993,12 +1000,7 @@ function observeBackground(draft: LogDraft, row: Record<string, unknown>, offset
     // 正文里举例写到的不算，只认系统发的通知。
     if (text.trimStart().startsWith('<task-notification>')) for (const [note] of text.matchAll(/<task-notification>[\s\S]*?<\/task-notification>/gu)) {
       const done = /<task-id>([^<]+)<\/task-id>/u.exec(note)?.[1]
-      if (!done || !note.includes('<status>') || !draft.background.delete(done) || draft.waitingAt === undefined) continue
-      // 有一件回来了，助手马上接着说；它说完之前仍算在等，完成时间按那时算。
-      const { waitingAt } = draft
-      openTurn(draft)
-      draft.turnStart = draft.steps.length
-      draft.waitingAt = waitingAt
+      if (done && note.includes('<status>') && draft.background.delete(done) && draft.waitingAt !== undefined) draft.backgroundBack = true
     }
   }
 }
@@ -1142,7 +1144,7 @@ export function observeClaudeTurn(state: LogDraft, value: Record<string, unknown
     const actions: unknown = block.input.actions
     const labels = Array.isArray(actions) ? actions.map(action => ({ label: textOf(action?.label).trim(), description: textOf(action?.description) })) : []
     const questions = nativeQuestions([{ question: ask, options: labels }])
-    const at = timeOf(value.timestamp ?? value.time ?? value.created_at ?? record(value.payload)?.timestamp, 0)
+    const at = timeOf(rowTime(value), 0)
     const issue = nativeAttention(state, id, offset, index, at, 'question', questions, at > 0)
     if (pending?.issue.callId === id) pending.issue = issue
     else state.claudeNextStep = { issue, offset, shown: false, turnEnded: claudeTurnEnded(value), messages: new Set([claudeMessageKey(value, message)]) }
@@ -1201,7 +1203,8 @@ function applyClaude(draft: LogDraft, value: Record<string, unknown>, at: number
   const ended = claudeTurnEnded(value)
   const apiError = kind === 'assistant' && (value.isApiErrorMessage === true || !!textOf(value.error))
   // 桌面钩子或后续工具调用也能在没有新用户输入时开启回合。
-  if (draft.terminal && !ended && !(apiError && draft.failure) && claudeStartsWork(kind, content)) {
+  // 后台的活回来后只说一句就结束的，也是新的一轮，完成时间按这句算。
+  if (draft.terminal && (!ended || draft.backgroundBack) && !(apiError && draft.failure) && claudeStartsWork(kind, content)) {
     openTurn(draft)
     draft.turnStart = draft.steps.length
     delete draft.failure
@@ -1513,7 +1516,7 @@ export function ingestRecord(draft: LogDraft, line: string, now: number, offset:
   }
   const sequence = draft.nextSequence++
   recordAssistantReply(draft, value, sequence, offset)
-  const rawTime = value.timestamp ?? value.time ?? value.created_at ?? record(value.payload)?.timestamp
+  const rawTime = rowTime(value)
   const recordedAt = timeOf(rawTime, 0)
   draft.currentTimeRecorded = recordedAt > 0
   if (recordedAt > draft.lastRecordedAt && recordedAt <= now) draft.lastRecordedAt = recordedAt

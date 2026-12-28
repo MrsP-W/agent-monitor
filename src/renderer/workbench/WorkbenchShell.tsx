@@ -49,6 +49,7 @@ import { ExplainProvider, useExplain, useHasExplain, type ExplainBridge } from '
 import { activityExplainSnapshot } from './monitor/explain-text.ts'
 import { currentSessionIssues, isMainSession, mainSessionCounts } from './monitor/model.ts'
 import { dismiss, dismissedSnapshot, failurePoint, subscribeDismissed } from './monitor/dismissed.ts'
+import { childWork } from './monitor/finished.ts'
 import { awayItems, useAwayPeriod } from './monitor/away.ts'
 import { ProgressList } from './ProgressList.tsx'
 import { progressRows } from './monitor/progress.ts'
@@ -766,6 +767,7 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
   const rested = !running.length
   const resting = useMemo(() => !rested ? [] : sessions.filter(isMainSession)
     .map(session => ({ session, at: session.completion?.at ?? session.lastRecordedAt ?? session.startedAt })).sort((a, b) => b.at - a.at).slice(0, RESTING_MAX), [rested, sessions])
+  const children = useMemo(() => rested ? childWork(catalog, now) : undefined, [rested, catalog, now])
   const errored = erroredSessions(issues, runningState.ids)
   const toEvent = ({ session, step }: RecordedEvent): DispatchEvent => ({
     key: `${session.id}\u0000${step.id}\u0000${step.status}\u0000${step.at}`, at: step.at, source: agents.indexOf(session.agent),
@@ -953,6 +955,7 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
           </ol>}
           {resting.length > 0 && <section ref={restingListRef} className={css.resting} data-capped={capped ? '' : undefined} data-only-more={capped && shownResting.length === 0 && hiddenResting > 0 ? '' : undefined} aria-label={t('monitor.recentSessions')}><h4>{t('monitor.recentSessions')}</h4>
             <ol>{shownResting.map(({ session, at }) => <RestingRow key={session.id} session={session} name={titles.get(session.id)!} at={at} now={now} t={t}
+              done={!!session.completion && !children?.busy.has(session.id) && !children?.unsettled.has(session.id)}
               issue={waiting.some(point => point.session?.id === session.id) ? 'waiting' : errored.some(item => item.session.id === session.id) ? 'error' : undefined}
               onOpen={() => { setExpanded(false); onOpenSession(session) }} />)}
               {hiddenResting > 0 && <li className={css.eventMoreRow} data-list-more=""><button type="button" className={css.listMoreButton} onClick={() => setExpanded(true)}>{t(shownResting.length === 0 ? 'monitor.viewSessions' : 'monitor.moreItems', { n: hiddenResting })}</button></li>}
@@ -1830,7 +1833,7 @@ function LinkedRunningRow({ item, session, name, now, t, onFocus }: { item: Runn
 }
 
 /** 调度中心里的一行歇着的会话：哪件事、哪个项目、哪一家、几点做完或停下。点开看它的对话。 */
-function RestingRow({ session, name, at, now, issue, t, onOpen }: { session: MonitorSession; name: SessionTitle; at: number; now: number
+function RestingRow({ session, name, at, now, done, issue, t, onOpen }: { session: MonitorSession; name: SessionTitle; at: number; now: number; done: boolean
   issue: 'waiting' | 'error' | undefined; t: WorkbenchText; onOpen: () => void }) {
   const project = pathTail(projectPath(session.cwd))
   return <li className={css.restingRow} data-list-row="" data-agent={session.agent}><button type="button" data-resting-session={session.id} onClick={onOpen}>
@@ -1840,7 +1843,7 @@ function RestingRow({ session, name, at, now, issue, t, onOpen }: { session: Mon
     {project !== '' && project !== name.title && <span className={css.restingProject}>{project}</span>}
     <span className={css.restingAgent}>{t(agentKey(session.agent))}</span>
     <span className={css.restingWhen} data-state={issue}>{issue ? t(`monitor.sessionState.${issue}`)
-      : at > 0 && t(session.completion ? 'monitor.recentDone' : 'monitor.recentStopped', { time: activityTime(at, now, t) })}</span>
+      : at > 0 && t(done ? 'monitor.recentDone' : 'monitor.recentStopped', { time: activityTime(at, now, t) })}</span>
   </button></li>
 }
 
