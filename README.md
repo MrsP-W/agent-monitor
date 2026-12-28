@@ -51,7 +51,7 @@ To see sessions, start a conversation in at least one of [Codex](https://github.
 Session logs are read on your Mac and are not uploaded by Agent Monitor.
 
 - Voice input is transcribed on your Mac. Recordings are not uploaded.
-- Ideas and attachments you submit for a proposal are given to the assistants taking part in the assessment: Claude Code, Codex and Antigravity. A copy is kept in Agent Monitor's settings folder and deleted if you cancel the proposal. Approved proposal records are retained indefinitely.
+- Ideas and attachments you submit for a proposal are given to the assistants taking part in the assessment: Claude Code, Codex and Antigravity. A copy is kept in Agent Monitor's settings folder and deleted if you cancel the proposal or delete a shelved one. Approved proposal records are kept until you reopen, shelve and delete them; the project folder is left untouched.
 - Project rooms (group chat) have been discontinued. Earlier chat records and attachments stay in Agent Monitor's settings folder and are still backed up daily, but the app no longer shows them.
 - If the local Gemini helper (Gemini 提问助手) is installed, you can look things up online before the assessment. Only the one question you confirm is sent to Gemini. Your idea, attachments, and answers are not sent, and you can skip this step. Without the helper, the step does not appear.
 - Agent Monitor checks Antigravity quotas with `agy`, runs assistant commands to check sign-in and session status, and may restart CodexBar when quota data is stale. These tools may make their own network requests. Quick replies run through Codex or Claude Code. If you configure agent-autoloop, it is polled on your Mac only.

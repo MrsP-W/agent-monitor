@@ -389,8 +389,8 @@ export interface CommitteeBridge {
   carryOn(id: string): Promise<boolean>
   /** 补充一句，汇总时一起考虑；正在汇总的会带上它重新汇总。立项书已经写好、写满了为 false。 */
   note(id: string, text: string): Promise<boolean>
-  /** 不立项了，停下并删掉这一次；已搁置的也能删。建好的项目文件夹不动。 */
-  drop(id: string): Promise<boolean>
+  /** 不立项了，停下并删掉这一次；已搁置的也能删，这时 shelved 为真。建好的项目文件夹不动。 */
+  drop(id: string, shelved: boolean): Promise<boolean>
   pick(id: string, dispute: string, option: string): Promise<boolean>
   setBot(id: string, kind: BotKind, change: BotChange): Promise<boolean>
   revise(id: string, text: string): Promise<boolean>

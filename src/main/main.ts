@@ -229,7 +229,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
       case 'committee-settle': return args.length === 3 && committee.settle(id, text)
       case 'committee-note': return args.length === 3 && committee.note(id, text)
       case 'committee-carry-on': return args.length === 2 && committee.carryOn(id)
-      case 'committee-drop': return args.length === 2 && committee.drop(id)
+      case 'committee-drop': return args.length === 3 && committee.drop(id, args[2])
       case 'committee-pick': return args.length === 4 && committee.pick(id, text, ask)
       case 'committee-set-project-bot': return args.length === 4 ? committee.setProjectBot(id, text, ask) : 'failed'
       case 'committee-set-bot': return args.length === 4 && committee.setBot(id, text, ask)

@@ -144,7 +144,7 @@ it('只在注释外登记项目，保留权限，并识别带反引号和斜线�
 
 it('两份隐私说明交代批准后的保留期限', async () => {
   expect(await readFile('README.zh-CN.md', 'utf8')).toContain('已批准的立项记录会一直保留')
-  expect(await readFile('README.md', 'utf8')).toMatch(/approved proposal records are retained indefinitely/iu)
+  expect(await readFile('README.md', 'utf8')).toMatch(/approved proposal records are kept until you reopen, shelve and delete them/iu)
 })
 
 it.each(['done', 'failed'] as const)('产品说明保留问题、回答、补充和调研依据（%s）', async state => {

@@ -781,8 +781,12 @@ describe('评估前查资料', () => {
     fireEvent.click(button('dispatch.committee.delete.no')!)
     expect(screen.queryByRole('alertdialog')).toBeNull()
     fireEvent.click(button('dispatch.committee.delete')!)
+    // 双击第二下不算确认。
+    fireEvent.click(button('dispatch.committee.delete')!, { detail: 2 })
+    expect(calls.drop.mock.calls.length).toBe(before)
     await fireAndSettle(button('dispatch.committee.delete')!)
-    expect(calls.drop).toHaveBeenLastCalledWith('甲')
+    expect(calls.drop).toHaveBeenLastCalledWith('甲', true)
+    expect(screen.getByRole('heading', { name: t('dispatch.list.new') })).toBeTruthy()
   })
 
   it('批准前确认那一页也看得到', async () => {

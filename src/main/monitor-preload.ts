@@ -121,7 +121,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
         settle: (id, how) => ipcRenderer.invoke(dispatch, 'committee-settle', id, how),
         note: (id, text) => ipcRenderer.invoke(dispatch, 'committee-note', id, text),
         carryOn: id => ipcRenderer.invoke(dispatch, 'committee-carry-on', id),
-        drop: id => ipcRenderer.invoke(dispatch, 'committee-drop', id),
+        drop: (id, shelved) => ipcRenderer.invoke(dispatch, 'committee-drop', id, shelved),
         pick: (id, dispute, option) => ipcRenderer.invoke(dispatch, 'committee-pick', id, dispute, option),
         setProjectBot: (id, kind, choice) => ipcRenderer.invoke(dispatch, 'committee-set-project-bot', id, kind, choice),
         setBot: (id, kind, change) => ipcRenderer.invoke(dispatch, 'committee-set-bot', id, kind, change),

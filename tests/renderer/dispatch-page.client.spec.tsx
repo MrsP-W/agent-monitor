@@ -76,7 +76,7 @@ it('取消了的那一份没了，就看清单上的第一份', async () => {
   const view = render(page({}, { drop }))
   click(t('dispatch.committee.drop'))
   await act(async () => { click(t('dispatch.committee.drop')) })
-  expect(drop).toHaveBeenLastCalledWith('评')
+  expect(drop).toHaveBeenLastCalledWith('评', false)
   view.rerender(page({ cases: cases.filter(item => item.id !== '评') }))
   expect(title()).toBe('小区拼车')
 })

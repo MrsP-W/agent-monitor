@@ -11,7 +11,7 @@ import { Ava, Markdown, sameDispatchData, Tag } from './DispatchParts.tsx'
 import { effortText, ROLE_SAVED_MS } from './DispatchRoles.tsx'
 import { agentKeys, clockText, dispatchAgents, firstSentence, keepEffort, spanText, stampText } from './monitor/dispatch-view.ts'
 import { isComposing, isEscape } from './monitor/keys.ts'
-import { joinOld, keepNotes, noteChanged, noteFailed, noteMoved, useNotes, wordOf, wordsOf } from './monitor/notes.ts'
+import { noteGone, joinOld, keepNotes, noteChanged, noteFailed, noteMoved, useNotes, wordOf, wordsOf } from './monitor/notes.ts'
 import css from './DispatchPage.module.css'
 import own from './DispatchCommittee.module.css'
 
@@ -206,7 +206,7 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
     if (document.activeElement === null || document.activeElement === document.body) title.current?.focus({ preventScroll: true })
   }, [place])
 
-  const drop = () => { if (item) void act(bridge.drop(item.id)).then(ok => { if (ok) { keepUnsent(item.id, { ...NO_ANSWERS, ...NO_LOOKUP, ...NO_NOTE, ...NO_REVISE }, true); memory.unsent.delete(item.id); if (latest.current === item.id) setShown({ confirming: false }) } }) }
+  const drop = (shelved: boolean) => { if (item) void act(bridge.drop(item.id, shelved)).then(ok => { if (ok) { keepUnsent(item.id, { ...NO_ANSWERS, ...NO_LOOKUP, ...NO_NOTE, ...NO_REVISE }, true); memory.unsent.delete(item.id); for (const place of [answersOf(item.id), noteOf(item.id), reviseOf(item.id)]) noteGone(place); if (latest.current === item.id) { if (shelved) openCase(null); else setShown({ confirming: false }) } } }) }
   const body = () => {
     if (!snapshot) return <div className={own.body}><p className={own.dim}>{t('dispatch.detailLoading')}</p></div>
     if (!item) return <Home snapshot={snapshot} stop={stop} bridge={bridge} voice={voice} t={t} now={now} />
@@ -228,7 +228,7 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
     return <ProposalView key={item.id} item={item} proposal={item.proposal} models={snapshot.models} off={off} t={t} now={now}
       onPick={(dispute, option) => void act(bridge.pick(item.id, dispute, option))} onBot={(kind, change) => act(bridge.setBot(item.id, kind, change)).then(ok => ok ? 'ok' : 'failed')}
       foot={focusProblem => <Actions key={item.id} item={item} returned={returned} proposal={item.proposal!} off={off} blocked={blocked} now={now} t={t} onProblem={focusProblem} onApprove={() => setConfirming(true)} onTry={how => void act(bridge.tryFirst(item.id, how))}
-        onRevise={text => act(bridge.revise(item.id, text))} onShelve={item.stage === 'ready' ? shelve : undefined} onDrop={item.stage === 'shelved' ? drop : undefined} />} />
+        onRevise={text => act(bridge.revise(item.id, text))} onShelve={item.stage === 'ready' ? shelve : undefined} onDrop={item.stage === 'shelved' ? () => drop(true) : undefined} />} />
   }
   return <section className={css.chat} data-committee={screen} aria-label={item ? titleOf(item) : t('dispatch.list.new')}>
     <header className={`${css.cHead} ${own.head}`}>
@@ -239,8 +239,8 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
     </header>
     {body()}
     {failed && (failed === 'failed' || item?.stage === 'confirming') && <p className={css.sayAlert} role="alert">{t(`dispatch.committee.${failed}`)}</p>}
-    {item?.stage === 'shelved' && !item.proposal && <DropBar key={`delete:${item.id}`} saved t={t} onDrop={drop} />}
-    {item && canAddNote(item.stage) && <DropBar key={`drop:${item.id}`} t={t} onDrop={drop}>
+    {item?.stage === 'shelved' && !item.proposal && <DropBar key={`delete:${item.id}`} saved t={t} onDrop={() => drop(true)} />}
+    {item && canAddNote(item.stage) && <DropBar key={`drop:${item.id}`} t={t} onDrop={() => drop(false)}>
       <NoteBox key={item.id} item={item} t={t} onNote={text => { keepUnsent(item.id, { note: undefined, handing: text }); return act(bridge.note(item.id, text).catch(() => false).then(ok => {
         keepUnsent(item.id, { handing: undefined, ...(!ok && { note: joinNotes(text, unsentOf(item.id).note) }) }, ok)
         return ok
@@ -706,10 +706,11 @@ function DropBar({ t, saved, onDrop, children }: { t: WorkbenchText; saved?: boo
 function DropAsk({ t, saved, onDrop, onClose }: { t: WorkbenchText; saved: boolean | undefined; onDrop: () => void; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null), key = saved ? 'dispatch.committee.delete' as const : 'dispatch.committee.drop' as const
   // 焦点先落在不删的那个上，免得一下回车就丢了；收起后放回原来的按钮。
-  useEffect(() => { box.current?.querySelector<HTMLElement>('button:last-child')?.focus() }, [])
+  useEffect(() => { box.current?.querySelector<HTMLElement>('button')?.focus() }, [])
   return <div><div ref={box} className={css.confirm} role="alertdialog" aria-label={t(key)} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); onClose() } }}>
     <p><b>{t(`${key}.title`)}</b>{t(`${key}.body`)}</p>
-    <div><button type="button" className={css.btn} data-danger="" onClick={onDrop}>{t(key)}</button><button type="button" className={css.btn} onClick={onClose}>{t(`${key}.no`)}</button></div>
+    {/* 「留着」排在前面，双击入口落到的也是它；连着点出来的不算确认。 */}
+    <div><button type="button" className={css.btn} onClick={onClose}>{t(`${key}.no`)}</button><button type="button" className={css.btn} data-danger="" onClick={event => { if (event.detail < 2) onDrop() }}>{t(key)}</button></div>
   </div></div>
 }
 

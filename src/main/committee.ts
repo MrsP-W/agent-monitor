@@ -2,7 +2,7 @@ import { compareWaitingOrder } from '../shared/waiting-order.ts'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { access, constants, copyFile, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
 import { docsNewer, invalidReview, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, releases, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
@@ -360,11 +360,13 @@ export class Committee {
   private async location() {
     const folders = await this.options.folders()
     const counts = new Map<string, number>()
-    for (const dir of folders) {
+    // 委员评估时在记录目录里干活，项目不能建到那里面：删立项记录时会一起删掉。
+    const outside = (dir: string) => !(dir + sep).startsWith(this.options.store + sep)
+    for (const dir of folders.filter(outside)) {
       const parent = dirname(dir)
       counts.set(parent, (counts.get(parent) ?? 0) + 1)
     }
-    const latest = [...this.items.values()].flatMap(item => item.approved ?? []).sort((a, b) => b.at - a.at)[0]
+    const latest = [...this.items.values()].flatMap(item => item.approved ?? []).filter(a => outside(a.dir)).sort((a, b) => b.at - a.at)[0]
     const home = latest ? dirname(latest.dir) : [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? join(this.options.home, 'Documents')
     return { home, folders }
   }
@@ -961,10 +963,13 @@ export class Committee {
     }, false)
   }
 
-  drop(id: unknown) {
+  /** shelved 是删已搁置的，不带是取消正在立项的；点的时候和现在不是同一种就不删。 */
+  drop(id: unknown, shelved: unknown = false) {
     return this.serial(async () => {
       const item = uuid(id) && this.items.get(id)
-      if (!item || !(canAddNote(item.stage) || item.stage === 'shelved' && !item.revising)) return false
+      if (!item || !(shelved === true ? item.stage === 'shelved' && !item.revising : shelved === false && canAddNote(item.stage))) return false
+      // 以前有可能把项目建在记录目录里，有就不删。
+      for (const name of await readdir(this.dir(item))) if (await stat(join(this.dir(item), name, '.git', 'monitor-case')).then(() => true, () => false)) return false
       this.stopResearch(item.id)
       await this.jobs.get(item.id)?.stop()
       this.jobs.delete(item.id)

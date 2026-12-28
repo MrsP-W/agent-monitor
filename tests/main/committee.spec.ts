@@ -1865,14 +1865,27 @@ it.each([false, true])('手改过 AGENTS.md，重新批准时一字不动、不�
 
 it('搁置的能删：立项记录没了，建好的项目文件夹原样留着；没搁置的删不掉', async () => {
   const { c, id, name, dir, path, wait } = await building()
-  expect(await c.drop(id)).toBe(false)
+  expect([await c.drop(id), await c.drop(id, true)]).toEqual([false, false])
   expect(await c.approve(id, name, dirname(dir), 'ask')).toBe(true)
   await wait(id, 'started')
   expect(await c.back(id)).toBe(true)
   if ((await c.read())!.cases[0]!.stage !== 'shelved') expect(await c.shelve(id)).toBe(true)
   const files = await readdir(dir)
-  expect(await c.drop(id)).toBe(true)
+  // 点「取消立项」以后才搁置的，不按删除算。
+  expect(await c.drop(id)).toBe(false)
+  expect(await c.drop(id, true)).toBe(true)
   expect((await c.read())!.cases).toEqual([])
   await expect(stat(dirname(path))).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await readdir(dir)).toEqual(files)
+})
+
+it('项目不建到立项记录目录里；以前建进去的，那份立项删不掉', async () => {
+  const { c, id, state, store } = await building()
+  state.folders = [join(store, id, 'work'), join(store, id, 'work')]
+  expect((await c.read())!.home).not.toContain(store)
+  expect(await c.shelve(id)).toBe(true)
+  await mkdir(join(store, id, '记账本', '.git'), { recursive: true })
+  await writeFile(join(store, id, '记账本', '.git', 'monitor-case'), id)
+  expect(await c.drop(id, true)).toBe(false)
+  expect(await readdir(join(store, id))).toContain('记账本')
 })

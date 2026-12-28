@@ -518,7 +518,7 @@ export const zh = {
   'dispatch.committee.drop.no': '继续立项',
   'dispatch.committee.delete': '删除',
   'dispatch.committee.delete.title': '删除这份立项？',
-  'dispatch.committee.delete.body': '想法、立项书和委员意见都会删掉，无法恢复。已经建好的项目文件夹不动。',
+  'dispatch.committee.delete.body': '想法、立项书和委员意见都会删掉，不能撤销。已经建好的项目文件夹不动。',
   'dispatch.committee.delete.no': '留着',
   'dispatch.committee.verdict.do': '建议立项',
   'dispatch.committee.verdict.smaller': '建议缩小范围',
