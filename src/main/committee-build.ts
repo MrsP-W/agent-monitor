@@ -214,6 +214,14 @@ async function projectGit(home: string, dir: string, signal?: AbortSignal) {
   return commands(dir, { ...await environment(home), GIT_CEILING_DIRECTORIES: dirname(dir) }, signal)
 }
 
+/** 用户改过的规矩整份留着，只有上线那一条换成这次批准时选的，不然旧的授权还在。 */
+function withRelease(now: string, content: string) {
+  const line = /^上线：.*$/mu.exec(content)![0]
+  // 8.0.0 写的是上线也要逐项问。
+  const text = now.replace('花钱、删数据、上线、对外发消息', '花钱、删数据、对外发消息')
+  return /^上线：.*$/mu.test(text) ? text.replace(/^上线：.*$/gmu, () => line) : text.trimEnd() + '\n\n' + line + '\n'
+}
+
 const rulesCommit = '记录批准的项目范围和实施计划'
 
 async function writeDocuments(home: string, approval: Approval, files: Record<string, string>, signal?: AbortSignal) {
@@ -237,7 +245,13 @@ async function writeDocuments(home: string, approval: Approval, files: Record<st
     // 退回后改过立项书再批准，上次写的那份要换成新的。用户改过的，不论提交没有，都保留。
     // 已经一样的，是写进去以后没来得及记下。
     if (now !== undefined && (now === content || written.get(name) === digest(name, now) && await replaceFile(path, join(dir, '.git'), now, content))) await wrote(name, content)
-    else if (!ongoing.includes(name)) kept.push(name)
+    else if (!ongoing.includes(name)) {
+      if (name === 'AGENTS.md' && now !== undefined) {
+        const next = withRelease(now, content)
+        if (next !== now && !await replaceFile(path, join(dir, '.git'), now, next)) throw new Error('AGENTS.md 正在被改，上线的规矩没换成')
+      }
+      kept.push(name)
+    }
   }
   if (kept.length) approval.kept = kept
   else delete approval.kept

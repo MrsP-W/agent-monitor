@@ -248,7 +248,7 @@ function failTurn(draft: LogDraft, at: number, offset: number, evidence: Failure
   pushStep(draft, { id, at, action: 'command', label, status: 'error', terminalError: true, ...(raw && { note: `${label}：${raw}` }) })
   // 同一轮接连写下几条报错算同一次停下，只提醒一次；先写明的原因和恢复时间留着。
   if (earlier) {
-    if (earlier.stopped?.reason === 'error') draft.failure = { ...earlier, label, stopped }
+    if (earlier.stopped?.reason === 'error' || (earlier.stopped?.resetsAt === undefined && stopped.resetsAt !== undefined)) draft.failure = { ...earlier, label, stopped }
     return
   }
   draft.failure = { id: 'failure:' + id, kind: 'error', at, stepId: id, label, timeRecorded: draft.currentTimeRecorded, stopped,

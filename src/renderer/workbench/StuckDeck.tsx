@@ -247,9 +247,9 @@ function StuckCard({ point, resume, target, hub, t, now, focused, openSession, p
       <SourceLabel session={point.session} cwd={cwd} t={t} />{point.native && point.session && <span className={css.sourceLabel}>{nativeSessionTitle(point.session)}</span>}<small>{point.at === null ? '等待时间未知' : <MinuteText now={now} format={time => `已等 ${Math.max(0, Math.floor((time - point.at!) / 60_000))} 分钟`} />}</small></header>
     {point.kind === 'native' ? <NativeCardBody key={focused} openFailed={focused === undefined ? undefined : nativeFocus?.openFailed} point={point} t={t} openSession={openSession} terminal={terminal} />
       : point.kind === 'stopped' ? <><p className={css.stuckSummary}>{stoppedReasonText(point.stopped)}</p>
-        {point.session.agent !== 'antigravity' && (waitingQuotaReset
+        {waitingQuotaReset && point.session.agent !== 'antigravity'
           ? <div className={css.stuckActions}><button type="button" disabled>{`${formatLocalClock(point.stopped.resetsAt!)} 恢复后可以继续`}</button></div>
-          : <ResumeButtons point={point} resume={resume} target={target} t={t} openSession={openSession} terminal={terminal} />)}</>
+          : <ResumeButtons point={point} resume={resume} target={target} t={t} openSession={openSession} terminal={terminal} />}</>
       : <><p className={css.stuckSummary}>{summaryText(text)}</p>
     {point.card ? !settled && <div className={css.stuckActions}><button type="button" aria-expanded={open} onClick={() => setAnswer(!open)}>{open ? '收起回答' : '去回答'}</button></div>
       : <ResumeButtons point={point} resume={resume} target={target} t={t} openSession={openSession} terminal={terminal} />}

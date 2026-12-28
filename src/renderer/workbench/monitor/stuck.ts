@@ -304,7 +304,8 @@ export function sessionIssues(sessions: readonly MonitorSession[], points: reado
         : task.error === 'quota' ? ['额度不足']
         : task.error === 'signed-out' ? ['需要登录']
         : ['会话错误', '续跑失败']
-      add(session, category, { id: task.requestId, kind: 'error', at, label })
+      // 续跑又停下的，日志里那一次已经列在「等你处理」，不再另算一条出错。
+      if (!points.some(p => p.kind === 'stopped' && p.session.id === session.id && (p.at ?? 0) >= task.startedAt)) add(session, category, { id: task.requestId, kind: 'error', at, label })
     }
     const point = questions.get(session.id)
     if (point?.decisionId) add(session, 'question', { id: point.decisionId, kind: 'approval', at: point.at ?? session.startedAt, ...(point.at === null && { timeRecorded: false }), label: '等你回答' })

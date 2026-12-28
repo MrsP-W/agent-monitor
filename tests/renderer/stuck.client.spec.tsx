@@ -761,7 +761,7 @@ it('停下卡片写明中文原因，额度未到点不可点且到点后可继�
   const agyCard = within(cards[1]!)
   expect(agyCard.getByText('网络断了')).toBeTruthy()
   expect(agyCard.queryByRole('button', { name: '继续' })).toBeNull()
-  expect(agyCard.queryByRole('button', { name: '打开 Antigravity' })).toBeNull()
+  expect(agyCard.getByRole('button', { name: '打开 Antigravity' })).toBeTruthy()
 
   // 到了恢复时间后，Codex 按钮变成可点的「继续」，点击发送 choice='continue' 及核对信息。
   vi.spyOn(Date, 'now').mockReturnValue(resetsAt + 1000)

@@ -842,7 +842,10 @@ export class Committee {
         return true
       }
       if (!trying || item.revising) return false
-      if (how === 'more') item.trying = { at: trying.at, until: Math.max(now, trying.until) + 2 * day }
+      if (how === 'more') {
+        if (trying.enough || trying.until > now) return false
+        item.trying = { at: trying.at, until: now + 2 * day }
+      }
       else if (how === 'enough') item.trying = { ...trying, enough: true }
       else if (how === 'short') {
         item.tried = { at: trying.at, tool: proposal!.trial!.tool }
