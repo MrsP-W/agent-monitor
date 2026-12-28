@@ -1128,6 +1128,7 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
     <section className={css.bSec}><h3>{t('dispatch.committee.docs')}</h3>
       <dl className={own.docs}>{docs.map(([name, key]) => <div key={name}><dt>{name}</dt><dd>{t(`dispatch.committee.docs.${key}`)}</dd></div>)}</dl>
       {kept.length > 0 && <p className={own.keptNote} role="note">{t('dispatch.committee.docs.kept', { files: kept.map(name => `「${name}」`).join('、') })}</p>}
+      {approved.release && kept.includes('AGENTS.md') && <p className={own.keptNote} role="note">{t('dispatch.committee.docs.release')}</p>}
     </section>
     <Bots fixed proposal={{ ...item.proposal!, bots: [...projectBots(item)] }} models={models} off={off} t={t} locked={false} onBot={staff} />
   </>

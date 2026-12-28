@@ -1846,18 +1846,33 @@ it('先试现成的办法：到期才提醒，再试两天就收回，重开还�
   expect(rules).toContain('花钱、删数据、对外发消息、修改权限或密钥前')
 })
 
-it.each(['上线那条没动过', '删掉了上线那条', '8.0.0 写的'])('手改过 AGENTS.md，重新批准时只换上线那一条，其余照留（%s）', async kind => {
-  const { c, id, name, dir, wait } = await building(), file = join(dir, 'AGENTS.md')
+const askRule = '每次上线或公开发布前，先问用户，得到明确同意再做。', autoRule = /审查和测试都通过，就直接上线/u
+it.each([
+  ['原句没动过', (text: string) => text, true], ['原句删掉了', (text: string) => text.replace(/^上线：.*\n/mu, ''), false],
+  ['原句前面加了列表符号', (text: string) => text.replace(/^上线：/mu, '- 上线：'), false],
+  ['和别的规矩并成一行', (text: string) => text.replace(/^(上线：.*)\n\n(花钱.*)$/mu, '$1$2'), false],
+  ['8.0.0 写的', (text: string) => text.replace(/^上线：.*\n\n/mu, '').replace('删数据、', '删数据、上线、'), false],
+] as const)('手改过 AGENTS.md，重新批准只换监控台写的那一句，他写的一字不动（%s）', async (_, edit, replaced) => {
+  const { c, id, name, dir, wait } = await building(), file = join(dir, 'AGENTS.md'), mine = '上线：先备份，禁止清空旧库。'
+  const again = async (release: string) => {
+    expect(await c.back(id)).toBe(true)
+    expect(await c.approve(id, name, dirname(dir), release)).toBe(true)
+    return { built: await wait(id, 'started'), text: await readFile(file, 'utf8') }
+  }
   expect(await c.approve(id, name, dirname(dir), 'auto')).toBe(true)
   await wait(id, 'started')
-  const first = await readFile(file, 'utf8')
-  expect(first).toContain('就直接上线')
-  await writeFile(file, (kind === '上线那条没动过' ? first : kind === '删掉了上线那条' ? first.replace(/^上线：.*$/mu, '') : first.replace(/^上线：.*$/mu, '').replace('删数据、', '删数据、上线、')) + '\n先跑我的测试。\n')
-  expect(await c.back(id)).toBe(true)
-  expect(await c.approve(id, name, dirname(dir), 'ask')).toBe(true)
-  const built = await wait(id, 'started'), after = await readFile(file, 'utf8')
+  const edited = edit(await readFile(file, 'utf8')) + '\n' + mine + '\n'
+  await writeFile(file, edited)
+  const { built, text } = await again('ask')
   expect(built.approved!.kept).toEqual(['AGENTS.md'])
-  expect(after).toContain('先跑我的测试。')
-  expect(after.match(/^上线：.*$/gmu)).toEqual(['上线：每次上线或公开发布前，先问用户，得到明确同意再做。'])
-  expect(after).not.toContain('删数据、上线')
+  // 除了监控台自己写的两句，每一行都还在。
+  for (const line of edited.split('\n')) if (!(replaced && autoRule.test(line)) && !line.includes('删数据、上线、')) expect(text).toContain(line)
+  expect(text).toContain(mine)
+  expect(text).not.toContain('删数据、上线')
+  if (replaced) { expect(text).toContain('\n上线：' + askRule); expect(text).not.toMatch(autoRule) }
+  else expect(text).toContain(`批准时选的上线办法：${askRule}别处写了更严的要求，照更严的做`)
+  // 再改一次不越补越多。
+  const last = (await again('local')).text
+  expect(last).not.toContain(askRule)
+  expect(last.match(/用户说「发布」/gu)).toHaveLength(1)
 })

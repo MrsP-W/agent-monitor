@@ -664,6 +664,7 @@ export const zh = {
   'dispatch.committee.docs.progress': '每个阶段做到哪里、交了什么，由 Claude 随做随记',
   'dispatch.committee.docs.research': '查到的结论和来源网址，只作参考',
   'dispatch.committee.docs.rules': '给 Claude 的要求：先读哪几份、先做第一阶段、哪些事先问你',
+  'dispatch.committee.docs.release': '「AGENTS.md」里你写的都留着，上线那一条已经换成这次选的。',
   'dispatch.committee.docs.kept': '你自己改过{files}，这次没有覆盖。需要新内容时，请自己修改。',
   'dispatch.committee.strip.next': '{date}交付',
   'dispatch.notes.lost': '这几个字没存上，关掉监控台会没有。',
