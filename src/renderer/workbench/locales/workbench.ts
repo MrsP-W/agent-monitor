@@ -1093,6 +1093,7 @@ export const zh = {
   'progress.waitNew': '刚刚',
   'progress.stopped': '停了 {time}',
   'progress.running': '在跑，{heard}',
+  'progress.background': '在等后台的活，{heard}',
   'progress.idle': '停着，{heard}',
   'progress.waited': '等了 {time}',
   'monitor.watching': '正在监视',

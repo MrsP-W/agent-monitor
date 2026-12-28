@@ -39,7 +39,7 @@ export function ProgressList({ rows, now, t, empty, nameOf, clock, onPoint, onFa
       <span className={css.doing}>{session.plan && <span className={css.now}>{safeToolText(session.plan.steps[session.plan.current]!.text)}</span>}
       <span className={css.when}><MinuteText now={now} format={at => {
         const heard = at - last < 60_000 ? t('monitor.runOutputJust') : t('monitor.runOutputAgo', { time: elapsed(at - last, t) })
-        const quiet = t(running ? 'progress.running' : 'progress.idle', { heard })
+        const quiet = t(running ? 'progress.running' : session.background ? 'progress.background' : 'progress.idle', { heard })
         if (!running || !session.plan) return quiet
         const spent = at - session.plan.at
         return session.plan.at <= 0 ? quiet : spent < 60_000 ? t('progress.stepNew') : t('progress.stepFor', { time: elapsed(spent, t) })

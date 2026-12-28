@@ -2190,14 +2190,19 @@ function ProgressPane({ input, catalog, ready, searching, t, onFocus, onOpenSess
   const { sessions, running, points, all, waitingMessages, tasks, now } = input
   const today = useMinuteValue(now, at => new Date(at).setHours(0, 0, 0, 0))
   const { rows, nameOf } = useMemo(() => {
-    const waiting = points.filter(point => point.session ? sessions.includes(point.session) : all)
+    const waiting = points.filter(point => point.session ? sessions.includes(point.session) : all && !searching)
     const rows = progressRows({ sessions, running, waiting, issues: sessionIssues(sessions, waiting, tasks ?? [], now), waitingMessages, tasks, today, now })
     const shown = [...rows.waiting, ...rows.failed, ...rows.active, ...rows.done].flatMap(({ session }) => session ? [session] : [])
     const titles = sessionTitles(shown, catalog, t), projects = new Map<string, Set<string>>()
     for (const session of shown) { const title = titles.get(session.id)!.title; projects.set(title, (projects.get(title) ?? new Set()).add(projectPath(session.cwd))) }
-    // 不同项目里的同名对话，后面写上项目。
-    return { rows, nameOf: (session: MonitorSession) => { const name = titles.get(session.id)!; return projects.get(name.title)!.size > 1 ? { ...name, project: pathTail(projectPath(session.cwd)) } : name } }
-  }, [sessions, running, points, all, waitingMessages, tasks, today, now, catalog, t])
+    // 不同项目里的同名对话，后面写上项目；项目文件夹也同名时，连上一级一起写。
+    const nameOf = (session: MonitorSession) => {
+      const name = titles.get(session.id)!, paths = [...projects.get(name.title)!], own = projectPath(session.cwd), tail = pathTail(own)
+      if (paths.length < 2) return name
+      return { ...name, long: `${name.long} · ${own}`, project: paths.filter(path => pathTail(path) === tail).length > 1 ? own.split('/').slice(-2).join('/') : tail }
+    }
+    return { rows, nameOf }
+  }, [sessions, running, points, all, searching, waitingMessages, tasks, today, now, catalog, t])
   return <ProgressList rows={rows} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
     onPoint={point => { if (point.card) onOpenCard(point.card.id); else openPoint({ ...point, session: point.session! }, point.approval, undefined, onFocus) }}
     onFailed={({ session, issue }) => onFocus({ ...session, attention: issue }, session.steps.find(step => step.id === issue.stepId) ?? issue.step, undefined, undefined, undefined, true)}
@@ -2206,9 +2211,9 @@ function ProgressPane({ input, catalog, ready, searching, t, onFocus, onOpenSess
 
 const SIDE_VIEW = 'dsh-monitor-side-view'
 /** 右下那张卡：各对话进度，或者逐条的事件。点到某一条记录、某次出错时才先翻到事件，换回来就回到他选的那一栏。 */
-function SideCard({ focus, t, progress, events }: Pick<MonitorBoardProps, 'focus' | 't'> & { progress: ReactNode; events: (tabs: ReactNode) => ReactNode }) {
+function SideCard({ focus, left, setLeft, t, progress, events }: Pick<MonitorBoardProps, 'focus' | 't'> & {
+  /** 他已经从事件换回来过的那次定位；存在外层，离开总览再回来不重新翻过去。 */ left: number | undefined; setLeft: (sequence: number | undefined) => void; progress: ReactNode; events: (tabs: ReactNode) => ReactNode }) {
   const [saved, setSaved] = useState(() => { try { return localStorage.getItem(SIDE_VIEW) === 'events' ? 'events' : 'progress' } catch { return 'progress' } })
-  const [left, setLeft] = useState<number>()
   const asked = focus && (focus.stepId || focus.error) ? focus.sequence : undefined
   const view = asked !== undefined && asked !== left ? 'events' : saved
   const tabs = <div className={css.sideTabs} role="group" aria-label={t('progress.views')}>{(['progress', 'events'] as const).map(name =>
@@ -2327,6 +2332,7 @@ function MonitorBoard({
   }, [available])
   const [harnessError, setHarnessError] = useState(false)
   const away = useAwayPeriod()
+  const [sideLeft, setSideLeft] = useState<number>()
   // 默认分工是设置里的一页：离开设置就收起，回到设置时键盘的位置放回入口上。
   const [defaultRoles, setDefaultRoles] = useState(false)
   useEffect(() => { if (page !== 'settings') setDefaultRoles(false) }, [page])
@@ -2456,7 +2462,7 @@ function MonitorBoard({
         </>} noAssistants={noAssistants} onHold={onHold} runningState={runningState} catalog={catalog} shown={shown} unlisted={unlisted} opening={opening} filter={filter} conversations={conversations} focus={focus} restore={restore} onRestored={onRestored}
           onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
           reading={reading.current} points={points} resume={resume} />
-        <SideCard focus={focus} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now }}
+        <SideCard focus={focus} left={sideLeft} setLeft={setSideLeft} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now }}
           catalog={catalog} ready={ready} searching={searching} t={t} onFocus={onFocus} onOpenSession={onOpenSession} onOpenCard={id => autoloop?.reveal(id)} />} events={tabs => <RecentEvents tabs={tabs} runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
           waiting={visibleWaiting}
           attentionItems={attentionItems}

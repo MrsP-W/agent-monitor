@@ -67,6 +67,10 @@ export interface LogDraft {
   plan?: MonitorSession['plan']
   /** 他后来又说了话、清单还没动过：这一轮要是就这么结束，说明已经换了事，旧清单不再算数。 */
   planStale?: boolean
+  /** 换了事以后旧清单先收起来，助手再动它才重新显示。 */
+  planHidden?: boolean
+  /** 派到后台、还没说结束的活，和各自开始的时间。 */
+  background?: Map<string, number>
   recap?: string
   /** 这一轮最近一段正文，没写收尾小结时拿它当结果。 */
   reply?: string
@@ -934,8 +938,10 @@ export function observeClaudeProgress(draft: LogDraft, row: Record<string, unkno
     delete draft.reply
     draft.planStale = true
   }
-  const content = record(row.message)?.content
-  if (row.type !== 'assistant' || !Array.isArray(content)) return
+  observeBackground(draft, row)
+  const message = record(row.message), content = message?.content
+  // 系统替助手补的占位回复不是它说的话。
+  if (row.type !== 'assistant' || !Array.isArray(content) || message?.model === '<synthetic>') return
   for (const block of content) {
     if (block?.type === 'text' && textOf(block.text).trim()) draft.reply = textOf(block.text).trim().slice(0, 400)
     if (block?.type !== 'tool_use' || (block.name !== CLAUDE_WRAP_UP && block.name !== CLAUDE_PLAN)) continue
@@ -944,6 +950,7 @@ export function observeClaudeProgress(draft: LogDraft, row: Record<string, unkno
     if (callId) calls.add(callId)
     const input = record(block.input)
     draft.planStale = false
+    delete draft.planHidden
     if (block.name === CLAUDE_WRAP_UP) {
       delete draft.plan
       draft.recap = textOf(input?.recap).trim()
@@ -955,7 +962,9 @@ export function observeClaudeProgress(draft: LogDraft, row: Record<string, unkno
       const items = input.items.map(item => ({ text: textOf(item?.content).trim(), status: item?.status })).filter(item => item.text)
       setPlan(draft, items.map(({ text, status }) => ({ text, done: status === 'completed' })), items.findIndex(item => item.status === 'in_progress'), at,
         // 重写清单时手上还是同一步，就接着算时间。
-        current => before?.steps[before.current]!.text === items[current]!.text)
+        // 有几步同名时，位置也没变才算同一步。
+        current => before?.steps[before.current]!.text === items[current]!.text
+          && (current === before.current || items.filter(item => item.text === items[current]!.text).length === 1))
       delete draft.recap
       draft.progressOffset = offset
     } else if (before) {
@@ -965,7 +974,27 @@ export function observeClaudeProgress(draft: LogDraft, row: Record<string, unkno
         typeof input.start === 'number' ? input.start - 1 : finished.has(before.current + 1) ? -1 : before.current, at, current => current === before.current)
     }
   }
+  const ended = textOf(message?.stop_reason)
+  if (draft.planStale && ended && ended !== 'tool_use' && ended !== 'pause_turn') draft.planHidden = true
 }
+
+/** 派到后台的命令和子代理，结束时会另来一条带同一编号的通知。 */
+function observeBackground(draft: LogDraft, row: Record<string, unknown>) {
+  const result = record(row.toolUseResult)
+  const id = textOf(result?.backgroundTaskId) || (result?.status === 'async_launched' ? textOf(result.agentId) || textOf(result.taskId) : '')
+  if (id) (draft.background ??= new Map()).set(id, timeOf(row.timestamp, 0))
+  if (!draft.background?.size) return
+  const content = row.type === 'queue-operation' ? row.content : row.type === 'attachment' ? record(row.attachment)?.prompt : row.type === 'user' ? record(row.message)?.content : undefined
+  for (const block of Array.isArray(content) ? content : [content]) {
+    const text = typeof block === 'string' ? block : textOf(record(block)?.text)
+    for (const [note] of text.matchAll(/<task-notification>[\s\S]*?<\/task-notification>/gu)) {
+      const done = /<task-id>([^<]+)<\/task-id>/u.exec(note)?.[1]
+      if (done && note.includes('<status>')) draft.background.delete(done)
+    }
+  }
+}
+/** 少数后台的活没有结束通知（比如一直开着的预览），过了这么久就不再当成在等它。 */
+const BACKGROUND_MS = 2 * 60 * 60_000
 
 function setPlan(draft: LogDraft, steps: NonNullable<MonitorSession['plan']>['steps'], wanted: number, at: number, same: (current: number) => boolean) {
   const current = steps[wanted] ? wanted : steps.findIndex(step => !step.done), before = draft.plan
@@ -974,7 +1003,7 @@ function setPlan(draft: LogDraft, steps: NonNullable<MonitorSession['plan']>['st
 }
 
 /** 没写收尾小结时，取最后那段话的头一行。 */
-const firstLine = (text: string) => text.split('\n').map(line => line.replace(/^[\s#>*-]+|\*\*|`/gu, '').trim()).find(Boolean)
+const firstLine = (text: string) => text.split('\n').map(line => line.replace(/^\s*(?:[#>*-]+\s+)+|\*\*|`/gu, '').trim()).find(Boolean)
 
 export function inClaudeNextStepTurn(draft: LogDraft, offset?: number): boolean {
   const step = draft.claudeNextStep
@@ -1577,6 +1606,9 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
       [...approvals, ...(draft.failure ? [draft.failure] : [])].sort((a, b) => b.at - a.at), previous?.session.attentions)
     const attention = attentions[0]
     const recap = draft.recap || (draft.completion && draft.reply ? firstLine(draft.reply) : undefined)
+    // 写了收尾小结就算做完；没写就停下的，看后台还有没有活。
+    const background = draft.recap || draft.replaying ? [] : [...draft.background?.values() ?? []].map(at => at + BACKGROUND_MS).filter(until => until > now)
+    background.forEach(expires)
     const next: MonitorSession = {
       id: draft.id,
       ...(draft.successAt !== undefined && { successAt: draft.successAt }),
@@ -1592,7 +1624,8 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
       startedAt: draft.startedAt,
       status: publishedStatus(draft, now),
       prompt: draft.prompt,
-      ...(draft.plan && !draft.replaying && !(draft.planStale && draft.completion) && { plan: draft.plan }),
+      ...(draft.plan && !draft.replaying && !draft.planHidden && { plan: draft.plan }),
+      ...(background.length > 0 && { background: true as const }),
       ...(recap && !draft.replaying && { recap }),
       ...(draft.hubDispatched && { hubDispatched: true }),
       ...((draft.agSteps?.nonInteractive ?? draft.nonInteractive) && { nonInteractive: true }),

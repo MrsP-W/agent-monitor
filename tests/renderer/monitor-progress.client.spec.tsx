@@ -5,6 +5,7 @@ import { WorkbenchShell, type WorkbenchText } from '../../src/renderer/workbench
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { MonitorSession, MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
 import { createDraft, ingestLines, publishDrafts } from '../../src/renderer/workbench/monitor/parse.ts'
+import { pollMonitor, type LogCursor } from '../../src/renderer/workbench/monitor/poll.ts'
 import { askedText, progressRows } from '../../src/renderer/workbench/monitor/progress.ts'
 
 const now = new Date(2026, 11, 28, 15, 0).getTime(), MIN = 60_000
@@ -59,11 +60,46 @@ it('换了话题、那一轮没动清单就结束，旧清单不再算；还在�
   expect(answered.plan).toBeUndefined()
   expect(answered.recap, '没写收尾小结时取头一行').toBe('今天晴天。')
   expect(read(...plan, reply(now - 8 * MIN, '等后台的活')).plan, '自己停下等后台，清单还在').toMatchObject({ current: 0 })
+  const later = [...asked, reply(now - 8 * MIN, '晴天'), user(now - 7 * MIN, '那明天呢')]
+  expect(read(...later).plan, '再问一句，收起的清单不冒出来').toBeUndefined()
+  expect(read(...later, call(now - 6 * MIN, 'update_plan', { advance: true })).plan, '助手再动它才回来').toMatchObject({ current: 1 })
+  // 整份重报时两步同名，换了位置就重新计时。
+  const twice = (...states: string[]) => ({ items: states.map(status => ({ content: '复核', status })) })
+  expect(read(plan[0]!, call(now - 50 * MIN, 'update_plan', twice('in_progress', 'pending')), call(now - MIN, 'update_plan', twice('completed', 'in_progress'))).plan).toMatchObject({ current: 1, at: now - MIN })
+  expect(read(plan[0]!, reply(now - 2 * MIN, '- -12% 的误差已经修正')).recap, '负号不当成排版去掉').toBe('-12% 的误差已经修正')
   const again = call(now - 7 * MIN, 'update_plan', { advance: true })
   expect(read(...asked, again, again.replace(/"uuid":"[^"]*"/u, '"uuid":"另一行"')).plan).toMatchObject({ current: 1 })
   // 相邻两步同名，推进后重新计时。
   const same = { items: ['in_progress', 'pending'].map(status => ({ content: '审查', status })) }
   expect(read(plan[0]!, call(now - 50 * MIN, 'update_plan', same), call(now - 5 * MIN, 'update_plan', { advance: true })).plan).toMatchObject({ current: 1, at: now - 5 * MIN })
+})
+
+it('活派到后台就先停下的，等全部回来才算做完；写了收尾小结、等了两小时没回音的不再等', () => {
+  const started = (at: number, result: object) => row(at, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't' + ++count, content: '已在后台运行' }] }, toolUseResult: result })
+  const said = (at: number) => row(at, { type: 'assistant', message: { id: 'm' + ++count, role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: '已经派出去，等结果' }] } })
+  const note = (id: string, status = '<status>completed</status>') => `<task-notification>\n<task-id>${id}</task-id>\n${status}\n</task-notification>`
+  const lines = [user(now - 30 * MIN, '开工'), started(now - 20 * MIN, { backgroundTaskId: 'b1' }), started(now - 19 * MIN, { status: 'async_launched', agentId: 'a1' }), said(now - 18 * MIN)]
+  expect(read(...lines).background).toBe(true)
+  const one = [...lines, row(now - 9 * MIN, { type: 'queue-operation', operation: 'enqueue', content: note('b1') })]
+  expect(read(...one).background, '还有一件没回来').toBe(true)
+  expect(read(...one, row(now - 8 * MIN, { type: 'attachment', attachment: { type: 'queued_command', prompt: note('a1', '') } })).background, '没写状态的只是中途消息').toBe(true)
+  expect(read(...one, row(now - 8 * MIN, { type: 'attachment', attachment: { type: 'queued_command', prompt: note('a1') } })).background).toBeUndefined()
+  expect(read(...lines, call(now - 5 * MIN, 'wrap_up', { recap: '好了' })).background).toBeUndefined()
+  expect(read(user(now - 200 * MIN, '开工'), started(now - 121 * MIN, { backgroundTaskId: 'b2' }), said(now - 120 * MIN)).background).toBeUndefined()
+})
+
+it('长日志只先读头尾时，开头列的清单和末尾的推进也接得上', async () => {
+  const filler = Array.from({ length: 1500 }, (_, i) => row(now - 40 * MIN + i, { type: 'assistant', message: { id: 'f' + i, role: 'assistant', content: [{ type: 'text', text: '字'.repeat(400) }] } }))
+  const body = Buffer.from([user(now - 60 * MIN, '开工'), call(now - 50 * MIN, 'update_plan', items('in_progress', 'pending', 'pending')), ...filler, call(now - 5 * MIN, 'update_plan', { advance: true })].join(''))
+  const file = { path: '/s.jsonl', product: 'claude' as const, identity: 's', size: body.length, stamp: '1' }
+  const bridge = { files: async () => [file], readText: async () => null, read: async (_: string, offset: number, max: number) => {
+    const data = body.subarray(offset, offset + max)
+    return { data, bytes: data.length, version: '1', size: body.length }
+  } }
+  const logs = new Map<string, LogCursor>()
+  let snapshot = await pollMonitor(bridge as never, logs, now)
+  for (let i = 0; i < 24 && logs.get(file.path)?.middle; i++) snapshot = await pollMonitor(bridge as never, logs, now)
+  expect(snapshot.sessions[0]!.plan).toMatchObject({ current: 1, at: now - 5 * MIN })
 })
 
 const session = (id: string, over: Partial<MonitorSession> = {}): MonitorSession => ({ id: 'claude:' + id, agent: 'claude', surface: 'desktop', status: 'done', title: id, cwd: '/项目',
@@ -78,6 +114,20 @@ it('一个对话只列一次；清单没走完就停住的仍算正在做，昨�
   ] })
   expect(rows.active.map(item => item.session.title)).toEqual(['停住'])
   expect(rows.done.map(item => item.session.title)).toEqual(['做完'])
+})
+
+it('没清单又没说结束的停久了仍列着；后台有活的不算做完；子任务在跑就是主对话在跑，它出错不单列', () => {
+  const child = session('子任务', { parentId: 'claude:主对话', activityAt: now - MIN })
+  const broken = session('坏了的子任务', { parentId: 'claude:主对话' }), back = session('又跑起来了')
+  const error = { id: 'e', kind: 'error' as const, at: now - 12 * MIN, stopped: { reason: 'other' } }
+  const rows = progressRows({ now, today: new Date(now).setHours(0, 0, 0, 0), waitingMessages: new Map(), tasks: [],
+    running: [{ agent: 'claude', session: child }, { agent: 'claude', session: back }], issues: [{ session: broken, issue: error }] as never,
+    waiting: [{ key: 'k', kind: 'stopped', session: back, at: now - 12 * MIN, text: '断了' }] as never,
+    sessions: [session('主对话', finished(now - 10 * MIN)), child, broken, back, session('没动静', { agent: 'codex', openTurnStart: 0, activityAt: now - 50 * MIN }),
+      session('等后台', { background: true, ...finished(now - 20 * MIN) }), session('跨零点', { plan, activityAt: now - 20 * 60 * MIN })] })
+  expect(rows.active.map(item => [item.session.title, item.running])).toEqual([['主对话', true], ['又跑起来了', true], ['等后台', false], ['没动静', false], ['跨零点', false]])
+  expect(rows.active[0]!.at, '动静按子任务的算').toBe(now - MIN)
+  expect([rows.waiting, rows.failed, rows.done]).toEqual([[], [], []])
 })
 
 it('回合末提问取最后一句问话，没有问号照原文；选择题列出每道题，停下的写原因', () => {
@@ -120,6 +170,9 @@ it('不同项目的同名对话写上项目，同名又同项目的写开始时�
   const text = view.container.querySelector('[data-monitor-region="progress"]')!.textContent
   expect(text).toContain('官网')
   expect(text).toContain('商城')
+  cleanup()
+  const nested = mount({ running: 0, sessions: [session('甲', { title: '改首页', cwd: '/x/甲/官网', plan }), session('乙', { title: '改首页', cwd: '/x/乙/官网', plan })] })
+  expect(nested.container.querySelector('[data-monitor-region="progress"]')!.textContent).toMatch(/甲\/官网[\s\S]*乙\/官网|乙\/官网[\s\S]*甲\/官网/u)
 })
 
 it('今天什么都没有时说一句，不留空白', () => {

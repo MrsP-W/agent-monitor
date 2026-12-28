@@ -91,13 +91,12 @@ export function timelineStream(messages: readonly MonitorMessage[]): StreamEntry
 }
 
 /**
- * Which step of the current turn a tool is running, or undefined when none is.
+ * How many tool steps the current turn has started, or undefined when none is running.
  * The log reader keeps steps in call order, even when a result updates its event time.
  */
 export function runningToolStep(session: Pick<MonitorSession, 'openTurnStart' | 'steps'> | undefined): number | undefined {
   if (session?.openTurnStart === undefined) return undefined
-  const running = session.steps.findLastIndex(step => step.status === 'running')
-  if (running >= 0 && running >= session.openTurnStart) return running - session.openTurnStart + 1
+  if (session.steps.findLastIndex(step => step.status === 'running') >= Math.max(0, session.openTurnStart)) return session.steps.length - session.openTurnStart
 }
 
 export type StreamArrival = { count: number; fadeIds: readonly string[] }

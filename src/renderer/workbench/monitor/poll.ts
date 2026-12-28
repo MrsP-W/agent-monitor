@@ -39,7 +39,7 @@ function ingestMiddleLine(draft: LogDraft, line: string, offset: number, now: nu
   if (draft.agent === 'codex') return ingestCodexHistoryLine(draft, line, offset, now, false)
   if (gap >= 0 && (draft.claudeCwdOffset ?? -1) <= gap) draft.sources.gap()
   const trackingTurn = draft.claudeNextStep && draft.claudeNextStep.nextTurnOffset === undefined
-  if (!trackingTurn && !line.includes('"user"') && !line.includes('"cwd"') && !line.includes('"message"') && !line.includes('"entrypoint"') && !line.includes(CLAUDE_WRAP_UP) && !line.includes(CLAUDE_PLAN) && !/"isSidechain"\s*:\s*true/u.test(line)) return
+  if (!trackingTurn && !line.includes('"user"') && !line.includes('"cwd"') && !line.includes('"message"') && !line.includes('"entrypoint"') && !line.includes(CLAUDE_WRAP_UP) && !line.includes(CLAUDE_PLAN) && !line.includes('<task-id>') && !/"isSidechain"\s*:\s*true/u.test(line)) return
   let row
   try { row = JSON.parse(line) } catch { return }
   if (row) observeClaudeProgress(draft, row, observeClaudeTurn(draft, row, offset), offset)
@@ -52,6 +52,7 @@ function applyClaudeGap(draft: LogDraft, gap: number) {
   if (draft.surface !== 'subagent') draft.claudeSurfaceUnconfirmed = true
   if (draft.claudeNextStep && draft.claudeNextStep.offset < gap) delete draft.claudeNextStep
   if ((draft.progressOffset ?? gap) < gap) { delete draft.plan; delete draft.recap }
+  delete draft.background
   if ((draft.claudeUserOffset ?? -1) <= gap) {
     draft.claudeTurnUnconfirmed = true
     delete draft.hubDispatched
@@ -109,7 +110,7 @@ function ingestHeadMetadata(draft: LogDraft, head: LogText, tailOffset: number, 
       } else if (start <= HEAD_CONTEXT_BYTES && (row.type === 'custom-title' || row.type === 'user' || row.payload?.type === 'user_message' || (row.payload?.type === 'message' && row.payload.role === 'user') || row.source === 'USER' || row.source === 'USER_EXPLICIT')) {
         ingest(line)
       } else if (draft.agent === 'claude') {
-        observeClaudeTurn(draft, row, offset)
+        observeClaudeProgress(draft, row, observeClaudeTurn(draft, row, offset), offset)
       } else if (draft.agent === 'antigravity') {
         const cwd = antigravityCwd(row)
         if (cwd) ingest(JSON.stringify({ cwd, timestamp: row.timestamp ?? row.created_at }))
