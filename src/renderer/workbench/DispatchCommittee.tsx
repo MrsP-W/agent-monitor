@@ -66,8 +66,8 @@ function noteToRevise({ id, reviseKept }: CommitteeCase, note: string) {
 }
 // 批准前改过的项目名和修改意见放在一起：都是立项书上还没交的。
 keepNotes('revise', {
-  read: id => { const { revise, revising, name } = unsentOf(id); return revise?.trim() || name !== undefined ? { ...(revise?.trim() && { text: revise, open: revising }), ...(name !== undefined && { name }) } : null },
-  put: (id, value) => { const now = unsentOf(id), text = wordOf(value.text); memory.unsent.set(id, { ...now, name: now.name ?? wordOf(value.name), ...(text?.trim() && { revise: joinOld(text, now.revise), revising: now.revising || value.open === true }) }) },
+  read: id => { const { revise, revising, name, release } = unsentOf(id); return revise?.trim() || name !== undefined || release !== undefined ? { ...(revise?.trim() && { text: revise, open: revising }), ...(name !== undefined && { name }), ...(release !== undefined && { release }) } : null },
+  put: (id, value) => { const now = unsentOf(id), text = wordOf(value.text); memory.unsent.set(id, { ...now, name: now.name ?? wordOf(value.name), release: now.release ?? releases.find(way => way === value.release), ...(text?.trim() && { revise: joinOld(text, now.revise), revising: now.revising || value.open === true }) }) },
 })
 export function resetCommitteeMemory(draft = '') { setShown({ confirming: false }); memory.unsent = new Map(); handing.clear(); handed.clear(); idea = { draft, files: [], again: [], sending: false, mic: 'off' } }
 /** 点了底下「还有几样没做」：滚到第一处还没做的，光标也放过去。 */
@@ -143,7 +143,7 @@ export function caseLine(item: CommitteeCase, snapshot: CommitteeSnapshot, t: Wo
     case 'ready': return t('dispatch.committee.rowReady')
     case 'shelved': return item.trying ? t(`dispatch.committee.trial.row.${trialState(item.trying, now)}`, { date: dateText(item.trying.until, 0, t) }) : t('dispatch.committee.rowShelved')
     case 'building': return t(item.build?.broken ? 'dispatch.committee.rowBroken' : 'dispatch.committee.rowBuilding')
-    case 'started': return t(({ ready: 'dispatch.committee.rowStarted', sent: 'dispatch.committee.rowSent', taken: 'dispatch.committee.rowTaken' } as const)[handoffOf(item)])
+    case 'started': return t(item.folderGone ? 'dispatch.committee.handoff.gone' : ({ ready: 'dispatch.committee.rowStarted', sent: 'dispatch.committee.rowSent', taken: 'dispatch.committee.rowTaken' } as const)[handoffOf(item)])
   }
 }
 
@@ -257,6 +257,7 @@ function CaseTag({ item, now, t }: { item: CommitteeCase; now: number; t: Workbe
   if (item.paused) return <Tag s="ask">{t('dispatch.committee.stage.paused')}</Tag>
   if (queued(item)) return <Tag s="live">{t('dispatch.committee.stage.queued')}</Tag>
   if (item.trying) { const state = trialState(item.trying, now); return <Tag s={({ on: 'stopped', due: 'ask', enough: 'report' } as const)[state]}>{t(`dispatch.committee.trial.tag.${state}`)}</Tag> }
+  if (item.stage === 'started' && item.folderGone) return <Tag s="failed">{t('dispatch.committee.stage.gone')}</Tag>
   if (item.stage === 'started') { const [s, text] = handoffTags[handoffOf(item)]; return <Tag s={s}>{t(`dispatch.committee.stage.${text}`)}</Tag> }
   return item.build?.broken ? <Tag s="failed">{t('dispatch.committee.stage.broken')}</Tag> : <Tag s={stageTags[item.stage]}>{t(`dispatch.committee.stage.${item.stage}`)}</Tag>
 }
@@ -1125,12 +1126,17 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
     if (result === 'ok' && alive.current) setCopied(undefined)
     return result
   }
+  // 文件夹没了，里面的文档和分工也就没了，只留重新批准这条路。
+  if (item.folderGone) return <>
+    <Lead item={item} at="handoff" title={t('dispatch.committee.handoff.gone')} note={t('dispatch.committee.handoff.goneNote')} now={now} t={t} />
+    <div className={own.actions}><button type="button" className={css.btn} data-solid="" onClick={onBack}>{t('dispatch.committee.handoff.back')}</button></div>
+  </>
   const docs = [[handoffFiles.product, 'product'], [handoffFiles.staff, 'staff'], [handoffFiles.progress, 'progress'], ...(item.research?.state === 'done' ? [[handoffFiles.research, 'research'] as const] : []), ['AGENTS.md', 'rules']] as const
   return <>
-    <Lead item={item} at="handoff" title={t(`dispatch.committee.handoff.${item.folderGone ? 'gone' : state}`)} note={t(`dispatch.committee.handoff.${item.folderGone ? 'gone' : state}Note`)} now={now} t={t} />
+    <Lead item={item} at="handoff" title={t(`dispatch.committee.handoff.${state}`)} note={t(`dispatch.committee.handoff.${state}Note`)} now={now} t={t} />
     <div className={own.actions}>
-      <button type="button" className={css.btn} data-solid="" disabled={opening || item.folderGone} onClick={() => void open()}>{t(({ ready: 'dispatch.committee.handoff.go', sent: 'dispatch.committee.handoff.again', taken: 'dispatch.committee.handoff.open' } as const)[state])}</button>
-      <button type="button" className={css.btn} disabled={item.folderGone} onClick={() => void folder()}>{t('dispatch.committee.handoff.folder')}</button>
+      <button type="button" className={css.btn} data-solid="" disabled={opening} onClick={() => void open()}>{t(({ ready: 'dispatch.committee.handoff.go', sent: 'dispatch.committee.handoff.again', taken: 'dispatch.committee.handoff.open' } as const)[state])}</button>
+      <button type="button" className={css.btn} onClick={() => void folder()}>{t('dispatch.committee.handoff.folder')}</button>
       <button type="button" className={css.btn} data-quiet="" onClick={onBack}>{t('dispatch.committee.handoff.back')}</button>
     </div>
     {failed === 'folder' && <p className={own.alert} role="alert">{t('dispatch.committee.handoff.folderFailed')}</p>}

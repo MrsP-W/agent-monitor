@@ -1191,7 +1191,7 @@ it('交接按目录查主会话，两次同时打开只处理一次，草稿等�
   expect((await c.read())!.cases[0]!.approved!.handoff).toEqual(handoff)
   expect(open).not.toHaveBeenCalled()
   expect(await c.handoff(id)).toBe('existing')
-  expect(findSession).toHaveBeenLastCalledWith(dir, true)
+  expect(findSession).toHaveBeenLastCalledWith(dir, true, undefined)
   expect(open).toHaveBeenCalledOnce()
   expect(await c.back(id)).toBe(true)
   state.now += 100
@@ -1891,11 +1891,15 @@ it('项目不建到立项记录目录里；以前建进去的，那份立项删�
 })
 
 it('项目文件夹被删掉以后：页面读得到，能用原名重新批准、新建一个，上线办法还记得', async () => {
-  const { c, id, name, dir, wait, start } = await building()
+  const { c, id, name, dir, wait, start, findSession, state } = await building()
   expect(await c.approve(id, name, dirname(dir), 'local')).toBe(true)
   await wait(id, 'started')
   expect((await c.read())!.cases[0]!.folderGone).toBeUndefined()
+  expect(c.waiting()).toHaveLength(1)
   await rm(dir, { recursive: true })
+  // 没打开页面，光是提醒前看一眼也不再催他交给 Claude。
+  await c.look()
+  expect(c.waiting()).toEqual([])
   expect((await c.read())!.cases[0]!.folderGone).toBe(true)
   expect(await c.back(id)).toBe(true)
   await c.shutdown()
@@ -1907,5 +1911,9 @@ it('项目文件夹被删掉以后：页面读得到，能用原名重新批准�
   expect(await readdir(dir)).toContain('产品说明.md')
   const built = (await next.read())!.cases[0]!
   expect([built.folderGone, built.approved!.handoff]).toEqual([undefined, undefined])
+  expect(next.waiting()).toHaveLength(1)
+  // 同一个位置以前的 Claude 会话是旧项目的，不接。
+  expect(await next.handoff(id)).toBe('opened')
+  expect(findSession).toHaveBeenLastCalledWith(dir, true, state.now)
   await next.shutdown()
 })

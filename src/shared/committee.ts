@@ -290,6 +290,8 @@ export interface CommitteeCase {
     release?: Release
     name: string
     dir: string
+    /** 原来的文件夹没了、重新建的时间：同一个位置更早的 Claude 会话是旧项目的，不接。 */
+    since?: number
     /** 开工后改过的岗位分工；没改过时没有，按立项书的。立项书保留批准时的记录，不跟着改。 */
     bots?: Bot[]
     /** 交给 Claude 的情况。没有就是还没交过。 */

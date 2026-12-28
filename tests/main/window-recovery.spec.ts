@@ -86,6 +86,7 @@ vi.mock('../../src/main/committee.ts', async importOriginal => ({
     constructor(options: NonNullable<typeof state.council>) { state.council = options }
     get count() { return state.workingCases.length }
     working() { return state.workingCases }
+    async look() {}
     waiting() { return state.cases }
     async read() { return { home: state.home, cases: [], waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } } }
     async initialize() { state.order.push('读立项') }

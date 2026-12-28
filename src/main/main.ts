@@ -137,8 +137,8 @@ const committee = new Committee({
   home: homedir(), store: join(app.getPath('userData'), 'committee'), cli: chatCli, roles, disabled: () => settings.disabled,
   quotas: async () => agentQuotas(await usage.read(undefined, false), Date.now(), 'Gemini'),
   folders: () => sessions.folders(),
-  async findSession(dir, refresh) {
-    const match = await sessions.projectSession(dir, refresh)
+  async findSession(dir, refresh, since) {
+    const match = await sessions.projectSession(dir, refresh, since)
     if (!match) return
     const { id, file } = match
     return { id, open: async () => (await sessionOpener({ ...sessionHost, lookup: key => key === id ? file : undefined })(id)).ok }
@@ -172,6 +172,7 @@ async function remind() {
   if (reminding.busy) { reminding.again = true; return }
   reminding.busy = true
   try {
+    await committee.look()
     await reminders.tick(settings.disabled.includes('claude') ? [] : committee.waiting(), false)
   } catch (error) { console.error('等你确认的事没提醒成', error) }
   const again = reminding?.again
@@ -689,6 +690,8 @@ async function openRecords() {
   readable = true
   records.resolve(true)
   await committee.initialize().catch(error => console.error('读立项记录失败', error))
+  if (!accepting()) return
+  await committee.look()
   if (!accepting()) return
   showCases()
   reminding = { timer: setInterval(() => void remind(), 60_000) }

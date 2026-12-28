@@ -27,7 +27,7 @@ interface Options extends MeetingHost {
   shutdownMs?: number
   openResearch?: () => Duplex
   quotas: () => Promise<AgentQuota[]>
-  findSession: (dir: string, refresh: boolean) => Promise<{ id: string; open: () => Promise<boolean> } | undefined>
+  findSession: (dir: string, refresh: boolean, /** 只认这个时间以后新开的。 */ since?: number) => Promise<{ id: string; open: () => Promise<boolean> } | undefined>
   openExternal: (url: string) => Promise<void>
   openPath: (dir: string) => Promise<string>
   roles: Pick<Roles, 'read' | 'supported'>
@@ -137,6 +137,7 @@ function restored(item: Saved, id: string) {
   if (item.trying !== undefined && !(item.stage === 'shelved' && item.proposal?.trial && Number.isFinite(item.trying?.at) && Number.isFinite(item.trying.until))) delete item.trying
   if (item.tried !== undefined && !(Number.isFinite(item.tried?.at) && typeof item.tried.tool === 'string')) delete item.tried
   if (item.approved?.release !== undefined && !releases.includes(item.approved.release)) delete item.approved.release
+  if (item.approved?.since !== undefined && !Number.isFinite(item.approved.since)) delete item.approved.since
   if (item.release !== undefined && !releases.includes(item.release)) delete item.release
   if (item.waitingRound !== undefined && typeof item.waitingRound !== 'string') delete item.waitingRound
   if (item.waitingAt !== undefined && (!Number.isFinite(item.waitingAt) || item.waitingAt <= 0)) delete item.waitingAt
@@ -271,6 +272,8 @@ export class Committee {
   /** 等他动手的那几份。提醒、菜单栏、左栏都只认这一份名单。同一轮的编号每次一样，换一轮才变。 */
   waiting(): Waiting[] {
     return [...this.items.values()].flatMap(item => {
+      // 文件夹没了就没法交给 Claude，不催。
+      if (item.stage === 'started' && this.gone.has(item.id)) return []
       const waits = waitsFor(item, this.now())
       const at = waits?.at ?? (typeof item.waitingAt === 'number' && Number.isFinite(item.waitingAt) && item.waitingAt > 0 ? item.waitingAt : undefined)
       return waits ? [{ id: `case:${item.id}:${waits.round}`, key: committeeFocus + item.id, title: waits.title, body: waits.body, ...(at !== undefined && { at }) }] : []
@@ -395,7 +398,7 @@ export class Committee {
       throw error
     })
     const same = (entry: string) => entry.normalize().toLowerCase() === name.normalize().toLowerCase()
-    return names.some(same) || folders.some(dir => dir !== own?.approved?.dir && dirname(dir) === home && same(basename(dir))) ||
+    return names.some(same) || folders.some(dir => dir !== own?.approved?.dir && !own?.returnedDirs?.includes(dir) && dirname(dir) === home && same(basename(dir))) ||
       [...this.items.values()].some(({ id, approved }) =>
         id !== own?.id && approved && dirname(approved.dir) === home && same(approved.name))
   }
@@ -405,6 +408,16 @@ export class Committee {
   }
 
   /** 模型清单和额度过期后要联网取几秒。先用上次的，取到不同的再通知页面，免得选一下、写完了都要等。 */
+  /** 建好的项目文件夹已经不在了的那几份，每次读和每次提醒前重看一遍。 */
+  private gone = new Set<string>()
+  async look() {
+    const made = [...this.items.values()].filter(item => item.approved && item.stage !== 'building')
+    const gone = new Set((await Promise.all(made.map(async ({ id, approved }) => await vanished(approved!.dir) ? [id] : []))).flat())
+    const same = gone.size === this.gone.size && [...gone].every(id => this.gone.has(id))
+    this.gone = gone
+    if (!same && !this.closed) this.options.changed()
+  }
+
   private seen: undefined | [RolesSnapshot | null, { agent: Agent; resetsAt?: number | undefined }[]]
   private asked = 0
   private async context() {
@@ -438,13 +451,14 @@ export class Committee {
       // 只为打开过的草稿补会话。第一次交接要成功打开现有会话后才登记。
       const a = current.approved, handoff = a?.handoff
       if (current.stage !== 'started' || !a || !handoff || handoff.session) continue
-      const session = await this.options.findSession(a.dir, false).catch(() => undefined)
+      const session = await this.options.findSession(a.dir, false, a.since).catch(() => undefined)
       if (session) await this.serial(async () => {
         if (this.items.get(current.id) === current) await this.saveHandoff(current, { ...handoff, session: session.id })
       }, undefined)
     }
     const items = [...this.items.values()].reverse().sort((a, b) => b.at - a.at), lost = (await this.lost()).length
-    const cases = await Promise.all(items.map(async item => ({ ...visible(item), ...(item.approved && item.stage !== 'building' && await vanished(item.approved.dir) && { folderGone: true as const }) })))
+    await this.look()
+    const cases = items.map(item => ({ ...visible(item), ...(this.gone.has(item.id) && { folderGone: true as const }) }))
     return { home, busy: this.full(), ...(blocked && { blocked }), ...(lost && { lost }), models: settings ? this.models(settings) : { claude: [], codex: [], antigravity: [] }, cases, waiting: this.waiting().map(({ key }) => key.slice(committeeFocus.length)), members: members(settings).map(member => {
       const used = out.find(q => q.agent === member.agent), backAt = used?.resetsAt
       return { ...member, ...(used && { out: true as const }), ...(backAt !== undefined && { backAt }), ...(this.off(member.agent) && { off: true as const }) }
@@ -795,7 +809,7 @@ export class Committee {
     const action = this.serial<'opened' | 'existing' | 'failed'>(async () => {
       const item = this.items.get(id), a = item?.approved
       if (item?.stage !== 'started' || !a || !await ownsFolder(a.dir, id)) return 'failed'
-      const session = await this.options.findSession(a.dir, true)
+      const session = await this.options.findSession(a.dir, true, a.since)
       if (session) {
         if (!await session.open()) return 'failed'
         await this.saveHandoff(item, { ...a.handoff ?? { openedAt: this.now() }, session: session.id })
@@ -885,9 +899,9 @@ export class Committee {
       // 前面几步要等，等的时候也可能刚关掉一家。
       if (!settings || p.bots.some(bot => this.off(bot.agent))) return false
       for (const bot of p.bots) bot.modelName = modelText(settings.models, bot)
-      const handoff = made?.handoff
+      const handoff = made?.handoff, rebuilt = made ? made.since : item.approved && this.now()
       delete item.release
-      item.approved = { at: this.now(), release: way, name, dir, ...(handoff && { handoff }) }
+      item.approved = { at: this.now(), release: way, name, dir, ...(rebuilt && { since: rebuilt }), ...(handoff && { handoff }) }
       item.build = { done: 0 }
       item.stage = 'building'
       return true

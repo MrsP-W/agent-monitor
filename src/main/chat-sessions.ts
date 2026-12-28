@@ -409,14 +409,14 @@ export class ChatSessions {
     return dirs
   }
 
-  async projectSession(dir: string, refresh: boolean) {
+  async projectSession(dir: string, refresh: boolean, since = 0) {
     const monitor = this.monitor()
     // 点击交接时直接列本机记录，避免会话刚建立、窗口还没刷新就又开一份草稿。
     const files = refresh ? await monitor?.resumeCatalog('claude') : monitor?.discovered
     if (!files) throw new Error('未能读取 Claude 会话清单')
     const ordered = [...files].filter(([, file]) => file.product === 'claude').sort((a, b) => b[1].mtime - a[1].mtime)
     for (const [path, file] of ordered) {
-      if (await this.workingDirectory(path, file) === dir) return { id: 'claude:' + path, file }
+      if (await this.workingDirectory(path, file) === dir && (!since || (await stat(path)).birthtimeMs >= since)) return { id: 'claude:' + path, file }
     }
   }
 

@@ -641,6 +641,10 @@ export class MonitorTray {
   private readonly lastCompletedAt = new Map<string, number>()
   private readonly stoppedResetTimers = new Map<string, { at: number; resetsAt: number; timer: ReturnType<typeof setTimeout> }>()
   private readonly notifiedResets = new Map<string, number>()
+  /** 各会话最近一次按「出错」弹过的那次失败的时间：入口判明以后，同一次失败会再按「中途停下」报一遍，不再弹。 */
+  private readonly notifiedErrors = new Map<string, number>()
+  /** 上一轮读不通的会话。旧卡还留着，但说不准是不是已经接着跑了。 */
+  private unread: (id: string) => boolean = () => false
   private disabled: readonly MonitorSwitch[] = []
   private muted = false
   private quotaEnabled = true
@@ -769,6 +773,7 @@ export class MonitorTray {
         const live = batch.filter(issue => !sessionDecisionExpired(issue.timeRecorded === false ? null : issue.at, Date.now()))
         if (!live.length || !Notification.isSupported()) continue
         this.notifyIssues(live, settled?.promise)
+        for (const issue of live) if (issue.kind === 'error') this.notifiedErrors.set(id, Math.max(issue.at, this.notifiedErrors.get(id) ?? 0))
         // 新清单可能打断余下的核对，已经发出的卡号要留到相应会话提交为止。
         for (const issue of live) for (const key of notificationKeys(issue)) {
           this.heldIssueKeys.set(key, { sessionId: id, at: issue.timeRecorded === false ? null : issue.at })
@@ -788,6 +793,7 @@ export class MonitorTray {
     // 读不到日志的会话保留旧卡，用户已经说不用处理的除外。
     const keep = this.cached.filter(item => !readable(item) && !dismissed.has(dismissedKey(item.sessionId, item.issueId)))
     this.cached = [...new Map([...keep, ...next.filter(readable)].map(issue => [issueKey(issue), issue])).values()]
+    this.unread = id => !canRead(id)
     this.applySettings(disabled)
     // 只延后首次扫描时的基线。等待入口的会话仍照常显示和通知错误。
     for (const id of pendingQuestions) {
@@ -816,7 +822,7 @@ export class MonitorTray {
   private async notifyCompletions(completions: readonly SessionCompletionReport[], disabled: readonly MonitorSwitch[], canRead: (id: string) => boolean,
     verification?: { check(id: string): Promise<boolean>; current(): boolean }): Promise<'sent' | 'pending' | 'superseded'> {
     let pending = false
-    for (const [id, at] of this.lastCompletedAt) if (at < Date.now() - COMPLETION_MEMORY_MS) this.lastCompletedAt.delete(id)
+    for (const seen of [this.lastCompletedAt, this.notifiedErrors]) for (const [id, at] of seen) if (at < Date.now() - COMPLETION_MEMORY_MS) seen.delete(id)
     const latest = new Map<string, SessionCompletionReport>()
     for (const item of completions) {
       if (!canRead(item.sessionId)) continue
@@ -836,7 +842,7 @@ export class MonitorTray {
         if (!ok) { pending = true; continue }
       }
       this.lastCompletedAt.set(item.sessionId, item.at)
-      if (!wanted) continue
+      if (!wanted || item.stopped && (this.notifiedErrors.get(item.sessionId) ?? 0) >= item.at) continue
       const title = item.project ? `${names[item.source]} · ${item.project}` : names[item.source]
       const body = item.stopped ? stoppedNoticeBody(item.stopped) : '做完了'
       showNotice({ title, body }, () => this.focus({ sessionId: item.sessionId, whole: true }))
@@ -874,7 +880,8 @@ export class MonitorTray {
         this.stoppedResetTimers.set(sessionId, { at, resetsAt, timer })
         return
       }
-      if ((this.notifiedResets.get(sessionId) ?? 0) >= at) return
+      // 日志读不通时先不说，等读通的那一轮再看是不是还停着。
+      if (this.unread(sessionId) || (this.notifiedResets.get(sessionId) ?? 0) >= at) return
       this.notifiedResets.set(sessionId, at)
       if (!this.doneEnabled && this.disabled.includes('error') || this.disabled.includes(current.source) || this.isForeground() || !Notification.isSupported()) return
       const title = current.project ? `${names[current.source]} · ${current.project}` : names[current.source]

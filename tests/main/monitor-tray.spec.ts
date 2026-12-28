@@ -3312,6 +3312,43 @@ it('只开着出错提醒、没开做完提醒：中途停下照样通知，正�
   expect(mock.notifications).toEqual([{ title: 'Codex · 站点', body: '没做完，停下了：网络断了' }])
 })
 
+it('同一次失败先按出错弹过，判明是交互会话以后不再按中途停下弹一次', async () => {
+  const at = Date.now() + 1000
+  const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn())
+  onTestFinished(() => tray.dispose())
+  const issue = { project: '站点', sessionId: 'codex:/new', issueId: 'failure:/new:error:byte:10:0', source: 'codex' as const, kind: 'error' as const, at, summary: '需要登录' }
+  await tray.update([], healthy, ['codex:/new'])
+  await tray.update([issue], healthy, ['codex:/new'])
+  expect(mock.notifications).toHaveLength(1)
+  const stopped = { reason: 'signed-out' as const }
+  const report = (when: number) => tray.update([{ ...issue, kind: 'approval', at: when, stopped }], healthy, ['codex:/new'], [], new Set(), new Set(), undefined, undefined,
+    [{ sessionId: 'codex:/new', source: 'codex', project: '站点', at: when, stopped }])
+  await report(at)
+  expect(mock.notifications).toHaveLength(1)
+  // 后来又停一次，是新的一次。
+  await report(at + 1000)
+  expect(mock.notifications).toHaveLength(2)
+})
+
+it('额度恢复时日志正好读不通：先不说，读通后还停着才说，已经接着跑完就不说', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => { vi.useRealTimers() })
+  for (const still of [true, false]) {
+    mock.notifications.length = 0
+    const start = Date.now(), resetsAt = start + 60_000, id = 'codex:/q'
+    const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn())
+    await tray.update([], healthy, [id])
+    const issue = { project: '站点', sessionId: id, issueId: 'failure:/q:error:byte:10:0', source: 'codex' as const, kind: 'approval' as const, at: start + 1, stopped: { reason: 'quota' as const, resetsAt } }
+    await tray.update([issue], healthy, [id])
+    await tray.update([], healthy, [id], [], new Set([id]))
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(mock.notifications).toEqual([])
+    await tray.update(still ? [issue] : [], healthy, [id])
+    expect(mock.notifications.map(({ body }) => body)).toEqual(still ? [STOPPED_RESET_NOTICE_BODY] : [])
+    tray.dispose()
+  }
+})
+
 it('额度恢复到点前已继续、应用当时没开或用户正在看监控台时，不弹恢复通知', async () => {
   vi.useFakeTimers()
   const start = Date.parse('2026-04-10T14:00:00Z')
