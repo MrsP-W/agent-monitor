@@ -4,6 +4,7 @@ import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import type { AgyUsageReader } from './agy-usage.ts'
 import { readApiCredits } from './api-credits.ts'
+import { addDispatchUsage, type DispatchUsageReader } from './dispatch-usage.ts'
 import type { LogUsageRequest } from './log-usage.ts'
 import type { ProjectUsage } from '../shared/project-usage.ts'
 import type { LocalDailyUsage, LocalQuota, LocalUsage, LocalUsageSnapshot } from './ipc.ts'
@@ -175,7 +176,8 @@ export class MonitorUsageReader {
     private readonly readSnapshot: (file: string) => SnapshotRead = file => spawnSnapshotRead(file, undefined, home),
     private readonly onWidgetRead?: (snapshot: LocalUsageSnapshot, readAt: number) => void,
     private readonly agy?: AgyUsageReader,
-    private readonly onTrouble?: (...parts: unknown[]) => void) {}
+    private readonly onTrouble?: (...parts: unknown[]) => void,
+    private readonly dispatch?: DispatchUsageReader) {}
 
   private report(...parts: unknown[]) {
     try { this.onTrouble?.(...parts) } catch { /* 不影响用量读取。 */ }
@@ -325,15 +327,17 @@ export class MonitorUsageReader {
   async read(now?: number, scanLocal = true): Promise<LocalUsageSnapshot & { widgetReadAt?: number }> {
     const at = now ?? Date.now()
     const localSample = scanLocal ? this.scan(at).then(value => this.lastLocal = value) : this.lastLocal
-    const [file, local, agy, apiCredits] = await Promise.all([
+    const [file, local, agy, apiCredits, dispatch] = await Promise.all([
       this.sampleWidget(now),
       localSample,
       this.closed ? undefined : this.agy?.read(at),
       this.closed ? undefined : readApiCredits(this.home, at),
+      this.closed ? undefined : this.dispatch?.read(at, scanLocal),
     ])
     const result: LocalUsageSnapshot & { widgetReadAt?: number } = file === 'error'
       ? { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
       : file === 'pending' ? { widgetState: 'pending' } : { ...file.snapshot, widgetReadAt: file.readAt }
+    if (this.dispatch && result.codex) result.codex = addDispatchUsage(result.codex, dispatch)
     // 只替换额度，保留快照里的用量、费用和每日记录。断更检查仍使用原始快照。
     const widget = agy ? { ...result.antigravity, ...agy } : result.antigravity
     const state = local.state === 'error' || widget?.state === 'error' ? 'error' : widget?.state ?? local.state
@@ -349,7 +353,7 @@ export class MonitorUsageReader {
     read?.kill()
     if (this.workers.local) this.expectedExits.add(this.workers.local)
     if (this.workers.logs) this.expectedExits.add(this.workers.logs)
-    await Promise.all([this.agy?.cancel(), read?.text.catch(() => {}), this.workers.local?.terminate(), this.workers.logs?.terminate()])
+    await Promise.all([this.agy?.cancel(), this.dispatch?.cancel(), read?.text.catch(() => {}), this.workers.local?.terminate(), this.workers.logs?.terminate()])
     delete this.workers.local
     delete this.workers.logs
   }

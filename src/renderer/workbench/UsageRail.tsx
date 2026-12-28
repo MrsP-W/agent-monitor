@@ -155,7 +155,7 @@ export function usageToday(value: MonitorUsageSource | undefined, now: number): 
   const row = value?.daily?.find(day => day.dayKey === key)
   const local = value?.todayKey === key ? value.todayTokens : undefined
   const tokens = row?.tokens ?? local
-  return { ...(tokens !== undefined && { tokens }), partial: row?.tokens === undefined && local !== undefined,
+  return { ...(tokens !== undefined && { tokens }), partial: row?.tokens === undefined ? local !== undefined : value?.tokenScope === 'last30days' && !!value.partial,
     ...(row?.costUSD !== undefined && { costUSD: row.costUSD }) }
 }
 

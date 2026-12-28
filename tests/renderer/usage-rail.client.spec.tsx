@@ -244,6 +244,8 @@ it('calls today a total only when every provider has both figures, and ignores a
   expect(late.card('claude').textContent).toContain('今日用量 —')
   expect(usageToday({ todayTokens: 5, todayKey: today, daily: [{ dayKey: today, costUSD: 3 }] }, now)).toEqual({ tokens: 5, partial: true, costUSD: 3 })
   expect(usageToday({ todayTokens: 5, todayKey: today, daily: [row] }, now)).toEqual({ tokens: 1_000_000, partial: false, costUSD: 2 })
+  // 派活那份没读到时，今日数也标明只是下限。
+  expect(usageToday({ tokenScope: 'last30days', partial: true, daily: [row] }, now)).toEqual({ tokens: 1_000_000, partial: true, costUSD: 2 })
   cleanup()
   // Cents stay visible, so a small day never reads as zero.
   const cents = { dayKey: today, tokens: 1_000, costUSD: 0.44 }

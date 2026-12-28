@@ -10,6 +10,7 @@ import { validUsageAlerts } from './usage-alerts.ts'
 import { MonitorUsageReader } from './monitor-usage.ts'
 import { agentQuotas } from './agent-quota.ts'
 import { AgyUsageReader, runAgy } from './agy-usage.ts'
+import { DispatchUsageReader } from './dispatch-usage.ts'
 import { CodexBarRecovery } from './codexbar-recovery.ts'
 import { attentionSources, type SessionFocus } from '../shared/native-decision.ts'
 import { MonitorTray, registerMonitorSettings, validateCompletions, validateDismissed, validateFailedSessionIds, validateTrayIssues, type TrayHealth } from './monitor-tray.ts'
@@ -97,7 +98,7 @@ const codexBar = new CodexBarRecovery((problem, observedAt) => tray?.notifyCodex
   () => attentionSources.some(agent => !settings.disabled.includes(agent)))
 const chatCli = new ChatCli()
 const agy = new AgyUsageReader(chatCli, () => !settings.disabled.includes('antigravity'))
-const usage = new MonitorUsageReader(join(__dirname, 'monitor-usage-worker.cjs'), homedir(), undefined, codexBar.observe.bind(codexBar), agy, reportBackgroundTrouble)
+const usage = new MonitorUsageReader(join(__dirname, 'monitor-usage-worker.cjs'), homedir(), undefined, codexBar.observe.bind(codexBar), agy, reportBackgroundTrouble, new DispatchUsageReader(homedir()))
 // Tests point the app at a throwaway hub. The override only works beside an explicit test profile, never in a normal launch.
 const autoloopOverride = process.argv.some(arg => arg.startsWith('--user-data-dir=')) ? process.env.AGENT_MONITOR_AUTOLOOP_CONFIG : undefined
 const autoloop = new AutoloopMonitor({
