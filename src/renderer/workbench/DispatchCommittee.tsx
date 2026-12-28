@@ -17,7 +17,7 @@ import own from './DispatchCommittee.module.css'
 
 type Waiting = { local: string; name: string; file?: GroupFile }
 /** 一次立项里写了还没交的：追问的回答、改过的调研问题和查法、补充说明、项目名、提出修改的字和它是不是开着。 */
-interface Unsent { answers: Record<string, string>; others: Record<string, string>; question?: string | undefined; deep?: boolean | undefined; note?: string | undefined; /** 正在交的那句补充：框里已经清空，存着的等后台收下了才删，中间断电也不丢。 */ handing?: string | undefined; name?: string | undefined; revise?: string | undefined; revising: boolean }
+interface Unsent { answers: Record<string, string>; others: Record<string, string>; question?: string | undefined; deep?: boolean | undefined; note?: string | undefined; /** 正在交的那句补充：框里已经清空，存着的等后台收下了才删，中间断电也不丢。 */ handing?: string | undefined; name?: string | undefined; release?: Release | undefined; revise?: string | undefined; revising: boolean }
 /** 各次立项没交的，按编号记，互不相干；换页再回来还在。 */
 const memory: { unsent: Map<string, Unsent> } = { unsent: new Map() }
 /** 正在看哪一份、是不是停在批准前确认：清单和右边那一页共用，换页再回来还停在原处。open 空着是还没选过，null 是新立项。 */
@@ -163,12 +163,12 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
   // 立项已经往下走了的，存着的回答、要查的问题、修改意见就不用了。
   useEffect(() => {
     for (const item of snapshot?.cases ?? []) {
-      const { id, stage } = item, unsent = unsentOf(id), { answers, others, note, name } = unsent
+      const { id, stage } = item, unsent = unsentOf(id), { answers, others, note, name, release } = unsent
       const before = stage === 'preparing' || stage === 'asking', asks = before || stage === 'scoping' || stage === 'confirming' || stage === 'shelved' && !item.proposal
       if (!before && Object.keys(answers).length + Object.keys(others).length > 0) keepUnsent(id, NO_ANSWERS, true)
       if (!asks && askEdited(unsent)) keepUnsent(id, NO_LOOKUP, true)
       // 修改意见留着：可能是批准还没返回时刚写的，改立项书时还用得上。
-      if (stage === 'started' && (name ?? note) !== undefined) keepUnsent(id, { ...NO_NOTE, name: undefined }, true)
+      if (stage === 'started' && (name ?? note ?? release) !== undefined) keepUnsent(id, { ...NO_NOTE, name: undefined, release: undefined }, true)
       else if ((stage === 'ready' || stage === 'shelved' && item.proposal) && !item.revising && note?.trim()) { noteToRevise(item, note); setMoved(n => n + 1) }
     }
   }, [snapshot, returned, failed])
@@ -254,7 +254,7 @@ function CaseTag({ item, now, t }: { item: CommitteeCase; now: number; t: Workbe
   if (item.revising) return <Tag s="live">{t('dispatch.committee.stage.revising')}</Tag>
   if (item.paused) return <Tag s="ask">{t('dispatch.committee.stage.paused')}</Tag>
   if (queued(item)) return <Tag s="live">{t('dispatch.committee.stage.queued')}</Tag>
-  if (item.trying) { const state = trialState(item.trying, now); return <Tag s={({ on: 'live', due: 'ask', enough: 'report' } as const)[state]}>{t(`dispatch.committee.trial.tag.${state}`)}</Tag> }
+  if (item.trying) { const state = trialState(item.trying, now); return <Tag s={({ on: 'stopped', due: 'ask', enough: 'report' } as const)[state]}>{t(`dispatch.committee.trial.tag.${state}`)}</Tag> }
   if (item.stage === 'started') { const [s, text] = handoffTags[handoffOf(item)]; return <Tag s={s}>{t(`dispatch.committee.stage.${text}`)}</Tag> }
   return item.build?.broken ? <Tag s="failed">{t('dispatch.committee.stage.broken')}</Tag> : <Tag s={stageTags[item.stage]}>{t(`dispatch.committee.stage.${item.stage}`)}</Tag>
 }
@@ -825,7 +825,7 @@ function ProposalView({ item, proposal, models, off = [], t, now, lead, onPick, 
 }) {
   const desk = useRef<HTMLDivElement>(null)
   // 出了新的一版：回到最上面，先看改了什么。
-  useLayoutEffect(() => { if (desk.current) for (const box of [desk.current, ...desk.current.children]) box.scrollTop = 0 }, [proposal.version])
+  useLayoutEffect(() => { if (desk.current) for (const box of [desk.current, ...desk.current.children]) box.scrollTop = 0 }, [proposal.version, item.trying?.until])
   const base = baseOf(item, now)
   // 第一句是结论，单独突出；理由按正文排。
   const [, verdict, why] = /^([^。！？]*[。！？]?)(.*)$/su.exec(proposal.reason)!
@@ -1016,7 +1016,7 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
 
 function Confirm({ item, proposal, home, models, bridge, now, t, onBack, onApprove }: { item: CommitteeCase; proposal: Proposal; home: string; models: CommitteeSnapshot['models']; bridge: CommitteeBridge; now: number; t: WorkbenchText; onBack: () => void; onApprove: (name: string, release: Release) => Promise<void> }) {
   // 文件夹已经建过的，名字就是那个文件夹，不再改。
-  const made = item.approved, [name, setNameNow] = useState(made?.name ?? unsentOf(item.id).name ?? proposal.title), [taken, setTaken] = useState<string>(), [sending, setSending] = useState(false), [release, setRelease] = useState<Release>(made?.release ?? (made ? 'ask' : 'auto'))
+  const made = item.approved, [name, setNameNow] = useState(made?.name ?? unsentOf(item.id).name ?? proposal.title), [taken, setTaken] = useState<string>(), [sending, setSending] = useState(false), [release, setRelease] = useState<Release>(unsentOf(item.id).release ?? made?.release ?? (made ? 'ask' : 'auto'))
   const noteId = useId(), inputId = useId(), input = useRef<HTMLInputElement>(null)
   const setName = (next: string) => { keepUnsent(item.id, { name: next }); setNameNow(next) }
   const problem = made ? undefined : nameProblem(name)
@@ -1040,14 +1040,16 @@ function Confirm({ item, proposal, home, models, bridge, now, t, onBack, onAppro
     <Desk wide side={<WideSide item={item} now={now} t={t} />}>
       <Lead item={item} at="read" title={t('dispatch.committee.confirm.title')} now={now} t={t} />
       <div className={own.name}><label htmlFor={inputId}>{t('dispatch.committee.confirm.name')}</label>
-        <input ref={input} id={inputId} type="text" className={own.input} readOnly={made !== undefined || sending} value={name} aria-invalid={note !== undefined || undefined} aria-describedby={note ? noteId : undefined} autoComplete="off" spellCheck={false} onChange={event => setName(event.target.value)} />
+        <input ref={input} id={inputId} type="text" className={own.input} readOnly={made !== undefined || sending} value={name} aria-invalid={note !== undefined || undefined} aria-describedby={note ? noteId : undefined} autoComplete="off" spellCheck={false} onChange={event => setName(event.target.value)}
+          // 改完名字按回车不直接批准，下面还有上线方式要选。
+          onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }} />
         {note && <p id={noteId} className={own.alert} role="alert">{note}</p>}
         {noteFailed(reviseOf(item.id)) && unsentOf(item.id).name !== undefined && <p className={own.alert} role="alert">{t('dispatch.notes.lost')}</p>}
         <span>{t('dispatch.committee.confirm.place')}</span><p className={own.path}>{made?.dir ?? `${home}/${problem ? '…' : name}`}</p></div>
       <fieldset className={own.dispute}>
         <legend>{t('dispatch.committee.release')}</legend>
         <div className={own.options}>{releases.map(way => <label key={way} className={own.option}>
-          <input type="radio" name={`release:${item.id}`} checked={release === way} disabled={sending} onChange={() => setRelease(way)} />
+          <input type="radio" name={`release:${item.id}`} checked={release === way} disabled={sending} onChange={() => { keepUnsent(item.id, { release: way }); setRelease(way) }} />
           <span><strong>{t(`dispatch.committee.release.${way}`)}</strong><span>{t(`dispatch.committee.release.${way}.note`)}</span></span></label>)}</div>
       </fieldset>
       <div className={own.pair}>

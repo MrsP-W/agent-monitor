@@ -942,6 +942,9 @@ describe('先试现成的办法', () => {
     await fireAndSettle(button('dispatch.committee.approve')!)
     expect((screen.getByRole('radio', { name: new RegExp(t('dispatch.committee.release.auto'), 'u') }) as HTMLInputElement).checked).toBe(true)
     fireEvent.click(screen.getByRole('radio', { name: new RegExp(t('dispatch.committee.release.local'), 'u') }))
+    // 回立项书看一眼再回来，选过的还在。
+    fireEvent.click(button('dispatch.committee.confirm.back')!)
+    await fireAndSettle(button('dispatch.committee.approve')!)
     await fireAndSettle(button('dispatch.committee.approve')!)
     expect(bridge.approve).toHaveBeenLastCalledWith('甲', '资料整理', '/项目', 'local')
   })

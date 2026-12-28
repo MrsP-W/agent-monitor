@@ -96,7 +96,7 @@ function product(item: Project) {
     '## 已选方案和理由', p.reason, ...(choices.length ? ['以下为批准的选择。与上文不一致时，以这里为准。', bullets(choices)] : []),
     '## 风险', p.risk, bullets(p.risks.map(risk => `${risk.text}\n  应对措施：${risk.plan}`)),
     '## 费用', `做好以后每月费用：${costText(plan.cost)}。`,
-    ...(item.tried ? ['## 现成的办法', item.tried.tool, `用户从${dateText(new Date(item.tried.at))}起试过，不够用，所以立项。`]
+    ...(item.tried ? ['## 现成的办法', item.tried.tool, `用户从${dateText(new Date(item.tried.at))}起试过，还是决定立项。`]
       : p.trial ? ['## 现成的办法', p.trial.tool, '批准时还没有实际试过。开工中发现它已经够用，先停下来告诉用户。'] : []),
     ...(research?.state === 'failed' ? ['## 尚未查实的事项', research.question, '本次调研未取得结果，涉及这些事项的判断有待核实。'] : []),
     '## 已经定过的事', '### 原想法', item.idea,

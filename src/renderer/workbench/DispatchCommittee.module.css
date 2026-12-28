@@ -235,6 +235,7 @@
 
 /* 要他定的那一处：没选时垫一层底色。 */
 .trial { padding: 12px; border: 1px solid var(--s-ink); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
+.trial[data-state='due'] { background: color-mix(in srgb, var(--amber) 15%, var(--raised)); }
 .trialTool { display: grid; gap: 2px; margin: 10px 0; }
 .trialTool > span { color: var(--muted); }
 .trialParts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px 24px; margin-bottom: 10px; }

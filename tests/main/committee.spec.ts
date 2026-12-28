@@ -1841,7 +1841,7 @@ it('先试现成的办法：到期才提醒，再试两天就收回，重开还�
   await wait(id, 'started', next)
   const [product, rules] = await Promise.all(['产品说明.md', 'AGENTS.md'].map(file => readFile(join(dir, file), 'utf8')))
   expect(product).toContain(trial.tool)
-  expect(product).toContain('起试过，不够用')
+  expect(product).toContain('起试过，还是决定立项')
   expect(rules).toContain('用户说「发布」，才公开发布')
   expect(rules).toContain('花钱、删数据、对外发消息、修改权限或密钥前')
 })
