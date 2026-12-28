@@ -52,7 +52,7 @@ function applyClaudeGap(draft: LogDraft, gap: number) {
   if (draft.surface !== 'subagent') draft.claudeSurfaceUnconfirmed = true
   if (draft.claudeNextStep && draft.claudeNextStep.offset < gap) delete draft.claudeNextStep
   if ((draft.progressOffset ?? gap) < gap) { delete draft.plan; delete draft.recap }
-  delete draft.background
+  for (const [id, task] of draft.background ?? []) if (task.offset < gap) draft.background!.delete(id)
   if ((draft.claudeUserOffset ?? -1) <= gap) {
     draft.claudeTurnUnconfirmed = true
     delete draft.hubDispatched
@@ -296,6 +296,10 @@ export async function pollMonitor(
             if (!codex) {
               delete draft.hubDispatched
               delete draft.claudeNextStep
+              // 中段还没读，开头的清单可能早就翻篇了，读完再说。
+              delete draft.plan
+              delete draft.recap
+              delete draft.background
               draft.sources.gap()
             }
           }

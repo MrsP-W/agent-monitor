@@ -139,7 +139,7 @@ export interface MonitorSession {
   readonly completion?: { readonly at: number; readonly sourceCwd?: string }
   /** 助手自己列的步骤清单，还没走完时才有；current 是手上这一步，at 是从几点开始的，没记时间时是 0。 */
   readonly plan?: { readonly steps: readonly { readonly text: string; readonly done: boolean }[]; readonly current: number; readonly at: number }
-  /** 派到后台的活还没回来，也还没写收尾小结。 */
+  /** 停下来等派到后台的活，这时不带 completion。 */
   readonly background?: true
   /** 这一轮的结果：助手收尾时报的小结，没写时是最后那段话的头一行。他下一次说话前都算数。 */
   readonly recap?: string

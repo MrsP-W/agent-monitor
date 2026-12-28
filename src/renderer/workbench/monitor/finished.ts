@@ -53,12 +53,32 @@ export function unfinishedSessions(issues: ReturnType<typeof sessionIssues>, wai
     ...(tasks ?? []).filter(task => task.endedAt === undefined).map(task => task.sessionId)])
 }
 
-/** 从 since 起正常结束一轮的交互会话，新的在前。「做完了」的通知和离开后的汇总用同一条规则。 */
-export function finishedSessions(sessions: readonly MonitorSession[], unfinished: ReadonlySet<string>, since: number, now: number) {
+/** Codex 子任务可以很久没输出，超过这么久才不再当成在跑。Claude 的子任务由主对话记着有没有回来。 */
+const CHILD_QUIET_MS = 2 * 60 * 60_000
+export const activeAt = (session: MonitorSession) => session.activityAt || session.lastRecordedAt || session.startedAt
+
+/** 子任务还没做完的主对话，和子任务最近一次动静。 */
+export function busyParents(sessions: readonly MonitorSession[], now: number): ReadonlyMap<string, number> {
+  const byId = new Map(sessions.map(session => [session.id, session])), busy = new Map<string, number>()
+  for (const child of sessions) {
+    if (!child.parentId) continue
+    const open = child.agent === 'codex' && child.openTurnStart !== undefined && !child.completion && child.status !== 'error' && activeAt(child) > now - CHILD_QUIET_MS
+    if (!open && !logRunning(child, now)) continue
+    const seen = new Set<string>()
+    for (let id: string | undefined = child.parentId; id && !seen.has(id); id = byId.get(id)?.parentId) {
+      seen.add(id)
+      busy.set(id, Math.max(busy.get(id) ?? 0, activeAt(child)))
+    }
+  }
+  return busy
+}
+
+/** 从 since 起正常结束一轮、子任务也都回来了的交互会话，新的在前。「做完了」的通知、离开后的汇总和进度用同一条规则。 */
+export function finishedSessions(sessions: readonly MonitorSession[], unfinished: ReadonlySet<string>, since: number, now: number, busy = busyParents(sessions, now)) {
   return sessions.flatMap(session => {
     const { completion } = session
     if (!completion || !Number.isFinite(completion.at) || completion.at <= 0 || completion.at < since) return []
     if (!isInteractiveMainSession(session)) return []
-    return !unfinished.has(session.id) && !currentSessionIssues(session, now).length && !logRunning(session, now) ? [{ session, completion }] : []
+    return !unfinished.has(session.id) && !busy.has(session.id) && !currentSessionIssues(session, now).length && !logRunning(session, now) ? [{ session, completion }] : []
   }).sort((a, b) => b.completion.at - a.completion.at)
 }

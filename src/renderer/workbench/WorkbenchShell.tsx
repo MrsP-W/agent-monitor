@@ -2191,7 +2191,7 @@ function ProgressPane({ input, catalog, ready, searching, t, onFocus, onOpenSess
   const today = useMinuteValue(now, at => new Date(at).setHours(0, 0, 0, 0))
   const { rows, nameOf } = useMemo(() => {
     const waiting = points.filter(point => point.session ? sessions.includes(point.session) : all && !searching)
-    const rows = progressRows({ sessions, running, waiting, issues: sessionIssues(sessions, waiting, tasks ?? [], now), waitingMessages, tasks, today, now })
+    const rows = progressRows({ sessions, catalog, running, waiting, issues: sessionIssues(sessions, waiting, tasks ?? [], now), waitingMessages, tasks, today, now })
     const shown = [...rows.waiting, ...rows.failed, ...rows.active, ...rows.done].flatMap(({ session }) => session ? [session] : [])
     const titles = sessionTitles(shown, catalog, t), projects = new Map<string, Set<string>>()
     for (const session of shown) { const title = titles.get(session.id)!.title; projects.set(title, (projects.get(title) ?? new Set()).add(projectPath(session.cwd))) }

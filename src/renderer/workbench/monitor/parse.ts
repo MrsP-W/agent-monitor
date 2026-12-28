@@ -69,8 +69,10 @@ export interface LogDraft {
   planStale?: boolean
   /** 换了事以后旧清单先收起来，助手再动它才重新显示。 */
   planHidden?: boolean
-  /** 派到后台、还没说结束的活，和各自开始的时间。 */
-  background?: Map<string, number>
+  /** 派到后台、还没说结束的活：各自开始的时间和写在哪。 */
+  background?: Map<string, { at: number; offset: number }>
+  /** 后台还有活就先停下的，记停下的时间；助手回来接着做之前都算在等。 */
+  waitingAt?: number
   recap?: string
   /** 这一轮最近一段正文，没写收尾小结时拿它当结果。 */
   reply?: string
@@ -239,6 +241,7 @@ export function normalizedCodexCommand(value: unknown): string {
 function openTurn(draft: LogDraft) {
   draft.terminal = false
   delete draft.completion
+  delete draft.waitingAt
 }
 
 /** 报错以后又出现这些，说明它自己接着做了，不算停下。 */
@@ -277,7 +280,10 @@ function completeTurn(draft: LogDraft, at: number, normal = true) {
   draft.status = 'done'
   if (draft.currentTimeRecorded) draft.successAt = at
   if (draft.completion === undefined) {
-    draft.completion = normal && draft.currentTimeRecorded && !(draft.agent === 'codex' && draft.codexTurnSurface === 'exec')
+    // 活还在后台、也没写收尾小结，只是停下来等，不算做完；通知和各处的「做完」都从这里来。
+    delete draft.waitingAt
+    if (!draft.recap && [...draft.background?.values() ?? []].some(task => task.at + BACKGROUND_MS > at)) draft.waitingAt = at
+    draft.completion = draft.waitingAt === undefined && normal && draft.currentTimeRecorded && !(draft.agent === 'codex' && draft.codexTurnSurface === 'exec')
       ? { at, ...(draft.sources.record && { sourceCwd: draft.sources.record }) } : null
   }
 }
@@ -938,21 +944,19 @@ export function observeClaudeProgress(draft: LogDraft, row: Record<string, unkno
     delete draft.reply
     draft.planStale = true
   }
-  observeBackground(draft, row)
+  observeBackground(draft, row, offset)
   const message = record(row.message), content = message?.content
   // 系统替助手补的占位回复不是它说的话。
-  if (row.type !== 'assistant' || !Array.isArray(content) || message?.model === '<synthetic>') return
-  for (const block of content) {
+  if (row.type === 'assistant' && Array.isArray(content) && message?.model !== '<synthetic>') for (const block of content) {
     if (block?.type === 'text' && textOf(block.text).trim()) draft.reply = textOf(block.text).trim().slice(0, 400)
     if (block?.type !== 'tool_use' || (block.name !== CLAUDE_WRAP_UP && block.name !== CLAUDE_PLAN)) continue
     const callId = textOf(block.id), calls = draft.progressCalls ??= new Set()
     if (callId && calls.has(callId)) continue
     if (callId) calls.add(callId)
     const input = record(block.input)
-    draft.planStale = false
-    delete draft.planHidden
     if (block.name === CLAUDE_WRAP_UP) {
       delete draft.plan
+      delete draft.background
       draft.recap = textOf(input?.recap).trim()
       draft.progressOffset = offset
     }
@@ -974,22 +978,27 @@ export function observeClaudeProgress(draft: LogDraft, row: Record<string, unkno
         typeof input.start === 'number' ? input.start - 1 : finished.has(before.current + 1) ? -1 : before.current, at, current => current === before.current)
     }
   }
-  const ended = textOf(message?.stop_reason)
-  if (draft.planStale && ended && ended !== 'tool_use' && ended !== 'pause_turn') draft.planHidden = true
+  if (draft.planStale && claudeTurnEnded(row)) draft.planHidden = true
 }
 
 /** 派到后台的命令和子代理，结束时会另来一条带同一编号的通知。 */
-function observeBackground(draft: LogDraft, row: Record<string, unknown>) {
+function observeBackground(draft: LogDraft, row: Record<string, unknown>, offset: number) {
   const result = record(row.toolUseResult)
   const id = textOf(result?.backgroundTaskId) || (result?.status === 'async_launched' ? textOf(result.agentId) || textOf(result.taskId) : '')
-  if (id) (draft.background ??= new Map()).set(id, timeOf(row.timestamp, 0))
+  if (id) (draft.background ??= new Map()).set(id, { at: timeOf(row.timestamp, 0), offset })
   if (!draft.background?.size) return
-  const content = row.type === 'queue-operation' ? row.content : row.type === 'attachment' ? record(row.attachment)?.prompt : row.type === 'user' ? record(row.message)?.content : undefined
+  const content = row.type === 'queue-operation' ? row.content : row.type === 'attachment' ? record(row.attachment)?.prompt : row.type === 'user' && record(row.origin)?.kind === 'task-notification' ? record(row.message)?.content : undefined
   for (const block of Array.isArray(content) ? content : [content]) {
     const text = typeof block === 'string' ? block : textOf(record(block)?.text)
-    for (const [note] of text.matchAll(/<task-notification>[\s\S]*?<\/task-notification>/gu)) {
+    // 正文里举例写到的不算，只认系统发的通知。
+    if (text.trimStart().startsWith('<task-notification>')) for (const [note] of text.matchAll(/<task-notification>[\s\S]*?<\/task-notification>/gu)) {
       const done = /<task-id>([^<]+)<\/task-id>/u.exec(note)?.[1]
-      if (done && note.includes('<status>')) draft.background.delete(done)
+      if (!done || !note.includes('<status>') || !draft.background.delete(done) || draft.waitingAt === undefined) continue
+      // 有一件回来了，助手马上接着说；它说完之前仍算在等，完成时间按那时算。
+      const { waitingAt } = draft
+      openTurn(draft)
+      draft.turnStart = draft.steps.length
+      draft.waitingAt = waitingAt
     }
   }
 }
@@ -999,6 +1008,8 @@ const BACKGROUND_MS = 2 * 60 * 60_000
 function setPlan(draft: LogDraft, steps: NonNullable<MonitorSession['plan']>['steps'], wanted: number, at: number, same: (current: number) => boolean) {
   const current = steps[wanted] ? wanted : steps.findIndex(step => !step.done), before = draft.plan
   if (current < 0) { delete draft.plan; return }
+  draft.planStale = false
+  delete draft.planHidden
   draft.plan = { steps, current, at: before && same(current) ? before.at : at }
 }
 
@@ -1606,9 +1617,8 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
       [...approvals, ...(draft.failure ? [draft.failure] : [])].sort((a, b) => b.at - a.at), previous?.session.attentions)
     const attention = attentions[0]
     const recap = draft.recap || (draft.completion && draft.reply ? firstLine(draft.reply) : undefined)
-    // 写了收尾小结就算做完；没写就停下的，看后台还有没有活。
-    const background = draft.recap || draft.replaying ? [] : [...draft.background?.values() ?? []].map(at => at + BACKGROUND_MS).filter(until => until > now)
-    background.forEach(expires)
+    const waitingUntil = draft.replaying ? 0 : (draft.waitingAt ?? -Infinity) + BACKGROUND_MS
+    expires(waitingUntil)
     const next: MonitorSession = {
       id: draft.id,
       ...(draft.successAt !== undefined && { successAt: draft.successAt }),
@@ -1625,7 +1635,7 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
       status: publishedStatus(draft, now),
       prompt: draft.prompt,
       ...(draft.plan && !draft.replaying && !draft.planHidden && { plan: draft.plan }),
-      ...(background.length > 0 && { background: true as const }),
+      ...(waitingUntil > now && { background: true as const }),
       ...(recap && !draft.replaying && { recap }),
       ...(draft.hubDispatched && { hubDispatched: true }),
       ...((draft.agSteps?.nonInteractive ?? draft.nonInteractive) && { nonInteractive: true }),
