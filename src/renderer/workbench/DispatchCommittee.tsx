@@ -1,7 +1,7 @@
 import { posts } from '../../shared/room-posts.ts'
 import { forwardRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { botModels, invalidReview, projectRole, botAccess, botBlocks, buildSteps, modelText, canAddNote, canGoWithout, clashes, committeeAgents, docsNewer, costText, handoffFiles, maxBots, maxName, maxNote, maxNotes, maxResearch, milestoneDate, onlyMerge, nameProblem, openingText, projectBots, releases, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type Proposal, type Release, type Trial } from '../../shared/committee.ts'
+import { botModels, invalidReview, projectRole, botAccess, botBlocks, buildSteps, modelText, canAddNote, canGoWithout, clashes, committeeAgents, docsNewer, releaseLine, costText, handoffFiles, maxBots, maxName, maxNote, maxNotes, maxResearch, milestoneDate, onlyMerge, nameProblem, openingText, projectBots, releases, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type Proposal, type Release, type Trial } from '../../shared/committee.ts'
 import { openingSentence } from '../../shared/sentence.ts'
 import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type GroupFile } from '../../shared/dispatch.ts'
 import { IconCheckOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconMicrophoneOutlineMedium, IconPanelLeftOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
@@ -181,6 +181,8 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
   latest.current = open
   /** 做一件事，没做成就说一声。已经换到别的立项的不说，免得算到那一份头上。 */
   const act = async (work: Promise<boolean>, says: 'failed' | 'research.refused' = 'failed') => { const from = latest.current; setFailed(false); const ok = await work.catch(() => false); if (!ok && latest.current === from) setFailed(says); return ok }
+  /** 退回立项书，上线办法还照上次选的。 */
+  const back = async ({ id, approved }: CommitteeCase) => { if (await act(bridge.back(id))) keepUnsent(id, { release: approved?.release ?? 'ask' }) }
   /** 交上去的回答和要查的问题：交完以前不再收新的，没交成就放开。 */
   const hand = ({ id, stage }: CommitteeCase, work: () => Promise<boolean>, done: Partial<Unsent>, says?: 'research.refused') => {
     if (handing.has(id)) return
@@ -216,12 +218,12 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
     if (item.stage === 'researching') return <Researching item={item} snapshot={snapshot} blocked={blocked} now={now} t={t} onCarryOn={carryOn} />
     if (item.stage === 'short' || item.stage === 'waiting') return <Quota item={item} snapshot={snapshot} stop={stop} now={now} t={t} onSettle={how => void act(bridge.settle(item.id, how))} />
     if (item.stage === 'meeting') return <Meeting item={item} snapshot={snapshot} stop={stop} now={now} t={t} onCarryOn={carryOn} />
-    if (item.stage === 'building' && item.approved) return <Building item={item} models={snapshot.models} blocked={blocked} now={now} t={t} onResume={() => void act(bridge.resume(item.id))} onBack={() => void act(bridge.back(item.id))} />
+    if (item.stage === 'building' && item.approved) return <Building item={item} models={snapshot.models} blocked={blocked} now={now} t={t} onResume={() => void act(bridge.resume(item.id))} onBack={() => void back(item)} />
     if (!item.proposal) return <Shelved item={item} snapshot={snapshot} blocked={blocked} now={now} t={t} onCarryOn={carryOn} />
     if (sure) return <Confirm key={item.id} item={item} proposal={item.proposal} home={snapshot.home} models={snapshot.models} bridge={bridge} now={now} t={t} onBack={() => setConfirming(false)}
       onApprove={async (name, release) => { if (await act(bridge.approve(item.id, name, snapshot.home, release))) setConfirming(false) }} />
     if (item.stage === 'started') return <ProposalView key={item.id} item={item} proposal={item.proposal} t={t} now={now}
-      lead={<Handoff item={item} bridge={bridge} models={snapshot.models} off={off} now={now} t={t} onBack={() => void act(bridge.back(item.id))} />} />
+      lead={<Handoff item={item} bridge={bridge} models={snapshot.models} off={off} now={now} t={t} onBack={() => void back(item)} />} />
     return <ProposalView key={item.id} item={item} proposal={item.proposal} models={snapshot.models} off={off} t={t} now={now}
       onPick={(dispute, option) => void act(bridge.pick(item.id, dispute, option))} onBot={(kind, change) => act(bridge.setBot(item.id, kind, change)).then(ok => ok ? 'ok' : 'failed')}
       foot={focusProblem => <Actions key={item.id} item={item} returned={returned} proposal={item.proposal!} off={off} blocked={blocked} now={now} t={t} onProblem={focusProblem} onApprove={() => setConfirming(true)} onTry={how => void act(bridge.tryFirst(item.id, how))}
@@ -1093,7 +1095,7 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   // 复制走以后不再提醒，这一次的提示留着让他看到。
   const updated = docsNewer(approved), tell = state === 'taken' && (updated || copied !== undefined)
-  const text = openingText(approved.name, updated || tell), stuck = failed === 'open' && state !== 'taken'
+  const text = openingText(approved, updated || tell), stuck = failed === 'open' && state !== 'taken'
   const open = async () => {
     setOpening(true); setFailed(undefined); setCopied(undefined)
     const result = await bridge.handoff(id).catch(() => 'failed' as const)
@@ -1128,7 +1130,7 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
     <section className={css.bSec}><h3>{t('dispatch.committee.docs')}</h3>
       <dl className={own.docs}>{docs.map(([name, key]) => <div key={name}><dt>{name}</dt><dd>{t(`dispatch.committee.docs.${key}`)}</dd></div>)}</dl>
       {kept.length > 0 && <p className={own.keptNote} role="note">{t('dispatch.committee.docs.kept', { files: kept.map(name => `「${name}」`).join('、') })}</p>}
-      {approved.release && kept.includes('AGENTS.md') && <p className={own.keptNote} role="note">{t('dispatch.committee.docs.release')}</p>}
+      {approved.release && kept.includes('AGENTS.md') && <p className={own.keptNote} role="note">{t('dispatch.committee.docs.release')}<br />{releaseLine(approved.release)}</p>}
     </section>
     <Bots fixed proposal={{ ...item.proposal!, bots: [...projectBots(item)] }} models={models} off={off} t={t} locked={false} onBot={staff} />
   </>

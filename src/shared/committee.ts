@@ -159,6 +159,13 @@ export interface Trial {
 /** 做好以后怎么上线：auto 审查和测试通过就上线；local 先装到他电脑上，他说发布才公开；ask 每次先问。 */
 export const releases = ['auto', 'local', 'ask'] as const
 export type Release = typeof releases[number]
+/** 写进给 Claude 的规矩。没选过的旧立项照原来的，每次先问。 */
+const releaseRules: Record<Release, string> = {
+  auto: '审查和测试都通过，就直接上线，不用再问用户。上线后核对线上结果，再向用户汇报。',
+  local: '审查和测试都通过，就直接装到用户这台电脑上，不用再问。用户说「发布」，才公开发布。',
+  ask: '每次上线或公开发布前，先问用户，得到明确同意再做。',
+}
+export const releaseLine = (release: Release) => '上线：' + releaseRules[release]
 
 export interface ProposalLine { text: string; changed?: true }
 export interface Proposal {
@@ -413,10 +420,11 @@ export const handoffFiles = { product: '产品说明.md', staff: '员工配置.m
 /** 交给过 Claude 以后文档又改过，还没告诉它。 */
 export const docsNewer = ({ docsAt, handoff }: NonNullable<CommitteeCase['approved']>) =>
   handoff !== undefined && docsAt !== undefined && docsAt > Math.max(handoff.openedAt, handoff.toldAt ?? 0)
-/** 填进 Claude 新会话的开场白；自动打开不了时，他复制过去用的也是这一段。updated 是交给过 Claude 以后又改了文档。 */
-export const openingText = (name: string, updated = false) => updated
+/** 他自己改过 AGENTS.md 的，监控台不动那份文件，由他发这段话让 Claude 换上线办法。填进 Claude 新会话的开场白；自动打开不了时，他复制过去用的也是这一段。updated 是交给过 Claude 以后又改了文档。 */
+export const openingText = ({ name, release, kept }: Pick<NonNullable<CommitteeCase['approved']>, 'name' | 'release' | 'kept'>, updated = false) => (updated
   ? `「${name}」的项目文档更新了。请重新读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，先告诉我有哪些变化、会影响哪些已经做的事，等我确认再继续。`
-  : `这是刚立项的「${name}」。请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，用几句话复述目标、第一阶段要交什么、每个岗位由谁做，然后只做第一阶段，做完停下来给我看。`
+  : `这是刚立项的「${name}」。请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，用几句话复述目标、第一阶段要交什么、每个岗位由谁做，然后只做第一阶段，做完停下来给我看。`)
+  + (release && kept?.includes('AGENTS.md') ? `\n\nAGENTS.md 是我自己改过的，里面的上线办法没有跟着换。先把它改成这一句，我写得更严的要求照旧：\n${releaseLine(release)}` : '')
 export const maxName = 20
 export type NameProblem = 'empty' | 'space' | 'date' | 'symbol' | 'long'
 /** 项目名就是文件夹名：不带空格、日期和特殊符号。 */

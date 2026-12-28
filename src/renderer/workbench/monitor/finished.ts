@@ -1,4 +1,3 @@
-import { newerSession } from '../../../shared/chat-decision.ts'
 import type { ChatTask } from '../../../shared/chat.ts'
 import { currentSessionIssues, type MonitorAttention, type MonitorMessage, type MonitorSession, type MonitorSnapshot } from './model.ts'
 import { logRunning } from './running.ts'
@@ -10,18 +9,6 @@ export function isInteractiveMainSession(session: MonitorSession): boolean {
     && !(session.agent === 'codex' && session.surface === 'exec')
     && !session.nonInteractive && !session.hubDispatched
     && !session.awaitingCodexMeta && !session.codexEntryUnconfirmed && !session.claudeTurnUnconfirmed
-}
-
-/** 每个项目每家助手只保留最新一个交互主会话，与主进程续跑核对同项目更新会话的口径一致。 */
-export function latestInteractiveSessions(sessions: readonly MonitorSession[]): Set<string> {
-  const newest = new Map<string, MonitorSession>()
-  const group = (session: MonitorSession) => JSON.stringify([session.agent, session.cwd || session.id])
-  for (const session of sessions) {
-    if (session.parentId || session.surface === 'subagent' || session.nonInteractive || (session.agent === 'codex' && session.surface === 'exec')) continue
-    const previous = newest.get(group(session))
-    if (!previous || newerSession(session, previous)) newest.set(group(session), session)
-  }
-  return new Set([...newest.values()].map(session => session.id))
 }
 
 /** 这一轮因 failTurn 中断停下的记录；有待处理的原生卡、已恢复运行或已续跑成功时返回 undefined。 */

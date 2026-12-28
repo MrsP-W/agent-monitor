@@ -181,7 +181,7 @@ export function stoppedNoticeBody(stopped: StoppedInfo): string {
   return `没做完，停下了：${stoppedReasonText(stopped)}`
 }
 
-/** 停下续跑核对用的稳定摘要内容，主进程和界面必须一致。 */
+/** 认同一次停下用的稳定内容，托盘和「不用处理」共用。 */
 export function stoppedDecisionText(stopped: StoppedInfo): string {
   return stopped.resetsAt !== undefined ? `stopped:${stopped.reason}:${stopped.resetsAt}` : `stopped:${stopped.reason}`
 }

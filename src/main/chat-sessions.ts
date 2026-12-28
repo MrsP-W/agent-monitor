@@ -1,9 +1,7 @@
 import { antigravityCwd } from '../renderer/workbench/monitor/antigravity-steps.ts'
 import { createHash } from 'node:crypto'
 import { newerSession, decisionContent, questionOptions, sessionDecisionExpired } from '../shared/chat-decision.ts'
-import { stoppedDecisionText } from '../shared/failure-text.ts'
 import { currentSessionIssues } from '../renderer/workbench/monitor/model.ts'
-import { stoppedFailure } from '../renderer/workbench/monitor/finished.ts'
 import { pollMonitor, type LogCursor } from '../renderer/workbench/monitor/poll.ts'
 import { claudeTurnEnded, inClaudeNextStepTurn, codexSurface, createDraft, ingestLines, publishDrafts } from '../renderer/workbench/monitor/parse.ts'
 import { waitingQuestion } from '../renderer/workbench/monitor/autoloop-messages.ts'
@@ -16,7 +14,7 @@ import { CHAT_TEXT_LIMIT, type ChatAgent, type ChatBlockReason, type ChatDecisio
 import { logIdentity, monitorPathAllowed, type GenerationMonitor, type GrantedGenerationLog as Log, readGenerationSlice } from './generation-monitor.ts'
 import { uuid } from './chat-cli.ts'
 
-type Pending = ChatDecision & { options: readonly string[]; resetsAt?: number }
+type Pending = ChatDecision & { options: readonly string[] }
 export type Session = {
   agent: ChatAgent | null
   root: string
@@ -228,11 +226,8 @@ function parseRecord(session: Session, record: NonNullable<ReturnType<typeof jso
       if (codexSurface(p) === 'subagent') session.reason = 'subagent'
     }
     if (record.type === 'event_msg') {
-      if (['task_started', 'turn_started', 'turn.started', 'user_message'].includes(p?.type)) session.reason = 'running'
-      if (['task_complete', 'turn_complete', 'turn.completed', 'turn_aborted', 'shutdown', 'turn.failed', 'turn_failed', 'turn_timeout'].includes(p?.type)
-        || (p?.type === 'error' && p?.will_retry !== true && p?.willRetry !== true)) delete session.reason
-    } else if (['turn.failed', 'turn_failed', 'turn_timeout'].includes(record.type)) {
-      delete session.reason
+      if (['task_started', 'turn_started', 'user_message'].includes(p?.type)) session.reason = 'running'
+      if (['task_complete', 'turn_complete', 'turn_aborted', 'shutdown', 'error'].includes(p?.type)) delete session.reason
     }
   } else if (session.agent === 'claude') {
     if (record.isSidechain === true) { session.reason = 'subagent'; return }
@@ -241,10 +236,8 @@ function parseRecord(session: Session, record: NonNullable<ReturnType<typeof jso
       session.nativeId = record.sessionId.toLowerCase()
       if (typeof record.cwd === 'string') session.cwd = record.cwd
     }
-    const claudeError = (record.type === 'result' && (record.is_error === true || (typeof record.subtype === 'string' && record.subtype.startsWith('error'))))
-      || (record.type === 'assistant' && (record.isApiErrorMessage === true || (typeof record.error === 'string' && record.error !== '')))
     if (record.type === 'user' && !record.isMeta) session.reason = 'running'
-    if (claudeTurnEnded(record) || claudeError) delete session.reason
+    if (claudeTurnEnded(record)) delete session.reason
     else if (record.type === 'assistant') session.reason = 'running'
   }
 }
@@ -269,13 +262,8 @@ async function inspect(file: Log, listedPath: string, decisions: boolean): Promi
           continue
         }
         parseRecord(session, row, file)
-        const codexEnded = row.type === 'event_msg'
-          ? ['task_complete', 'turn_complete', 'turn.completed', 'turn_aborted', 'turn.failed', 'turn_failed', 'turn_timeout'].includes(row.payload?.type)
-            || (row.payload?.type === 'error' && row.payload?.will_retry !== true && row.payload?.willRetry !== true)
-          : ['turn.failed', 'turn_failed', 'turn_timeout'].includes(row.type)
-        const claudeEnded = claudeTurnEnded(row)
-          || (row.type === 'assistant' && (row.isApiErrorMessage === true || (typeof row.error === 'string' && row.error !== '')))
-        if (lastMalformed >= 0 && (agent === 'claude' ? claudeEnded : codexEnded)) lastTurnEnd = position
+        if (lastMalformed >= 0 && (agent === 'claude' ? claudeTurnEnded(row)
+          : row.type === 'event_msg' && ['task_complete', 'turn_complete', 'turn_aborted'].includes(row.payload?.type))) lastTurnEnd = position
         if (agent === 'codex' && session.nativeId && uuid(listedId) && listedId !== session.nativeId) session.reason = 'missing'
         if (session.reason === 'missing' || session.reason === 'subagent') return true
       }
@@ -290,7 +278,7 @@ async function inspect(file: Log, listedPath: string, decisions: boolean): Promi
   if (!draft && lastMalformed >= 0) return inspect(file, listedPath, true)
   if (draft && version) {
     session.version = version
-    if (lastMalformed >= 0 && (draft.decisionPosition ?? -1) <= lastMalformed && (draft.decision || draft.failure || lastTurnEnd < lastMalformed)) {
+    if (lastMalformed >= 0 && (draft.decisionPosition ?? -1) <= lastMalformed && (draft.decision || lastTurnEnd < lastMalformed)) {
       return { ...session, reason: 'unknown' }
     }
     const now = Date.now()
@@ -304,22 +292,6 @@ async function inspect(file: Log, listedPath: string, decisions: boolean): Promi
       const options = questionOptions(text)
       const digest = createHash('sha256').update(decisionContent(text, options)).digest('hex')
       session.decision = { kind: 'question', id, at, options, digest }
-    } else if (published) {
-      // 没有待答提问时，再核对是否仍停在一轮中断上；不放宽现有提问的核对规则。
-      const failure = stoppedFailure(published, now)
-      // Codex 中途换过目录的，续跑会回到原来的目录，不从这里发。
-      if (failure?.stopped && (agent !== 'codex' || !failure.sourceCwd || failure.sourceCwd === session.cwd)) {
-        const at = failure.timeRecorded === false || !(failure.at > 0) ? null : failure.at
-        const digest = createHash('sha256').update(decisionContent(stoppedDecisionText(failure.stopped), [])).digest('hex')
-        session.decision = {
-          kind: 'question',
-          id: failure.id,
-          at,
-          options: [],
-          digest,
-          ...(failure.stopped.resetsAt !== undefined && { resetsAt: failure.stopped.resetsAt }),
-        }
-      }
     }
   }
   return session
@@ -511,7 +483,6 @@ export class ChatSessions {
     const wanted = input.decision
     const item = meta.decision
     if (!item || item.id !== wanted.id || item.kind !== wanted.kind || item.at !== wanted.at || item.digest !== wanted.digest ||
-      (item.resetsAt !== undefined && Date.now() < item.resetsAt) ||
       !meta.agent || !meta.nativeId) return { error: 'stale' }
     const text = input.choice === 'continue' ? (item.options.length ? undefined : '继续') : item.options[input.choice]
     if (!text || Buffer.byteLength(text) > CHAT_TEXT_LIMIT) return { error: 'invalid' }

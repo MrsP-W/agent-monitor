@@ -5,7 +5,7 @@ import { caseLine, openCase, resetCommitteeMemory } from '../../src/renderer/wor
 import { MarkdownDelegateProvider } from '../../src/renderer/primitives/markdown/MarkdownDelegate.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
-import { canAddNote, handoffFiles, maxNote, maxNotes, maxResearch, openingText, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ResearchWhy } from '../../src/shared/committee.ts'
+import { canAddNote, handoffFiles, maxNote, maxNotes, maxResearch, openingText, releaseLine, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ResearchWhy } from '../../src/shared/committee.ts'
 import type { DispatchBridge } from '../../src/shared/dispatch.ts'
 import { Committee } from './committee-page.tsx'
 import { notesDisk, quits } from './notes-disk.ts'
@@ -841,9 +841,9 @@ describe('交给 Claude', () => {
     expect(button('dispatch.committee.handoff.copy')).toBeNull()
     await fireAndSettle(button('dispatch.committee.handoff.go')!)
     expect(screen.getByRole('alert').textContent).toContain(t('dispatch.committee.handoff.failed'))
-    expect(screen.getByText(openingText('资料册'))).toBeTruthy()
+    expect(screen.getByText(openingText({ name: '资料册' }))).toBeTruthy()
     await fireAndSettle(button('dispatch.committee.handoff.copy')!)
-    expect(writeText).toHaveBeenLastCalledWith(openingText('资料册'))
+    expect(writeText).toHaveBeenLastCalledWith(openingText({ name: '资料册' }))
     expect(screen.getByText(t('dispatch.committee.handoff.copied'))).toBeTruthy()
     await fireAndSettle(button('dispatch.committee.handoff.folder')!)
     expect(bridge.openFolder).toHaveBeenLastCalledWith('甲')
@@ -865,9 +865,9 @@ describe('交给 Claude', () => {
   it('接手以后重新批准过：提醒把更新告诉 Claude，复制的是更新那一段；复制过就不再提醒', async () => {
     const handoff = { openedAt: at + 1, session: '会话' }
     put(started({ docsAt: at + 5, handoff }))
-    expect(screen.getByText(openingText('资料册', true))).toBeTruthy()
+    expect(screen.getByText(openingText({ name: '资料册' }, true))).toBeTruthy()
     await fireAndSettle(button('dispatch.committee.handoff.copyUpdated')!)
-    expect(writeText).toHaveBeenLastCalledWith(openingText('资料册', true))
+    expect(writeText).toHaveBeenLastCalledWith(openingText({ name: '资料册' }, true))
     expect(screen.getByText(t('dispatch.committee.handoff.copied'))).toBeTruthy()
     expect(bridge.told).toHaveBeenLastCalledWith('甲')
     put(started({ docsAt: at + 5, handoff: { ...handoff, toldAt: at + 6 } }))
@@ -881,6 +881,8 @@ describe('交给 Claude', () => {
     put(started({ kept: [handoffFiles.product, handoffFiles.staff] }, { research: { question: '有哪些做法？', deep: false, state: 'done', text: '结论', at } }))
     expect(screen.getByText(handoffFiles.research)).toBeTruthy()
     expect(screen.getByRole('note').textContent).toContain(`「${handoffFiles.product}」、「${handoffFiles.staff}」`)
+    put(started({ kept: ['AGENTS.md'], release: 'ask' }))
+    expect(screen.getAllByRole('note')[1]!.textContent).toContain(releaseLine('ask'))
   })
 
   it.each([['ok', 'dispatch.roleSaved'], ['edited', 'dispatch.projectRoles.edited'], ['failed', 'dispatch.projectRoles.failed']] as const)('换岗位：三种结果各有提示（%s）', async (result, says) => {

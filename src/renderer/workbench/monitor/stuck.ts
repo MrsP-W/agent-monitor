@@ -7,7 +7,7 @@ import { currentSessionIssues } from './model.ts'
 import type { ChatTask } from '../../../shared/chat.ts'
 import type { MonitorAttention, MonitorConversation, MonitorMessage, MonitorSession } from './model.ts'
 import { decisionMessage, matchingAutoloopCards, parseAutoloopAsks, waitingQuestion } from './autoloop-messages.ts'
-import { isInteractiveMainSession, latestInteractiveSessions, stoppedFailure } from './finished.ts'
+import { isInteractiveMainSession, stoppedFailure } from './finished.ts'
 import { streamId, timelineStream, toolsAt } from './stream.ts'
 import { failurePoint, isDismissed } from './dismissed.ts'
 
@@ -91,7 +91,7 @@ export type StuckPoint = {
   origin?: string
   options?: readonly string[]
 } & ({ kind: 'native'; native: NativeDecision; session: MonitorSession; decisionId: string } |
-  { kind: 'stopped'; native?: never; session: MonitorSession; decisionId: string; stopped: StoppedInfo; failure: MonitorAttention; /** 同一个项目里有更新的会话，只能回原会话接着做。 */ older?: true } |
+  { kind: 'stopped'; native?: never; session: MonitorSession; decisionId: string; stopped: StoppedInfo; failure: MonitorAttention } |
   { kind: 'question' | 'request'; native?: never })
 
 /** 跨菜单栏、左栏、调度中心与事件菜单共用的稳定排序标识，保证同一时刻决出同一件。 */
@@ -225,11 +225,10 @@ export function stuckPoints(sessions: readonly MonitorSession[], waiting: Readon
       const prior = latestTask.get(task.sessionId)
       if (!prior || task.startedAt >= prior.startedAt) latestTask.set(task.sessionId, task)
     }
-    const latestInteractive = latestInteractiveSessions(sessions)
     for (const session of sessions) {
       const failure = stoppedFailure(session, now, latestTask.get(session.id))
       if (!failure?.stopped) continue
-      const point = { ...stoppedCardPoint(session, failure), ...(!latestInteractive.has(session.id) && { older: true as const }) }
+      const point = stoppedCardPoint(session, failure)
       ;(isDismissed(point) ? hidden : points)?.push(point)
     }
   }

@@ -795,7 +795,7 @@ export class Committee {
         await this.saveHandoff(item, { ...a.handoff ?? { openedAt: this.now() }, session: session.id })
         return 'existing'
       }
-      const text = openingText(a.name, docsNewer(a))
+      const text = openingText(a, docsNewer(a))
       await this.options.openExternal('claude://code/new?folder=' + encodeURIComponent(a.dir) + '&q=' + encodeURIComponent(text))
       await this.saveHandoff(item, { openedAt: this.now() })
       return 'opened'

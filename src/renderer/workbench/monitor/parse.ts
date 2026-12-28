@@ -659,7 +659,7 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
   const ended = ['task_complete', 'turn_complete', 'turn.completed', 'turn_aborted', 'shutdown'].includes(kind)
   const exitFailed = typeof payload.exit_code === 'number' && payload.exit_code !== 0
   if (kind === 'turn.failed' || kind === 'turn_failed' || kind === 'error' || kind === 'turn_timeout'
-    || (ended && !(kind === 'turn_aborted' && textOf(payload.reason) === 'interrupted') && (exitFailed || !!payload.error || ['error', 'failed', 'timeout', 'timed_out'].includes(status)
+    || (ended && !/^(?:user_)?interrupt(?:ed)?$/u.test(textOf(payload.reason)) && (exitFailed || !!payload.error || ['error', 'failed', 'timeout', 'timed_out'].includes(status)
       || /timeout|timed.out/iu.test(textOf(payload.reason))))) {
     // 最后一段回复也在这条记录里，它不是报错，不拿来判断原因。
     failTurn(draft, at, offset, { codes: [kind, status, payload.code, payload.codex_error_info, payload.codexErrorInfo],

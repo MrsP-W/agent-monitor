@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 import { nextStep, nextStepResult } from '../fixtures/claude-next-step.ts'
 import { decisionContent, questionOptions } from '../../src/shared/chat-decision.ts'
-import { formatLocalClock, stoppedDecisionText } from '../../src/shared/failure-text.ts'
+import { formatLocalClock } from '../../src/shared/failure-text.ts'
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { dismiss, failurePoint } from '../../src/renderer/workbench/monitor/dismissed.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -710,7 +710,7 @@ it('「不用处理」只消掉这一次出错，没记时间的重读后仍算�
   expect(hidden).toEqual([[session.id, 'q']])
 })
 
-it('停下卡片写明中文原因，额度未到点不可点且到点后可继续，Antigravity 不给按钮且不同时算关注', async () => {
+it('停下卡片写明中文原因，只带回原会话、不替他发「继续」，也不同时算关注', async () => {
   const resetsAt = now + 10 * 60_000
   const expectedClock = formatLocalClock(resetsAt)
   const codexStopped: MonitorSession = {
@@ -745,7 +745,6 @@ it('停下卡片写明中文原因，额度未到点不可点且到点后可继�
   expect(issues.every(item => item.issue.kind === 'approval')).toBe(true)
   expect(issues.filter(item => item.issue.kind === 'error')).toEqual([])
 
-  // 渲染卡片：左栏等你处理数为 2；Codex 额度未到恢复时间按钮禁用；Antigravity 不给按钮。
   const chat = fakeChat()
   const shell = await mount(chat.bridge, { sessions: [codexStopped, agyStopped], running: 0 })
   expect(shell.getByRole('button', { name: '等你处理 · 2' })).toBeTruthy()
@@ -755,29 +754,13 @@ it('停下卡片写明中文原因，额度未到点不可点且到点后可继�
   const codexCard = within(cards[0]!)
   expect(codexCard.getByText('▲ 没做完，停下了')).toBeTruthy()
   expect(codexCard.getByText(`额度用完，${expectedClock} 恢复`)).toBeTruthy()
-  const waitButton = codexCard.getByRole('button', { name: `${expectedClock} 恢复后可以继续` })
-  expect((waitButton as HTMLButtonElement).disabled).toBe(true)
+  expect(codexCard.queryByRole('button', { name: '继续' })).toBeNull()
+  expect(codexCard.getByRole('button', { name: '回到原会话' })).toBeTruthy()
+  expect(codexCard.getByText('回到原会话说一声「继续」，就会接着做。')).toBeTruthy()
 
   const agyCard = within(cards[1]!)
   expect(agyCard.getByText('网络断了')).toBeTruthy()
   expect(agyCard.queryByRole('button', { name: '继续' })).toBeNull()
   expect(agyCard.getByRole('button', { name: '打开 Antigravity' })).toBeTruthy()
-
-  // 到了恢复时间后，Codex 按钮变成可点的「继续」，点击发送 choice='continue' 及核对信息。
-  vi.spyOn(Date, 'now').mockReturnValue(resetsAt + 1000)
-  shell.rerender(<WorkbenchShell t={t} useActivity={select => select({ steps: [], trace: [], files: [], file: null, sending: false, failed: false })}
-    useMonitor={select => select({ sessions: [codexStopped, agyStopped], running: 0 })} chatBridge={chat.bridge}
-    sessionOf={() => undefined} SessionProvider={({ children }) => <>{children}</>} renderSlot={() => null} />)
-  await act(async () => {})
-  const updatedCards = Array.from(shell.getByRole('region', { name: '等你处理' }).querySelectorAll('article'))
-  const resumeBtn = within(updatedCards[0]!).getByRole('button', { name: '继续' })
-  expect((resumeBtn as HTMLButtonElement).disabled).toBe(false)
-  await act(async () => fireEvent.click(resumeBtn))
-  const expectedDigest = createHash('sha256').update(decisionContent(stoppedDecisionText({ reason: 'quota', resetsAt }), [])).digest('hex')
-  expect(chat.send).toHaveBeenCalledWith(expect.objectContaining({
-    mode: 'resume',
-    sessionId: codexStopped.id,
-    choice: 'continue',
-    decision: { kind: 'question', id: 'failure:/work/app.jsonl:error:byte:120:0', at: now - 60_000, digest: expectedDigest },
-  }))
+  expect(chat.send).not.toHaveBeenCalled()
 })

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, chmod, link, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { withFileLock } from '../shared/atomic-write/index.ts'
-import { agentNames, costText, effortNames, handoffFiles, milestoneDate, projectRole, releases, schedule, type Bot, type BotKind, type BuildProblem, type BuildStep, type CommitteeCase, type Release } from '../shared/committee.ts'
+import { agentNames, costText, effortNames, handoffFiles, milestoneDate, projectRole, releaseLine, schedule, type Bot, type BotKind, type BuildProblem, type BuildStep, type CommitteeCase, type Release } from '../shared/committee.ts'
 import { posts, reviewerFor } from '../shared/room-posts.ts'
 import { commands, environment, GitError, hasIdentity } from './changes.ts'
 
@@ -63,13 +63,6 @@ function dateText(at: Date) {
   return `${at.getFullYear()}年${at.getMonth() + 1}月${at.getDate()}日`
 }
 
-/** 写进给 Claude 的规矩。没选过的旧立项照原来的，每次先问。 */
-const releaseRules: Record<Release, string> = {
-  auto: '审查和测试都通过，就直接上线，不用再问用户。上线后核对线上结果，再向用户汇报。',
-  local: '审查和测试都通过，就直接装到用户这台电脑上，不用再问。用户说「发布」，才公开发布。',
-  ask: '每次上线或公开发布前，先问用户，得到明确同意再做。',
-}
-
 function product(item: Project) {
   const p = item.proposal!, approval = item.approved!, { picks, research } = item
   const plan = schedule(p, picks)
@@ -105,8 +98,6 @@ function product(item: Project) {
   ].join('\n\n')
 }
 
-const askFirst = '花钱、删数据、对外发消息、修改权限或密钥前，须逐项询问用户并取得明确同意。'
-
 /** 只定格式，做到哪里由 Claude 填，监控台以后从这里读。 */
 const progress = (item: Project) => ['# 项目进度',
   '每做一步就更新。状态只有四种：未开始、进行中、等验收、已验收。做完写「等验收」，用户明确说通过了才写「已验收」。日期写成 2026-01-31 的样子。',
@@ -127,7 +118,7 @@ function documents(item: Project) {
 
 ${releaseLine(item.approved!.release ?? 'ask')}
 
-${askFirst}
+花钱、删数据、对外发消息、修改权限或密钥前，须逐项询问用户并取得明确同意。
 `,
     'CLAUDE.md': '@AGENTS.md\n',
     [brief]: product(item),
@@ -216,21 +207,6 @@ async function projectGit(home: string, dir: string, signal?: AbortSignal) {
   return commands(dir, { ...await environment(home), GIT_CEILING_DIRECTORIES: dirname(dir) }, signal)
 }
 
-const releaseLine = (release: Release) => '上线：' + releaseRules[release]
-/** 原句找不到时补在末尾的写法：用户自己写得更严的照样算数，更松的不算。 */
-const addedLine = (release: Release) => `批准时选的上线办法：${releaseRules[release]}别处写了更严的要求，照更严的做；写得更松的，以这一条为准。`
-/** 用户改过的规矩整份留着，只换监控台自己写的那一句，不然旧的授权还在。他写的字一个不动。 */
-function withRelease(now: string, release: Release) {
-  let found = false
-  const lines = now.split('\n').map(line => {
-    // 8.0.0 写的是上线也要逐项问。
-    if (line === askFirst.replace('删数据、', '删数据、上线、')) return askFirst
-    for (const form of [releaseLine, addedLine]) if (releases.some(one => line === form(one))) { found = true; return form(release) }
-    return line
-  })
-  return found ? lines.join('\n') : lines.join('\n').trimEnd() + '\n\n' + addedLine(release) + '\n'
-}
-
 const rulesCommit = '记录批准的项目范围和实施计划'
 
 async function writeDocuments(home: string, approval: Approval, files: Record<string, string>, signal?: AbortSignal) {
@@ -250,17 +226,11 @@ async function writeDocuments(home: string, approval: Approval, files: Record<st
     if (await createFile(path, content)) { await wrote(name, content); continue }
     // 交给 Claude 以后进度归它写，随时可能在改，不再替换。
     if (name === handoffFiles.progress && approval.handoff) continue
-    const now = (await info(path))?.isFile() ? await readFile(path, 'utf8') : undefined
+    const file = await info(path), now = file?.isFile() ? await readFile(path, 'utf8') : undefined
     // 退回后改过立项书再批准，上次写的那份要换成新的。用户改过的，不论提交没有，都保留。
     // 已经一样的，是写进去以后没来得及记下。
-    if (now !== undefined && (now === content || written.get(name) === digest(name, now) && await replaceFile(path, join(dir, '.git'), now, content))) await wrote(name, content)
-    else if (!ongoing.includes(name)) {
-      if (name === 'AGENTS.md' && now !== undefined) {
-        const next = withRelease(now, approval.release ?? 'ask')
-        if (next !== now && !await replaceFile(path, join(dir, '.git'), now, next)) throw new Error('AGENTS.md 正在被改，上线的规矩没换成')
-      }
-      kept.push(name)
-    }
+    if (now !== undefined && (now === content || written.get(name) === digest(name, now) && await replaceFile(path, join(dir, '.git'), now, content, file!.mode & 0o777))) await wrote(name, content)
+    else if (!ongoing.includes(name)) kept.push(name)
   }
   if (kept.length) approval.kept = kept
   else delete approval.kept
