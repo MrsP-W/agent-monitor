@@ -34,7 +34,7 @@ export function tokenCount(value: number, locale: string | undefined, partial = 
 /** Cents under 100, whole units above, so small amounts never read as zero. */
 function price(amount: number, currency: string, locale: string | undefined, partial = false): string {
   const digits = Math.abs(amount) < 100 ? 2 : 0
-  return (partial ? '≥' : '') + new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount)
+  return (partial ? '≥' : '') + new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: digits, maximumFractionDigits: digits, ...(partial && { roundingMode: 'floor' }) }).format(amount)
 }
 
 /** 悬停提示用的完整计量数（不缩写，方便核对）。 */
@@ -45,7 +45,7 @@ function exactTokens(value: number, locale: string | undefined, partial = false)
 
 /** 悬停提示用的完整金额（保留到分，不因超过 100 就取整）。 */
 function exactPrice(amount: number, currency: string, locale: string | undefined, partial = false): string {
-  return (partial ? '≥' : '') + new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)
+  return (partial ? '≥' : '') + new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 2, ...(partial && { roundingMode: 'floor' }) }).format(amount)
 }
 
 /** 美元金额：整数不带小数（$50），其余保留到分（$12.50）；不到一分的写成 <$0.01，不显示成 $0。 */

@@ -253,6 +253,10 @@ it('calls today a total only when every provider has both figures, and ignores a
   expect(short.card('codex').textContent).toContain('≥$9.00')
   expect(short.card('codex').outerHTML).not.toContain('用量来自本地记录')
   expect(short.panel.getByText('今日合计').nextElementSibling!.textContent).toBe('≥300万 · ≥$6.00')
+  // 「至少这么多」不能因为取整变得更大。
+  cleanup()
+  const floor = mount({ codex: { daily: [{ ...row, costUSD: 100.66 }], incomplete: true }, antigravity: {}, claude: {} })
+  expect(floor.panel.getByText('今日小计').nextElementSibling!.textContent).toBe('≥100万 · ≥$100')
   cleanup()
   // Cents stay visible, so a small day never reads as zero.
   const cents = { dayKey: today, tokens: 1_000, costUSD: 0.44 }

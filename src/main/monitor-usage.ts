@@ -288,6 +288,7 @@ export class MonitorUsageReader {
 
   /** 目录授权变了：丢掉正在进行的统计和读过的缓存，等着的请求按新的授权重算。 */
   resetProjects(): void {
+    this.dispatch?.reset()
     this.projectRevision++
     const worker = this.workers.logs
     delete this.workers.logs
@@ -337,7 +338,7 @@ export class MonitorUsageReader {
     const result: LocalUsageSnapshot & { widgetReadAt?: number } = file === 'error'
       ? { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
       : file === 'pending' ? { widgetState: 'pending' } : { ...file.snapshot, widgetReadAt: file.readAt }
-    if (this.dispatch && result.codex) result.codex = addDispatchUsage(result.codex, dispatch)
+    if (this.dispatch && result.codex) result.codex = addDispatchUsage(result.codex, dispatch, at)
     // 只替换额度，保留快照里的用量、费用和每日记录。断更检查仍使用原始快照。
     const widget = agy ? { ...result.antigravity, ...agy } : result.antigravity
     const state = local.state === 'error' || widget?.state === 'error' ? 'error' : widget?.state ?? local.state

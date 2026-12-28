@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { addDispatchUsage, DispatchUsageReader } from '../../src/main/dispatch-usage.ts'
+import { pinCodexHome, type CodexHomeGrant } from '../../src/main/codex-home-grant.ts'
 import { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
 import { usageToday } from '../../src/renderer/workbench/UsageRail.tsx'
 
@@ -42,8 +43,10 @@ async function setup(text = snapshot(), sessions = true, enabled = true) {
     await writeFile(path, '#!/bin/sh\necho "$CODEX_HOME $*" >> "$HOME/calls"\n' + body + '\n', { mode: 0o700 })
   }
   const calls = () => readFile(join(home, 'calls'), 'utf8').then(value => value.trim().split('\n'), () => [])
-  const reader = open(new DispatchUsageReader(home, () => enabled, system))
-  return { home, install, calls, observe, sample: (at = now, visible = true) => reader.read(at, visible), plain: () => open().read(now, true) }
+  const root = join(home, 'agent-tools/codex-home')
+  const grants: CodexHomeGrant[] = sessions ? [pinCodexHome(root)] : []
+  const reader = open(new DispatchUsageReader(home, () => grants, () => enabled, system))
+  return { home, root, grants, reader, install, calls, observe, sample: (at = now, visible = true) => reader.read(at, visible), plain: () => open().read(now, true) }
 }
 
 it('把派活那份加进今日、每日、30 天和费用，额度、其他助手和断更检查不变', async () => {
@@ -69,17 +72,46 @@ it('命令手里有旧结果时，第一次就读到最新的', async () => {
   expect((await sample()).codex?.tokens).toBe(1600)
 })
 
-it('没有派活目录，或它链到别处时，原样显示也不跑命令', async () => {
-  const { home, install, calls, sample, plain } = await setup(undefined, false)
+it('没在设置里选过这个目录时，原样显示也不跑命令', async () => {
+  const { install, calls, grants, sample, plain } = await setup()
   await install()
-  const before = await plain()
-  expect((await sample()).codex).toEqual(before.codex)
-  await mkdir(join(home, '.codex/sessions'), { recursive: true })
-  await mkdir(join(home, 'agent-tools/codex-home'), { recursive: true })
-  await symlink(join(home, '.codex/sessions'), join(home, 'agent-tools/codex-home/sessions'))
-  expect((await sample(now + 300_000)).codex).toEqual(before.codex)
+  grants.length = 0
+  expect((await sample()).codex).toEqual((await plain()).codex)
   expect(await calls()).toEqual([])
 })
+
+it('目录被换成另一个时不读，也不沿用旧数', async () => {
+  const { root, install, calls, sample } = await setup()
+  await install()
+  await sample()
+  await rename(root, root + '-旧')
+  await mkdir(join(root, 'sessions'), { recursive: true })
+  expect((await sample(now + 300_000)).codex).toMatchObject({ tokens: 1000, incomplete: true })
+  expect(await calls()).toHaveLength(1)
+})
+
+it('移除授权后马上忘掉旧数，正在跑的也不写回来', async () => {
+  const { grants, install, calls, reader, sample } = await setup()
+  await install()
+  expect((await sample()).codex?.tokens).toBe(1600)
+  await install('sleep 30')
+  const running = sample(now + 300_000)
+  await vi.waitFor(async () => expect(await calls()).toHaveLength(2))
+  grants.length = 0
+  reader.resetProjects()
+  expect((await running).codex?.tokens).toBe(1000)
+  expect((await sample(now + 300_001)).codex).toMatchObject({ tokens: 1000 })
+  expect((await sample(now + 300_001)).codex?.incomplete).toBeUndefined()
+})
+
+it('命令太慢时先给旧数并标明不完整，跑完再换成新的', async () => {
+  const { install, sample } = await setup()
+  await install()
+  await sample()
+  await install('sleep 5.5; sed s/600/900/ "$HOME/cost.json"')
+  expect((await sample(now + 300_000)).codex).toMatchObject({ tokens: 1600, incomplete: true })
+  await vi.waitFor(async () => expect((await sample(now + 300_001)).codex).toMatchObject({ tokens: 1900 }), 5000)
+}, 15_000)
 
 it.each([
   ['没装 CodexBar 命令', undefined],
@@ -118,19 +150,23 @@ it('五分钟内不重跑，窗口看不见时一次也不跑', async () => {
   expect(await calls()).toHaveLength(2)
 })
 
-it('快照还停在昨天时，两份不是同一段时间，不相加', async () => {
+it('快照还停在昨天时，30 天合计改用每日记录加总，并标明不完整', async () => {
   const { install, sample } = await setup(snapshot(now - 86_400_000))
   await install()
   const { codex } = await sample()
-  expect(codex?.daily?.map(day => [day.dayKey, day.tokens])).toEqual([['2026-12-24', 300]])
-  expect(codex).toMatchObject({ tokens: 1000, cost: { amount: 10 }, incomplete: true })
-  expect(usageToday(codex, now).tokens).toBeUndefined()
+  expect(codex?.daily?.map(day => [day.dayKey, day.tokens])).toEqual([['2026-12-23', 100], ['2026-12-24', 500], ['2026-12-25', 300]])
+  expect(codex).toMatchObject({ tokens: 900, cost: { amount: 9 }, incomplete: true })
+  // 今天直接用的还不知道，只写至少有派活这些。
+  expect(usageToday(codex, now)).toEqual({ tokens: 300, partial: false, incomplete: true, costUSD: 3 })
 })
 
-it('跨过午夜后，昨天读到的那份不混进今天的合计', () => {
+it('跨过午夜后，移出 30 天的金额不再算进来', () => {
   const next = new Date(2026, 11, 26, 0, 1).getTime()
-  const extra = { day: '2026-12-25', tokens: 600, costUSD: 6, daily: [] }
-  expect(addDispatchUsage({ tokens: 1000, tokenObservedAt: next }, extra)).toEqual({ tokens: 1000, tokenObservedAt: next, incomplete: true })
+  const day = (dayKey: string, tokens: number, costUSD: number) => ({ dayKey, tokens, costUSD })
+  const codex = { tokens: 1000, tokenObservedAt: now, cost: { amount: 10, currency: 'USD', kind: 'estimate', scope: 'last30days' } as const, daily: [day('2026-11-26', 990, 9), day('2026-12-25', 10, 1)] }
+  const extra = { day: '2026-12-25', tokens: 600, costUSD: 6, daily: [day('2026-11-26', 500, 5), day('2026-12-25', 100, 1)] }
+  expect(addDispatchUsage(codex, extra, next)).toMatchObject({ tokens: 110, cost: { amount: 2 }, incomplete: true, daily: [day('2026-12-25', 110, 2)] })
+  expect(addDispatchUsage(codex, extra, now)).toMatchObject({ tokens: 1600, cost: { amount: 16 } })
 })
 
 it('快照缺 30 天用量时，每日记录和金额照样加，不拿派活的数顶替合计', async () => {
@@ -143,7 +179,7 @@ it('快照缺 30 天用量时，每日记录和金额照样加，不拿派活的
 })
 
 it('自己没直接用过 Codex 时，也显示派活的每日用量', () => {
-  const value = addDispatchUsage({ tokens: 0, tokenObservedAt: now }, { day: '2026-12-25', tokens: 9, costUSD: 1, daily: [{ dayKey: '2026-12-25', tokens: 9, costUSD: 1 }] })
+  const value = addDispatchUsage({ tokens: 0, tokenObservedAt: now }, { day: '2026-12-25', tokens: 9, costUSD: 1, daily: [{ dayKey: '2026-12-25', tokens: 9, costUSD: 1 }] }, now)
   expect(value).toEqual({ tokens: 9, tokenObservedAt: now, daily: [{ dayKey: '2026-12-25', tokens: 9, costUSD: 1 }] })
 })
 
@@ -163,9 +199,9 @@ it('默认目录反过来链到派活目录时只算一次', async () => {
 })
 
 it('目录查不了时当作没读到，不当作没有', async () => {
-  const { home, install, sample } = await setup(undefined, false)
+  const { root, install, sample } = await setup()
   await install()
-  await writeFile(join(home, 'agent-tools'), '')
+  await rm(root, { recursive: true })
   expect((await sample()).codex).toMatchObject({ tokens: 1000, incomplete: true })
 })
 

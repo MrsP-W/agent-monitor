@@ -40,9 +40,13 @@ export class PolledCommand<T> {
   private settled: T | undefined
   private controller: AbortController | undefined
 
-  /** @param failed - 查询失败时交回什么，参数是上一次的结果。 */
+  /**
+   * @param failed - 查询失败时交回什么，参数是上一次的结果。
+   * @param late - 等太久时先交回什么，参数是上一次的结果；不写就原样交回。
+   */
   constructor(private readonly query: (now: number, controller: AbortController) => Promise<T>,
-    private readonly failed: (previous: T | undefined) => T | undefined) {}
+    private readonly failed: (previous: T | undefined) => T | undefined,
+    private readonly late: (previous: T | undefined) => T | undefined = previous => previous) {}
 
   get last(): T | undefined { return this.settled }
 
@@ -60,7 +64,7 @@ export class PolledCommand<T> {
   /** 最多等 5 秒：命令卡住时先交回上一次的结果，不拖慢额度刷新。 */
   private briefly(): Promise<T | undefined> {
     let timer: NodeJS.Timeout | undefined
-    const wait = new Promise<T | undefined>(resolve => { timer = setTimeout(() => resolve(this.settled), 5_000) })
+    const wait = new Promise<T | undefined>(resolve => { timer = setTimeout(() => resolve(this.late(this.settled)), 5_000) })
     return Promise.race([this.latest, wait]).finally(() => clearTimeout(timer))
   }
 
