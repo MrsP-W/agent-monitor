@@ -3230,7 +3230,7 @@ it('菜单栏按等得最久优先混排中台、原生卡、回合末提问和�
   ])
 })
 
-it('中途停下通知在 done 或 error 任一打开时发，四类正文与点开会话准确，额度到点再弹一次且各只弹一次', async () => {
+it('中途停下通知只由出错开关控制，四类正文与点开会话准确，额度到点再弹一次且各只弹一次', async () => {
   vi.useFakeTimers()
   const start = Date.parse('2026-04-10T12:00:00Z')
   vi.setSystemTime(start)
