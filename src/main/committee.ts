@@ -964,7 +964,7 @@ export class Committee {
   drop(id: unknown) {
     return this.serial(async () => {
       const item = uuid(id) && this.items.get(id)
-      if (!item || !canAddNote(item.stage)) return false
+      if (!item || !(canAddNote(item.stage) || item.stage === 'shelved' && !item.revising)) return false
       this.stopResearch(item.id)
       await this.jobs.get(item.id)?.stop()
       this.jobs.delete(item.id)

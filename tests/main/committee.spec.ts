@@ -1862,3 +1862,17 @@ it.each([false, true])('手改过 AGENTS.md，重新批准时一字不动、不�
   expect(openingText(built.approved!)).toContain(releaseLine('ask'))
   expect(openingText({ ...built.approved!, kept: undefined })).not.toContain('上线')
 })
+
+it('搁置的能删：立项记录没了，建好的项目文件夹原样留着；没搁置的删不掉', async () => {
+  const { c, id, name, dir, path, wait } = await building()
+  expect(await c.drop(id)).toBe(false)
+  expect(await c.approve(id, name, dirname(dir), 'ask')).toBe(true)
+  await wait(id, 'started')
+  expect(await c.back(id)).toBe(true)
+  if ((await c.read())!.cases[0]!.stage !== 'shelved') expect(await c.shelve(id)).toBe(true)
+  const files = await readdir(dir)
+  expect(await c.drop(id)).toBe(true)
+  expect((await c.read())!.cases).toEqual([])
+  await expect(stat(dirname(path))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readdir(dir)).toEqual(files)
+})

@@ -92,6 +92,7 @@ const asking = (id: string): CommitteeCase => ({ ...base, id, stage: 'asking', q
 const choice = (name: string) => screen.getByRole('radio', { name }) as HTMLInputElement
 const other = (question: string) => screen.getByRole('textbox', { name: t('dispatch.committee.ask.otherLabel', { question }) }) as HTMLInputElement
 const reviseBox = () => screen.queryByRole('textbox', { name: t('dispatch.committee.revise.label') }) as HTMLTextAreaElement | null
+const withoutProposal = ({ proposal: _, ...item }: CommitteeCase): CommitteeCase => item
 const calls = { meet: vi.fn(async () => true), lookup: vi.fn(async (..._: unknown[]) => true), shelve: vi.fn(async () => true), revise: vi.fn(async () => true), drop: vi.fn(async () => true) }
 const showing = (cases: CommitteeCase[]) => render(<Committee bridge={calls as unknown as CommitteeBridge} voice={{ onHearing: () => () => {} } as unknown as DispatchBridge}
   snapshot={{ home: '/项目', cases, waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }} t={t} now={at} />)
@@ -764,6 +765,24 @@ describe('评估前查资料', () => {
     expect(screen.getByRole('heading', { name: '结论' })).toBeTruthy()
     await fireAndSettle(screen.getByRole('link', { name: '旧书调查' }))
     expect(openExternal).toHaveBeenLastCalledWith('https://example.com/books')
+  })
+
+  it.each<[string, CommitteeCase, boolean]>([
+    ['有立项书', { ...ready, stage: 'shelved' }, true], ['试用中', { ...ready, stage: 'shelved', trying: { at, until: at + 86_400_000 } }, true],
+    ['还没立项书', { ...withoutProposal(ready), stage: 'shelved' }, true], ['没搁置', ready, false],
+  ])('搁置了的能删，删之前先问，焦点落在「留着」上（%s）', async (_, item, can) => {
+    put(item)
+    expect(button('dispatch.committee.delete') !== null).toBe(can)
+    if (!can) return
+    const before = calls.drop.mock.calls.length
+    fireEvent.click(button('dispatch.committee.delete')!)
+    expect(document.activeElement).toBe(button('dispatch.committee.delete.no'))
+    expect(calls.drop.mock.calls.length).toBe(before)
+    fireEvent.click(button('dispatch.committee.delete.no')!)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    fireEvent.click(button('dispatch.committee.delete')!)
+    await fireAndSettle(button('dispatch.committee.delete')!)
+    expect(calls.drop).toHaveBeenLastCalledWith('甲')
   })
 
   it('批准前确认那一页也看得到', async () => {

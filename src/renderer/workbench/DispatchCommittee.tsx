@@ -206,6 +206,7 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
     if (document.activeElement === null || document.activeElement === document.body) title.current?.focus({ preventScroll: true })
   }, [place])
 
+  const drop = () => { if (item) void act(bridge.drop(item.id)).then(ok => { if (ok) { keepUnsent(item.id, { ...NO_ANSWERS, ...NO_LOOKUP, ...NO_NOTE, ...NO_REVISE }, true); memory.unsent.delete(item.id); if (latest.current === item.id) setShown({ confirming: false }) } }) }
   const body = () => {
     if (!snapshot) return <div className={own.body}><p className={own.dim}>{t('dispatch.detailLoading')}</p></div>
     if (!item) return <Home snapshot={snapshot} stop={stop} bridge={bridge} voice={voice} t={t} now={now} />
@@ -227,7 +228,7 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
     return <ProposalView key={item.id} item={item} proposal={item.proposal} models={snapshot.models} off={off} t={t} now={now}
       onPick={(dispute, option) => void act(bridge.pick(item.id, dispute, option))} onBot={(kind, change) => act(bridge.setBot(item.id, kind, change)).then(ok => ok ? 'ok' : 'failed')}
       foot={focusProblem => <Actions key={item.id} item={item} returned={returned} proposal={item.proposal!} off={off} blocked={blocked} now={now} t={t} onProblem={focusProblem} onApprove={() => setConfirming(true)} onTry={how => void act(bridge.tryFirst(item.id, how))}
-        onRevise={text => act(bridge.revise(item.id, text))} onShelve={item.stage === 'ready' ? shelve : undefined} />} />
+        onRevise={text => act(bridge.revise(item.id, text))} onShelve={item.stage === 'ready' ? shelve : undefined} onDrop={item.stage === 'shelved' ? drop : undefined} />} />
   }
   return <section className={css.chat} data-committee={screen} aria-label={item ? titleOf(item) : t('dispatch.list.new')}>
     <header className={`${css.cHead} ${own.head}`}>
@@ -238,7 +239,8 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
     </header>
     {body()}
     {failed && (failed === 'failed' || item?.stage === 'confirming') && <p className={css.sayAlert} role="alert">{t(`dispatch.committee.${failed}`)}</p>}
-    {item && canAddNote(item.stage) && <DropBar key={`drop:${item.id}`} t={t} onDrop={() => void act(bridge.drop(item.id)).then(ok => { if (ok) { keepUnsent(item.id, { ...NO_ANSWERS, ...NO_LOOKUP, ...NO_NOTE, ...NO_REVISE }, true); memory.unsent.delete(item.id); if (latest.current === item.id) setShown({ confirming: false }) } })}>
+    {item?.stage === 'shelved' && !item.proposal && <DropBar key={`delete:${item.id}`} saved t={t} onDrop={drop} />}
+    {item && canAddNote(item.stage) && <DropBar key={`drop:${item.id}`} t={t} onDrop={drop}>
       <NoteBox key={item.id} item={item} t={t} onNote={text => { keepUnsent(item.id, { note: undefined, handing: text }); return act(bridge.note(item.id, text).catch(() => false).then(ok => {
         keepUnsent(item.id, { handing: undefined, ...(!ok && { note: joinNotes(text, unsentOf(item.id).note) }) }, ok)
         return ok
@@ -694,15 +696,20 @@ function useReturn(entry: { current: HTMLButtonElement | null }, shut: () => voi
 }
 
 /** 底部那一条：左边是补充说明，右边是「取消立项」；点了先确认，确认占整条。 */
-function DropBar({ t, onDrop, children }: { t: WorkbenchText; onDrop: () => void; children: ReactNode }) {
-  const [ask, setAsk] = useState(false), box = useRef<HTMLDivElement>(null), entry = useRef<HTMLButtonElement>(null)
-  // 焦点先落在「接着来」上，免得一下回车就丢了；收起后放回原来的按钮。
-  useEffect(() => { if (ask) box.current?.querySelector<HTMLElement>('button:last-child')?.focus() }, [ask])
-  const close = useReturn(entry, () => setAsk(false))
-  if (!ask) return <div className={own.foot}>{children}<button ref={entry} type="button" className={css.btn} data-quiet="" onClick={() => setAsk(true)}>{t('dispatch.committee.drop')}</button></div>
-  return <div><div ref={box} className={css.confirm} role="alertdialog" aria-label={t('dispatch.committee.drop')} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); close() } }}>
-    <p><b>{t('dispatch.committee.drop.title')}</b>{t('dispatch.committee.drop.body')}</p>
-    <div><button type="button" className={css.btn} data-danger="" onClick={onDrop}>{t('dispatch.committee.drop')}</button><button type="button" className={css.btn} onClick={close}>{t('dispatch.committee.drop.no')}</button></div>
+function DropBar({ t, saved, onDrop, children }: { t: WorkbenchText; saved?: boolean; onDrop: () => void; children?: ReactNode }) {
+  const [ask, setAsk] = useState(false), entry = useRef<HTMLButtonElement>(null), close = useReturn(entry, () => setAsk(false))
+  if (ask) return <DropAsk t={t} saved={saved} onDrop={onDrop} onClose={close} />
+  return <div className={own.foot}>{children}<button ref={entry} type="button" className={css.btn} data-quiet="" onClick={() => setAsk(true)}>{t(saved ? 'dispatch.committee.delete' : 'dispatch.committee.drop')}</button></div>
+}
+
+/** 删之前再问一遍。saved 是已搁置的，说法和正在立项的不同。 */
+function DropAsk({ t, saved, onDrop, onClose }: { t: WorkbenchText; saved: boolean | undefined; onDrop: () => void; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null), key = saved ? 'dispatch.committee.delete' as const : 'dispatch.committee.drop' as const
+  // 焦点先落在不删的那个上，免得一下回车就丢了；收起后放回原来的按钮。
+  useEffect(() => { box.current?.querySelector<HTMLElement>('button:last-child')?.focus() }, [])
+  return <div><div ref={box} className={css.confirm} role="alertdialog" aria-label={t(key)} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); onClose() } }}>
+    <p><b>{t(`${key}.title`)}</b>{t(`${key}.body`)}</p>
+    <div><button type="button" className={css.btn} data-danger="" onClick={onDrop}>{t(key)}</button><button type="button" className={css.btn} onClick={onClose}>{t(`${key}.no`)}</button></div>
   </div></div>
 }
 
@@ -966,7 +973,8 @@ function TryFirst({ trial, item, now, t }: { trial: Trial; item: CommitteeCase; 
 }
 
 /** 立项书底部：批准、提出修改、搁置。还有没定的时，点批准带他过去。 */
-function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, onApprove, onTry, onRevise, onShelve }: {
+function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, onApprove, onTry, onRevise, onShelve, onDrop }: {
+  /** 搁置了的才能删。 */ onDrop: (() => void) | undefined;
   item: CommitteeCase; /** 放回过几次：变了就重新取一次写着的。 */ returned: number; proposal: Proposal; off: readonly CommitteeAgent[]; blocked: string | undefined; now: number; t: WorkbenchText; onProblem: () => void; onApprove: () => void; onTry: (how: Parameters<CommitteeBridge['tryFirst']>[1]) => void; onRevise: (text: string) => Promise<boolean>; onShelve: (() => void) | undefined
 }) {
   const [{ revising: editing, revise: text = item.reviseKept ?? '' }, setDraft] = useState(() => unsentOf(item.id)), back = useRef(editing), [sending, setSending] = useState(false), whyId = useId(), longId = useId(), entry = useRef<HTMLButtonElement>(null)
@@ -977,6 +985,8 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
   const why = left > 0 ? t('dispatch.committee.needPick', { n: left }) : proposal.bots.some(bot => off.includes(bot.agent)) ? t('dispatch.committee.needAgent') : clashes(proposal.bots) ? t('dispatch.committee.needSwap') : proposal.bots.some(invalidReview) ? t('dispatch.committee.needReviewModel') : undefined
   const write = (change: Partial<Unsent>, done = false) => { keepUnsent(item.id, change, done); setDraft(unsentOf(item.id)) }
   const close = useReturn(entry, () => write({ revising: false }))
+  const [dropping, setDropping] = useState(false), dropEntry = useRef<HTMLButtonElement>(null), keep = useReturn(dropEntry, () => setDropping(false))
+  const remove = onDrop && <button ref={dropEntry} type="button" className={css.btn} data-quiet="" onClick={() => setDropping(true)}>{t('dispatch.committee.delete')}</button>
   const said = text.trim(), sayable = said !== '' && said.length <= maxNote && blocked === undefined && !sending
   const revise = async () => {
     if (!sayable) return
@@ -987,6 +997,7 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
     if (ok && (unsentOf(item.id).revise ?? said).trim() === said) write({ revise: undefined, revising: false }, true)
   }
   if (item.revising) return <div className={own.foot}><p className={own.dim} role="status">{t('dispatch.committee.revising')}</p>{item.since !== undefined && <span className={own.dim}>{t('dispatch.committee.spent', { span: spanText(now - item.since, t) })}</span>}</div>
+  if (dropping && onDrop) return <DropAsk saved t={t} onDrop={onDrop} onClose={keep} />
   if (editing) return <form className={own.foot} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); close() } }}
     onSubmit={event => { event.preventDefault(); void revise() }}>
     <SayLine focus={!back.current} value={text} label={t('dispatch.committee.revise.label')} placeholder={t('dispatch.committee.revise.placeholder')} note={longId} disabled={sending} onChange={value => write({ revise: value })} onSend={() => void revise()} />
@@ -1001,6 +1012,7 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
       {state !== 'enough' && <button type="button" className={css.btn} data-solid={state === 'due' ? '' : undefined} onClick={() => onTry('enough')}>{t('dispatch.committee.trial.go.enough')}</button>}
       <button type="button" className={css.btn} onClick={() => onTry('short')}>{t(state === 'enough' ? 'dispatch.committee.trial.go.reopen' : 'dispatch.committee.trial.go.short')}</button>
       {state === 'due' && <button type="button" className={css.btn} data-quiet="" onClick={() => onTry('more')}>{t('dispatch.committee.trial.go.more')}</button>}
+      {remove}
     </div>
   }
   const trial = item.tried || item.approved ? undefined : proposal.trial
@@ -1013,6 +1025,7 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
     {!blocked && why && <button type="button" id={whyId} className={own.why} onClick={onProblem}>{why}</button>}
     <button ref={entry} type="button" className={css.btn} disabled={blocked !== undefined} onClick={() => { back.current = false; write({ revising: true, ...(!unsentOf(item.id).revise && { revise: item.reviseKept }) }) }}>{t('dispatch.committee.revise')}</button>
     {onShelve && <button type="button" className={css.btn} data-quiet="" onClick={onShelve}>{t('dispatch.committee.shelve')}</button>}
+    {remove}
   </div>
 }
 
