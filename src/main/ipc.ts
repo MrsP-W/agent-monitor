@@ -12,7 +12,8 @@ type LocalCost = { amount: number; currency: string; kind: 'estimate' } & (
 )
 /** One local calendar day of provider usage. A day carries tokens, an estimated cost, or both. */
 export interface LocalDailyUsage { dayKey: string; tokens?: number; costUSD?: number }
-export interface LocalUsage { groupedQuotas?: true; creditsRemaining?: number; creditsObservedAt?: number; daily?: LocalDailyUsage[]; tokens?: number; tokenScope?: 'observed' | 'last30days'; tokenObservedAt?: number; todayTokens?: number; todayKey?: string; latestTokenAt?: number; partial?: boolean; observedAt?: number; quotas?: LocalQuota[]; cost?: LocalCost; state?: 'ok' | 'missing' | 'error' }
+/** `incomplete`：CodexBar 的用量和金额缺派活那份，或那份是旧的，只能当下限看。 */
+export interface LocalUsage { incomplete?: true; groupedQuotas?: true; creditsRemaining?: number; creditsObservedAt?: number; daily?: LocalDailyUsage[]; tokens?: number; tokenScope?: 'observed' | 'last30days'; tokenObservedAt?: number; todayTokens?: number; todayKey?: string; latestTokenAt?: number; partial?: boolean; observedAt?: number; quotas?: LocalQuota[]; cost?: LocalCost; state?: 'ok' | 'missing' | 'error' }
 export type LocalUsageSnapshot = Partial<Record<'codex' | 'antigravity' | 'claude', LocalUsage>> & { widgetState?: 'pending' | 'not-installed'; widgetUpdatedAt?: number; apiCredits?: ApiCredit[] }
 /** Persistent standalone monitor switches. Every switch starts enabled. */
 export type MonitorSwitch = 'error' | 'approval' | 'keepInTray' | 'codex' | 'claude' | 'antigravity'

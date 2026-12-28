@@ -32,9 +32,9 @@ export function tokenCount(value: number, locale: string | undefined, partial = 
 }
 
 /** Cents under 100, whole units above, so small amounts never read as zero. */
-function price(amount: number, currency: string, locale: string | undefined): string {
+function price(amount: number, currency: string, locale: string | undefined, partial = false): string {
   const digits = Math.abs(amount) < 100 ? 2 : 0
-  return new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount)
+  return (partial ? '≥' : '') + new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount)
 }
 
 /** 悬停提示用的完整计量数（不缩写，方便核对）。 */
@@ -44,8 +44,8 @@ function exactTokens(value: number, locale: string | undefined, partial = false)
 }
 
 /** 悬停提示用的完整金额（保留到分，不因超过 100 就取整）。 */
-function exactPrice(amount: number, currency: string, locale: string | undefined): string {
-  return new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)
+function exactPrice(amount: number, currency: string, locale: string | undefined, partial = false): string {
+  return (partial ? '≥' : '') + new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)
 }
 
 /** 美元金额：整数不带小数（$50），其余保留到分（$12.50）；不到一分的写成 <$0.01，不显示成 $0。 */
@@ -150,12 +150,12 @@ export function dailyHistory(daily: MonitorUsageSource['daily'], now: number) {
  * What one provider used today. Tokens come from CodexBar's row for today, else from the local measurement
  * for today, which is a lower bound; a local figure for another day is not today's.
  */
-export function usageToday(value: MonitorUsageSource | undefined, now: number): { tokens?: number; partial: boolean; costUSD?: number } {
+export function usageToday(value: MonitorUsageSource | undefined, now: number): { tokens?: number; partial: boolean; incomplete?: true; costUSD?: number } {
   const key = dayKeyOf(new Date(now))
   const row = value?.daily?.find(day => day.dayKey === key)
   const local = value?.todayKey === key ? value.todayTokens : undefined
   const tokens = row?.tokens ?? local
-  return { ...(tokens !== undefined && { tokens }), partial: row?.tokens === undefined ? local !== undefined : value?.tokenScope === 'last30days' && !!value.partial,
+  return { ...(tokens !== undefined && { tokens }), partial: row?.tokens === undefined && local !== undefined, ...(row && value?.incomplete && { incomplete: true }),
     ...(row?.costUSD !== undefined && { costUSD: row.costUSD }) }
 }
 
@@ -292,8 +292,8 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
     : window === undefined ? ''
       : window % 1440 === 0 ? t('monitor.usageWindowDays', { n: window / 1440 })
         : window % 60 === 0 ? t('monitor.usageWindowHours', { n: window / 60 }) : t('monitor.usageWindowMinutes', { n: window })
-  const amount = (today: ReturnType<typeof usageToday>) => today.tokens !== undefined ? tokenCount(today.tokens, locale, today.partial)
-    : today.costUSD !== undefined ? price(today.costUSD, 'USD', locale) : undefined
+  const amount = (today: ReturnType<typeof usageToday>) => today.tokens !== undefined ? tokenCount(today.tokens, locale, today.partial || today.incomplete)
+    : today.costUSD !== undefined ? price(today.costUSD, 'USD', locale, today.incomplete) : undefined
   const sources = dispatchSources.map(agent => ({ agent, name: t(agentKey(agent)), value: usage?.[agent], today: usageToday(usage?.[agent], now) }))
   const enabledSources = sources.filter(source => agents.includes(source.agent))
   const allOff = enabledSources.length === 0
@@ -320,17 +320,17 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
       ? t('monitor.usageCardStale', { when: moment(Math.min(...live.filter(slot => slot.stale).map(slot => slot.quota.observedAt)), now, t, locale) }) : undefined
     const widgetUsageAt = value?.tokenObservedAt ?? usage?.widgetUpdatedAt
     const localUsageAt = value?.latestTokenAt ?? value?.observedAt
-    const totalNumber = value?.tokens === undefined ? undefined : tokenCount(value.tokens, locale, value.partial)
+    const totalNumber = value?.tokens === undefined ? undefined : tokenCount(value.tokens, locale, value.partial || value.incomplete)
     const totalLabel = totalNumber === undefined ? undefined
       : t(value?.tokenScope === 'last30days' ? 'monitor.usageThirtyTotal' : 'monitor.usageObserved', { n: '' }).trim()
     const total = totalNumber === undefined ? undefined
       : t(value?.tokenScope === 'last30days' ? 'monitor.usageThirtyTotal' : 'monitor.usageObserved', { n: totalNumber })
     const totalExact = value?.tokens === undefined ? undefined
-      : t(value.tokenScope === 'last30days' ? 'monitor.usageThirtyTotal' : 'monitor.usageObserved', { n: exactTokens(value.tokens, locale, value.partial) })
+      : t(value.tokenScope === 'last30days' ? 'monitor.usageThirtyTotal' : 'monitor.usageObserved', { n: exactTokens(value.tokens, locale, value.partial || value.incomplete) })
     const totalAria = totalNumber === undefined ? undefined
       : t(value?.tokenScope === 'last30days' ? 'monitor.usageThirtyTotalAria' : 'monitor.usageObservedAria', { n: totalNumber })
-    const estimatePrice = value?.cost?.scope === 'last30days' ? price(value.cost.amount, value.cost.currency, locale) : undefined
-    const estimateExactPrice = value?.cost?.scope === 'last30days' ? exactPrice(value.cost.amount, value.cost.currency, locale) : undefined
+    const estimatePrice = value?.cost?.scope === 'last30days' ? price(value.cost.amount, value.cost.currency, locale, value.incomplete) : undefined
+    const estimateExactPrice = value?.cost?.scope === 'last30days' ? exactPrice(value.cost.amount, value.cost.currency, locale, value.incomplete) : undefined
     const estimateLabel = estimatePrice ? t('monitor.usageEstimate', { price: '' }).trim() : undefined
     const estimate = estimatePrice ? t('monitor.usageEstimate', { price: estimatePrice }) : undefined
     const estimateAria = estimatePrice ? t('monitor.usageEstimateAria', { price: estimatePrice }) : undefined
@@ -369,14 +369,14 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
     const todayHasTokens = today.tokens !== undefined
     const todayTitle = today.tokens !== undefined
       ? [
-        `${t('monitor.usageToday')} ${exactTokens(today.tokens, locale, today.partial)}（${t('monitor.usageTokensHelp')}）`,
-        today.costUSD !== undefined && t('monitor.usageEstimateAria', { price: exactPrice(today.costUSD, 'USD', locale) }),
+        `${t('monitor.usageToday')} ${exactTokens(today.tokens, locale, today.partial || today.incomplete)}（${t('monitor.usageTokensHelp')}）`,
+        today.costUSD !== undefined && t('monitor.usageEstimateAria', { price: exactPrice(today.costUSD, 'USD', locale, today.incomplete) }),
         usageOriginText(today.partial ? 'logs' : 'codexbar', today.partial ? localUsageAt : widgetUsageAt),
         today.partial && today.costUSD !== undefined ? usageOriginText('codexbar', widgetUsageAt) : undefined,
       ].filter(Boolean).join('；')
       : today.costUSD !== undefined
         ? [
-          `${t('monitor.usageTodayCost')} ${exactPrice(today.costUSD, 'USD', locale)}（${t('monitor.usageEstimateHelp')}）`,
+          `${t('monitor.usageTodayCost')} ${exactPrice(today.costUSD, 'USD', locale, today.incomplete)}（${t('monitor.usageEstimateHelp')}）`,
           usageOriginText('codexbar', widgetUsageAt),
         ].filter(Boolean).join('；')
         : undefined
@@ -385,8 +385,8 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
       : undefined
     const barsSummary = recorded.length > 0
       ? (history.unit === 'tokens'
-        ? t('monitor.usageBarsSummary', { days: recorded.length, peak: tokenCount(Math.max(...recorded), locale) })
-        : t('monitor.usageBarsSummaryCost', { days: recorded.length, peak: price(Math.max(...recorded), 'USD', locale) }))
+        ? t('monitor.usageBarsSummary', { days: recorded.length, peak: tokenCount(Math.max(...recorded), locale, value?.incomplete) })
+        : t('monitor.usageBarsSummaryCost', { days: recorded.length, peak: price(Math.max(...recorded), 'USD', locale, value?.incomplete) }))
       : undefined
     const failed = value?.state === 'error'
     const details = [credits && t('monitor.usageCardCredits', { n: credits }), creditsNote,
@@ -401,9 +401,10 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
   const missing = counted.length ? enabledSources.filter(source => source.today.tokens === undefined || source.today.costUSD === undefined) : []
   const todayTokens = counted.reduce<number | undefined>((sum, { today }) => today.tokens === undefined ? sum : (sum ?? 0) + today.tokens, undefined)
   const todayCost = counted.reduce<number | undefined>((sum, { today }) => today.costUSD === undefined ? sum : (sum ?? 0) + today.costUSD, undefined)
-  const todayPartial = counted.some(source => source.today.partial)
+  const todayIncomplete = counted.some(source => source.today.incomplete)
+  const todayPartial = todayIncomplete || counted.some(source => source.today.partial)
   const todayTokenText = todayTokens !== undefined ? tokenCount(todayTokens, locale, todayPartial) : undefined
-  const todayCostText = todayCost !== undefined ? price(todayCost, 'USD', locale) : undefined
+  const todayCostText = todayCost !== undefined ? price(todayCost, 'USD', locale, todayIncomplete) : undefined
   const todayTotal = [todayTokenText, todayCostText].filter(Boolean).join(' · ')
   const maxAt = (a: number | undefined, b: number | undefined) => a === undefined ? b : b === undefined ? a : Math.max(a, b)
   let codexBarUsed = false; let codexBarAt: number | undefined
@@ -436,7 +437,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
     : status
   const sourceTimeTitle = [sourceHelp, updatedSummary].filter(Boolean).join('；') || undefined
   const todayExactTokenText = todayTokens !== undefined ? exactTokens(todayTokens, locale, todayPartial) : undefined
-  const todayExactCostText = todayCost !== undefined ? exactPrice(todayCost, 'USD', locale) : undefined
+  const todayExactCostText = todayCost !== undefined ? exactPrice(todayCost, 'USD', locale, todayIncomplete) : undefined
   const todayTotalTitle = [
     todayExactTokenText && `${t(missing.length ? 'monitor.usageSubtotal' : 'monitor.usageTodayTotal')} ${todayExactTokenText}（${t('monitor.usageTokensHelp')}）`,
     todayExactCostText && t('monitor.usageEstimateAria', { price: todayExactCostText }),

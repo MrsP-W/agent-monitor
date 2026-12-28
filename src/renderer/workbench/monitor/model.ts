@@ -213,6 +213,8 @@ export interface MonitorUsageSource {
   readonly todayKey?: string
   readonly latestTokenAt?: number
   readonly partial?: boolean
+  /** CodexBar 的用量和金额缺派活那份，或那份是旧的，只能当下限看。 */
+  readonly incomplete?: true
   readonly observedAt?: number
   readonly groupedQuotas?: true
   readonly creditsRemaining?: number
