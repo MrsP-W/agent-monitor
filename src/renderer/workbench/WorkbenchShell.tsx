@@ -49,7 +49,7 @@ import { ExplainProvider, useExplain, useHasExplain, type ExplainBridge } from '
 import { activityExplainSnapshot } from './monitor/explain-text.ts'
 import { currentSessionIssues, isMainSession, mainSessionCounts } from './monitor/model.ts'
 import { dismiss, dismissedSnapshot, failurePoint, subscribeDismissed } from './monitor/dismissed.ts'
-import { childWork } from './monitor/finished.ts'
+import { childWork, finishedCompletion, unfinishedSessions } from './monitor/finished.ts'
 import { awayItems, useAwayPeriod } from './monitor/away.ts'
 import { ProgressList } from './ProgressList.tsx'
 import { progressRows } from './monitor/progress.ts'
@@ -694,7 +694,7 @@ function measureFittedList(wave: HTMLElement, list: HTMLElement, total: number, 
   return { limit: floor, hideCanvas }
 }
 
-function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAgent, runningState, waiting, issues, unlinked, filter, scope, onFocus, onOpenSession, onOpenCard, t }: {
+function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAgent, runningState, waiting, issues, waitingMessages, resumeTasks, failedSessionIds, unlinked, filter, scope, onFocus, onOpenSession, onOpenCard, t }: {
   sessions: readonly MonitorSession[]
   catalog: readonly MonitorSession[]
   agents: readonly MonitorSession['agent'][]
@@ -707,6 +707,9 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
   waiting: readonly StuckPoint[]
   /** 和「等你处理」菜单同一份清单，出错只认这里面的错误项。 */
   issues: ReturnType<typeof sessionIssues>
+  waitingMessages: Parameters<typeof unfinishedSessions>[1]
+  resumeTasks?: MonitorSnapshot['resumeTasks']
+  failedSessionIds?: MonitorSnapshot['failedSessionIds']
   /** 是否把没关联到会话的中台请求算进「等你处理」：只有「全部」视图算。 */
   unlinked: boolean
   filter: MonitorBoardProps['filter']
@@ -765,9 +768,21 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
     .sort((a, b) => agents.indexOf(a.agent) - agents.indexOf(b.agent) || (b.session?.activityAt ?? 0) - (a.session?.activityAt ?? 0))
   // 没人在干活时，波形下面列最近的会话，点一下就看它的对话；最近的步骤下面的事件栏已经写了。
   const rested = !running.length
+  const failedKey = failedSessionIds?.length ? failedSessionIds.join('\u0000') : ''
+  const failedSet = useMemo(() => failedKey ? new Set(failedKey.split('\u0000')) : undefined, [failedKey])
+  const unfinishedKey = useMemo(() => {
+    if (!rested) return ''
+    const ids = unfinishedSessions(issues, waitingMessages, resumeTasks)
+    return ids.size ? [...ids].sort().join('\u0000') : ''
+  }, [rested, issues, waitingMessages, resumeTasks])
+  const unfinished = useMemo(() => new Set(unfinishedKey ? unfinishedKey.split('\u0000') : []), [unfinishedKey])
+  const children = useMemo(() => rested ? childWork(catalog, now, failedSet) : undefined, [rested, catalog, now, failedSet])
   const resting = useMemo(() => !rested ? [] : sessions.filter(isMainSession)
-    .map(session => ({ session, at: session.completion?.at ?? session.lastRecordedAt ?? session.startedAt })).sort((a, b) => b.at - a.at).slice(0, RESTING_MAX), [rested, sessions])
-  const children = useMemo(() => rested ? childWork(catalog, now) : undefined, [rested, catalog, now])
+    .map(session => {
+      const completion = finishedCompletion(session, unfinished, now, children!, failedSet)
+      const at = completion ? completion.at : session.completion?.at ?? session.lastRecordedAt ?? session.startedAt
+      return { session, at, done: !!completion }
+    }).sort((a, b) => b.at - a.at).slice(0, RESTING_MAX), [rested, sessions, unfinished, now, children, failedSet])
   const errored = erroredSessions(issues, runningState.ids)
   const toEvent = ({ session, step }: RecordedEvent): DispatchEvent => ({
     key: `${session.id}\u0000${step.id}\u0000${step.status}\u0000${step.at}`, at: step.at, source: agents.indexOf(session.agent),
@@ -954,8 +969,8 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
             {hiddenRunning > 0 && <li className={css.eventMoreRow} data-list-more=""><button type="button" className={css.listMoreButton} onClick={() => setExpanded(true)}>{t(shownRunning.length === 0 ? 'monitor.viewSessions' : 'monitor.moreItems', { n: hiddenRunning })}</button></li>}
           </ol>}
           {resting.length > 0 && <section ref={restingListRef} className={css.resting} data-capped={capped ? '' : undefined} data-only-more={capped && shownResting.length === 0 && hiddenResting > 0 ? '' : undefined} aria-label={t('monitor.recentSessions')}><h4>{t('monitor.recentSessions')}</h4>
-            <ol>{shownResting.map(({ session, at }) => <RestingRow key={session.id} session={session} name={titles.get(session.id)!} at={at} now={now} t={t}
-              done={!!session.completion && !children?.busy.has(session.id) && !children?.unsettled.has(session.id)}
+            <ol>{shownResting.map(({ session, at, done }) => <RestingRow key={session.id} session={session} name={titles.get(session.id)!} at={at} now={now} t={t}
+              done={done}
               issue={waiting.some(point => point.session?.id === session.id) ? 'waiting' : errored.some(item => item.session.id === session.id) ? 'error' : undefined}
               onOpen={() => { setExpanded(false); onOpenSession(session) }} />)}
               {hiddenResting > 0 && <li className={css.eventMoreRow} data-list-more=""><button type="button" className={css.listMoreButton} onClick={() => setExpanded(true)}>{t(shownResting.length === 0 ? 'monitor.viewSessions' : 'monitor.moreItems', { n: hiddenResting })}</button></li>}
@@ -1854,6 +1869,7 @@ type MonitorBoardProps = {
   layout: PaneLayout
   onLayout: (next: PaneLayout) => void
   resumeTasks?: MonitorSnapshot['resumeTasks']
+  failedSessionIds?: MonitorSnapshot['failedSessionIds']
   t: WorkbenchText
   sessions: readonly MonitorSession[]
   catalog: readonly MonitorSession[]
@@ -2189,12 +2205,12 @@ function openPoint(point: StuckPoint & { session: MonitorSession }, issue: Monit
 
 /** 只在看进度时才算，数据没变就不重算。 */
 function ProgressPane({ input, catalog, ready, searching, t, onFocus, onOpenSession, onOpenCard }: Pick<MonitorBoardProps, 'catalog' | 'ready' | 'searching' | 't' | 'onFocus' | 'onOpenSession'> & { onOpenCard: (id: number) => void
-  input: Pick<Parameters<typeof progressRows>[0], 'sessions' | 'running' | 'waitingMessages' | 'tasks' | 'now'> & { points: readonly StuckPoint[]; all: boolean } }) {
-  const { sessions, running, points, all, waitingMessages, tasks, now } = input
+  input: Pick<Parameters<typeof progressRows>[0], 'sessions' | 'running' | 'waitingMessages' | 'tasks' | 'now' | 'failedSessionIds'> & { points: readonly StuckPoint[]; all: boolean } }) {
+  const { sessions, running, points, all, waitingMessages, tasks, now, failedSessionIds } = input
   const today = useMinuteValue(now, at => new Date(at).setHours(0, 0, 0, 0))
   const { rows, nameOf } = useMemo(() => {
     const waiting = points.filter(point => point.session ? sessions.includes(point.session) : all && !searching)
-    const rows = progressRows({ sessions, catalog, running, waiting, issues: sessionIssues(sessions, waiting, tasks ?? [], now), waitingMessages, tasks, today, now })
+    const rows = progressRows({ sessions, catalog, running, waiting, issues: sessionIssues(sessions, waiting, tasks ?? [], now), waitingMessages, tasks, today, now, failedSessionIds })
     const shown = [...rows.waiting, ...rows.failed, ...rows.active, ...rows.done].flatMap(({ session }) => session ? [session] : [])
     const titles = sessionTitles(shown, catalog, t), projects = new Map<string, Set<string>>()
     for (const session of shown) { const title = titles.get(session.id)!.title; projects.set(title, (projects.get(title) ?? new Set()).add(projectPath(session.cwd))) }
@@ -2205,7 +2221,7 @@ function ProgressPane({ input, catalog, ready, searching, t, onFocus, onOpenSess
       return { ...name, long: `${name.long} · ${own}`, project: paths.filter(path => pathTail(path) === tail).length > 1 ? own.split('/').slice(-2).join('/') : tail }
     }
     return { rows, nameOf }
-  }, [sessions, running, points, all, searching, waitingMessages, tasks, today, now, catalog, t])
+  }, [sessions, running, points, all, searching, waitingMessages, tasks, today, now, catalog, t, failedSessionIds])
   return <ProgressList rows={rows} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
     onPoint={point => { if (point.card) onOpenCard(point.card.id); else openPoint({ ...point, session: point.session! }, point.approval, undefined, onFocus) }}
     onFailed={({ session, issue }) => onFocus({ ...session, attention: issue }, session.steps.find(step => step.id === issue.stepId) ?? issue.step, undefined, undefined, undefined, true)}
@@ -2299,7 +2315,7 @@ function AttentionMenu({ waiting, attentionItems, openCard, catalog, t, onFocus 
 function MonitorBoard({
   t, sessions, catalog, shown, unlisted, opening, onHold, selected, filter, page, file, now, night, conversations, runningState,
   processes, focus, ready, restore, health, onFilter, onOpenFile, onBack, onFocus, onClearFocus, onOpenSession, onOpenSettings, onOpenDetail, onRestored, preferences,
-  noAssistants, agents, allSessions, resumeTasks, widgetUpdatedAt, openHarness, renderModelSettings, eventScope, searching, autoloop, chat, openSession, layout, onLayout, projectUsage, dispatch, usage,
+  noAssistants, agents, allSessions, resumeTasks, failedSessionIds, widgetUpdatedAt, openHarness, renderModelSettings, eventScope, searching, autoloop, chat, openSession, layout, onLayout, projectUsage, dispatch, usage,
   requests, resume, points, activeWaiting,
 }: MonitorBoardProps) {
   const board = useRef<HTMLDivElement>(null)
@@ -2442,7 +2458,7 @@ function MonitorBoard({
   const attentionItems = sessionIssues(sessions, visibleWaiting, resumeTasks ?? [], now)
   // 汇总按全部已启用的助手算，不受筛选和搜索影响。
   const focusFailed = attentionItems.some(({ session, issue }) => issue.kind === 'error' && session.id === focus?.sessionId)
-  const awayRows = away.period && !focus ? awayItems(away.period, catalog, activeWaiting, sessionIssues(catalog, activeWaiting, resumeTasks ?? [], now), requests.waitingMessages, resumeTasks, now) : []
+  const awayRows = away.period && !focus ? awayItems(away.period, catalog, activeWaiting, sessionIssues(catalog, activeWaiting, resumeTasks ?? [], now), requests.waitingMessages, resumeTasks, now, failedSessionIds) : []
   const box = { shell: 0, boardWidth: boardSize.width, boardHeight: boardSize.height }
   const fit = fitLayout(layout, box)
   const sized = boardSize.width > 0 && boardSize.height > 0
@@ -2453,7 +2469,7 @@ function MonitorBoard({
       <div className={css.board} data-monitor-region="overview" ref={board} data-sized={sized ? '' : undefined}
         style={sized ? { '--mon-chat': `${fit.chat.value}px`, '--mon-ops': `${fit.ops.value}px` } as CSSProperties : undefined}>
         <ActivityFlow runningState={runningState} sessions={sessions} catalog={catalog} agents={agents} ready={ready} now={now} night={night} t={t}
-          waiting={activeWaiting} issues={attentionItems} unlinked={filter === 'all'} filter={filter} onFocus={onFocus} onOpenSession={onOpenSession}
+          waiting={activeWaiting} issues={attentionItems} waitingMessages={requests.waitingMessages} resumeTasks={resumeTasks} failedSessionIds={failedSessionIds} unlinked={filter === 'all'} filter={filter} onFocus={onFocus} onOpenSession={onOpenSession}
           onOpenCard={autoloop ? id => autoloop.reveal(id) : undefined} scope={eventScope ?? ''}
           focusedAgent={focus ? catalog.find(item => item.id === focus.sessionId)?.agent : undefined} />
         <ConversationPanel available={available} notice={<>
@@ -2465,7 +2481,7 @@ function MonitorBoard({
         </>} noAssistants={noAssistants} onHold={onHold} runningState={runningState} catalog={catalog} shown={shown} unlisted={unlisted} opening={opening} filter={filter} conversations={conversations} focus={focus} restore={restore} onRestored={onRestored}
           onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
           reading={reading.current} points={points} resume={resume} />
-        <SideCard focus={focus} left={sideLeft} setLeft={setSideLeft} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now }}
+        <SideCard focus={focus} left={sideLeft} setLeft={setSideLeft} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now, failedSessionIds }}
           catalog={catalog} ready={ready} searching={searching} t={t} onFocus={onFocus} onOpenSession={onOpenSession} onOpenCard={id => autoloop?.reveal(id)} />} events={tabs => <RecentEvents tabs={tabs} runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
           waiting={visibleWaiting}
           attentionItems={attentionItems}
@@ -2959,6 +2975,7 @@ export function WorkbenchShell({
             unlisted={unlistedSessions(newestChats, timeNow, held.current.ids)}
             onHold={setHolding}
             allSessions={monitor.sessions}
+            failedSessionIds={monitor.failedSessionIds}
             agents={agents}
             widgetUpdatedAt={monitor.usage?.widgetUpdatedAt}
             selected={selectedMonitor}

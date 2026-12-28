@@ -75,6 +75,8 @@ export interface LogDraft {
   backgroundBack?: true
   /** 后台还有活就先停下的，记停下的时间；助手回来接着做之前都算在等。 */
   waitingAt?: number
+  /** 进入后台等待那条记录的字节位置，中间有跳读缺口时用来判断等待还作不作数。 */
+  waitingOffset?: number
   recap?: string
   /** 这一轮最近一段正文，没写收尾小结时拿它当结果。 */
   reply?: string
@@ -85,6 +87,8 @@ export interface LogDraft {
   claudeCwdOffset?: number
   claudeUserOffset?: number
   codexUserTurn?: string | number
+  /** 最近一条 Codex 真人输入的正文、已见层位与标识信息，用来区分新输入与完成后跨层补写。 */
+  codexLastUser?: { text: string; layers: number; hasId: boolean; turn?: string | number }
   /** Codex session id used only to nest subagents. */
   metaId: string
   /** Parent Codex session id from the log, not yet resolved. */
@@ -119,6 +123,10 @@ export interface LogDraft {
    * 批准和回合末问题由卡点提供；监控台续跑采用主进程实际返回的终态。 */
   failure?: MonitorAttention
   successAt?: number
+  /** 最近一轮明确结束的时间（正常完成、失败、中止或退出），仅在日志记了时间时保存。 */
+  endedAt?: number
+  /** 已有真实用户输入（含仅发图片）开过工。 */
+  userStarted?: true
   /** 这一轮怎么结束的：正常结束记时间和目录，中止、失败、拒答或截断记 null，还没结束不记。 */
   completion?: MonitorSession['completion'] | null
   currentTimeRecorded: boolean
@@ -246,7 +254,9 @@ export function normalizedCodexCommand(value: unknown): string {
 function openTurn(draft: LogDraft) {
   draft.terminal = false
   delete draft.completion
+  delete draft.endedAt
   delete draft.waitingAt
+  delete draft.waitingOffset
   delete draft.backgroundBack
 }
 
@@ -267,6 +277,8 @@ function failTurn(draft: LogDraft, at: number, offset: number, evidence: Failure
   clearUnacknowledgedQuestions(draft)
   draft.terminal = true
   draft.completion = null
+  if (draft.currentTimeRecorded) draft.endedAt = at
+  else delete draft.endedAt
   draft.status = 'error'
   pushStep(draft, { id, at, action: 'command', label, status: 'error', terminalError: true, ...(raw && { note: `${label}：${raw}` }) })
   // 同一轮接连写下几条报错算同一次停下，只提醒一次；先写明的原因和恢复时间留着。
@@ -285,10 +297,17 @@ function completeTurn(draft: LogDraft, at: number, normal = true) {
   draft.terminal = true
   draft.status = 'done'
   if (draft.currentTimeRecorded) draft.successAt = at
+  // 仍在等后台任务（尚未收到真实助手内容重开回合）时，任何收尾记录都不能给完成资格，也不覆盖停下时间。
+  if (draft.waitingAt !== undefined) {
+    draft.completion = null
+    if (draft.endedAt === undefined && draft.currentTimeRecorded) draft.endedAt = at
+    return
+  }
   if (draft.completion === undefined) {
-    // 活还在后台、也没写收尾小结，只是停下来等，不算做完；通知和各处的「做完」都从这里来。
-    delete draft.waitingAt
-    if (!draft.recap && [...draft.background?.values() ?? []].some(task => task.at + BACKGROUND_MS > at)) draft.waitingAt = at
+    // 活还在后台、也没写收尾小结，只是停下来等，不算做完；两小时只影响界面显示，不改变未完成。
+    if (!draft.recap && draft.background?.size) draft.waitingAt = at
+    if (draft.currentTimeRecorded) draft.endedAt = at
+    else delete draft.endedAt
     draft.completion = draft.waitingAt === undefined && normal && draft.currentTimeRecorded && !(draft.agent === 'codex' && draft.codexTurnSurface === 'exec')
       ? { at, ...(draft.sources.record && { sourceCwd: draft.sources.record }) } : null
   }
@@ -615,6 +634,53 @@ function imageOnlyPrompt(payload: Record<string, unknown>): boolean {
     && !blockText(payload.content).trim()
 }
 
+function codexLayerBit(value: Record<string, unknown>, payload: Record<string, unknown>): number {
+  if (value.type === 'response_item') return 1
+  if (payload.type === 'item_completed') return 2
+  return 4
+}
+
+function codexRecordMeta(payload: Record<string, unknown>) {
+  const item = record(payload.item)
+  const id = firstFilled(key => textOf(payload[key]), ['item_id', 'message_id', 'id']) || textOf(item?.id)
+  const turn = textOf(payload.turn_id) || textOf(record(payload.internal_chat_message_metadata_passthrough)?.turn_id)
+  return { id, turn }
+}
+
+/** Codex 纯图片真人输入：确认是新输入且非重放/补写时清掉上一轮完成记录；无标识且分不清是否跨层补写时保持现状。 */
+function reopenCodexImageInput(draft: LogDraft, value: Record<string, unknown>, payload: Record<string, unknown>): void {
+  const bit = codexLayerBit(value, payload)
+  const { id, turn } = codexRecordMeta(payload)
+  const last = draft.codexLastUser
+  if (id) {
+    const key = `codex-img:${id}`
+    if (draft.userTurnIds.has(key)) {
+      if (last) last.layers |= bit
+      return
+    }
+    draft.userTurnIds.add(key)
+    if (draft.userTurnIds.size > 1000) deleteOldestKey(draft.userTurnIds)
+  }
+  const sameTurnCrossLayer = !!turn && last?.text === '' && last.turn === turn && !(last.layers & bit)
+  if (sameTurnCrossLayer) {
+    last.layers |= bit
+    return
+  }
+  const sameTurnDuplicate = !!turn && last?.text === '' && last.turn === turn && !id
+  if (sameTurnDuplicate) return
+  if (!id && !turn && last?.text === '' && !(last.layers & bit)) {
+    // 同一轮未结束时的跨层配对，或上一轮正常完成后缺少标识、无法区分补写与新发的跨层记录，均保持现状。
+    if (!draft.terminal || (draft.completion && !last.hasId && typeof last.turn !== 'string')) {
+      last.layers |= bit
+      return
+    }
+  }
+  delete draft.failure
+  openTurn(draft)
+  draft.turnStart = draft.steps.length
+  draft.codexLastUser = { text: '', layers: bit, hasId: !!id, ...(turn && { turn }) }
+}
+
 function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number, sequence: number, offset: number): void {
   const payload = record(value.payload) ?? value
   const kind = textOf(payload.type) || textOf(value.type)
@@ -627,6 +693,7 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
     draft.decisionPosition = offset
     draft.turnStart = draft.steps.length
     delete draft.failure
+    delete draft.codexLastUser
     clearUnacknowledgedQuestions(draft)
     openTurn(draft)
     draft.status = 'running'
@@ -639,13 +706,25 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
   if (carriesOn.has(kind) || (kind === 'error' && (payload.will_retry === true || payload.willRetry === true))
     || (kind === 'message' && textOf(payload.role) === 'assistant')) goOn(draft)
   if (kind === 'user_message' || kind === 'user') {
-    rememberUser(draft, firstFilled(key => blockText(payload[key]), ['message', 'content', 'text', 'text_elements']))
+    const text = firstFilled(key => blockText(payload[key]), ['message', 'content', 'text', 'text_elements'])
+    const hasImages = (Array.isArray(payload.images) && payload.images.length > 0) || (Array.isArray(payload.local_images) && payload.local_images.length > 0)
+    if (text.trim() !== '' || hasImages) {
+      draft.userStarted = true
+    }
+    if (text.trim() === '' && hasImages) {
+      reopenCodexImageInput(draft, value, payload)
+      draft.pendingApprovals.clear()
+      clearUnacknowledgedQuestions(draft)
+    }
+    rememberUser(draft, text)
     return
   }
   if (kind === 'item_completed') {
     const item = record(payload.item)
     if (item !== undefined && textOf(item.type) === 'UserMessage') {
-      rememberUser(draft, firstFilled(key => blockText(item[key]), ['content', 'text']))
+      const text = firstFilled(key => blockText(item[key]), ['content', 'text'])
+      if (text.trim() !== '') draft.userStarted = true
+      rememberUser(draft, text)
     }
     return
   }
@@ -654,6 +733,7 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
     const replies = questionReply(text)
     goOn(draft)
     if (replies) {
+      draft.userStarted = true
       rememberPrompt(draft, text)
       for (const reply of replies) {
         const item = parseJson(textOf(record(reply)?.questionItemId))
@@ -666,13 +746,17 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
       return
     }
     if (imageOnlyPrompt(payload)) {
+      draft.userStarted = true
       if (draft.hubDispatched) {
         draft.hubDispatched = false
         draft.decision = undefined
         draft.decisionPosition = offset
       }
+      reopenCodexImageInput(draft, value, payload)
       draft.pendingApprovals.clear()
       clearUnacknowledgedQuestions(draft)
+    } else if (text.trim() !== '') {
+      draft.userStarted = true
     }
     rememberUser(draft, text)
     return
@@ -683,28 +767,37 @@ function applyCodex(draft: LogDraft, value: Record<string, unknown>, at: number,
     return
   }
   const ended = ['task_complete', 'turn_complete', 'turn.completed', 'turn_aborted', 'shutdown'].includes(kind)
+  const reason = textOf(payload.reason)
+  const interrupted = /^(?:user_)?interrupt(?:ed)?$/iu.test(reason)
+  const abortedStatus = ['cancelled', 'canceled', 'interrupted', 'aborted'].includes(status)
   const exitFailed = typeof payload.exit_code === 'number' && payload.exit_code !== 0
   if (kind === 'turn.failed' || kind === 'turn_failed' || kind === 'error' || kind === 'turn_timeout'
-    || (ended && !/^(?:user_)?interrupt(?:ed)?$/u.test(textOf(payload.reason)) && (exitFailed || !!payload.error || ['error', 'failed', 'timeout', 'timed_out'].includes(status)
-      || /timeout|timed.out/iu.test(textOf(payload.reason))))) {
+    || (ended && !interrupted && !abortedStatus && (exitFailed || !!payload.error || ['error', 'failed', 'timeout', 'timed_out'].includes(status)
+      || /timeout|timed.out/iu.test(reason)))) {
     // 最后一段回复也在这条记录里，它不是报错，不拿来判断原因。
     failTurn(draft, at, offset, { codes: [kind, status, payload.code, payload.codex_error_info, payload.codexErrorInfo],
       errors: [payload.error, payload.message, payload.reason] })
     return
   }
+  const aborted = kind === 'turn_aborted' || (ended && kind !== 'shutdown' && (interrupted || abortedStatus))
+  if (aborted || kind === 'shutdown') {
+    clearUnacknowledgedQuestions(draft)
+    if (aborted) delete draft.failure
+    draft.decision = undefined
+    draft.terminal = true
+    draft.status = draft.failure || aborted ? 'error' : 'done'
+    // 做完后退出不改这一轮的结果，中途退出或被取消打断不算做完，并记下真实的结束时间。
+    if (aborted || draft.completion === undefined) {
+      draft.completion = null
+      if (draft.currentTimeRecorded) draft.endedAt = at
+      else delete draft.endedAt
+    }
+    if (aborted && kind !== 'turn_aborted') draft.turnStart = draft.steps.length
+    return
+  }
   if (kind === 'task_complete' || kind === 'turn_complete' || kind === 'turn.completed') {
     completeTurn(draft, at)
     draft.turnStart = draft.steps.length
-    return
-  }
-  if (kind === 'turn_aborted' || kind === 'shutdown') {
-    clearUnacknowledgedQuestions(draft)
-    if (kind === 'turn_aborted') delete draft.failure
-    draft.decision = undefined
-    draft.terminal = true
-    draft.status = draft.failure || kind === 'turn_aborted' ? 'error' : 'done'
-    // 做完后退出不改这一轮的结果，中途退出不算做完。
-    if (kind === 'turn_aborted' || draft.completion === undefined) draft.completion = null
     return
   }
   if (kind === 'exec_command_end' || kind === 'command_execution' || kind === 'CommandExecution') {
@@ -854,9 +947,14 @@ function applyAntigravity(draft: LogDraft, value: Record<string, unknown>, at: n
   if (antigravityUserInput(value)) {
     closeAntigravityQuestions(draft, indexed ? position : undefined)
     const humanText = typeof value.content === 'string' ? value.content.trim() : Array.isArray(value.content) ? value.content.map((item) => { const part = record(item); return part && (!part.type || ['text', 'input_text'].includes(textOf(part.type))) ? textOf(part.text) : '' }).join('\n').trim() : ''
+    const hasMedia = Array.isArray(value.content) && value.content.some(item => record(item) !== undefined)
+    const hasInput = humanText !== '' || hasMedia
+    if (hasInput) draft.userStarted = true
     const key = Number.isSafeInteger(value.step_index) ? `step:${String(value.step_index)}` : `record:${sequence}`
-    if (humanText !== '' && !draft.userTurnIds.has(key)) {
-      if (chat?.role === 'user' && position >= (draft.decisionPosition ?? -1)) draft.hubDispatched = HUB_DISPATCH.test(humanText)
+    const replayed = draft.userTurnIds.has(key) || (origin !== undefined && origin.offset < offset)
+    if (hasInput && !replayed) {
+      if (humanText !== '' && chat?.role === 'user' && position >= (draft.decisionPosition ?? -1)) draft.hubDispatched = HUB_DISPATCH.test(humanText)
+      else if (humanText === '' && position >= (draft.decisionPosition ?? -1)) draft.hubDispatched = false
       draft.userTurnIds.add(key); draft.turnStart = draft.steps.length; openTurn(draft); delete draft.failure
       if (draft.userTurnIds.size > 1000) deleteOldestKey(draft.userTurnIds)
     }
@@ -911,7 +1009,26 @@ function applyAntigravity(draft: LogDraft, value: Record<string, unknown>, at: n
   }
 }
 
+/** 后台通知到达后系统补写的无回复占位记录：不开新回合、不记完成、不清待答、不解除等待。带错误标记的是真报错，不跳过。 */
+function isSyntheticPlaceholder(row: Record<string, unknown>): boolean {
+  if (row.type !== 'assistant' || row.isApiErrorMessage === true || textOf(row.error) !== '') return false
+  const message = record(row.message)
+  if (message?.model !== '<synthetic>') return false
+  const content = message.content
+  return !(Array.isArray(content) && content.some(item => textOf(record(item)?.type) === 'tool_use'))
+}
+
+/** 只有真实助手产出（非 synthetic、非报错，且含文字、思考或工具调用）才能在后台通知后重开回合。 */
+function hasRealClaudeAssistantContent(row: Record<string, unknown>): boolean {
+  if (row.type !== 'assistant' || row.isApiErrorMessage === true || textOf(row.error) !== '') return false
+  const message = record(row.message)
+  if (message?.model === '<synthetic>') return false
+  const content = message?.content
+  return Array.isArray(content) && content.some(block => ['thinking', 'tool_use', 'text'].includes(textOf(record(block)?.type)))
+}
+
 export function claudeTurnEnded(row: Record<string, unknown>) {
+  if (isSyntheticPlaceholder(row)) return false
   return row.type === 'result' || (row.type === 'system' && row.subtype === 'turn_duration') ||
     (row.type === 'assistant' && ['end_turn', 'stop_sequence', 'max_tokens', 'refusal'].includes(textOf(record(row.message)?.stop_reason)))
 }
@@ -920,7 +1037,8 @@ export function claudeTurnEnded(row: Record<string, unknown>) {
 export function claudeUserDispatch(value: Record<string, unknown>): boolean | undefined {
   if (value.type !== 'user' || value.isMeta || value.isCompactSummary) return
   const origin = record(value.origin)?.kind
-  if (origin === 'task-notification' || origin === 'peer') return
+  if (value.turnOrigin !== 'human' && origin !== 'human'
+    && (origin === 'task-notification' || origin === 'peer' || value.turnOrigin === 'task_notification' || value.turnOrigin === 'peer')) return
   const content = record(value.message)?.content
   const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []
   for (const item of blocks) {
@@ -942,15 +1060,36 @@ function claudeStartsWork(kind: unknown, content: unknown) {
 export const CLAUDE_WRAP_UP = 'mcp__ccd_turn__wrap_up'
 export const CLAUDE_PLAN = 'mcp__ccd_turn__update_plan'
 
-/** 步骤清单和收尾结果。清单分几次报：先整份，再逐步往下走；收尾时清单就算走完。 */
-export function observeClaudeProgress(draft: LogDraft, row: Record<string, unknown>, turn: ReturnType<typeof observeClaudeTurn>, offset: number) {
-  if (turn === 'replay' || draft.surface === 'subagent') return
+/** 步骤清单、后台等待和收尾结果。头、中、尾分段读与完整读共用这套规则。 */
+export function observeClaudeProgress(draft: LogDraft, row: Record<string, unknown>, turn: ReturnType<typeof observeClaudeTurn>, offset: number): { backgroundStarted: boolean; resumedFromWait: boolean } {
+  if (turn === 'replay' || draft.surface === 'subagent' || isSyntheticPlaceholder(row)) return { backgroundStarted: false, resumedFromWait: false }
   if (turn === 'user') {
     delete draft.recap
     delete draft.reply
     draft.planStale = true
+    if (draft.waitingAt !== undefined) {
+      delete draft.waitingAt
+      delete draft.waitingOffset
+      delete draft.backgroundBack
+      draft.terminal = false
+      delete draft.completion
+    }
   }
-  observeBackground(draft, row, offset)
+  const backgroundStarted = observeBackground(draft, row, offset)
+  if (backgroundStarted && draft.waitingAt !== undefined) {
+    delete draft.waitingAt
+    delete draft.waitingOffset
+    delete draft.backgroundBack
+    draft.terminal = false
+    delete draft.completion
+  }
+  let resumedFromWait = false
+  if (hasRealClaudeAssistantContent(row) && draft.waitingAt !== undefined) {
+    delete draft.waitingAt
+    delete draft.waitingOffset
+    delete draft.backgroundBack
+    resumedFromWait = true
+  }
   const message = record(row.message), content = message?.content
   // 系统替助手补的占位回复不是它说的话。
   if (row.type === 'assistant' && Array.isArray(content) && message?.model !== '<synthetic>') for (const block of content) {
@@ -964,7 +1103,12 @@ export function observeClaudeProgress(draft: LogDraft, row: Record<string, unkno
       delete draft.plan
       draft.recap = textOf(input?.recap).trim()
       // 只提问、没写结果的不算收尾，后台的活还在等。
-      if (draft.recap) delete draft.background
+      if (draft.recap) {
+        delete draft.background
+        delete draft.waitingAt
+        delete draft.waitingOffset
+        delete draft.backgroundBack
+      }
       draft.progressOffset = offset
     }
     if (block.name !== CLAUDE_PLAN || !input) continue
@@ -979,30 +1123,172 @@ export function observeClaudeProgress(draft: LogDraft, row: Record<string, unkno
       delete draft.recap
       draft.progressOffset = offset
     } else if (before) {
-      const finished = new Set<unknown>(Array.isArray(input.done) ? input.done : [])
+      const size = before.steps.length
+      const finished = new Set<number>()
+      if (Array.isArray(input.done)) for (const item of input.done) {
+        if (typeof item === 'number' && Number.isInteger(item) && item >= 1 && item <= size) finished.add(item)
+      }
       if (input.advance === true) finished.add(before.current + 1)
+      const validStart = typeof input.start === 'number' && Number.isInteger(input.start) && input.start >= 1 && input.start <= size ? input.start - 1 : undefined
+      // 空 done 或编号全无效时不视为有效推进，避免把换话题后已隐藏的旧清单误拉回来。
+      if (!finished.size && validStart === undefined) continue
       setPlan(draft, before.steps.map((step, index) => finished.has(index + 1) ? { ...step, done: true } : step),
-        typeof input.start === 'number' ? input.start - 1 : finished.has(before.current + 1) ? -1 : before.current, at, current => current === before.current)
+        validStart ?? (finished.has(before.current + 1) ? -1 : before.current), at, current => current === before.current)
     }
   }
   if (draft.planStale && claudeTurnEnded(row)) draft.planHidden = true
+  const failed = (row.type === 'result' && (row.is_error === true || textOf(row.subtype).startsWith('error')))
+    || (row.type === 'assistant' && (row.isApiErrorMessage === true || textOf(row.error) !== ''))
+  if (!failed && claudeTurnEnded(row) && draft.waitingAt === undefined && !draft.recap && draft.background?.size) {
+    draft.waitingAt = timeOf(rowTime(row), draft.lastActivity)
+    draft.waitingOffset = offset
+    draft.terminal = true
+    draft.completion ??= null
+  }
+  return { backgroundStarted, resumedFromWait }
 }
 
-/** 派到后台的命令和子代理，结束时会另来一条带同一编号的通知。 */
-function observeBackground(draft: LogDraft, row: Record<string, unknown>, offset: number) {
+/** 只有明确终态才解除后台等待，避免把 running 等中途状态当成结束。 */
+const BACKGROUND_DONE = new Set(['completed', 'failed', 'killed', 'stopped'])
+
+function combineNotificationText(content: unknown): string | undefined {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content) || content.length === 0) return undefined
+  const parts: string[] = []
+  for (const item of content) {
+    if (typeof item === 'string') {
+      parts.push(item)
+      continue
+    }
+    const block = record(item)
+    if (!block || (block.type !== undefined && block.type !== 'text') || typeof block.text !== 'string') return undefined
+    parts.push(block.text)
+  }
+  return parts.join('\n')
+}
+
+/** 校验整条消息是否全部由边界完整且无嵌套的 <task-notification> 块组成（user 来源允许尾随 <system-reminder> 段）。 */
+function extractNotificationBodies(text: string, allowTrailingReminder: boolean): string[] | undefined {
+  const bodies: string[] = []
+  let sawReminder = false
+  let pos = 0
+  const len = text.length
+  const readBlock = (tag: 'task-notification' | 'system-reminder'): string | undefined => {
+    const open = new RegExp(`^<${tag}(?:\\s[^<>]*)?>`, 'iu').exec(text.slice(pos))
+    if (!open) return undefined
+    const bodyStart = pos + open[0].length
+    const closeRe = new RegExp(`</${tag}>`, 'giu')
+    closeRe.lastIndex = bodyStart
+    const close = closeRe.exec(text)
+    if (!close) return undefined
+    const body = text.slice(bodyStart, close.index)
+    // 块内不允许再套同一种开标签。
+    if (new RegExp(`<${tag}(?:\\s|>)`, 'iu').test(body)) return undefined
+    pos = close.index + close[0].length
+    return body
+  }
+  while (pos < len) {
+    while (pos < len && /\s/u.test(text[pos]!)) pos++
+    if (pos >= len) break
+    if (!sawReminder) {
+      const body = readBlock('task-notification')
+      if (body !== undefined) {
+        bodies.push(body)
+        continue
+      }
+    }
+    if (allowTrailingReminder && bodies.length > 0) {
+      const reminder = readBlock('system-reminder')
+      if (reminder !== undefined) {
+        sawReminder = true
+        continue
+      }
+    }
+    return undefined
+  }
+  return bodies.length > 0 ? bodies : undefined
+}
+
+/** 只读 <task-notification> 自身顶层的 <task-id> 和 <status>，跳过 <result> 等子标签里的全部内容。 */
+function readTopLevelTaskStatus(body: string): { id?: string; status?: string } {
+  let id: string | undefined
+  let status: string | undefined
+  let pos = 0
+  const openRe = /<([A-Za-z][\w-]*)(?:\s[^<>]*)?(\/?)>/gu
+  while (pos < body.length) {
+    openRe.lastIndex = pos
+    const open = openRe.exec(body)
+    if (!open) break
+    const tag = open[1]!.toLowerCase()
+    const selfClosing = open[2] === '/'
+    const contentStart = open.index + open[0].length
+    if (selfClosing) {
+      pos = contentStart
+      continue
+    }
+    const pairRe = new RegExp(`<(/?)${tag}(?:\\s[^<>]*)?(\\/?)>`, 'giu')
+    pairRe.lastIndex = contentStart
+    let depth = 1
+    let closeStart = -1
+    let closeEnd = -1
+    let hit = pairRe.exec(body)
+    while (hit) {
+      if (hit[1] === '/') depth--
+      else if (hit[2] !== '/') depth++
+      if (depth === 0) {
+        closeStart = hit.index
+        closeEnd = hit.index + hit[0].length
+        break
+      }
+      hit = pairRe.exec(body)
+    }
+    if (closeStart < 0) break
+    const inner = body.slice(contentStart, closeStart)
+    pos = closeEnd
+    if (tag === 'task-id' && id === undefined && !inner.includes('<')) id = inner.trim()
+    else if (tag === 'status' && status === undefined && !inner.includes('<')) status = inner.trim().toLowerCase()
+  }
+  return { ...(id && { id }), ...(status && { status }) }
+}
+
+/** 派到后台的命令和子代理，结束时会另来一条带同一编号的通知。返回本条记录是否新派了后台任务。 */
+function observeBackground(draft: LogDraft, row: Record<string, unknown>, offset: number): boolean {
   const result = record(row.toolUseResult)
   const id = textOf(result?.backgroundTaskId) || (result?.status === 'async_launched' ? textOf(result.agentId) || textOf(result.taskId) : '')
-  if (id) (draft.background ??= new Map()).set(id, { at: timeOf(rowTime(row), Infinity), offset })
-  if (!draft.background?.size) return
-  const content = row.type === 'queue-operation' ? row.content : row.type === 'attachment' ? record(row.attachment)?.prompt : row.type === 'user' && record(row.origin)?.kind === 'task-notification' ? record(row.message)?.content : undefined
-  for (const block of Array.isArray(content) ? content : [content]) {
-    const text = typeof block === 'string' ? block : textOf(record(block)?.text)
-    // 正文里举例写到的不算，只认系统发的通知。
-    if (text.trimStart().startsWith('<task-notification>')) for (const [note] of text.matchAll(/<task-notification>[\s\S]*?<\/task-notification>/gu)) {
-      const done = /<task-id>([^<]+)<\/task-id>/u.exec(note)?.[1]
-      if (done && note.includes('<status>') && draft.background.delete(done) && draft.waitingAt !== undefined) draft.backgroundBack = true
-    }
+  const started = id !== ''
+  if (started) {
+    // 新后台任务启动后，上一轮 wrap_up 留下的小结失效，不能让本轮提前算完；没记启动时间存 0，发布时回退停下时间。
+    delete draft.recap
+    ;(draft.background ??= new Map()).set(id, { at: timeOf(rowTime(row), 0), offset })
   }
+  if (!draft.background?.size) return started
+  const originKind = record(row.origin)?.kind
+  // 真人来源优先，一律不当成系统后台通知。
+  if (row.turnOrigin === 'human' || originKind === 'human') return started
+  let content: unknown
+  let allowTrailingReminder = false
+  if (row.type === 'queue-operation' && (row.operation === 'enqueue' || row.operation === 'remove')) {
+    content = row.content
+  } else if (row.type === 'attachment') {
+    const att = record(row.attachment)
+    const attOrigin = record(att?.origin)?.kind
+    if (att?.type === 'queued_command' && attOrigin !== 'human' && (att.commandMode === 'task-notification' || attOrigin === 'task-notification')) {
+      content = att.prompt
+    }
+  } else if (row.type === 'user' && (row.turnOrigin === 'task_notification' || originKind === 'task-notification')) {
+    content = record(row.message)?.content
+    allowTrailingReminder = true
+  }
+  if (content === undefined) return started
+  const full = combineNotificationText(content)
+  if (full === undefined) return started
+  const bodies = extractNotificationBodies(full, allowTrailingReminder)
+  if (!bodies) return started
+  for (const body of bodies) {
+    const { id: done, status } = readTopLevelTaskStatus(body)
+    if (done && status && BACKGROUND_DONE.has(status) && draft.background.delete(done) && draft.waitingAt !== undefined) draft.backgroundBack = true
+  }
+  return started
 }
 /** 少数后台的活没有结束通知（比如一直开着的预览），过了这么久就不再当成在等它。 */
 const BACKGROUND_MS = 2 * 60 * 60_000
@@ -1081,6 +1367,13 @@ export function observeClaudeSource(sources: SourceDirectories, value: Record<st
 
 /** 完整解析与跳读共用相同的回合、回执和重放判定。 */
 export function observeClaudeTurn(state: LogDraft, value: Record<string, unknown>, offset: number): 'user' | 'replay' | undefined {
+  if (isSyntheticPlaceholder(value)) {
+    if (value.cwd !== undefined) {
+      state.cwd = textOf(value.cwd)
+      state.claudeCwdOffset = offset
+    }
+    return
+  }
   observeClaudeSource(state.sources, value, offset)
   if (value.cwd !== undefined) {
     state.cwd = textOf(value.cwd)
@@ -1188,7 +1481,8 @@ function applyClaude(draft: LogDraft, value: Record<string, unknown>, at: number
   const kind = textOf(value.type)
   if (kind === 'custom-title') lockTitle(draft, textOf(value.customTitle))
   const turn = observeClaudeTurn(draft, value, offset)
-  observeClaudeProgress(draft, value, turn, offset)
+  if (isSyntheticPlaceholder(value)) return
+  const { backgroundStarted, resumedFromWait } = observeClaudeProgress(draft, value, turn, offset)
   if (turn === 'replay') return
   const humanUser = turn === 'user'
   const messageId = textOf(message?.id)
@@ -1197,14 +1491,21 @@ function applyClaude(draft: LogDraft, value: Record<string, unknown>, at: number
     for (const [id, issue] of draft.pendingApprovals) if (issue.native?.kind === 'plan') draft.pendingApprovals.delete(id)
   }
   if (humanUser) {
+    draft.userStarted = true
     draft.decision = undefined
+    openTurn(draft); draft.turnStart = draft.steps.length; delete draft.failure
+  } else if (backgroundStarted && draft.terminal) {
+    // 无真人输入且日志缺少前置 tool_use 时，新后台任务回执也视为开启了新一轮。
     openTurn(draft); draft.turnStart = draft.steps.length; delete draft.failure
   }
   const ended = claudeTurnEnded(value)
   const apiError = kind === 'assistant' && (value.isApiErrorMessage === true || !!textOf(value.error))
-  // 桌面钩子或后续工具调用也能在没有新用户输入时开启回合。
-  // 后台的活回来后只说一句就结束的，也是新的一轮，完成时间按这句算。
-  if (draft.terminal && (!ended || draft.backgroundBack) && !(apiError && draft.failure) && claudeStartsWork(kind, content)) {
+  // 后台等待期间只有真实助手内容才重开回合；非等待状态仍允许桌面钩子或后续工具调用在无用户输入时开启回合。
+  if (resumedFromWait) {
+    openTurn(draft)
+    draft.turnStart = draft.steps.length
+    delete draft.failure
+  } else if (draft.waitingAt === undefined && draft.terminal && !ended && !(apiError && draft.failure) && claudeStartsWork(kind, content)) {
     openTurn(draft)
     draft.turnStart = draft.steps.length
     delete draft.failure
@@ -1376,17 +1677,32 @@ function recordDecision(draft: LogDraft, position: number, message: MonitorMessa
 
 function applyCodexUserTurn(draft: LogDraft, value: Record<string, unknown>, offset: number,
   match: ReturnType<CodexMessageOccurrences['observe']>) {
-  if (match?.role === 'user' && match.origin === offset && !isInternal(match.text)) {
-    draft.turnStart = draft.steps.length
-    if (!questionReply(match.text) && authoredByUser(record(value.payload) ?? {})) {
-      if (match.turn !== draft.codexUserTurn || (typeof match.turn === 'number' && draft.hubDispatched)) {
-        draft.hubDispatched = HUB_DISPATCH.test(match.text.trimStart())
-      }
-      draft.codexUserTurn = match.turn
-      goOn(draft)
-      draft.pendingApprovals.clear()
-      clearUnacknowledgedQuestions(draft)
+  if (!match || match.role !== 'user' || isInternal(match.text)) return
+  const payload = record(value.payload) ?? {}
+  const bit = codexLayerBit(value, payload)
+  if (match.origin !== offset) {
+    if (draft.codexLastUser && draft.codexLastUser.text === match.text) draft.codexLastUser.layers |= bit
+    return
+  }
+  draft.turnStart = draft.steps.length
+  if (!questionReply(match.text) && authoredByUser(payload)) {
+    const { id, turn } = codexRecordMeta(payload)
+    const last = draft.codexLastUser
+    // 上一轮正常完成后，若收到同正文、无 turn_id 与 id 且上一轮未写过本层的记录，分不清是补写还是重发，保持现状。
+    if (draft.completion && !id && !turn && typeof match.turn === 'number'
+      && last && !last.hasId && typeof last.turn !== 'string' && last.text === match.text && !(last.layers & bit)) {
+      last.layers |= bit
+      return
     }
+    if (match.turn !== draft.codexUserTurn || (typeof match.turn === 'number' && draft.hubDispatched)) {
+      draft.hubDispatched = HUB_DISPATCH.test(match.text.trimStart())
+    }
+    draft.codexUserTurn = match.turn
+    delete draft.failure
+    openTurn(draft)
+    draft.codexLastUser = { text: match.text, layers: bit, hasId: !!id, turn: turn || match.turn }
+    draft.pendingApprovals.clear()
+    clearUnacknowledgedQuestions(draft)
   }
 }
 
@@ -1431,6 +1747,7 @@ function recordAssistantReply(draft: LogDraft, value: Record<string, unknown>, s
   let content: unknown
   let id = ''
   if (draft.agent === 'claude' && value.type === 'assistant') {
+    if (isSyntheticPlaceholder(value)) return
     content = message?.content; id = textOf(value.uuid) || textOf(message?.id)
   } else if (draft.agent === 'antigravity' && value.source === 'MODEL' && ['PLANNER_RESPONSE', 'ASSISTANT', 'MESSAGE'].includes(textOf(value.type).toUpperCase())) {
     content = value.content; id = Number.isSafeInteger(value.step_index) ? `step:${String(value.step_index)}` : ''
@@ -1521,7 +1838,8 @@ export function ingestRecord(draft: LogDraft, line: string, now: number, offset:
   draft.currentTimeRecorded = recordedAt > 0
   if (recordedAt > draft.lastRecordedAt && recordedAt <= now) draft.lastRecordedAt = recordedAt
   const at = timeOf(rawTime, draft.agent === 'claude' ? draft.lastActivity : now)
-  const validActivity = draft.agent !== 'claude' || value.type === 'user' || value.type === 'assistant' || value.type === 'result' || value.type === 'api-request'
+  const validActivity = draft.agent !== 'claude'
+    || (!isSyntheticPlaceholder(value) && (value.type === 'user' || value.type === 'assistant' || value.type === 'result' || value.type === 'api-request'))
   const kind = textOf(record(value.payload)?.type || value.type)
   const workRecord = draft.agent === 'claude' ? validActivity
     : draft.agent === 'antigravity' ? !!(value.source || value.tool_calls || value.toolCalls || value.status === 'RUNNING')
@@ -1575,6 +1893,21 @@ export function scopedSessionId(draft: LogDraft, uuid: string): string {
   return JSON.stringify([root, uuid])
 }
 
+/** 两小时显示期限按还没回来的后台任务里最晚启动的算；没记启动时间或已全部回来未重开时按停下时间算。 */
+function backgroundWaitingUntil(draft: LogDraft): number {
+  if (draft.replaying || draft.waitingAt === undefined) return 0
+  let base = -Infinity
+  if (draft.background?.size) {
+    for (const task of draft.background.values()) {
+      const started = task.at > 0 ? task.at : draft.waitingAt
+      if (started > base) base = started
+    }
+  } else {
+    base = draft.waitingAt
+  }
+  return base + BACKGROUND_MS
+}
+
 /**
  * Publish drafts, nesting Codex subagents by their meta id.
  * @param drafts - one per log file.
@@ -1620,11 +1953,12 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
       [...approvals, ...(draft.failure ? [draft.failure] : [])].sort((a, b) => b.at - a.at), previous?.session.attentions)
     const attention = attentions[0]
     const recap = draft.recap || (draft.completion && draft.reply ? firstLine(draft.reply) : undefined)
-    const waitingUntil = draft.replaying ? 0 : (draft.waitingAt ?? -Infinity) + BACKGROUND_MS
+    const waitingUntil = backgroundWaitingUntil(draft)
     expires(waitingUntil)
     const next: MonitorSession = {
       id: draft.id,
       ...(draft.successAt !== undefined && { successAt: draft.successAt }),
+      ...(draft.terminal && !draft.replaying && draft.endedAt !== undefined && { endedAt: draft.endedAt }),
       ...(draft.completion && !draft.replaying && { completion: draft.completion }),
       ...(draft.logVersion && { logVersion: draft.logVersion }),
       agent: draft.agent,
@@ -1639,6 +1973,8 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
       prompt: draft.prompt,
       ...(draft.plan && !draft.replaying && !draft.planHidden && { plan: draft.plan }),
       ...(waitingUntil > now && { background: true as const }),
+      ...(draft.waitingAt !== undefined && !draft.replaying && { backgroundPending: true as const }),
+      ...(draft.userStarted && { userStarted: true as const }),
       ...(recap && !draft.replaying && { recap }),
       ...(draft.hubDispatched && { hubDispatched: true }),
       ...((draft.agSteps?.nonInteractive ?? draft.nonInteractive) && { nonInteractive: true }),

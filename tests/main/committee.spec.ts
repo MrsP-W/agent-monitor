@@ -1890,6 +1890,61 @@ it('项目不建到立项记录目录里；以前建进去的，那份立项删�
   expect(await readdir(join(store, id))).toContain('记账本')
 })
 
+it('删立项前查深层 .git（目录或文件）、任意立项已批准或退回目录及不可读子目录，普通立项仍可删', async () => {
+  // 1. 普通搁置立项照常可删；深层子目录存在无 monitor-case 标记的 .git 目录 → 不删。
+  {
+    const { c, id, store } = await building()
+    expect(await c.shelve(id)).toBe(true)
+    await mkdir(join(store, id, 'work', '某项目', '.git'), { recursive: true })
+    expect(await c.drop(id, true)).toBe(false)
+    expect(await readdir(join(store, id, 'work'))).toContain('某项目')
+    await rm(join(store, id, 'work', '某项目'), { recursive: true, force: true })
+    expect(await c.drop(id, true)).toBe(true)
+  }
+  // 2. 深层子目录存在 .git 文件（如 worktree）→ 不删。
+  {
+    const { c, id, store } = await building()
+    expect(await c.shelve(id)).toBe(true)
+    await mkdir(join(store, id, 'work', '子副本'), { recursive: true })
+    await writeFile(join(store, id, 'work', '子副本', '.git'), 'gitdir: /somewhere/else\n')
+    expect(await c.drop(id, true)).toBe(false)
+    expect(await readdir(join(store, id, 'work'))).toContain('子副本')
+  }
+  // 3. 子目录不可读（目录读不全）→ 不删。
+  {
+    const { c, id, store } = await building()
+    expect(await c.shelve(id)).toBe(true)
+    const locked = join(store, id, 'work', '无权限')
+    await mkdir(locked, { recursive: true })
+    await chmod(locked, 0o000)
+    try {
+      expect(await c.drop(id, true)).toBe(false)
+      expect(await readdir(join(store, id, 'work'))).toContain('无权限')
+    } finally {
+      await chmod(locked, 0o700)
+    }
+  }
+  // 4. 任何立项的 approved.dir 或 returnedDirs 落在该目录内（即使还没有 .git）→ 不删。
+  for (const field of ['approved', 'returnedDirs'] as const) {
+    const { c, id: targetId, store, start, wait } = await building()
+    const otherId = (await c.begin('另一份立项', []))!
+    await wait(otherId, 'ready')
+    expect(await c.shelve(targetId)).toBe(true)
+    const insideDir = join(store, targetId, 'work', '项目文件夹')
+    await mkdir(insideDir, { recursive: true })
+    await c.shutdown()
+    const otherFile = join(store, otherId, 'case.json')
+    const saved = JSON.parse(await readFile(otherFile, 'utf8'))
+    if (field === 'approved') saved.approved = { name: '项目文件夹', dir: insideDir, at: Date.now(), release: 'ask' }
+    else saved.returnedDirs = [insideDir]
+    await writeFile(otherFile, JSON.stringify(saved))
+    const next = start()
+    expect(await next.drop(targetId, true), field).toBe(false)
+    expect(await readdir(join(store, targetId, 'work'))).toContain('项目文件夹')
+    await next.shutdown()
+  }
+})
+
 it('项目文件夹被删掉以后：页面读得到，能用原名重新批准、新建一个，上线办法还记得', async () => {
   const { c, id, name, dir, wait, start, findSession, state } = await building()
   expect(await c.approve(id, name, dirname(dir), 'local')).toBe(true)

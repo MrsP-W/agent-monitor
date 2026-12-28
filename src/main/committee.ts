@@ -1,8 +1,8 @@
 import { compareWaitingOrder } from '../shared/waiting-order.ts'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { access, constants, copyFile, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, sep } from 'node:path'
+import { access, constants, copyFile, mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
 import { docsNewer, invalidReview, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, releases, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
@@ -59,6 +59,48 @@ interface Saved extends Omit<CommitteeCase, 'merger' | 'views'> {
   /** 当前等待轮次标记与进入等待的时间，用于各入口统一按等得最久排序。 */
   waitingRound?: string
   waitingAt?: number
+}
+
+/** 解析路径的规范实路径；目标或尾部子目录不存在时沿最近存在的祖先解析，避免 macOS 符号链接前缀失配。 */
+async function canonicalPath(target: string): Promise<string> {
+  let current = resolve(target)
+  const tail: string[] = []
+  while (true) {
+    try {
+      const real = await realpath(current)
+      return tail.length ? join(real, ...tail.reverse()) : real
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return resolve(target)
+      tail.push(basename(current))
+      current = parent
+    }
+  }
+}
+
+function pathInside(parent: string, target: string): boolean {
+  const rel = relative(parent, target)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+/** 递归检查立项记录目录：任意深度存在 .git（文件、目录或链接）或任一目录读不全时返回 true，阻止删除。 */
+async function hasGitOrUnreadable(root: string): Promise<boolean> {
+  const stack = [root]
+  while (stack.length) {
+    const current = stack.pop()!
+    let entries
+    try {
+      entries = await readdir(current, { withFileTypes: true })
+    } catch (error) {
+      if (current === root && (error as NodeJS.ErrnoException)?.code === 'ENOENT') return false
+      return true
+    }
+    for (const entry of entries) {
+      if (entry.name === '.git') return true
+      if (entry.isDirectory()) stack.push(join(current, entry.name))
+    }
+  }
+  return false
 }
 
 /** 项目文件夹被删掉或移走了。上一层也不在的多半是硬盘没插，不算。 */
@@ -985,17 +1027,33 @@ export class Committee {
     }, false)
   }
 
+  private async hasProtectedProjectDir(dir: string): Promise<boolean> {
+    const dirAbs = resolve(dir)
+    const dirReal = await canonicalPath(dirAbs)
+    for (const other of this.items.values()) {
+      const dirs = [other.approved?.dir, ...(other.returnedDirs ?? [])]
+      for (const candidate of dirs) {
+        if (!candidate) continue
+        const candidateAbs = resolve(candidate)
+        if (pathInside(dirAbs, candidateAbs)) return true
+        if (pathInside(dirReal, await canonicalPath(candidateAbs))) return true
+      }
+    }
+    return false
+  }
+
   /** shelved 是删已搁置的，不带是取消正在立项的；点的时候和现在不是同一种就不删。 */
   drop(id: unknown, shelved: unknown = false) {
     return this.serial(async () => {
       const item = uuid(id) && this.items.get(id)
       if (!item || !(shelved === true ? item.stage === 'shelved' && !item.revising : shelved === false && canAddNote(item.stage))) return false
-      // 以前有可能把项目建在记录目录里，有就不删。
-      for (const name of await readdir(this.dir(item))) if (await stat(join(this.dir(item), name, '.git', 'monitor-case')).then(() => true, () => false)) return false
+      // 目录内任意深度有 .git、目录读不全、或有立项已批准/退回保留的项目路径落入此目录时，绝不删除。
+      const dir = this.dir(item)
+      if (await hasGitOrUnreadable(dir) || await this.hasProtectedProjectDir(dir)) return false
       this.stopResearch(item.id)
       await this.jobs.get(item.id)?.stop()
       this.jobs.delete(item.id)
-      await recordWrites.write(() => rm(this.dir(item), { recursive: true, force: true }))
+      await recordWrites.write(() => rm(dir, { recursive: true, force: true }))
       this.items.delete(item.id)
       this.schedule()
       this.options.changed()

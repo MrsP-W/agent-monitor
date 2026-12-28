@@ -250,7 +250,7 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
       })
       const hiddenStoppedIds = new Set(hidden.filter((point): point is Extract<StuckPoint, { kind: 'stopped' }> => point.kind === 'stopped').map(point => point.session.id))
       const completions = [
-        ...finishedSessions(snapshot.sessions, unfinishedSessions(ranked, requests.waitingMessages, snapshot.resumeTasks), now - COMPLETION_WINDOW_MS, now)
+        ...finishedSessions(snapshot.sessions, unfinishedSessions(ranked, requests.waitingMessages, snapshot.resumeTasks), now - COMPLETION_WINDOW_MS, now, undefined, snapshot.failedSessionIds)
           .map(({ session, completion }) => ({
             sessionId: session.id,
             source: session.agent,

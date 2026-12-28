@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useForeground } from '../foreground.ts'
 import type { MonitorSession, MonitorSnapshot } from './model.ts'
-import { finishedSessions, unfinishedSessions } from './finished.ts'
+import { finishedSessions, unfinishedSessions, type FailedSessionIds } from './finished.ts'
 import type { sessionIssues, StuckPoint } from './stuck.ts'
 
 /** 离开不到 10 分钟不汇总，来回切窗口时不打扰。 */
@@ -64,7 +64,8 @@ export type AwayItem = { key: string; state: 'waiting' | 'error' | 'done'; at: n
 
 /** 离开期间新出现、现在仍然成立的事。一个会话只列一次，先待答，再出错，最后做完。 */
 export function awayItems(period: AwayPeriod, sessions: readonly MonitorSession[], points: readonly StuckPoint[],
-  issues: ReturnType<typeof sessionIssues>, waiting: Parameters<typeof unfinishedSessions>[1], tasks: MonitorSnapshot['resumeTasks'], now: number): AwayItem[] {
+  issues: ReturnType<typeof sessionIssues>, waiting: Parameters<typeof unfinishedSessions>[1], tasks: MonitorSnapshot['resumeTasks'], now: number,
+  failedSessionIds?: FailedSessionIds | undefined): AwayItem[] {
   const items: AwayItem[] = []
   const seen = new Set<string>()
   const add = (item: AwayItem) => {
@@ -74,6 +75,6 @@ export function awayItems(period: AwayPeriod, sessions: readonly MonitorSession[
   }
   for (const point of points) if (point.at !== null) add({ key: point.key, state: 'waiting', at: point.at, point, ...(point.session && { session: point.session }) })
   for (const { session, issue } of issues) if (issue.kind === 'error' && issue.timeRecorded !== false) add({ key: 'error:' + session.id, state: 'error', at: issue.at, session })
-  for (const { session, completion } of finishedSessions(sessions, unfinishedSessions(issues, waiting, tasks), period[0]?.from ?? now, now)) add({ key: 'done:' + session.id, state: 'done', at: completion.at, session })
+  for (const { session, completion } of finishedSessions(sessions, unfinishedSessions(issues, waiting, tasks), period[0]?.from ?? now, now, undefined, failedSessionIds)) add({ key: 'done:' + session.id, state: 'done', at: completion.at, session })
   return items
 }

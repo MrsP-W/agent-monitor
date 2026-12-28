@@ -491,6 +491,7 @@ export function withoutAttachmentHeader(text: string): string {
 
 function isClaudeNotification(text: string, turnOrigin: unknown, originKind: unknown): boolean {
   if (CONTINUED.test(text)) return false
+  if (turnOrigin === 'human' || originKind === 'human') return false
   if (turnOrigin !== undefined && turnOrigin !== '') return typeof turnOrigin === 'string' && notificationOrigins.has(turnOrigin)
   if (originKind === 'task-notification' || originKind === 'peer' || CLAUDE_NOTIFICATION.test(text)) return true
   if (LEADING.exec(text)?.[1]?.toLowerCase() !== 'system-reminder') return false

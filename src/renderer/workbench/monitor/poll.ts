@@ -39,7 +39,7 @@ function ingestMiddleLine(draft: LogDraft, line: string, offset: number, now: nu
   if (draft.agent === 'codex') return ingestCodexHistoryLine(draft, line, offset, now, false)
   if (gap >= 0 && (draft.claudeCwdOffset ?? -1) <= gap) draft.sources.gap()
   const trackingTurn = draft.claudeNextStep && draft.claudeNextStep.nextTurnOffset === undefined
-  if (!trackingTurn && !line.includes('"user"') && !line.includes('"cwd"') && !line.includes('"message"') && !line.includes('"entrypoint"') && !line.includes(CLAUDE_WRAP_UP) && !line.includes(CLAUDE_PLAN) && !line.includes('<task-id>') && !/"isSidechain"\s*:\s*true/u.test(line)) return
+  if (!trackingTurn && !line.includes('"user"') && !line.includes('"cwd"') && !line.includes('"message"') && !line.includes('"entrypoint"') && !line.includes(CLAUDE_WRAP_UP) && !line.includes(CLAUDE_PLAN) && !line.includes('<task-id>') && !line.includes('<task-notification') && !line.includes('"toolUseResult"') && !line.includes('"result"') && !line.includes('"turn_duration"') && !/"isSidechain"\s*:\s*true/u.test(line)) return
   let row
   try { row = JSON.parse(line) } catch { return }
   if (row) observeClaudeProgress(draft, row, observeClaudeTurn(draft, row, offset), offset)
@@ -53,6 +53,11 @@ function applyClaudeGap(draft: LogDraft, gap: number) {
   if (draft.claudeNextStep && draft.claudeNextStep.offset < gap) delete draft.claudeNextStep
   if ((draft.progressOffset ?? gap) < gap) { delete draft.plan; delete draft.recap }
   for (const [id, task] of draft.background ?? []) if (task.offset < gap) draft.background!.delete(id)
+  if ((draft.waitingOffset ?? -1) < gap && !draft.background?.size) {
+    delete draft.waitingAt
+    delete draft.waitingOffset
+    delete draft.backgroundBack
+  }
   if ((draft.claudeUserOffset ?? -1) <= gap) {
     draft.claudeTurnUnconfirmed = true
     delete draft.hubDispatched
@@ -298,8 +303,13 @@ export async function pollMonitor(
               delete draft.claudeNextStep
               // 中段还没读，开头的清单可能早就翻篇了，读完再说。
               delete draft.plan
+              delete draft.planStale
+              delete draft.planHidden
               delete draft.recap
               delete draft.background
+              delete draft.waitingAt
+              delete draft.waitingOffset
+              delete draft.backgroundBack
               draft.sources.gap()
             }
           }

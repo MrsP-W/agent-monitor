@@ -135,12 +135,18 @@ export interface MonitorSession {
   /** Changes observed after the transcript was first discovered. */
   readonly liveActivityCount?: number
   readonly successAt?: number
+  /** 最近一轮明确结束的时间（正常完成、失败、中止或退出），供子任务判定是否早于主对话停下。 */
+  readonly endedAt?: number
   /** 最近一轮正常结束的时间和目录。在跑、中止、失败、拒答或截断时没有。 */
   readonly completion?: { readonly at: number; readonly sourceCwd?: string }
   /** 助手自己列的步骤清单，还没走完时才有；current 是手上这一步，at 是从几点开始的，没记时间时是 0。 */
   readonly plan?: { readonly steps: readonly { readonly text: string; readonly done: boolean }[]; readonly current: number; readonly at: number }
-  /** 停下来等派到后台的活，这时不带 completion。 */
+  /** 停下来等派到后台的活，两小时内显示「在等后台的活」，这时不带 completion。 */
   readonly background?: true
+  /** 派到后台的活还没回来（不受两小时显示时限影响），用于保持未完成并在进度列表里继续列为停着。 */
+  readonly backgroundPending?: true
+  /** 已有真实用户输入（含仅发图片）开过工，供进度列表区分真正开工的会话与空壳日志。 */
+  readonly userStarted?: true
   /** 这一轮的结果：助手收尾时报的小结，没写时是最后那段话的头一行。他下一次说话前都算数。 */
   readonly recap?: string
   readonly activityAt?: number

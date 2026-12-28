@@ -57,30 +57,80 @@ export function unfinishedSessions(issues: ReturnType<typeof sessionIssues>, wai
 const CHILD_QUIET_MS = 2 * 60 * 60_000
 export const activeAt = (session: MonitorSession) => session.activityAt || session.lastRecordedAt || session.startedAt
 
-/** 主对话等着的子任务。busy：还在跑的，和最近一次动静；unsettled：主对话停下后，有子任务没正常做完（出错、被打断或没了动静）。 */
-export function childWork(sessions: readonly MonitorSession[], now: number): { busy: ReadonlyMap<string, number>; unsettled: ReadonlySet<string> } {
-  const byId = new Map(sessions.map(session => [session.id, session])), busy = new Map<string, number>(), unsettled = new Set<string>()
+export type FailedSessionIds = ReadonlySet<string> | readonly string[]
+const toIdSet = (ids?: FailedSessionIds): ReadonlySet<string> | undefined =>
+  !ids ? undefined : 'has' in ids ? (ids.size ? ids : undefined) : ids.length ? new Set(ids) : undefined
+
+/** 主对话等着的子任务。busy：还在跑的，和最近一次动静；unsettled：子任务没正常做完或本轮读取失败/未读完；completed：正常做完子任务的最晚完成时间。 */
+export function childWork(sessions: readonly MonitorSession[], now: number, failedSessionIds?: FailedSessionIds): {
+  busy: ReadonlyMap<string, number>
+  unsettled: ReadonlySet<string>
+  completed: ReadonlyMap<string, number>
+} {
+  const byId = new Map(sessions.map(session => [session.id, session]))
+  const failed = toIdSet(failedSessionIds)
+  const busy = new Map<string, number>(), unsettled = new Set<string>(), completed = new Map<string, number>()
   for (const child of sessions) {
     if (!child.parentId) continue
-    const at = activeAt(child), succeeded = !!child.completion || (child.surface === 'exec' && child.successAt !== undefined)
-    const running = logRunning(child, now) || (child.agent === 'codex' && child.openTurnStart !== undefined && !succeeded && child.status !== 'error' && at > now - CHILD_QUIET_MS)
-    if (!running && succeeded) continue
+    const at = activeAt(child)
+    const ended = child.openTurnStart === undefined
+    const unreadable = failed?.has(child.id) === true
+    const completedAt = !unreadable && ended
+      ? (child.completion?.at ?? (child.surface === 'exec' && child.status === 'done' ? child.successAt : undefined))
+      : undefined
+    const succeeded = completedAt !== undefined && Number.isFinite(completedAt) && completedAt > 0
+    const running = logRunning(child, now) || (child.agent === 'codex' && !ended && at > now - CHILD_QUIET_MS)
+    // Claude 的子任务由主对话后台记录管，非运行且未正常结束（如被打断的同步子任务）不卡住主对话；但本轮读取失败或没读完的不能放行。
+    if (!unreadable && !running && !succeeded && child.agent === 'claude') continue
+    const endedAt = child.endedAt !== undefined && Number.isFinite(child.endedAt) && child.endedAt > 0 ? child.endedAt : undefined
     const seen = new Set<string>()
     for (let id: string | undefined = child.parentId; id && !seen.has(id); id = byId.get(id)?.parentId) {
       seen.add(id)
       if (running) busy.set(id, Math.max(busy.get(id) ?? 0, at))
-      else if (at > (byId.get(id)?.completion?.at ?? Infinity)) unsettled.add(id)
+      else if (succeeded) completed.set(id, Math.max(completed.get(id) ?? 0, completedAt))
+      else if (unreadable) unsettled.add(id)
+      else {
+        // 子任务非正常结束时，只有「有明确结束时间，且明确早于主对话停下」才放行；缺时间、未结束、或同一刻均算没收好。
+        const parentAt = byId.get(id)?.completion?.at
+        if (!ended || endedAt === undefined || parentAt === undefined || !Number.isFinite(parentAt) || endedAt >= parentAt) unsettled.add(id)
+      }
     }
   }
-  return { busy, unsettled }
+  return { busy, unsettled, completed }
 }
 
-/** 从 since 起正常结束一轮、子任务也都回来了的交互会话，新的在前。「做完了」的通知、离开后的汇总和进度用同一条规则。 */
-export function finishedSessions(sessions: readonly MonitorSession[], unfinished: ReadonlySet<string>, since: number, now: number, children = childWork(sessions, now)) {
+/** 唯一完成判断：通知、离开汇总、进度和调度中心共用。清单没走完、等后台、子任务未收好或本轮读失败均不算做完。 */
+export function finishedCompletion(
+  session: MonitorSession,
+  unfinished: ReadonlySet<string>,
+  now: number,
+  children: ReturnType<typeof childWork>,
+  failedSessionIds?: FailedSessionIds,
+): MonitorSession['completion'] | undefined {
+  const { completion } = session
+  if (!completion || !Number.isFinite(completion.at) || completion.at <= 0) return undefined
+  if (session.plan || session.background || session.backgroundPending) return undefined
+  if (!isInteractiveMainSession(session)) return undefined
+  const failed = toIdSet(failedSessionIds)
+  if (failed?.has(session.id) || unfinished.has(session.id) || children.busy.has(session.id) || children.unsettled.has(session.id) || currentSessionIssues(session, now).length || logRunning(session, now)) return undefined
+  const at = Math.max(completion.at, children.completed.get(session.id) ?? 0)
+  return at > completion.at ? { ...completion, at } : completion
+}
+
+/** 从 since 起正常结束一轮、子任务也都回来了的交互会话，新的在前。「做完了」的通知、离开后的汇总、进度和调度中心用同一条规则。 */
+export function finishedSessions(
+  sessions: readonly MonitorSession[],
+  unfinished: ReadonlySet<string>,
+  since: number,
+  now: number,
+  children?: ReturnType<typeof childWork>,
+  failedSessionIds?: FailedSessionIds,
+) {
+  const failed = toIdSet(failedSessionIds)
+  const work = children ?? childWork(sessions, now, failed)
   return sessions.flatMap(session => {
-    const { completion } = session
-    if (!completion || !Number.isFinite(completion.at) || completion.at <= 0 || completion.at < since) return []
-    if (!isInteractiveMainSession(session)) return []
-    return !unfinished.has(session.id) && !children.busy.has(session.id) && !children.unsettled.has(session.id) && !currentSessionIssues(session, now).length && !logRunning(session, now) ? [{ session, completion }] : []
+    const completion = finishedCompletion(session, unfinished, now, work, failed)
+    if (!completion || completion.at < since) return []
+    return [{ session, completion }]
   }).sort((a, b) => b.completion.at - a.completion.at)
 }
