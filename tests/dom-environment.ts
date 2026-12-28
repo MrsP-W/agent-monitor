@@ -45,3 +45,6 @@ afterAll(() => {
   if (original === undefined) Reflect.deleteProperty(globalThis, 'ResizeObserver')
   else Object.defineProperty(globalThis, 'ResizeObserver', original)
 })
+
+// 右下那张卡默认看进度。多数界面测试查的是事件，先替它们选好「事件」；要测进度的自己改回来。
+if (typeof window !== 'undefined') beforeEach(() => { localStorage.setItem('dsh-monitor-side-view', 'events') })

@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Codex、Claude Code 和 Antigravity 放在一个窗口里：各家在干什么、还剩多少额度、哪些会话在等你，一眼就能看到。有新项目的想法，也可以先在这里评估立项，再交给 Claude 去做。当前版本为 8.1.2。
+Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Codex、Claude Code 和 Antigravity 放在一个窗口里：各家在干什么、还剩多少额度、哪些会话在等你，一眼就能看到。有新项目的想法，也可以先在这里评估立项，再交给 Claude 去做。当前版本为 8.2.0。
 
 ![总览：左边额度，中间对话，右边动态](docs/images/overview.png)
 
@@ -13,6 +13,7 @@ Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Code
 - 把等你处理的事集中起来。选择题、计划确认、回合末提问、中途停下的会话和等你动手的立项统一计入菜单栏的「等你处理」，等得最久的排最前；点原生卡会尝试跳回原会话：系统「终端」能切到对应标签页，其他终端软件和 Antigravity 只能把应用带到最前面。出错的会话单列到菜单栏的「关注」，点了在监控台里查看。
 - 任务中途停下时通知你，默认开着；做完时也可以通知，还可以开机自动打开，只待在菜单栏，这两项默认关着，在设置里打开。
 - 离开一阵再回来，先列出这段时间里哪些会话在等你、出错了、做完了，点一条就看那个会话。
+- 总览里的「进度」列出每个对话做到第几步、哪些等你定、今天做完了什么，不用逐个打开去问。
 - 「项目用量」画出近 7 天每天用了多少，并按项目和会话列出今天和近 7 天的用量，看得出花在哪里。
 - 立项：在「调度」里写下想法，回答最多三个问题，三家助手分别评估，合成一份立项书，写清要不要做、多久做完、每月花多少、分几个阶段。意见不同的地方由你选，也可以提出修改。
 - 评估前可以请 Gemini 上网查资料，要查的问题先给你确认，也可以不查。这一步要另装「Gemini 提问助手」。
@@ -74,9 +75,9 @@ pnpm build
 pnpm install-app
 ```
 
-成品在 `out/8.1.2/Agent 监控台.app`。`pnpm install-app` 安装并打开应用，在 `/Applications/.agent-monitor-backups/` 保留最近 3 份旧版；无法确认新版启动成功时，会恢复安装前的状态。`pnpm install-app --rollback` 装回最近一份旧版。走代理时运行 `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`，否则可能一直挂着。
+成品在 `out/8.2.0/Agent 监控台.app`。`pnpm install-app` 安装并打开应用，在 `/Applications/.agent-monitor-backups/` 保留最近 3 份旧版；无法确认新版启动成功时，会恢复安装前的状态。`pnpm install-app --rollback` 装回最近一份旧版。走代理时运行 `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`，否则可能一直挂着。
 
-比对同一版本的两个成品可运行 `pnpm check "out/8.1.2/Agent 监控台.app" "<另一个 8.1.2 成品>"`。第一个路径为待检包，第二个为参考包，两者版本必须相同。
+比对同一版本的两个成品可运行 `pnpm check "out/8.2.0/Agent 监控台.app" "<另一个 8.2.0 成品>"`。第一个路径为待检包，第二个为参考包，两者版本必须相同。
 
 ## 接入别的助手
 

@@ -6,7 +6,7 @@ import type { MonitorAgent, MonitorBridge, MonitorLog, MonitorSnapshot, MonitorS
 import { EMPTY_MONITOR, MONITOR_FILE_MAX, MONITOR_READ_MAX } from './model.ts'
 import { initialWindow, lineBreak, listedReader, MiddleScan, readWindowLines, type LogText, type WindowLines } from './tail.ts'
 import type { CodexMessageOccurrences } from './codex-conversation.ts'
-import { CLAUDE_WRAP_UP, observeClaudeTurn, ingestCodexHistoryLine, createDraft, ingestLines, publishDrafts, quotaSampleTime, scopedSessionId, type LogDraft } from './parse.ts'
+import { CLAUDE_PLAN, CLAUDE_WRAP_UP, observeClaudeProgress, observeClaudeTurn, ingestCodexHistoryLine, createDraft, ingestLines, publishDrafts, quotaSampleTime, scopedSessionId, type LogDraft } from './parse.ts'
 
 export interface CodexWindowHistory {
   size: number
@@ -39,10 +39,10 @@ function ingestMiddleLine(draft: LogDraft, line: string, offset: number, now: nu
   if (draft.agent === 'codex') return ingestCodexHistoryLine(draft, line, offset, now, false)
   if (gap >= 0 && (draft.claudeCwdOffset ?? -1) <= gap) draft.sources.gap()
   const trackingTurn = draft.claudeNextStep && draft.claudeNextStep.nextTurnOffset === undefined
-  if (!trackingTurn && !line.includes('"user"') && !line.includes('"cwd"') && !line.includes('"message"') && !line.includes('"entrypoint"') && !line.includes(CLAUDE_WRAP_UP) && !/"isSidechain"\s*:\s*true/u.test(line)) return
+  if (!trackingTurn && !line.includes('"user"') && !line.includes('"cwd"') && !line.includes('"message"') && !line.includes('"entrypoint"') && !line.includes(CLAUDE_WRAP_UP) && !line.includes(CLAUDE_PLAN) && !/"isSidechain"\s*:\s*true/u.test(line)) return
   let row
   try { row = JSON.parse(line) } catch { return }
-  if (row) observeClaudeTurn(draft, row, offset)
+  if (row) observeClaudeProgress(draft, row, observeClaudeTurn(draft, row, offset), offset)
 }
 
 function applyClaudeGap(draft: LogDraft, gap: number) {
@@ -51,6 +51,7 @@ function applyClaudeGap(draft: LogDraft, gap: number) {
   delete draft.published
   if (draft.surface !== 'subagent') draft.claudeSurfaceUnconfirmed = true
   if (draft.claudeNextStep && draft.claudeNextStep.offset < gap) delete draft.claudeNextStep
+  if ((draft.progressOffset ?? gap) < gap) { delete draft.plan; delete draft.recap }
   if ((draft.claudeUserOffset ?? -1) <= gap) {
     draft.claudeTurnUnconfirmed = true
     delete draft.hubDispatched

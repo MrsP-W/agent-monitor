@@ -43,6 +43,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   localStorage.clear()
+  localStorage.setItem('dsh-monitor-side-view', 'events')
 })
 
 it('only groups data needed by the current page for 500 sessions and 400 visible messages', { timeout: 0 }, () => {
@@ -335,7 +336,7 @@ it('keeps the event heading outside the scrolling, expandable list', () => {
   const steps = Array.from({ length: 20 }, (_, i) => ({ ...first.steps[0]!, id: String(i), at: i + 1 }))
   const view = mount({ running: 0, sessions: [{ ...first, steps }] })
   const card = view.container.querySelector('[data-monitor-region="events"]')!
-  const header = within(card as HTMLElement).getByText(zh['monitor.events']).parentElement!
+  const header = within(card as HTMLElement).getByText(zh['monitor.events']).parentElement!.parentElement!
   const timeline = card.querySelector('ol')!
   expect(header.parentElement).toBe(card)
   expect(timeline.parentElement).toBe(card)

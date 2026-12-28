@@ -50,6 +50,8 @@ import { activityExplainSnapshot } from './monitor/explain-text.ts'
 import { currentSessionIssues, isMainSession, mainSessionCounts } from './monitor/model.ts'
 import { dismiss, dismissedSnapshot, failurePoint, subscribeDismissed } from './monitor/dismissed.ts'
 import { awayItems, useAwayPeriod } from './monitor/away.ts'
+import { ProgressList } from './ProgressList.tsx'
+import { progressRows } from './monitor/progress.ts'
 import { projectPath } from './monitor/project-usage.ts'
 import { AwaySummary } from './AwaySummary.tsx'
 import { ProjectUsagePage } from './ProjectUsagePage.tsx'
@@ -2023,8 +2025,8 @@ function EventRecords({ items, selected, onSelect, t }: {
   </>
 }
 
-function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, onFocus, scope, searching, ready, attentionMenu }: Pick<MonitorBoardProps,
-  'sessions' | 'catalog' | 'runningState' | 'now' | 't' | 'focus' | 'onFocus' | 'ready' | 'searching'> & { scope: string; attentionMenu: ReactNode; /** 正在看的会话还有没消掉的出错。 */ failed: boolean }) {
+function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, onFocus, scope, searching, ready, attentionMenu, tabs }: Pick<MonitorBoardProps,
+  'sessions' | 'catalog' | 'runningState' | 'now' | 't' | 'focus' | 'onFocus' | 'ready' | 'searching'> & { scope: string; tabs: ReactNode; attentionMenu: ReactNode; /** 正在看的会话还有没消掉的出错。 */ failed: boolean }) {
   const [eventList] = useState(createEventList)
   // 导航清单相同时不再带动整页刷新，事件入栏、计数过期和跨日改由事件栏自己按时更新。
   const [checkedAt, setCheckedAt] = useState(now)
@@ -2138,7 +2140,7 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
   return (
     <section className={css.eventCard} data-monitor-region="events">
       {pulse > 0 && rows.length > 0 && !reduced && <i key={pulse} className={css.eventBand} aria-hidden="true" />}
-      <div className={css.cardHead}><h3 className={css.cardHeading}>{t('monitor.events')}</h3><ScopeLine pulse={pulse} still={reduced || !rows.length} />
+      <div className={css.cardHead}>{tabs}<ScopeLine pulse={pulse} still={reduced || !rows.length} />
         {totals.steps > 0 && <p className={css.cardHint}>{totals.errors > 0 && <><b title={t('monitor.eventErrorsHelp')}>{t('monitor.eventErrors', { n: totals.errors })}</b> · </>}{t('monitor.eventSteps', { n: totals.steps })}{totals.files > 0 && <span> · {t('monitor.eventFiles', { n: totals.files })}</span>}</p>}{attentionMenu}</div>
       {failed && focus?.error && <p className={css.eventErrorNote} role="status" data-event-error-missing="">{t('monitor.eventErrorMissing', { reason: focus.error })}</p>}
       {rows.length === 0 ? <p className={css.empty}>{t(searching ? 'monitor.noEventMatches' : 'monitor.noEvents')}</p> : <ol ref={list} className={css.eventList} data-dated={dated ? '' : undefined} aria-label={t('monitor.events')} style={drops.px.size ? { '--event-drop-ms': drops.ms } as CSSProperties : undefined}>
@@ -2173,6 +2175,41 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
       </ol>}
     </section>
   )
+}
+
+/** 点开一条等你处理的事，对话栏跳到那道题。 */
+function openPoint(point: StuckPoint & { session: MonitorSession }, issue: MonitorSession['attention'], step: MonitorStep | undefined, onFocus: MonitorBoardProps['onFocus']) {
+  const native = point.decisionId ? { decisionId: point.decisionId } : undefined
+  if (issue) onFocus({ ...point.session, attention: issue }, step, undefined, undefined, native, false)
+  else onFocus(point.session, undefined, point.messageId, point.at ?? undefined, native, false)
+}
+
+/** 只在看进度时才算，数据没变就不重算。 */
+function ProgressPane({ input, catalog, t, onFocus, onOpenCard }: Pick<MonitorBoardProps, 'catalog' | 't' | 'onFocus'> & { onOpenCard: (id: number) => void
+  input: Pick<Parameters<typeof progressRows>[0], 'sessions' | 'running' | 'waitingMessages' | 'tasks' | 'now'> & { points: readonly StuckPoint[]; all: boolean } }) {
+  const { sessions, running, points, all, waitingMessages, tasks, now } = input
+  const { rows, titles } = useMemo(() => {
+    const waiting = points.filter(point => point.session ? sessions.includes(point.session) : all)
+    const rows = progressRows({ sessions, running, waiting, issues: sessionIssues(sessions, waiting, tasks ?? [], now), waitingMessages, tasks, now })
+    const shown = [...rows.waiting, ...rows.failed, ...rows.active, ...rows.done].flatMap(({ session }) => session ? [session] : [])
+    return { rows, titles: sessionTitles(shown, catalog, t) }
+  }, [sessions, running, points, all, waitingMessages, tasks, now, catalog, t])
+  return <ProgressList rows={rows} now={now} t={t} nameOf={session => titles.get(session.id)!} clock={at => messageClock(at, t)}
+    onPoint={point => { if (point.card) onOpenCard(point.card.id); else openPoint({ ...point, session: point.session! }, point.approval, undefined, onFocus) }}
+    onFailed={({ session, issue }) => onFocus({ ...session, attention: issue }, session.steps.find(step => step.id === issue.stepId) ?? issue.step, undefined, undefined, undefined, true)}
+    onSession={session => onFocus(session)} />
+}
+
+const SIDE_VIEW = 'dsh-monitor-side-view'
+/** 右下那张卡：各对话进度，或者逐条的事件。点到某一条记录、某次出错时先翻到事件，换回来就回到他选的那一栏。 */
+function SideCard({ focus, failed, t, progress, events }: Pick<MonitorBoardProps, 'focus' | 't'> & { failed: boolean; progress: ReactNode; events: (tabs: ReactNode) => ReactNode }) {
+  const [saved, setSaved] = useState(() => { try { return localStorage.getItem(SIDE_VIEW) === 'events' ? 'events' : 'progress' } catch { return 'progress' } })
+  const [left, setLeft] = useState<number>()
+  const asked = focus && (focus.stepId || failed) ? focus.sequence : undefined
+  const view = asked !== undefined && asked !== left ? 'events' : saved
+  const tabs = <div className={css.sideTabs} role="group" aria-label={t('progress.views')}>{(['progress', 'events'] as const).map(name =>
+    <button key={name} type="button" aria-pressed={view === name} onClick={() => { setLeft(asked); setSaved(name); try { localStorage.setItem(SIDE_VIEW, name) } catch { /* 记不住时下次仍先看进度。 */ } }}>{t(name === 'events' ? 'monitor.events' : 'progress.title')}</button>)}</div>
+  return view === 'events' ? events(tabs) : <section className={css.eventCard} data-monitor-region="progress"><div className={css.cardHead}>{tabs}</div>{progress}</section>
 }
 
 function AttentionMenu({ waiting, attentionItems, openCard, catalog, t, onFocus }: Pick<MonitorBoardProps, 'catalog' | 't' | 'onFocus'> &
@@ -2219,11 +2256,9 @@ function AttentionMenu({ waiting, attentionItems, openCard, catalog, t, onFocus 
       const stamp = point.at !== null && point.at > 0 ? messageClock(point.at, t) : t('monitor.issueOrdinal', { n: index + 1 })
       caption = `${stamp} · ${title}`
     }
-    const native = point.decisionId ? { decisionId: point.decisionId } : undefined
     return <button type="button" key={point.key} data-agent={session.agent} title={caption} onClick={event => {
       event.currentTarget.closest('details')?.removeAttribute('open')
-      if (issue) onFocus({ ...session, attention: issue }, step, undefined, undefined, native, false)
-      else onFocus(session, undefined, point.messageId, point.at ?? undefined, native, false)
+      openPoint({ ...point, session }, issue, step, onFocus)
     }}>{caption}</button>
   })
   const errorNodes: ReactNode[] = errorRows.map(({ session, issue, step, title }, index) => {
@@ -2393,6 +2428,7 @@ function MonitorBoard({
   const visibleWaiting = activeWaiting.filter(point => point.session ? sessions.includes(point.session) : filter === 'all')
   const attentionItems = sessionIssues(sessions, visibleWaiting, resumeTasks ?? [], now)
   // 汇总按全部已启用的助手算，不受筛选和搜索影响。
+  const focusFailed = attentionItems.some(({ session, issue }) => issue.kind === 'error' && session.id === focus?.sessionId)
   const awayRows = away.period && !focus ? awayItems(away.period, catalog, activeWaiting, sessionIssues(catalog, activeWaiting, resumeTasks ?? [], now), requests.waitingMessages, resumeTasks, now) : []
   const box = { shell: 0, boardWidth: boardSize.width, boardHeight: boardSize.height }
   const fit = fitLayout(layout, box)
@@ -2416,10 +2452,11 @@ function MonitorBoard({
         </>} noAssistants={noAssistants} onHold={onHold} runningState={runningState} catalog={catalog} shown={shown} unlisted={unlisted} opening={opening} filter={filter} conversations={conversations} focus={focus} restore={restore} onRestored={onRestored}
           onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
           reading={reading.current} points={points} resume={resume} />
-        <RecentEvents runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
+        <SideCard focus={focus} failed={focusFailed} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now }}
+          catalog={catalog} t={t} onFocus={onFocus} onOpenCard={id => autoloop?.reveal(id)} />} events={tabs => <RecentEvents tabs={tabs} runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
           waiting={visibleWaiting}
           attentionItems={attentionItems}
-          openCard={id => autoloop?.reveal(id)} />} sessions={sessions} catalog={catalog} now={now} t={t} focus={focus} failed={attentionItems.some(({ session, issue }) => issue.kind === 'error' && session.id === focus?.sessionId)} onFocus={onFocus} scope={eventScope} searching={searching} ready={ready} />
+          openCard={id => autoloop?.reveal(id)} />} sessions={sessions} catalog={catalog} now={now} t={t} focus={focus} failed={focusFailed} onFocus={onFocus} scope={eventScope} searching={searching} ready={ready} />} />
         {split('chat', 'x', 'resize.chat')}
         {split('ops', 'y', 'resize.ops')}
       </div>

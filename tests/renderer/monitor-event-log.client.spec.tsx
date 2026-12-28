@@ -51,6 +51,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   localStorage.clear()
+  localStorage.setItem('dsh-monitor-side-view', 'events')
 })
 
 it('shows running and failed beside the clamped detail, outside the text that gets cut', () => {

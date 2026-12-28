@@ -137,6 +137,10 @@ export interface MonitorSession {
   readonly successAt?: number
   /** 最近一轮正常结束的时间和目录。在跑、中止、失败、拒答或截断时没有。 */
   readonly completion?: { readonly at: number; readonly sourceCwd?: string }
+  /** 助手自己列的步骤清单，还没走完时才有；current 是手上这一步，at 是从几点开始的，没记时间时是 0。 */
+  readonly plan?: { readonly steps: readonly { readonly text: string; readonly done: boolean }[]; readonly current: number; readonly at: number }
+  /** 助手收尾时报的结果，他下一次说话前都算数。 */
+  readonly recap?: string
   readonly activityAt?: number
   readonly lastRecordedAt?: number
   /** Parent session id when this row is a subagent. */

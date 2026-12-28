@@ -1,0 +1,23 @@
+/* 各对话进度：和事件同一张卡，同一套字和颜色。 */
+.list { composes: moreBelow from './MoreBelow.module.css'; position: relative; z-index: 3; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 20px 16px; }
+.none { position: relative; z-index: 1; margin: 0; padding: 28px 20px; color: var(--dsh-scope-dim); }
+.list h4 { display: flex; gap: 8px; margin: 0; padding: 14px 0 4px; font-size: 12px; line-height: 18px; font-weight: 600; color: var(--dsh-scope-dim); }
+.list ul { margin: 0; padding: 0; list-style: none; }
+.list li + li { border-top: 1px solid var(--dsh-scope-rule); }
+.row { display: flex; flex-direction: column; gap: 4px; width: 100%; box-sizing: border-box; padding: 9px 0; border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.row:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
+.head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.mark { flex: none; width: 8px; height: 8px; background: var(--agent-color, currentColor); }
+.head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.head small { flex: none; color: var(--dsh-scope-dim); font-size: 12px; }
+.side { flex: none; margin-left: auto; color: var(--dsh-scope-dim); font-size: 12px; white-space: nowrap; }
+.line { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; padding-left: 16px; color: var(--dsh-scope-dim); overflow-wrap: anywhere; }
+.line[data-state='ask'] { color: var(--dsh-scope-run); }
+.line[data-state='error'] { color: var(--dsh-scope-err); }
+.bar { display: flex; gap: 3px; padding: 4px 0 6px; }
+.bar i { flex: 1; height: 4px; background: var(--dsh-scope-rule); }
+.bar i[data-step='done'] { background: var(--dsh-scope-ink); }
+.bar i[data-step='now'] { background: var(--dsh-scope-run); }
+.now { color: var(--dsh-scope-ink); }
+.now + .when::before { content: ' · '; }
+@media (hover: hover) { .row:hover b { text-decoration: underline; text-underline-offset: 3px; } }

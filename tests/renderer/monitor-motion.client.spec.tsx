@@ -128,6 +128,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   localStorage.clear()
+  localStorage.setItem('dsh-monitor-side-view', 'events')
 })
 
 it('sizes the unrolling to the content: quick for a line, capped for a long reply, one entry after another', () => {

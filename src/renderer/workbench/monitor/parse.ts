@@ -64,6 +64,10 @@ export interface LogDraft {
     nextTurnOffset?: number
   }
   claudeNextStepIds?: Set<string>
+  plan?: MonitorSession['plan']
+  recap?: string
+  /** 上面两样最近一次整份写下的位置，中间有读不到的记录时用来判断还作不作数。 */
+  progressOffset?: number
   claudeCwdOffset?: number
   claudeUserOffset?: number
   codexUserTurn?: string | number
@@ -914,6 +918,45 @@ function claudeStartsWork(kind: unknown, content: unknown) {
 }
 
 export const CLAUDE_WRAP_UP = 'mcp__ccd_turn__wrap_up'
+export const CLAUDE_PLAN = 'mcp__ccd_turn__update_plan'
+
+/** 步骤清单和收尾结果。清单分几次报：先整份，再逐步往下走；收尾时清单就算走完。 */
+export function observeClaudeProgress(draft: LogDraft, row: Record<string, unknown>, turn: ReturnType<typeof observeClaudeTurn>, offset: number) {
+  if (turn === 'replay' || draft.surface === 'subagent') return
+  if (turn === 'user') delete draft.recap
+  const content = record(row.message)?.content
+  if (row.type !== 'assistant' || !Array.isArray(content)) return
+  for (const block of content) {
+    if (block?.type !== 'tool_use') continue
+    const input = record(block.input)
+    if (block.name === CLAUDE_WRAP_UP) {
+      delete draft.plan
+      draft.recap = textOf(input?.recap).trim()
+      draft.progressOffset = offset
+    }
+    if (block.name !== CLAUDE_PLAN || !input) continue
+    const at = timeOf(row.timestamp, 0), before = draft.plan
+    if (Array.isArray(input.items)) {
+      const items = input.items.map(item => ({ text: textOf(item?.content).trim(), status: item?.status })).filter(item => item.text)
+      setPlan(draft, items.map(({ text, status }) => ({ text, done: status === 'completed' })), items.findIndex(item => item.status === 'in_progress'), at)
+      delete draft.recap
+      draft.progressOffset = offset
+    } else if (before) {
+      const finished = new Set<unknown>(Array.isArray(input.done) ? input.done : [])
+      if (input.advance === true) finished.add(before.current + 1)
+      setPlan(draft, before.steps.map((step, index) => finished.has(index + 1) ? { ...step, done: true } : step),
+        typeof input.start === 'number' ? input.start - 1 : finished.has(before.current + 1) ? -1 : before.current, at)
+    }
+  }
+}
+
+function setPlan(draft: LogDraft, steps: NonNullable<MonitorSession['plan']>['steps'], wanted: number, at: number) {
+  const current = steps[wanted] ? wanted : steps.findIndex(step => !step.done), before = draft.plan
+  if (current < 0) { delete draft.plan; return }
+  // 重写清单时手上还是同一步，就接着算时间。
+  const same = before?.steps[before.current]!.text === steps[current]!.text
+  draft.plan = { steps, current, at: same ? before!.at : at }
+}
 export function inClaudeNextStepTurn(draft: LogDraft, offset?: number): boolean {
   const step = draft.claudeNextStep
   return !!step && (step.nextTurnOffset === undefined || (offset !== undefined && offset < step.nextTurnOffset))
@@ -1084,6 +1127,7 @@ function applyClaude(draft: LogDraft, value: Record<string, unknown>, at: number
   const kind = textOf(value.type)
   if (kind === 'custom-title') lockTitle(draft, textOf(value.customTitle))
   const turn = observeClaudeTurn(draft, value, offset)
+  observeClaudeProgress(draft, value, turn, offset)
   if (turn === 'replay') return
   const humanUser = turn === 'user'
   const messageId = textOf(message?.id)
@@ -1528,6 +1572,8 @@ export function publishDrafts(drafts: readonly LogDraft[], now: number): { sessi
       startedAt: draft.startedAt,
       status: publishedStatus(draft, now),
       prompt: draft.prompt,
+      ...(draft.plan && !draft.replaying && { plan: draft.plan }),
+      ...(draft.recap && !draft.replaying && { recap: draft.recap }),
       ...(draft.hubDispatched && { hubDispatched: true }),
       ...((draft.agSteps?.nonInteractive ?? draft.nonInteractive) && { nonInteractive: true }),
       ...(parentId !== undefined ? { parentId } : {}),
