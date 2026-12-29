@@ -103,7 +103,8 @@ export class DailyStore {
     const { plan, editing, phase } = this.state
     if (!plan?.id || phase !== 'idle') return
     if (this.expire()) { void this.load(); return }
-    const lines: DailyLines = Object.fromEntries(Object.entries(editing ?? {}).filter(([agent]) => plan.agents[agent as keyof DailyLines].plan))
+    const lines = editing ?? {}
+    if (!complete(plan, lines)) return
     if (plan.agreed && !Object.keys(lines).length) { this.edit(false); return }
     this.set({ phase: 'saving', feedback: null })
     const result = await this.bridge.agree(plan.id, lines).catch(() => null)
@@ -127,6 +128,9 @@ function applied(plan: DailyPlan, lines: DailyLines): DailyPlan {
   }
   return { ...plan, agreed: true, agents }
 }
+
+/** 改过的几家这次都读到了线，才能提交；缺一家就等它回来，不悄悄少交。 */
+export const complete = (plan: DailyPlan, lines: DailyLines) => dailyAgents.every(agent => lines[agent] === undefined || plan.agents[agent].plan !== null)
 
 /** 只留和现在的计划不一样的；今天本来就不能用的，少用不算改。 */
 function kept(lines: DailyLines, plan: DailyPlan): DailyLines {

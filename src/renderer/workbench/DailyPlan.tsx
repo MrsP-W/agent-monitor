@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { dailyAgents, type DailyAgent, type DailyBridge, type DailyKind, type DailyPlan as DailyPlanData } from '../../shared/daily-plan.ts'
-import { dailyStore, useDaily } from './daily-store.ts'
+import { complete, dailyStore, useDaily } from './daily-store.ts'
 import { useVisible } from './foreground.ts'
 import type { WorkbenchKey } from './locales/workbench.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
@@ -274,7 +274,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
               {mode === 'edit' && (
                 <>
                   <button type="button" className={css.btn} disabled={submitting} onClick={exitEdit}>{t('daily.btn.cancel')}</button>
-                  <button ref={saveButtonRef} type="button" className={`${css.btn} ${css.main}`} disabled={submitting} onClick={agree}>{t('daily.btn.save')}</button>
+                  <button ref={saveButtonRef} type="button" className={`${css.btn} ${css.main}`} disabled={submitting || !complete(plan, editing ?? {})} onClick={agree}>{t('daily.btn.save')}</button>
                 </>
               )}
               {mode === 'need' && (

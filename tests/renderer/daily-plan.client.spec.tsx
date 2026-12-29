@@ -411,6 +411,12 @@ it('偶尔缺一家的线或缺编号，正在调的数还在；换了计划才�
   for (let i = 0; i < 3; i++) {
     await act(async () => { await store.load() })
     expect(store.get().editing).toEqual({ codex: 81 })
+    // 缺着它的线时不能保存，免得悄悄少交一家。
+    if (i === 0) {
+      expect((screen.getByRole('button', { name: t('daily.btn.save') }) as HTMLButtonElement).disabled).toBe(true)
+      await act(async () => { await store.agree() })
+      expect(agree).not.toHaveBeenCalled()
+    }
   }
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('daily.btn.save') })) })
   expect(agree).toHaveBeenCalledWith('53d9', { codex: 81 })
