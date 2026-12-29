@@ -40,8 +40,8 @@ export type ExplainRequest =
   | { kind: 'activity'; cwd: string; parts: ExplainActivity }
 export type ExplainResult = { ok: true; text: string; cached: boolean } |
   { ok: false; reason: 'off' | 'project' | 'sensitive' | 'budget' | 'network' | 'ownKey' | 'harnessKey' | 'keyRejected' | 'keyChanged' | 'quota' | 'timeout' | 'invalid' | 'busy' }
-export type MonitorOption = 'quota' | 'done' | 'openAtLogin'
-export interface LocalMonitorSettings { explain: ExplainSettings; invalidCodexHomes?: readonly string[]; extraCodexHomes: readonly string[]; version: string; disabled: readonly MonitorSwitch[]; options: { quota: boolean; done: boolean; openAtLogin: 'on' | 'off' | 'needs-approval' }; settingsFileDamaged?: boolean }
+export type MonitorOption = 'quota' | 'done' | 'openAtLogin' | 'float'
+export interface LocalMonitorSettings { explain: ExplainSettings; invalidCodexHomes?: readonly string[]; extraCodexHomes: readonly string[]; version: string; disabled: readonly MonitorSwitch[]; options: { /** 没装派活脚本时没有这一项。 */ float?: boolean; quota: boolean; done: boolean; openAtLogin: 'on' | 'off' | 'needs-approval' }; settingsFileDamaged?: boolean }
 export type AddExplainProjectResult = LocalMonitorSettings | { ok: false; reason: 'sensitive' | 'project' }
 
 export interface LocalInstallations { harness: boolean; assistantExecutable: boolean }

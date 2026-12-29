@@ -100,6 +100,21 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
     isDestroyed() { return false }
     async loadFile(path: string) { contents.mainFrame.url = pathToFileURL(path).href; ready.resolve() }
   }
+  /** 桌面浮标是另一个窗口，只记它收到的和画没画出来。 */
+  const floatPage = Object.assign(new EventEmitter(), { isDestroyed: () => false, setWindowOpenHandler() {}, send: vi.fn() })
+  const float = { open: false, send: floatPage.send, handlers: new EventEmitter(),
+    emit: (channel: string, ...args: unknown[]) => float.handlers.emit(channel, { sender: floatPage }, ...args) }
+  class FloatWindow extends EventEmitter {
+    readonly webContents = floatPage
+    constructor() { super(); float.open = true }
+    setPosition() {}
+    getPosition() { return [0, 0] }
+    setVisibleOnAllWorkspaces() {}
+    setIgnoreMouseEvents() {}
+    isDestroyed() { return !float.open }
+    destroy() { float.open = false }
+    async loadFile() {}
+  }
   const openExternal = vi.fn(async (_href: string) => {})
   const openPath = vi.fn(async (_path: string) => '')
   const getPathForFile = vi.fn((_file: File) => '')
@@ -111,12 +126,14 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
     filter(details, decision => { cancel = decision.cancel })
     return cancel
   }
+  const workArea = { x: 0, y: 25, width: 1500, height: 900 }
   const electron = {
     net: { fetch: explainFetch, isOnline: () => true, request: () => { throw new Error('测试里不访问网站') } },
     dialog: { showOpenDialog: chooseRoot },
     shell: { openExternal, openPath },
     webUtils: { getPathForFile },
-    ipcMain: { handle: handlers.set.bind(handlers) },
+    ipcMain: Object.assign(float.handlers, { handle: handlers.set.bind(handlers) }),
+    screen: Object.assign(new EventEmitter(), { getPrimaryDisplay: () => ({ workArea }), getDisplayNearestPoint: () => ({ workArea }), getCursorScreenPoint: () => ({ x: 0, y: 0 }) }),
     ipcRenderer: Object.assign(renderer, { invoke }),
     contextBridge: { exposeInMainWorld: (_name: string, value: MonitorProductApi & { generationMonitor: Bridge }) => { bridge = value.generationMonitor; installations = value.installations } },
     app: Object.assign(app, {
@@ -124,7 +141,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
       setName() {}, setPath() {}, getPath: () => home, getVersion: () => '12.34.56', quit, whenReady: async () => {}, requestSingleInstanceLock: () => true,
       getLoginItemSettings, setLoginItemSettings,
     }),
-    BrowserWindow: Window, powerMonitor,
+    BrowserWindow: function (options: Electron.BrowserWindowConstructorOptions) { return options.type === 'panel' ? new FloatWindow() : new Window(options) }, powerMonitor,
     session: { defaultSession: { webRequest: { onBeforeRequest(handler: typeof filter) { filter = handler } } } },
     Menu: { buildFromTemplate: vi.fn((items: unknown) => items) },
     nativeImage: { createFromPath: () => ({
@@ -185,7 +202,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
   return {
     installations, window, app, powerMonitor, chooseRoot, explainFetch, blocked, pageDocument, pageWindow, bridge, invoke, title,
     menu: electron.Menu.buildFromTemplate, getLoginItemSettings, setLoginItemSettings, openExternal, openPath, getPathForFile,
-    handlers, event, notify, codexBarRun, notifications, tray, quit,
+    handlers, event, float, notify, codexBarRun, notifications, tray, quit,
     sandboxProcess: mainEnv.sandboxProcess, sandboxConsole: mainEnv.sandboxConsole,
     reloadMain: (reuseEnv = false) => load('main.cjs', reuseEnv ? mainEnv : undefined),
     dispose: () => { window.emit('closed'); app.emit('before-quit', { preventDefault() {} }); app.emit('quit') },

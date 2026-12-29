@@ -55,6 +55,7 @@ swiftc -O -target arm64-apple-macosx13.0 -module-cache-path "$root/build/swift-c
 appdir="$contents/Resources/app"
 mkdir "$appdir"
 node "$src/build-codex-session-tree.mjs" "$appdir/codex-session-tree.node"
+node "$src/build-codex-session-tree.mjs" "$appdir/float-glass.node" float-glass.mm
 cp "$root/resources/monitor-tray-template.png" "$appdir/tray-icon.png"
 printf '{"name":"agent-monitor-local","version":"%s","main":"main.cjs"}\n' "$version" > "$appdir/package.json"
 bash "$src/bundle-main.sh" "$stage" "$appdir"
@@ -78,6 +79,20 @@ html, count = re.subn(r'<link rel="stylesheet" (?:crossorigin )?href="/([^"]+)">
 if not count:
     sys.exit('缺少页面样式表')
 Path(sys.argv[2]).write_text(html.replace('</body>', '<script type="module">' + js + '</script></body>'))
+PY
+node_modules/.bin/esbuild src/float/float.ts --bundle --format=iife --outfile="$stage/float.js"
+python3 - "$root" "$stage/float.js" "$appdir/float.html" <<'PY'
+from base64 import b64encode
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+html = (root / 'src/float/float.html').read_text()
+for name in ('codex', 'claude', 'antigravity'):
+    icon = b64encode((root / 'resources/float' / f'{name}.png').read_bytes()).decode()
+    html = html.replace(f'__{name.upper()}__', 'data:image/png;base64,' + icon)
+js = Path(sys.argv[2]).read_text().replace('</script', r'<\/script')
+Path(sys.argv[3]).write_text(html.replace('</body>', '<script>' + js + '</script></body>'))
 PY
 cp -R "$root/resources/licenses" "$appdir/licenses"
 cp "$root/LICENSE" "$root/licenses/Shigma-MIT" "$root/THIRD_PARTY_NOTICES" "$appdir/licenses/"

@@ -146,15 +146,52 @@ it('打开监控台时就有等他答的立项：菜单栏数一件，点了切�
   const host = await standaloneFixture(home)
   try {
     host.window.hide()
-    await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith('等你处理 · 1'))
+    // 有浮标以后，菜单栏只留图标，数写在浮标上。
+    await vi.waitFor(() => expect(host.float.send.mock.lastCall).toEqual(['float:view', expect.objectContaining({ waiting: 1 })]))
+    expect(host.title.mock.calls.every(([text]) => text === '')).toBe(true)
     expect((host.menu.mock.lastCall![0] as MenuItem[]).map(item => item.label)).toContain('「整理一下我的资料」有 1 个问题要你答')
     const focus = vi.fn(), off = host.bridge.dispatch!.onFocus!(focus)
     host.tray.emit('click')
     await vi.waitFor(() => expect(focus).toHaveBeenCalledExactlyOnceWith('committee:' + id))
     off()
+    // 点浮标上的 Claude 和点菜单栏图标一样，只有一件就直接打开。
+    const again = vi.fn(), stop = host.bridge.dispatch!.onFocus!(again)
+    host.float.emit('float:press', 'claude')
+    await vi.waitFor(() => expect(again).toHaveBeenCalledExactlyOnceWith('committee:' + id))
+    stop()
     expect(await host.bridge.dispatch!.committee!.drop(id)).toBe(true)
-    await vi.waitFor(() => expect(host.title).toHaveBeenLastCalledWith(''))
+    await vi.waitFor(() => expect(host.float.send.mock.lastCall![1]).toMatchObject({ waiting: 0 }))
   } finally { host.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
+})
+
+it('桌面浮标：装了派活脚本才有，设置、菜单栏和浮标自己都能关，重开应用还记得', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tray-float-')))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
+  const without = await standaloneFixture(home)
+  expect(without.float.open).toBe(false)
+  expect((await without.bridge.settings!.get()).options).not.toHaveProperty('float')
+  without.dispose()
+  await mkdir(join(home, 'agent-tools/runs'), { recursive: true })
+  const host = await standaloneFixture(home), settings = host.bridge.settings!
+  const entry = () => (host.menu.mock.calls.map(([items]) => items as (MenuItem & { checked?: boolean })[]).findLast(items => items.some(item => item.label === '显示桌面浮标')))!.find(item => item.label === '显示桌面浮标')!
+  try {
+    expect(host.float.open).toBe(true)
+    expect(entry().checked).toBe(true)
+    entry().click!()
+    expect(host.float.open).toBe(false)
+    expect(entry().checked).toBe(false)
+    expect((await settings.get()).options.float).toBe(false)
+    expect((await settings.setOption('done', true)).options).toMatchObject({ done: true, float: false })
+    expect((await settings.setOption('float', true)).options.float).toBe(true)
+    expect(host.float.open).toBe(true)
+    // 别的窗口冒充不了浮标。
+    const before = host.menu.mock.calls.length
+    host.float.handlers.emit('float:menu', { sender: {} })
+    expect(host.menu.mock.calls.length).toBe(before)
+    await settings.setOption('float', false)
+  } finally { host.dispose() }
+  const next = await standaloneFixture(home)
+  try { expect(next.float.open).toBe(false) } finally { next.dispose() }
 })
 
 it('同批新卡各有一条通知，点击时带回对应卡号', () => {

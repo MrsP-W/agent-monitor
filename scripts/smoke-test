@@ -89,7 +89,8 @@ def check(bundle):
     subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(speech)], check=True)
     require(plist.get('CFBundleIconFile') == 'AppIcon.icns' and
             plist.get('CFBundleIconName') == 'AppIcon', 'Info.plist 缺少应用图标设置')
-    for file in (resources / 'AppIcon.icns', resources / 'Assets.car', app / 'tray-icon.png', app / 'preload.cjs', app / 'monitor-usage-worker.cjs', app / 'codex-session-tree.node'):
+    for file in (resources / 'AppIcon.icns', resources / 'Assets.car', app / 'tray-icon.png', app / 'preload.cjs', app / 'monitor-usage-worker.cjs', app / 'codex-session-tree.node',
+                 app / 'float-glass.node', app / 'float-preload.cjs', app / 'float.html'):
         require(file.is_file() and file.stat().st_size, f'缺少 {file.name}')
     # 原生模块不指定部署目标时会随编译机的系统走，在更早的 macOS 上加载失败。
     def os_version(text):

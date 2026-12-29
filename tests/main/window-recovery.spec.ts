@@ -75,6 +75,8 @@ vi.mock('../../src/main/generation-monitor.ts', async importOriginal => {
     }
   } }
 })
+// 别去看跑测试这台电脑上装没装派活脚本。
+vi.mock('../../src/main/float-work.ts', async importOriginal => ({ ...await importOriginal<typeof import('../../src/main/float-work.ts')>(), floatSupported: () => false }))
 vi.mock('../../src/main/chat-cli.ts', () => ({ ChatCli: class { async discover() {} } }))
 vi.mock('../../src/main/chat.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../../src/main/chat.ts')>(),

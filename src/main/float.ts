@@ -1,0 +1,195 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { BrowserWindow, ipcMain, Menu, screen } from 'electron'
+import { writeFileAtomic } from '../shared/atomic-write/index.ts'
+import type { FloatHelper, FloatLetter } from '../shared/float.ts'
+import { floatRuns, FloatWorkReader } from './float-work.ts'
+
+/** 玻璃条的大小；窗口比它大一圈，信封和影子画在外圈。 */
+const BAR = { width: 76, height: 236, radius: 27 }
+const PAD = { x: 64, y: 28 }
+const SIZE = { width: BAR.width + PAD.x * 2, height: BAR.height + PAD.y * 2 }
+const EDGE = 16
+const POLL_MS = 1000
+const names: Record<FloatHelper, string> = { codex: 'Codex', antigravity: 'Antigravity' }
+
+type Point = { x: number; y: number }
+type Area = Point & { width: number; height: number }
+
+/** 玻璃条整条留在屏幕里；坐标是窗口左上角。 */
+export function clampFloat(at: Point, area: Area): Point {
+  const fit = (value: number, pad: number, bar: number, start: number, length: number) =>
+    Math.round(Math.max(start, Math.min(value + pad, start + length - bar)) - pad)
+  return { x: fit(at.x, PAD.x, BAR.width, area.x, area.width), y: fit(at.y, PAD.y, BAR.height, area.y, area.height) }
+}
+export const startOfFloat = (area: Area): Point => clampFloat(
+  { x: area.x + area.width - BAR.width - EDGE - PAD.x, y: area.y + (area.height - SIZE.height) / 2 }, area)
+export const roomBeside = (at: Point, area: Area) => {
+  const left = at.x >= area.x, right = at.x + SIZE.width <= area.x + area.width
+  return left || right ? { left, right } : { left: true, right: false }
+}
+
+/** 已经做了多久，菜单里用。 */
+export const jobMinutes = (startedAt: number, now: number) => {
+  const minutes = Math.floor(Math.max(0, now - startedAt) / 60_000)
+  return minutes < 1 ? '刚开始' : minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`
+}
+
+export interface FloatHost {
+  home: string
+  /** 记位置的文件。 */
+  place: string
+  /** 锁屏、休眠时不看记录、不放动画。 */
+  awake: () => boolean
+  /** 点 Claude：和点菜单栏图标一样。 */
+  openWaiting: (window: BrowserWindow) => void
+  openMonitor: () => void
+  /** 设置里开着、应用也没在退出。 */
+  wanted: () => boolean
+  hide: () => void
+  trouble: (...parts: unknown[]) => void
+}
+
+export class FloatBar {
+  private window: BrowserWindow | undefined
+  private timer: NodeJS.Timeout | undefined
+  private waiting = 0
+  private grabbed: Point | undefined
+  private polling = false
+  private readonly reader: FloatWorkReader
+  private readonly place = () => { if (this.window) this.moveTo(this.position()) }
+  constructor(private readonly host: FloatHost) { this.reader = new FloatWorkReader(floatRuns(host.home)) }
+
+  get shown() { return this.window !== undefined }
+
+  show() {
+    if (this.window) return
+    const area = this.savedArea()
+    const window = new BrowserWindow({ ...SIZE, ...area, type: 'panel', title: '桌面浮标', frame: false, transparent: true, backgroundColor: '#00000000',
+      hasShadow: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
+      focusable: false, acceptFirstMouse: true, show: false,
+      webPreferences: { preload: join(__dirname, 'float-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
+    this.window = window
+    // 新建时系统会把整个窗口挤进屏幕；外圈是透明的，允许伸出去，浮标才能贴边。
+    window.setPosition(area.x, area.y)
+    window.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true })
+    window.setIgnoreMouseEvents(true, { forward: true })
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    window.webContents.on('will-navigate', event => event.preventDefault())
+    window.webContents.on('did-finish-load', () => this.send([]))
+    window.webContents.on('render-process-gone', () => {
+      if (this.window !== window) return
+      this.close()
+      this.host.trouble('浮标的画面停了，已重开')
+      setTimeout(() => { if (this.host.wanted()) this.show() }, 2000)
+    })
+    window.once('ready-to-show', () => {
+      if (this.window !== window) return
+      try {
+        const { attach } = createRequire(join(__dirname, 'main.cjs'))('./float-glass.node') as { attach(handle: Buffer, ...frame: number[]): boolean }
+        if (!attach(window.getNativeWindowHandle(), PAD.x, PAD.y, BAR.width, BAR.height, BAR.radius)) throw new Error('没有垫上')
+      } catch (error) { this.host.trouble('浮标的玻璃没做成', error) }
+      window.showInactive()
+    })
+    const on = (channel: string, listener: (...args: unknown[]) => void) => ipcMain.on(channel, (event, ...args: unknown[]) => {
+      if (event.sender === window.webContents && this.window === window) listener(...args)
+    })
+    for (const channel of ['float:over', 'float:drag', 'float:press', 'float:menu']) ipcMain.removeAllListeners(channel)
+    on('float:over', inside => window.setIgnoreMouseEvents(inside !== true, { forward: true }))
+    on('float:drag', phase => this.drag(phase))
+    on('float:press', item => this.press(item))
+    on('float:menu', () => this.popup(Menu.buildFromTemplate([
+      { label: '打开监控台', click: this.host.openMonitor }, { type: 'separator' }, { label: '隐藏浮标', click: this.host.hide },
+    ])))
+    screen.on('display-metrics-changed', this.place)
+    screen.on('display-removed', this.place)
+    void window.loadFile(join(__dirname, 'float.html')).catch(error => this.host.trouble('浮标没打开', error))
+    this.reader.pause()
+    void this.poll()
+    this.timer = setInterval(() => void this.poll(), POLL_MS)
+  }
+
+  close() {
+    const window = this.window
+    this.window = undefined
+    this.grabbed = undefined
+    clearInterval(this.timer)
+    screen.off('display-metrics-changed', this.place)
+    screen.off('display-removed', this.place)
+    if (window && !window.isDestroyed()) window.destroy()
+  }
+
+  setWaiting(count: number) {
+    if (count === this.waiting) return
+    this.waiting = count
+    this.send([])
+  }
+
+  private async poll() {
+    if (this.polling) return
+    if (!this.host.awake()) { this.reader.pause(); return }
+    this.polling = true
+    const before = JSON.stringify(this.reader.work)
+    try {
+      const letters = await this.reader.poll()
+      if (letters.length || JSON.stringify(this.reader.work) !== before) this.send(letters)
+    } catch (error) { this.host.trouble('浮标读派活记录失败', error) }
+    finally { this.polling = false }
+  }
+
+  private send(letters: FloatLetter[]) {
+    const window = this.window
+    if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return
+    const at = this.position()
+    window.webContents.send('float:view', { work: this.reader.work, waiting: this.waiting, letters, room: roomBeside(at, this.areaAt(at)) })
+  }
+
+  private position(): Point {
+    const [x = 0, y = 0] = this.window!.getPosition()
+    return { x, y }
+  }
+  private areaAt(at: Point) {
+    return screen.getDisplayNearestPoint({ x: Math.round(at.x + SIZE.width / 2), y: Math.round(at.y + SIZE.height / 2) }).workArea
+  }
+  private savedArea(): Point {
+    try {
+      const { x, y } = JSON.parse(readFileSync(this.host.place, 'utf8')) as Record<string, unknown>
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        const at = { x: x as number, y: y as number }
+        return clampFloat(at, this.areaAt(at))
+      }
+    } catch { /* 没存过或读不出来，用默认位置。 */ }
+    return startOfFloat(screen.getPrimaryDisplay().workArea)
+  }
+  private moveTo(at: Point) {
+    const next = clampFloat(at, this.areaAt(at))
+    this.window!.setPosition(next.x, next.y)
+    this.send([])
+    return next
+  }
+
+  private drag(phase: unknown) {
+    const cursor = screen.getCursorScreenPoint()
+    if (phase === 'start') {
+      const at = this.position()
+      this.grabbed = { x: cursor.x - at.x, y: cursor.y - at.y }
+    } else if (this.grabbed && (phase === 'move' || phase === 'end')) {
+      const next = this.moveTo({ x: cursor.x - this.grabbed.x, y: cursor.y - this.grabbed.y })
+      if (phase !== 'end') return
+      this.grabbed = undefined
+      void writeFileAtomic(this.host.place, JSON.stringify(next), { mode: 0o600 }).catch(error => this.host.trouble('浮标位置没存上', error))
+    }
+  }
+
+  private press(item: unknown) {
+    if (item === 'claude') return this.host.openWaiting(this.window!)
+    if (item !== 'codex' && item !== 'antigravity') return
+    const jobs = this.reader.jobs.filter(job => job.helper === item)
+    this.popup(Menu.buildFromTemplate([
+      { label: jobs.length ? `${names[item]} 正在做 ${jobs.length} 件` : `${names[item]} 手上没有活`, enabled: false },
+      ...jobs.map(job => ({ label: `${job.title.replaceAll('&', '&&')} · ${jobMinutes(job.startedAt, Date.now())}`, enabled: false })),
+    ]))
+  }
+  private popup(menu: Menu) { if (this.window) menu.popup({ window: this.window }) }
+}

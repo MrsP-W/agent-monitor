@@ -15,3 +15,4 @@ bundle src/shared/model-resolver.ts --alias:@earendil-works/pi-ai/providers/all=
 bundle src/main/main.ts --external:electron
 bundle src/main/preload.ts --external:electron
 bundle src/main/monitor-usage-worker.ts --tsconfig-raw='{"compilerOptions":{"alwaysStrict":false}}'
+bundle src/main/float-preload.ts --external:electron

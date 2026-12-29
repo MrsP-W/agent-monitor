@@ -15,6 +15,7 @@ import { usageNotification } from './usage-alerts.ts'
 import { showNotice } from './notice.ts'
 import type { Waiting } from './reminders.ts'
 import type { CodexBarProblem } from './codexbar-recovery.ts'
+import { floatSupported } from './float-work.ts'
 import { sessionDecisionExpired, sessionDecisionLifetime } from '../shared/chat-decision.ts'
 import { randomUUID } from 'node:crypto'
 import { codexHomeCandidates, PRINT_FLUSH_MS, type ListedLog } from './generation-monitor.ts'
@@ -49,10 +50,11 @@ const switches: readonly MonitorSwitch[] = ['error', 'approval', 'keepInTray', '
 const isSwitch = (key: unknown): key is MonitorSwitch => switches.some(value => value === key)
 /** 渲染层只上报最近 10 分钟的完成记录，留得再久就没有用了。 */
 const COMPLETION_MEMORY_MS = 3_600_000
-const optionNames: readonly MonitorOption[] = ['quota', 'done', 'openAtLogin']
+const optionNames: readonly MonitorOption[] = ['quota', 'done', 'openAtLogin', 'float']
 const isOption = (name: unknown): name is MonitorOption => optionNames.some(value => value === name)
 
-type StoredOptions = { quota: boolean; done: boolean }
+/** float 只在关掉时才记，没有就是开着。 */
+type StoredOptions = { quota: boolean; done: boolean; float?: false }
 
 function readOpenAtLogin(): 'on' | 'off' | 'needs-approval' {
   try {
@@ -124,7 +126,7 @@ async function probeHome<T>(read: (checkAccess: () => void) => Promise<T>): Prom
 }
 
 export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeEvent) => boolean, tray: () => MonitorTray | undefined,
-  rootsChanged: (revoked: readonly string[], added?: readonly string[]) => void, onSwitch?: (key: MonitorSwitch, on: boolean) => void) {
+  rootsChanged: (revoked: readonly string[], added?: readonly string[]) => void, onSwitch?: (key: MonitorSwitch, on: boolean) => void, onFloat?: (on: boolean) => void) {
   const path = join(app.getPath('userData'), 'monitor-settings.json')
   const optionsPath = join(app.getPath('userData'), 'monitor-options.json')
   const rootsPath = join(app.getPath('userData'), 'monitor-codex-homes.json')
@@ -242,7 +244,7 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)
       || typeof (saved as Record<string, unknown>).quota !== 'boolean'
       || typeof (saved as Record<string, unknown>).done !== 'boolean') throw new Error('Invalid monitor options')
-    options = { quota: (saved as StoredOptions).quota, done: (saved as StoredOptions).done }
+    options = { quota: (saved as StoredOptions).quota, done: (saved as StoredOptions).done, ...((saved as StoredOptions).float === false && { float: false }) }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       try { writeSettings(optionsPath, options) } catch { /* 写失败不影响启动和当次运行。 */ }
@@ -335,8 +337,17 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
     const valid = await Promise.all(checked.map(grant => probeHome(check => matchesCodexHome(grant, check))))
     if (checked !== homes) return snapshot()
     const invalid = checked.filter((_, index) => !valid[index]).map(grant => grant.path)
-    return { version: app.getVersion(), disabled, options: { ...options, openAtLogin: readOpenAtLogin() }, explain: effectiveExplain(), extraCodexHomes: homes.map(grant => grant.path),
+    return { version: app.getVersion(), disabled, options: { quota: options.quota, done: options.done, openAtLogin: readOpenAtLogin(), ...(floatSupported(home) && { float: options.float !== false }) }, explain: effectiveExplain(), extraCodexHomes: homes.map(grant => grant.path),
       ...(invalid.length && { invalidCodexHomes: invalid }), ...((settingsFileDamaged || explainDamaged || homesDamaged || homesPending || legacy || optionsDamaged) && { settingsFileDamaged: true }) }
+  }
+  function saveOption(name: 'quota' | 'done' | 'float', enabled: boolean) {
+    const { float, ...rest } = options
+    const next: StoredOptions = name === 'float' ? { ...rest, ...(!enabled && { float: false }) } : { ...options, [name]: enabled }
+    writeSettings(optionsPath, next, optionsDamaged)
+    options = next
+    optionsDamaged = false
+    tray()?.applySettings(disabled, options)
+    if (name === 'float') onFloat?.(enabled)
   }
   function saveHomes(next: CodexHomeGrant[], revoked: string[], added?: string) {
     writeSettings(rootsPath, next, homesDamaged)
@@ -417,11 +428,7 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
         app.setLoginItemSettings({ openAtLogin: enabled })
         return snapshot()
       }
-      const next: StoredOptions = { ...options, [value]: enabled }
-      writeSettings(optionsPath, next, optionsDamaged)
-      options = next
-      optionsDamaged = false
-      tray()?.applySettings(disabled, options)
+      saveOption(value, enabled)
       return snapshot()
     }
     if (args.length !== 2 || !isSwitch(key) || typeof value !== 'boolean') throw new Error('Invalid monitor switch')
@@ -435,6 +442,8 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
   return {
     get disabled() { return disabled },
     get options() { return options },
+    get float() { return options.float !== false && floatSupported(home) },
+    setFloat: (on: boolean) => saveOption('float', on),
     loadCodexHomes, refreshCodexHomes,
     get extraCodexHomes() { return homesPending ? [] : homes },
     currentExplain: effectiveExplain,
@@ -620,6 +629,7 @@ export function validateCompletions(value: unknown, discovered: DiscoveredLogs, 
 export class MonitorTray {
   private readonly tray: Tray
   private clickSequence = 0
+  private float: { shown(): boolean; toggle(on: boolean): void; waiting(count: number): void } | undefined
   private issues: TrayIssue[] = []
   private menu: Menu | undefined
   private cached: TrayIssue[] = []
@@ -655,17 +665,26 @@ export class MonitorTray {
     const image = nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 })
     image.setTemplateImage(true)
     this.tray = new Tray(image)
-    this.tray.on('click', () => {
-      const total = this.issues.length + this.pending.length + this.asks.length
-      if (total > 1) this.tray.popUpContextMenu(this.menu)
-      else if (this.pending.length === 1) this.openCard(this.pending[0]!.id)
-      else if (this.asks.length === 1) this.openGroup(this.asks[0]!.key)
-      else if (this.issues.length === 1) void this.openIssue(this.issues[0]!)
-      else this.open()
-    })
+    this.tray.on('click', () => this.activate(() => this.tray.popUpContextMenu(this.menu)))
     this.tray.on('right-click', () => this.tray.popUpContextMenu(this.menu))
     this.render()
   }
+  /** 有好几件时弹清单，只有一件就直接打开；菜单栏图标和浮标上的 Claude 都走这里。 */
+  activate(popup: () => void) {
+    const total = this.issues.length + this.pending.length + this.asks.length
+    if (total > 1) popup()
+    else if (this.pending.length === 1) this.openCard(this.pending[0]!.id)
+    else if (this.asks.length === 1) this.openGroup(this.asks[0]!.key)
+    else if (this.issues.length === 1) void this.openIssue(this.issues[0]!)
+    else this.open()
+  }
+  popUp(window: Electron.BrowserWindow) { this.menu?.popup({ window }) }
+  /** 有浮标以后，菜单栏只留图标，等着处理的数写在浮标上。 */
+  attachFloat(float: NonNullable<MonitorTray['float']>) {
+    this.float = float
+    this.render()
+  }
+  refreshFloat() { this.render() }
   private retainIssueKeys(listed: ReadonlySet<string>, canRead: (id: string) => boolean, pendingQuestions: ReadonlySet<string>) {
     const now = Date.now()
     // 会话暂时离开清单或重新核对问题时保留旧卡号，恢复后仍能区分新旧。
@@ -1069,7 +1088,8 @@ export class MonitorTray {
     const more = attention > visibleErrors.length ? `还有 ${attention - visibleErrors.length} 项，打开监控台查看` : ''
     const decisions = this.pending.length + this.asks.length + approvals.length
     const waiting = decisions ? `等你处理 · ${decisions}` : ''
-    this.tray.setTitle(waiting ? waiting + (attention ? ` · 关注 ${attention}` : '') : attention ? String(attention) : '')
+    this.float?.waiting(decisions)
+    this.tray.setTitle(this.float ? '' : waiting ? waiting + (attention ? ` · 关注 ${attention}` : '') : attention ? String(attention) : '')
     this.tray.setToolTip(['Agent 监控台', waiting, attention ? `${attention} 项出错` : ''].filter(Boolean).join(' · '))
     if (process.env.DSH_MONITOR_TEST_MARKERS === '1') console.log('DSH_TRAY_STATE ' + JSON.stringify({ count: this.issues.length, bounds: this.tray.getBounds(), displays: screen.getAllDisplays().map(display => display.bounds) }))
     type WaitingRow =
@@ -1130,13 +1150,15 @@ export class MonitorTray {
       : formatIssue(row.issue),
     )
     const errorItems = visibleErrors.map(formatIssue)
-    const entries = uniqueMenuItems([...waitingItems, ...errorItems], [waiting, more, '打开监控台', '退出'].filter(Boolean))
+    const entries = uniqueMenuItems([...waitingItems, ...errorItems], [waiting, more, '打开监控台', '显示桌面浮标', '退出'].filter(Boolean))
     const waitEntries = entries.slice(0, waitingItems.length)
     const errEntries = entries.slice(waitingItems.length)
     this.menu = Menu.buildFromTemplate([
       ...(waiting ? [{ label: waiting, enabled: false }] : []), ...waitEntries, ...(waitEntries.length ? [{ type: 'separator' as const }] : []),
       ...errEntries, ...(more ? [{ label: more, click: this.open }] : []), ...(errEntries.length || more ? [{ type: 'separator' as const }] : []),
-      { label: '打开监控台', click: this.open }, { type: 'separator' }, { label: '退出', click: this.quit },
+      { label: '打开监控台', click: this.open },
+      ...(this.float ? [{ label: '显示桌面浮标', type: 'checkbox' as const, checked: this.float.shown(), click: () => this.float!.toggle(!this.float!.shown()) }] : []),
+      { type: 'separator' }, { label: '退出', click: this.quit },
     ])
   }
   dispose(): void {

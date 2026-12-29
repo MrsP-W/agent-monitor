@@ -1,0 +1,97 @@
+import { existsSync } from 'node:fs'
+import { readdir, readFile, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
+
+const DAY_MS = 86_400_000
+/** 派活脚本先建目录再写 dispatch.json，超过这么久还没有就不等了。 */
+const BIRTH_MS = 60_000
+const kinds: Record<string, string> = {
+  'codex-review': '代码审查', 'codex-worker': '写代码或排查', 'agy-worker': '写代码', 'agy-ask-read': '读代码或看截图', 'agy-ask-copy': '改文案', 'agy-ask-plan': '出方案',
+}
+
+/** 派活脚本的运行记录。没装派活脚本就没有这个目录，也就没有浮标可看。 */
+export const floatRuns = (home: string) => join(home, 'agent-tools', 'runs')
+export const floatSupported = (home: string) => existsSync(floatRuns(home))
+
+export interface FloatJob { helper: FloatHelper; title: string; startedAt: number }
+type Running = FloatJob & { pid: number }
+
+const alive = (pid: number) => {
+  try { process.kill(pid, 0); return true }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
+}
+const exists = (path: string) => stat(path).then(() => true, () => false)
+
+/** 任务卡第一行是短标题；【】开头的是脚本加的说明。 */
+async function titleOf(dir: string, script: string) {
+  const card = await readFile(join(dir, 'task.md'), 'utf8').catch(() => '')
+  const line = card.split('\n', 20).map(text => text.replace(/^#+\s*/u, '').trim()).find(text => text && !text.startsWith('【'))
+  const chars = Array.from((line ?? kinds[script] ?? '一件活').replace(/\p{Cc}/gu, ''))
+  return chars.length > 24 ? chars.slice(0, 23).join('') + '…' : chars.join('')
+}
+
+/** 从派活脚本的运行记录看谁手上有活：建了目录是派出去，写了 exit 是交回来。 */
+export class FloatWorkReader {
+  private readonly stamps = new Map<string, number>()
+  private readonly seen = new Set<string>()
+  private readonly running = new Map<string, Running>()
+  private first = true
+  constructor(private readonly root: string, private readonly now = Date.now, private readonly isAlive = alive) {}
+
+  get jobs(): FloatJob[] { return [...this.running.values()].sort((a, b) => a.startedAt - b.startedAt) }
+  get work(): FloatWork {
+    const work = { codex: 0, antigravity: 0 }
+    for (const job of this.running.values()) work[job.helper]++
+    return work
+  }
+
+  /** 停看一阵以后，中间来往过的不补放信封，只对上现在的数。 */
+  pause() { this.first = true }
+
+  async poll(): Promise<FloatLetter[]> {
+    const letters: FloatLetter[] = []
+    for (const [dir, job] of this.running) {
+      if (await exists(join(dir, 'exit'))) letters.push({ to: job.helper, back: true })
+      // 被强行停掉的不写 exit，没有回信。先看进程再看一次 exit，免得刚写完就退出的被当成没回。
+      else if (this.isAlive(job.pid)) continue
+      else if (await exists(join(dir, 'exit'))) letters.push({ to: job.helper, back: true })
+      this.running.delete(dir)
+    }
+    const scripts = (await readdir(this.root).catch(() => [])).filter(name => /^(?:codex|agy)-/u.test(name))
+    for (const script of scripts) {
+      const parent = join(this.root, script)
+      const changed = await stat(parent).then(info => info.mtimeMs, () => undefined)
+      if (changed === undefined || this.stamps.get(parent) === changed) continue
+      let waiting = false
+      for (const name of await readdir(parent).catch(() => [])) {
+        const dir = join(parent, name)
+        if (this.seen.has(dir)) continue
+        const made = await stat(dir).then(info => info.isDirectory() ? info.birthtimeMs : 0, () => 0)
+        const age = this.now() - made
+        if (age > DAY_MS) { this.seen.add(dir); continue }
+        const job = await this.read(dir, script)
+        if (!job && age < BIRTH_MS) { waiting = true; continue }
+        this.seen.add(dir)
+        if (!job) continue
+        const done = await exists(join(dir, 'exit'))
+        if (!done && !this.isAlive(job.pid)) continue
+        letters.push({ to: job.helper, back: false })
+        if (done) letters.push({ to: job.helper, back: true })
+        else this.running.set(dir, job)
+      }
+      if (!waiting) this.stamps.set(parent, changed)
+    }
+    const quiet = this.first
+    this.first = false
+    return quiet ? [] : letters
+  }
+
+  private async read(dir: string, script: string): Promise<Running | undefined> {
+    try {
+      const { pid, startedAt } = JSON.parse(await readFile(join(dir, 'dispatch.json'), 'utf8')) as Record<string, unknown>
+      if (!Number.isSafeInteger(pid) || (pid as number) <= 1 || typeof startedAt !== 'number') return
+      return { helper: script.startsWith('codex-') ? 'codex' : 'antigravity', title: await titleOf(dir, script), pid: pid as number, startedAt: startedAt * 1000 }
+    } catch { return }
+  }
+}

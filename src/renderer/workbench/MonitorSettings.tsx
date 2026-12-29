@@ -16,9 +16,9 @@ type MonitorSwitch = MonitorAgent | 'error' | 'approval' | 'keepInTray'
 /** 「帮我解读」的开关、已允许解读的项目、敏感词和本月用量。 */
 export type ExplainSettings = { readonly enabled: boolean; readonly projects: readonly string[]; readonly sensitiveWords: readonly string[]
   readonly monthTokens: number; readonly monthLimit: number; readonly month: string }
-type MonitorOption = 'quota' | 'done' | 'openAtLogin'
+type MonitorOption = 'quota' | 'done' | 'openAtLogin' | 'float'
 /** openAtLogin 以系统登录项的状态为准，needs-approval 表示还要在系统设置里允许。 */
-type MonitorOptions = { readonly quota: boolean; readonly done: boolean; readonly openAtLogin: 'on' | 'off' | 'needs-approval' }
+type MonitorOptions = { readonly float?: boolean; readonly quota: boolean; readonly done: boolean; readonly openAtLogin: 'on' | 'off' | 'needs-approval' }
 type Settings = { readonly options?: MonitorOptions; readonly explain?: ExplainSettings; readonly invalidCodexHomes?: readonly string[]; readonly extraCodexHomes?: readonly string[]; readonly version: string; readonly disabled: readonly MonitorSwitch[]; readonly settingsFileDamaged?: boolean }
 
 /** The standalone bridge returns the persisted values after each successful change. */
@@ -110,11 +110,13 @@ export function useMonitorSettings(bridge?: MonitorSettingsBridge) {
   }, [bridge, refresh])
   // 去系统设置里批准登录项后切回来，状态要跟上。
   const pendingLogin = settings?.options?.openAtLogin === 'needs-approval'
+  // 浮标也能在它自己和菜单栏上关，切回窗口时开关要跟上。
+  const recheck = pendingLogin || settings?.options?.float !== undefined
   useEffect(() => {
-    if (!pendingLogin) return
+    if (!recheck) return
     window.addEventListener('focus', refresh)
     return () => window.removeEventListener('focus', refresh)
-  }, [pendingLogin, refresh])
+  }, [recheck, refresh])
   /** 返回有没有存上，没存上时界面留着刚填的内容。 */
   const save = async (pending: Promise<Settings> | undefined): Promise<boolean> => {
     if (!pending) return false
@@ -457,6 +459,7 @@ export function MonitorSettings({ t, preferences, sessions, health, processes, t
       <h3>{t('monitor.startup')}</h3>
       <OptionRow name="openAtLogin" t={t} preferences={preferences} />
       <NotifyRow name="keepInTray" t={t} preferences={preferences} />
+      <OptionRow name="float" t={t} preferences={preferences} />
     </section>
     {backups}
     <section className={css.settingsGroup} data-column="sources">

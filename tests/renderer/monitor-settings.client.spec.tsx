@@ -183,7 +183,7 @@ it('额外的 Codex 目录失效时，设置里 Codex 那一行写明要重新�
 })
 
 it('额度、做完和开机打开各有开关，登录项待批准时说明去哪里允许，最新版本在浏览器里打开', async () => {
-  let options = { quota: true, done: false, openAtLogin: 'off' as 'on' | 'off' | 'needs-approval' }
+  let options = { quota: true, done: false, float: true, openAtLogin: 'off' as 'on' | 'off' | 'needs-approval' }
   const settings = () => ({ version: '5.26.0', disabled: [] as const, options })
   const setOption = vi.fn(async (name: string, enabled: boolean) => {
     options = { ...options, [name]: name === 'openAtLogin' ? 'needs-approval' : enabled }
@@ -200,7 +200,9 @@ it('额度、做完和开机打开各有开关，登录项待批准时说明去�
   await toggle('任务做完时提醒', true)
   fireEvent.click(await toggle('开机时自动打开', false))
   await toggle('开机时自动打开', true)
-  expect(setOption.mock.calls).toEqual([['done', true], ['openAtLogin', true]])
+  fireEvent.click(await toggle('显示桌面浮标', true))
+  await toggle('显示桌面浮标', false)
+  expect(setOption.mock.calls).toEqual([['done', true], ['openAtLogin', true], ['float', false]])
   expect(view.getByText(zh['monitor.option.needsApproval'])).toBeTruthy()
   options = { ...options, openAtLogin: 'on' }
   fireEvent.focus(window)

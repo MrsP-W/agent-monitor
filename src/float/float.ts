@@ -1,0 +1,102 @@
+import type { FloatBridge, FloatHelper, FloatLetter, FloatView } from '../shared/float.ts'
+
+const bridge = (window as unknown as { floatBar: FloatBridge }).floatBar
+const bar = document.querySelector<HTMLElement>('.bar')!
+const icon = (name: string) => bar.querySelector<HTMLElement>(`[data-item="${name}"]`)!
+const helpers = ['codex', 'antigravity'] as const
+const names = { codex: 'Codex', antigravity: 'Antigravity' }
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+/** 前后两封信隔开这么久，看得出是两封。 */
+const GAP_MS = 260
+const FLY_MS = 1250
+
+let view: FloatView | undefined
+/** 正在飞出去的不先亮绿圈，等信到了再亮。 */
+const flying = { codex: 0, antigravity: 0 }
+
+function badge(element: HTMLElement, count: number, least: number) {
+  const mark = element.querySelector<HTMLElement>('b')!
+  if (count) mark.textContent = count > 99 ? '99+' : String(count)
+  mark.classList.toggle('on', count >= least)
+}
+function paint() {
+  if (!view) return
+  for (const name of helpers) {
+    const count = Math.max(0, view.work[name] - flying[name]), element = icon(name)
+    element.classList.toggle('busy', count > 0)
+    badge(element, count, 2)
+    element.title = count ? `${names[name]} 正在做 ${count} 件` : `${names[name]} 手上没有活`
+  }
+  badge(icon('claude'), view.waiting, 1)
+  icon('claude').title = view.waiting ? `${view.waiting} 件事等你处理` : 'Claude'
+}
+const bounce = (element: HTMLElement) => element.firstElementChild!.animate(
+  [{ transform: 'none' }, { transform: 'scale(1.13)' }, { transform: 'scale(.97)' }, { transform: 'none' }], { duration: 420, easing: 'ease-out' })
+
+async function fly({ to, back }: FloatLetter) {
+  const start = icon(back ? to : 'claude'), end = icon(back ? 'claude' : to)
+  const middle = (element: HTMLElement) => element.offsetTop + element.offsetHeight / 2
+  const x = bar.clientWidth / 2, from = middle(start), till = middle(end)
+  const { left, right } = view!.room
+  const bend = (back ? right : !left) ? bar.clientWidth + 42 : -42
+  const letter = document.querySelector<HTMLTemplateElement>('template')!.content.firstElementChild!.cloneNode(true) as HTMLElement
+  letter.classList.toggle('back', back)
+  letter.style.offsetPath = `path("M${x} ${from} C${bend} ${from},${bend} ${till},${x} ${till}")`
+  bar.append(letter)
+  bounce(start)
+  const lean = till > from ? 9 : -9
+  await letter.animate([
+    { offsetDistance: '0%', opacity: 0, transform: 'scale(.35)' },
+    { offsetDistance: '14%', opacity: 1, transform: `scale(1) rotate(${-lean}deg)`, offset: .2 },
+    { offsetDistance: '86%', opacity: 1, transform: `scale(1) rotate(${lean}deg)`, offset: .8 },
+    { offsetDistance: '100%', opacity: 0, transform: 'scale(.35)' },
+  ], { duration: FLY_MS, easing: 'cubic-bezier(.45,.05,.3,1)' }).finished
+  letter.remove()
+  bounce(end)
+}
+
+let next = 0
+bridge.onView(value => {
+  view = value
+  if (!calm.matches) for (const letter of value.letters) {
+    const wait = Math.max(0, next - performance.now())
+    next = performance.now() + wait + GAP_MS
+    if (!letter.back) flying[letter.to]++
+    setTimeout(() => void fly(letter).finally(() => {
+      if (!letter.back) flying[letter.to]--
+      paint()
+    }), wait)
+  }
+  paint()
+})
+
+// 整个窗口平时让点击穿过去，鼠标到了玻璃条上才接住。
+let inside = false, held: { x: number; y: number; moved: boolean; item: string | undefined } | undefined
+const setInside = (value: boolean) => { if (value !== inside) bridge.over(inside = value) }
+const onBar = (event: MouseEvent) => {
+  const box = bar.getBoundingClientRect()
+  return event.clientX >= box.left && event.clientX < box.right && event.clientY >= box.top && event.clientY < box.bottom
+}
+addEventListener('mousemove', event => { if (!held) setInside(onBar(event)) })
+document.addEventListener('mouseleave', () => { if (!held) setInside(false) })
+bar.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || event.ctrlKey) return
+  held = { x: event.screenX, y: event.screenY, moved: false, item: (event.target as Element).closest<HTMLElement>('[data-item]')?.dataset.item }
+  bar.setPointerCapture(event.pointerId)
+  bridge.drag('start')
+})
+bar.addEventListener('pointermove', event => {
+  if (!held) return
+  if (!held.moved && Math.hypot(event.screenX - held.x, event.screenY - held.y) < 4) return
+  held.moved = true
+  bridge.drag('move')
+})
+bar.addEventListener('pointerup', event => {
+  const was = held
+  held = undefined
+  if (was?.moved) bridge.drag('end')
+  else if (was?.item) bridge.press(was.item as FloatHelper | 'claude')
+  setInside(onBar(event))
+})
+bar.addEventListener('pointercancel', () => { if (held?.moved) bridge.drag('end'); held = undefined })
+addEventListener('contextmenu', event => { event.preventDefault(); if (onBar(event)) bridge.menu() })

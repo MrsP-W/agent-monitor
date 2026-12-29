@@ -22,6 +22,8 @@ import { ChatCli } from './chat-cli.ts'
 import { sessionOpener } from './open-session.ts'
 import { sampleProcesses } from './generation-processes.ts'
 import { ChatSessions } from './chat-sessions.ts'
+import { FloatBar } from './float.ts'
+import { floatSupported } from './float-work.ts'
 import { AutoloopMonitor } from './autoloop.ts'
 import { createListingEncoder } from './listing-delta.ts'
 import { maxGroupFileBytes } from '../shared/dispatch.ts'
@@ -87,7 +89,15 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
   if (!on && key === 'antigravity') { void agy.cancel(); void roles.cancel() }
   // 开关一家助手会影响立项能不能用、谁能上岗，调度页要跟着变。
   if (attentionSources.some(agent => agent === key)) mainWindow?.webContents.send('monitor:committee-changed')
-})
+}, showFloat)
+/** 桌面浮标：看 Claude 把活派给谁、谁交回来了。 */
+let floatBar: FloatBar | undefined
+function showFloat(on: boolean) {
+  if (!floatBar) return
+  if (on) floatBar.show()
+  else floatBar.close()
+  tray?.refreshFloat()
+}
 const modelSettings = createModelSettings(join(__dirname, 'model-schemas.json'))
 const explainKeys = createExplainKeys(app.getPath('userData'), modelSettings.installed, settings)
 ipcMain.handle('monitor:explain-key', (event, ...args: unknown[]) =>
@@ -674,7 +684,7 @@ function openWindow(showOnReady = true): void {
     if (tray && !settings.disabled.includes('keepInTray')) { event.preventDefault(); mainWindow?.hide() }
     else if (quitTasks.count) { event.preventDefault(); app.quit() }
   })
-  mainWindow.on('closed', () => { speech.dispose(); recovery?.dispose(); recovery = undefined; monitor?.close(); monitor = undefined; mainWindow = undefined })
+  mainWindow.on('closed', () => { speech.dispose(); recovery?.dispose(); recovery = undefined; monitor?.close(); monitor = undefined; mainWindow = undefined; floatBar?.close() })
   recovery = watchRenderer(win)
 }
 
@@ -783,6 +793,18 @@ else {
       /* no tray: window close remains a normal quit */
     }
     tray?.applySettings(settings.disabled, settings.options)
+    // 叫回浮标、看等着处理的事都靠菜单栏，没有它就不开浮标。
+    if (tray && floatSupported(homedir())) {
+      floatBar = new FloatBar({
+        home: homedir(), place: join(root, 'float.json'), awake: () => !screenLocked && !suspended,
+        wanted: () => settings.float && !quitting,
+        openWaiting: window => tray?.activate(() => tray?.popUp(window)), openMonitor: showWindow,
+        hide: () => settings.setFloat(false), trouble: reportBackgroundTrouble,
+      })
+      const bar = floatBar
+      tray.attachFloat({ shown: () => bar.shown, toggle: on => settings.setFloat(on), waiting: count => bar.setWaiting(count) })
+      if (settings.float) showFloat(true)
+    }
     autoloop.start()
     openWindow(!launchHidden)
     void openRecords().catch(error => {
@@ -791,7 +813,7 @@ else {
       console.error('打开立项记录失败', error)
     })
     void settings.refreshCodexHomes(() => !quitting)
-    app.on('activate', () => { if (!mainWindow) openWindow(); else showWindow() })
+    app.on('activate', () => { if (!mainWindow) { openWindow(); if (settings.float) showFloat(true) } else showWindow() })
   })
   let stoppingModels: Promise<void> | undefined
   app.on('before-quit', event => {
@@ -802,6 +824,7 @@ else {
     clearInterval(reminding?.timer); clearInterval(backingUp)
     reminding = undefined
     if (readable) void committee.shutdown().catch(() => {})
+    floatBar?.close()
     speech.dispose()
     recovery?.dispose()
     monitor?.close()
