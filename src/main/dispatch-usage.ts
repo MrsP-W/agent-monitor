@@ -26,7 +26,7 @@ const outdated = (previous: DispatchUsage | null | undefined) => previous ? { ..
 
 /**
  * 派活和审查用的 Codex 有自己的主目录，CodexBar 的快照只数默认目录。
- * 用 CodexBar 自带的命令按同一口径数这一份。只数用户在设置里选过、而且还是当初那个的目录。
+ * 用 CodexBar 自带的命令按同一口径数这一份。只数设置里列着、而且还是当初那个的目录。
  */
 export class DispatchUsageReader {
   private polled = this.open()
@@ -97,18 +97,21 @@ export function addDispatchUsage(codex: LocalUsage, extra: DispatchUsage | null 
   if (!extra) return { ...codex, incomplete: true }
   const { tokens, cost, daily } = codex
   const days = new Map(daily?.map(day => [day.dayKey, day]))
+  const plus = (one: number | undefined, other: number | undefined) => one === undefined ? other : one + (other ?? 0)
+  // 快照那天只有用量或只有金额时，缺的那项只剩派活的数。
+  let partial = false
   for (const day of extra.daily) {
     const base = days.get(day.dayKey)
-    days.set(day.dayKey, base ? { ...base,
-      ...(base.tokens !== undefined && { tokens: base.tokens + (day.tokens ?? 0) }),
-      ...(base.costUSD !== undefined && { costUSD: base.costUSD + (day.costUSD ?? 0) }) } : day)
+    const tokens = plus(base?.tokens, day.tokens), costUSD = plus(base?.costUSD, day.costUSD)
+    if (base && (base.tokens === undefined || base.costUSD === undefined)) partial = true
+    days.set(day.dayKey, { dayKey: day.dayKey, ...(tokens !== undefined && { tokens }), ...(costUSD !== undefined && { costUSD }) })
   }
   const today = dayKeyOf(new Date(now))
   const current = extra.day === today && dayKeyOf(new Date(at)) === today
   const recent = [...days.values()].filter(day => day.dayKey >= windowStart(now) && day.dayKey <= today).sort((a, b) => a.dayKey < b.dayKey ? -1 : 1)
   const sum = (key: 'tokens' | 'costUSD') => recent.reduce((total, day) => total + (day[key] ?? 0), 0)
   // 快照有用量却没给每日记录时，每日柱图里只有派活那份。
-  const incomplete = !current || extra.incomplete || (!daily && tokens !== 0)
+  const incomplete = !current || extra.incomplete || partial || (!daily && tokens !== 0)
   return { ...codex, ...(incomplete && { incomplete: true }),
     ...(tokens !== undefined && { tokens: current ? tokens + extra.tokens : sum('tokens') }),
     ...(recent.length > 0 && { daily: recent }),

@@ -72,7 +72,7 @@ it('命令手里有旧结果时，第一次就读到最新的', async () => {
   expect((await sample()).codex?.tokens).toBe(1600)
 })
 
-it('没在设置里选过这个目录时，原样显示也不跑命令', async () => {
+it('设置里没有这个目录时，原样显示也不跑命令', async () => {
   const { install, calls, grants, sample, plain } = await setup()
   await install()
   grants.length = 0
@@ -187,6 +187,14 @@ it('有的日子没算出金额时标明不完整', async () => {
   const { install, sample } = await setup()
   await install('sed "s/,.totalCost.:3//" "$HOME/cost.json"')
   expect((await sample()).codex).toMatchObject({ tokens: 1600, incomplete: true })
+})
+
+it('快照那天只有金额或只有用量时，缺的那项照样加上派活的数，并标明不完整', () => {
+  const extra = { day: '2026-12-25', tokens: 300, costUSD: 3, daily: [{ dayKey: '2026-12-25', tokens: 300, costUSD: 3 }] }
+  const merge = (day: { tokens?: number; costUSD?: number }) => addDispatchUsage({ tokens: 10, tokenObservedAt: now, daily: [{ dayKey: '2026-12-25', ...day }] }, extra, now)
+  expect(merge({ costUSD: 2 })).toMatchObject({ incomplete: true, daily: [{ tokens: 300, costUSD: 5 }] })
+  expect(merge({ tokens: 7 })).toMatchObject({ incomplete: true, daily: [{ tokens: 307, costUSD: 3 }] })
+  expect(merge({ tokens: 7, costUSD: 2 }).incomplete).toBeUndefined()
 })
 
 it('默认目录反过来链到派活目录时只算一次', async () => {
