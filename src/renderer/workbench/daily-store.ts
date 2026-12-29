@@ -23,6 +23,8 @@ export class DailyStore {
   private readSeq = 0
   /** 早于这个序号的读取都是提交之前或更旧的，结果不用。 */
   private oldest = 0
+  /** 正在调的数是照哪份计划调的。 */
+  private editingId: string | null = null
   private viewers = 0
 
   constructor(private readonly bridge: DailyBridge) {}
@@ -68,21 +70,25 @@ export class DailyStore {
     this.expire()
     const seq = ++this.readSeq
     if (!this.state.plan) this.set({ loading: true, readError: false })
-    const next = await this.bridge.read().catch(() => null)
+    const read = await this.bridge.read().catch(() => null), next = read && read.end * 1000 > Date.now() ? read : null
     if (seq < this.oldest) return
-    const { phase, editing, plan } = this.state, refreshed = phase === 'refreshing' && { phase: 'idle' as const }
+    const { phase, editing } = this.state, refreshed = phase === 'refreshing' && { phase: 'idle' as const }
     if (!next) {
       // 刚提交过的，旧内容还写着等他同意，不能留。
       this.set({ loading: false, readError: true, ...refreshed, ...(refreshed && { plan: null }) })
       return
     }
     this.oldest = seq
-    const moved = editing !== null && plan?.id !== next.id
+    // 这次没读到编号的，不算换了计划。
+    const moved = editing !== null && next.id !== null && next.id !== this.editingId
     this.set({ plan: next, loading: false, readError: false, ...refreshed,
       ...(editing && { editing: moved ? null : kept(editing, next) }), ...(moved && { feedback: 'stale' }) })
   }
 
-  readonly edit = (on: boolean) => this.set({ editing: on ? {} : null, feedback: null })
+  readonly edit = (on: boolean) => {
+    this.editingId = on ? this.state.plan?.id ?? null : null
+    this.set({ editing: on ? {} : null, feedback: null })
+  }
 
   /** 今天多用或少用几个百分点。 */
   readonly step = (agent: keyof DailyLines, more: number) => {
@@ -97,13 +103,15 @@ export class DailyStore {
     const { plan, editing, phase } = this.state
     if (!plan?.id || phase !== 'idle') return
     if (this.expire()) { void this.load(); return }
-    const lines = editing ?? {}
+    const lines: DailyLines = Object.fromEntries(Object.entries(editing ?? {}).filter(([agent]) => plan.agents[agent as keyof DailyLines].plan))
     if (plan.agreed && !Object.keys(lines).length) { this.edit(false); return }
     this.set({ phase: 'saving', feedback: null })
     const result = await this.bridge.agree(plan.id, lines).catch(() => null)
     if (!result) { this.set({ phase: 'idle', feedback: 'failed' }); return }
     this.oldest = this.readSeq + 1
-    this.set(result.ok ? { phase: 'refreshing', editing: null, feedback: null } : { phase: 'idle', editing: null, feedback: 'stale' })
+    // 没认的那份已经作废，不能留着再点；认了的先换成刚定的线，额度随后重读。
+    this.set(result.ok ? { phase: 'refreshing', plan: applied(plan, lines), editing: null, feedback: null }
+      : { phase: 'idle', plan: null, loading: true, editing: null, feedback: 'stale' })
     void this.recheck()
     await this.load()
     // 有没有都到线，要等读完额度才知道。
@@ -111,11 +119,21 @@ export class DailyStore {
   }
 }
 
+function applied(plan: DailyPlan, lines: DailyLines): DailyPlan {
+  const agents = { ...plan.agents }
+  for (const agent of dailyAgents) {
+    const line = lines[agent], state = agents[agent]
+    if (line !== undefined && state.plan) agents[agent] = { ...state, plan: { ...state.plan, line } }
+  }
+  return { ...plan, agreed: true, agents }
+}
+
 /** 只留和现在的计划不一样的；今天本来就不能用的，少用不算改。 */
 function kept(lines: DailyLines, plan: DailyPlan): DailyLines {
   return Object.fromEntries(dailyAgents.flatMap(agent => {
     const line = lines[agent], item = plan.agents[agent].plan
-    if (line === undefined || !item) return []
+    if (line === undefined) return []
+    if (!item) return [[agent, line]] // 这次没读到它的线，先留着
     const next = Math.min(line, item.start)
     return next === item.line || (next >= item.start && item.line >= item.start) ? [] : [[agent, next]]
   }))

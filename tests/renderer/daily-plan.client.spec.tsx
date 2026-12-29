@@ -389,9 +389,35 @@ it('四家都到线只说停派；都读不到时不能提交正在调的数', a
   expect(screen.getAllByText(t('daily.hit.all'))).toHaveLength(4)
   expect(screen.queryByText(/用完后/u)).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: t('daily.btn.relax') }))
+  expect(screen.queryByText(t('daily.low'))).toBeNull()
   await act(async () => { await dailyStore(daily).load() })
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t('daily.title.unread'))
   expect(screen.queryByRole('button', { name: t('daily.btn.save') })).toBeNull()
+  expect(document.body.textContent).not.toContain('用完后')
+})
+
+it('偶尔缺一家的线或缺编号，正在调的数还在；换了计划才丢；没认的计划不能再点', async () => {
+  const plan = makePlan({ agreed: true }), other = makePlan({ id: 'a1b2c3d4', agreed: true })
+  const noCodex = { ...plan, agents: { ...plan.agents, codex: { ...plan.agents.codex, plan: null } } }
+  const pending = deferred<DailyPlanData | null>()
+  const read = vi.fn<DailyBridge['read']>().mockResolvedValueOnce(plan).mockResolvedValueOnce(noCodex).mockResolvedValueOnce({ ...plan, id: null })
+    .mockResolvedValueOnce(plan).mockImplementationOnce(() => pending.promise)
+  const agree = vi.fn<DailyBridge['agree']>().mockResolvedValue({ ok: false })
+  const daily: DailyBridge = { need: async () => false, read, agree }, store = dailyStore(daily)
+  render(<DailyPlan daily={daily} t={t} />)
+  await act(async () => {})
+  fireEvent.click(screen.getByRole('button', { name: t('daily.btn.edit') }))
+  fireEvent.click(screen.getByRole('button', { name: t('daily.btn.more', { name: 'Codex' }) }))
+  for (let i = 0; i < 3; i++) {
+    await act(async () => { await store.load() })
+    expect(store.get().editing).toEqual({ codex: 81 })
+  }
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('daily.btn.save') })) })
+  expect(agree).toHaveBeenCalledWith('53d9', { codex: 81 })
+  expect(screen.queryByRole('button')).toBeNull()
+  await act(async () => { pending.resolve(other) })
+  expect(screen.getByRole('status').textContent).toBe(t('daily.stale'))
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t('daily.title.ok'))
 })
 
 /** 简明 CSS 选择器特异性计算（[id, class/attr/pseudo-class, element]）。 */

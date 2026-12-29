@@ -212,7 +212,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
   } else if (unread) {
     mode = 'unread'
     heading = t('daily.title.unread')
-    summary = t('daily.desc.unread')
+    summary = t(plan.agreed ? 'daily.desc.unread' : 'daily.readFailedHint')
   } else if (editing !== null) {
     mode = 'edit'
     heading = t('daily.title.edit')
@@ -313,6 +313,10 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
               if (left !== null && itemPlan !== null && line !== null) {
                 if (state.hit && allHit && editing === null) {
                   statusLine = { text: t('daily.hit.all'), warn: true }
+                } else if (editing !== null && room === 0) {
+                  statusLine = { text: t('daily.editEmpty'), warn: true }
+                } else if (state.hit && editing === null && plan.kinds.some(item => item.now === agent)) {
+                  statusLine = { text: t('daily.hit.only', { kinds: uniqueKindLabels(plan.kinds.filter(item => item.now === agent), t) }), warn: true }
                 } else if (state.hit && editing === null) {
                   if (agent === 'gemini' && state.reset !== null) {
                     statusLine = { text: t('daily.hit.geminiReset', { time: formatResetTime(state.reset, now, t) }), warn: true }
@@ -408,7 +412,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
                         type="button"
                         className={`${css.btn} ${css.stepBtn}`}
                         aria-label={t('daily.btn.more', { name: agentName })}
-                        disabled={submitting || line <= 0}
+                        disabled={submitting || Math.min(line, itemPlan.start) <= 0}
                         onClick={() => store.step(agent, STEP)}
                       >＋</button>
                       {line !== itemPlan.advice && (
@@ -440,7 +444,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
                 <span className={css.name}><i className={css.swatch} aria-hidden="true" />{t('daily.family.codex')}</span>
                 <p>
                   {uniqueKindLabels(codexKinds, t)}
-                  {!allHit && codexDetail.map(({ text, warn }) => <span key={text} className={warn ? `${css.detail} ${css.sub} ${css.warn}` : `${css.detail} ${css.sub}`}>{text}</span>)}
+                  {!allHit && !unread && codexDetail.map(({ text, warn }) => <span key={text} className={warn ? `${css.detail} ${css.sub} ${css.warn}` : `${css.detail} ${css.sub}`}>{text}</span>)}
                 </p>
               </div>
             )}
@@ -449,7 +453,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
                 <span className={css.name}><i className={css.swatch} aria-hidden="true" />{t('daily.family.ag')}</span>
                 <p>
                   {uniqueKindLabels(agKinds, t)}
-                  {!allHit && agDetail.map(({ text, warn }) => <span key={text} className={warn ? `${css.detail} ${css.sub} ${css.warn}` : `${css.detail} ${css.sub}`}>{text}</span>)}
+                  {!allHit && !unread && agDetail.map(({ text, warn }) => <span key={text} className={warn ? `${css.detail} ${css.sub} ${css.warn}` : `${css.detail} ${css.sub}`}>{text}</span>)}
                 </p>
               </div>
             )}
