@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -27,87 +28,112 @@ async function setup() {
     await writeFile(join(dir, 'dispatch.json'), JSON.stringify({ script, pid: id, startedAt: now / 1000 }))
     return { dir, pid: id, reply: () => writeFile(join(dir, 'exit'), '0 1\n') }
   }
-  return { home, root, reader, dead, born, send, later: (ms: number) => { now += ms } }
+  /** 编号换成第几件不好认，只比往哪飞；同一件来回编号要相同。 */
+  const poll = async () => (await reader.poll()).map(({ to, back }) => ({ to, back }))
+  const doing = () => ({ codex: reader.work.codex.length, antigravity: reader.work.antigravity.length })
+  return { home, root, reader, poll, doing, dead, born, send, later: (ms: number) => { now += ms } }
 }
 
 it('没装派活脚本就没有浮标', async () => {
-  const { home, reader, born } = await setup()
+  const { home, poll, born } = await setup()
   expect(floatSupported(home)).toBe(false)
-  expect(await reader.poll()).toEqual([])
+  expect(await poll()).toEqual([])
   await born('codex-worker', 'a')
   expect(floatSupported(home)).toBe(true)
 })
 
 it('派出去飞一封，交回来再飞一封；打开时已经在做的只算数不补信', async () => {
-  const { reader, send } = await setup()
+  const { poll, doing, reader, send } = await setup()
   const old = await send('codex-worker', 'old')
-  expect(await reader.poll()).toEqual([])
-  expect(reader.work).toEqual({ codex: 1, antigravity: 0 })
+  expect(await poll()).toEqual([])
+  expect(doing()).toEqual({ codex: 1, antigravity: 0 })
   await send('quota-plan', 'x')
   const review = await send('codex-review', 'a'), list = await send('agy-worker', 'b')
-  expect(await reader.poll()).toEqual([{ to: 'antigravity', back: false }, { to: 'codex', back: false }])
-  expect(reader.work).toEqual({ codex: 2, antigravity: 1 })
-  expect(await reader.poll()).toEqual([])
+  expect(await poll()).toEqual([{ to: 'antigravity', back: false }, { to: 'codex', back: false }])
+  expect(doing()).toEqual({ codex: 2, antigravity: 1 })
+  expect(await poll()).toEqual([])
   await Promise.all([old.reply(), list.reply()])
-  expect((await reader.poll()).sort((a, b) => a.to.localeCompare(b.to))).toEqual([{ to: 'antigravity', back: true }, { to: 'codex', back: true }])
+  expect((await poll()).sort((a, b) => a.to.localeCompare(b.to))).toEqual([{ to: 'antigravity', back: true }, { to: 'codex', back: true }])
   await review.reply()
-  expect(await reader.poll()).toEqual([{ to: 'codex', back: true }])
-  expect(reader.work).toEqual({ codex: 0, antigravity: 0 })
+  expect(await poll()).toEqual([{ to: 'codex', back: true }])
+  expect(doing()).toEqual({ codex: 0, antigravity: 0 })
 })
 
 it('两次查看之间就做完的，来回两封都飞', async () => {
-  const { reader, send } = await setup()
-  await reader.poll()
+  const { poll, doing, reader, send } = await setup()
+  await poll()
   await (await send('agy-ask-read', 'a')).reply()
-  expect(await reader.poll()).toEqual([{ to: 'antigravity', back: false }, { to: 'antigravity', back: true }])
+  expect(await poll()).toEqual([{ to: 'antigravity', back: false }, { to: 'antigravity', back: true }])
+})
+
+it('同一件活来回两封信编号相同；刚看过没写完就写完退出的，来回两封都在', async () => {
+  const { reader, send, dead } = await setup()
+  await reader.poll()
+  const job = await send('codex-worker', 'a')
+  const [out] = await reader.poll()
+  await job.reply()
+  expect(await reader.poll()).toEqual([{ id: out!.id, to: 'codex', back: true }])
+  // 查进程的那一刻正好写完 exit 退出。
+  const quick = await send('codex-worker', 'b')
+  dead.add = id => { writeFileSync(join(quick.dir, 'exit'), '0 1'); return Set.prototype.add.call(dead, id) as Set<number> }
+  dead.has = id => { if (id === quick.pid) dead.add(id); return Set.prototype.has.call(dead, id) }
+  expect((await reader.poll()).map(letter => letter.back)).toEqual([false, true])
+})
+
+it('开机以前留下的活不算在做，哪怕进程号又有人用', async () => {
+  const { root, send } = await setup()
+  await send('codex-worker', 'a')
+  const reader = new FloatWorkReader(root, Date.now, () => true, Date.now() + 60_000)
+  await reader.poll()
+  expect(reader.work.codex).toEqual([])
 })
 
 it('目录先建好、记录晚一点才写的也认得；一分钟还没写就不等了', async () => {
-  const { reader, born, later } = await setup()
-  await reader.poll()
+  const { poll, doing, reader, born, later } = await setup()
+  await poll()
   const dir = await born('codex-worker', 'a')
-  expect(await reader.poll()).toEqual([])
-  await writeFile(join(dir, 'dispatch.json'), JSON.stringify({ pid: 7, startedAt: 1 }))
-  expect(await reader.poll()).toEqual([{ to: 'codex', back: false }])
+  expect(await poll()).toEqual([])
+  await writeFile(join(dir, 'dispatch.json'), JSON.stringify({ pid: 7, startedAt: Date.now() / 1000 }))
+  expect(await poll()).toEqual([{ to: 'codex', back: false }])
   const empty = await born('codex-worker', 'b')
   later(61_000)
-  expect(await reader.poll()).toEqual([])
-  await writeFile(join(empty, 'dispatch.json'), JSON.stringify({ pid: 8, startedAt: 1 }))
-  expect(await reader.poll()).toEqual([])
+  expect(await poll()).toEqual([])
+  await writeFile(join(empty, 'dispatch.json'), JSON.stringify({ pid: 8, startedAt: Date.now() / 1000 }))
+  expect(await poll()).toEqual([])
 })
 
 it('被强行停掉的不再算在做，也没有回信；一天前的旧记录不看', async () => {
-  const { reader, send, dead, later } = await setup()
-  await reader.poll()
+  const { poll, doing, reader, send, dead, later } = await setup()
+  await poll()
   const job = await send('codex-worker', 'a')
-  await reader.poll()
+  await poll()
   dead.add(job.pid)
-  expect(await reader.poll()).toEqual([])
-  expect(reader.work.codex).toBe(0)
+  expect(await poll()).toEqual([])
+  expect(doing().codex).toBe(0)
   await send('agy-worker', 'b')
   later(86_500_000)
-  expect(await reader.poll()).toEqual([])
-  expect(reader.work.antigravity).toBe(0)
+  expect(await poll()).toEqual([])
+  expect(doing().antigravity).toBe(0)
 })
 
 it('锁屏停看以后只对上现在的数，不补放信封', async () => {
-  const { reader, send } = await setup()
-  await reader.poll()
+  const { poll, doing, reader, send } = await setup()
+  await poll()
   const job = await send('codex-worker', 'a')
-  await reader.poll()
+  await poll()
   reader.pause()
   await job.reply()
   await send('agy-worker', 'b')
-  expect(await reader.poll()).toEqual([])
-  expect(reader.work).toEqual({ codex: 0, antigravity: 1 })
+  expect(await poll()).toEqual([])
+  expect(doing()).toEqual({ codex: 0, antigravity: 1 })
 })
 
 it('活的名字取任务卡第一行，没有任务卡按哪种活写', async () => {
-  const { reader, send } = await setup()
+  const { poll, doing, reader, send } = await setup()
   await send('codex-worker', 'a', '【只读任务】只查不改\n\n# 查登录报错的原因\n正文')
   await send('codex-review', 'b')
   await send('agy-worker', 'c', '字'.repeat(40))
-  await reader.poll()
+  await poll()
   expect(new Set(reader.jobs.map(job => job.title))).toEqual(new Set(['查登录报错的原因', '代码审查', '字'.repeat(23) + '…']))
 })
 

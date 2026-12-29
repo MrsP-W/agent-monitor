@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
+import { uptime } from 'node:os'
 import { join } from 'node:path'
 import type { FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
 
@@ -15,7 +16,7 @@ export const floatRuns = (home: string) => join(home, 'agent-tools', 'runs')
 export const floatSupported = (home: string) => existsSync(floatRuns(home))
 
 export interface FloatJob { helper: FloatHelper; title: string; startedAt: number }
-type Running = FloatJob & { pid: number }
+type Running = FloatJob & { id: number; pid: number }
 
 const alive = (pid: number) => {
   try { process.kill(pid, 0); return true }
@@ -37,12 +38,14 @@ export class FloatWorkReader {
   private readonly seen = new Set<string>()
   private readonly running = new Map<string, Running>()
   private first = true
-  constructor(private readonly root: string, private readonly now = Date.now, private readonly isAlive = alive) {}
+  private count = 0
+  constructor(private readonly root: string, private readonly now = Date.now, private readonly isAlive = alive,
+    private readonly bootedAt = Date.now() - uptime() * 1000) {}
 
   get jobs(): FloatJob[] { return [...this.running.values()].sort((a, b) => a.startedAt - b.startedAt) }
   get work(): FloatWork {
-    const work = { codex: 0, antigravity: 0 }
-    for (const job of this.running.values()) work[job.helper]++
+    const work: FloatWork = { codex: [], antigravity: [] }
+    for (const job of this.running.values()) work[job.helper].push(job.id)
     return work
   }
 
@@ -52,10 +55,9 @@ export class FloatWorkReader {
   async poll(): Promise<FloatLetter[]> {
     const letters: FloatLetter[] = []
     for (const [dir, job] of this.running) {
-      if (await exists(join(dir, 'exit'))) letters.push({ to: job.helper, back: true })
-      // 被强行停掉的不写 exit，没有回信。先看进程再看一次 exit，免得刚写完就退出的被当成没回。
-      else if (this.isAlive(job.pid)) continue
-      else if (await exists(join(dir, 'exit'))) letters.push({ to: job.helper, back: true })
+      const state = await this.stateOf(dir, job)
+      if (state === 'busy') continue
+      if (state === 'back') letters.push({ id: job.id, to: job.helper, back: true })
       this.running.delete(dir)
     }
     const scripts = (await readdir(this.root).catch(() => [])).filter(name => /^(?:codex|agy)-/u.test(name))
@@ -63,35 +65,45 @@ export class FloatWorkReader {
       const parent = join(this.root, script)
       const changed = await stat(parent).then(info => info.mtimeMs, () => undefined)
       if (changed === undefined || this.stamps.get(parent) === changed) continue
-      let waiting = false
-      for (const name of await readdir(parent).catch(() => [])) {
+      // 有没读到的就不记这次的时间，下一轮再看。
+      let retry = false
+      const names = await readdir(parent).catch(() => undefined)
+      for (const name of names ?? []) {
         const dir = join(parent, name)
         if (this.seen.has(dir)) continue
-        const made = await stat(dir).then(info => info.isDirectory() ? info.birthtimeMs : 0, () => 0)
-        const age = this.now() - made
-        if (age > DAY_MS) { this.seen.add(dir); continue }
+        const info = await stat(dir).catch(() => undefined)
+        if (!info) { retry = true; continue }
+        const age = this.now() - info.birthtimeMs
+        if (!info.isDirectory() || age > DAY_MS) { this.seen.add(dir); continue }
         const job = await this.read(dir, script)
-        if (!job && age < BIRTH_MS) { waiting = true; continue }
+        if (!job && age < BIRTH_MS) { retry = true; continue }
         this.seen.add(dir)
-        if (!job) continue
-        const done = await exists(join(dir, 'exit'))
-        if (!done && !this.isAlive(job.pid)) continue
-        letters.push({ to: job.helper, back: false })
-        if (done) letters.push({ to: job.helper, back: true })
+        const state = job && await this.stateOf(dir, job)
+        if (!job || state === 'gone') continue
+        letters.push({ id: job.id, to: job.helper, back: false })
+        if (state === 'back') letters.push({ id: job.id, to: job.helper, back: true })
         else this.running.set(dir, job)
       }
-      if (!waiting) this.stamps.set(parent, changed)
+      if (names && !retry) this.stamps.set(parent, changed)
     }
     const quiet = this.first
     this.first = false
     return quiet ? [] : letters
   }
 
+  /** 被强行停掉的不写 exit，没有回信。先看进程再看一次 exit，免得刚写完就退出的被当成没回。 */
+  private async stateOf(dir: string, job: Running): Promise<'busy' | 'back' | 'gone'> {
+    if (await exists(join(dir, 'exit'))) return 'back'
+    // 开机以前的活不会还在做，进程号可能已经给了别的程序。
+    if (job.startedAt >= this.bootedAt && this.isAlive(job.pid)) return 'busy'
+    return await exists(join(dir, 'exit')) ? 'back' : 'gone'
+  }
+
   private async read(dir: string, script: string): Promise<Running | undefined> {
     try {
       const { pid, startedAt } = JSON.parse(await readFile(join(dir, 'dispatch.json'), 'utf8')) as Record<string, unknown>
       if (!Number.isSafeInteger(pid) || (pid as number) <= 1 || typeof startedAt !== 'number') return
-      return { helper: script.startsWith('codex-') ? 'codex' : 'antigravity', title: await titleOf(dir, script), pid: pid as number, startedAt: startedAt * 1000 }
+      return { id: ++this.count, helper: script.startsWith('codex-') ? 'codex' : 'antigravity', title: await titleOf(dir, script), pid: pid as number, startedAt: startedAt * 1000 }
     } catch { return }
   }
 }

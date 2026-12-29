@@ -3,11 +3,13 @@
 #include <node_api.h>
 
 static NSView* makeGlass(NSRect frame, CGFloat radius) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
   if (@available(macOS 26.0, *)) {
     NSGlassEffectView* glass = [[NSGlassEffectView alloc] initWithFrame:frame];
     glass.cornerRadius = radius;
     return glass;
   }
+#endif
   NSVisualEffectView* blur = [[NSVisualEffectView alloc] initWithFrame:frame];
   blur.material = NSVisualEffectMaterialPopover;
   blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;

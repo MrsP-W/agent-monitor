@@ -773,9 +773,9 @@ else {
   app.on('second-instance', showWindow)
   void app.whenReady().then(() => {
     screenLocked = powerMonitor.getSystemIdleState(1) === 'locked'
-    powerMonitor.on('lock-screen', () => { screenLocked = true; sendVisible(); sendForeground(false) })
+    powerMonitor.on('lock-screen', () => { screenLocked = true; sendVisible(); sendForeground(false); floatBar?.sleep() })
     powerMonitor.on('unlock-screen', () => { screenLocked = false; sendForeground(true); sendVisible(); void remind() })
-    powerMonitor.on('suspend', () => { suspended = true; sendVisible(); sendForeground(false) })
+    powerMonitor.on('suspend', () => { suspended = true; sendVisible(); sendForeground(false); floatBar?.sleep() })
     powerMonitor.on('resume', () => {
       suspended = false; sendForeground(true); sendVisible()
       void remind()
@@ -798,7 +798,7 @@ else {
       floatBar = new FloatBar({
         home: homedir(), place: join(root, 'float.json'), awake: () => !screenLocked && !suspended,
         wanted: () => settings.float && !quitting,
-        openWaiting: window => tray?.activate(() => tray?.popUp(window)), openMonitor: showWindow,
+        openWaiting: window => tray?.openWaiting(window), openMonitor: showWindow,
         hide: () => settings.setFloat(false), trouble: reportBackgroundTrouble,
       })
       const bar = floatBar

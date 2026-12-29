@@ -327,6 +327,8 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
     }
     return explain
   }
+  /** 只在启动时认一次，和有没有建浮标一致。 */
+  const withFloat = floatSupported(home)
   function effectiveExplain(): ExplainSettings {
     const {pending, ...current} = currentExplain()
     current.monthTokens += pending?.reduce((total, item) => total + item.tokens, 0) ?? 0
@@ -337,7 +339,7 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
     const valid = await Promise.all(checked.map(grant => probeHome(check => matchesCodexHome(grant, check))))
     if (checked !== homes) return snapshot()
     const invalid = checked.filter((_, index) => !valid[index]).map(grant => grant.path)
-    return { version: app.getVersion(), disabled, options: { quota: options.quota, done: options.done, openAtLogin: readOpenAtLogin(), ...(floatSupported(home) && { float: options.float !== false }) }, explain: effectiveExplain(), extraCodexHomes: homes.map(grant => grant.path),
+    return { version: app.getVersion(), disabled, options: { quota: options.quota, done: options.done, openAtLogin: readOpenAtLogin(), ...(withFloat && { float: options.float !== false }) }, explain: effectiveExplain(), extraCodexHomes: homes.map(grant => grant.path),
       ...(invalid.length && { invalidCodexHomes: invalid }), ...((settingsFileDamaged || explainDamaged || homesDamaged || homesPending || legacy || optionsDamaged) && { settingsFileDamaged: true }) }
   }
   function saveOption(name: 'quota' | 'done' | 'float', enabled: boolean) {
@@ -442,7 +444,7 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
   return {
     get disabled() { return disabled },
     get options() { return options },
-    get float() { return options.float !== false && floatSupported(home) },
+    get float() { return options.float !== false && withFloat },
     setFloat: (on: boolean) => saveOption('float', on),
     loadCodexHomes, refreshCodexHomes,
     get extraCodexHomes() { return homesPending ? [] : homes },
@@ -629,6 +631,7 @@ export function validateCompletions(value: unknown, discovered: DiscoveredLogs, 
 export class MonitorTray {
   private readonly tray: Tray
   private clickSequence = 0
+  private waitingClicks: (() => unknown)[] = []
   private float: { shown(): boolean; toggle(on: boolean): void; waiting(count: number): void } | undefined
   private issues: TrayIssue[] = []
   private menu: Menu | undefined
@@ -665,20 +668,23 @@ export class MonitorTray {
     const image = nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 })
     image.setTemplateImage(true)
     this.tray = new Tray(image)
-    this.tray.on('click', () => this.activate(() => this.tray.popUpContextMenu(this.menu)))
+    this.tray.on('click', () => this.activate())
     this.tray.on('right-click', () => this.tray.popUpContextMenu(this.menu))
     this.render()
   }
-  /** 有好几件时弹清单，只有一件就直接打开；菜单栏图标和浮标上的 Claude 都走这里。 */
-  activate(popup: () => void) {
+  private activate() {
     const total = this.issues.length + this.pending.length + this.asks.length
-    if (total > 1) popup()
+    if (total > 1) this.tray.popUpContextMenu(this.menu)
     else if (this.pending.length === 1) this.openCard(this.pending[0]!.id)
     else if (this.asks.length === 1) this.openGroup(this.asks[0]!.key)
     else if (this.issues.length === 1) void this.openIssue(this.issues[0]!)
     else this.open()
   }
-  popUp(window: Electron.BrowserWindow) { this.menu?.popup({ window }) }
+  /** 点浮标上的 Claude：只有一件等着就直接打开，几件就列出来；出错的不算，和红点的数对得上。 */
+  openWaiting(window: Electron.BrowserWindow) {
+    if (this.waitingClicks.length > 1) this.menu?.popup({ window })
+    else (this.waitingClicks[0] ?? this.open)()
+  }
   /** 有浮标以后，菜单栏只留图标，等着处理的数写在浮标上。 */
   attachFloat(float: NonNullable<MonitorTray['float']>) {
     this.float = float
@@ -1149,6 +1155,7 @@ export class MonitorTray {
       : row.kind === 'ask' ? { label: row.ask.label, suffix: '', click: () => this.openGroup(row.ask.key) }
       : formatIssue(row.issue),
     )
+    this.waitingClicks = waitingItems.map(item => item.click)
     const errorItems = visibleErrors.map(formatIssue)
     const entries = uniqueMenuItems([...waitingItems, ...errorItems], [waiting, more, '打开监控台', '显示桌面浮标', '退出'].filter(Boolean))
     const waitEntries = entries.slice(0, waitingItems.length)

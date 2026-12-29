@@ -141,12 +141,13 @@ function compare(candidate, reference) {
   same('HTML 文档结构', a.shell, b.shell)
   same('CSS 声明、层叠顺序和动画内容', JSON.stringify(a.sheets), JSON.stringify(b.sheets))
   same('渲染脚本', JSON.stringify(a.programs), JSON.stringify(b.programs))
-  for (const name of ['main.cjs', 'preload.cjs', 'monitor-usage-worker.cjs', 'model-resolver.cjs']) {
+  for (const name of ['main.cjs', 'preload.cjs', 'monitor-usage-worker.cjs', 'model-resolver.cjs', 'float-preload.cjs']) {
+    if (![candidate, reference].some(app => existsSync(join(resources(app), name)))) continue
     const code = app => canonicalJS(read(app, name).toString('utf8'), 'cjs')
     same(name, code(candidate), code(reference))
   }
   const assets = ['package.json', 'model-schemas.json', 'tray-icon.png']
-  for (const native of ['codex-session-tree.node', '../../MacOS/group-speech']) {
+  for (const native of ['codex-session-tree.node', '../../MacOS/group-speech', 'float.html', 'float-glass.node']) {
     if ([candidate, reference].some(app => existsSync(join(resources(app), native)))) assets.push(native)
   }
   for (const name of assets) {

@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { BrowserWindow, ipcMain, Menu, screen } from 'electron'
-import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import type { FloatHelper, FloatLetter } from '../shared/float.ts'
+import type { FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
 import { floatRuns, FloatWorkReader } from './float-work.ts'
 
 /** 玻璃条的大小；窗口比它大一圈，信封和影子画在外圈。 */
@@ -42,7 +41,7 @@ export interface FloatHost {
   place: string
   /** 锁屏、休眠时不看记录、不放动画。 */
   awake: () => boolean
-  /** 点 Claude：和点菜单栏图标一样。 */
+  /** 点 Claude：打开等着处理的事，和红点上的数是同一份。 */
   openWaiting: (window: BrowserWindow) => void
   openMonitor: () => void
   /** 设置里开着、应用也没在退出。 */
@@ -57,6 +56,8 @@ export class FloatBar {
   private waiting = 0
   private grabbed: Point | undefined
   private polling = false
+  /** 整轮看完才换，免得把看到一半的数送出去。 */
+  private work: FloatWork = { codex: [], antigravity: [] }
   private readonly reader: FloatWorkReader
   private readonly place = () => { if (this.window) this.moveTo(this.position()) }
   constructor(private readonly host: FloatHost) { this.reader = new FloatWorkReader(floatRuns(host.home)) }
@@ -71,8 +72,6 @@ export class FloatBar {
       focusable: false, acceptFirstMouse: true, show: false,
       webPreferences: { preload: join(__dirname, 'float-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
     this.window = window
-    // 新建时系统会把整个窗口挤进屏幕；外圈是透明的，允许伸出去，浮标才能贴边。
-    window.setPosition(area.x, area.y)
     window.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true })
     window.setIgnoreMouseEvents(true, { forward: true })
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -91,6 +90,8 @@ export class FloatBar {
         if (!attach(window.getNativeWindowHandle(), PAD.x, PAD.y, BAR.width, BAR.height, BAR.radius)) throw new Error('没有垫上')
       } catch (error) { this.host.trouble('浮标的玻璃没做成', error) }
       window.showInactive()
+      // 第一次显示时系统会把整个窗口挤进屏幕；外圈是透明的，允许伸出去，浮标才能贴边。
+      this.moveTo(area)
     })
     const on = (channel: string, listener: (...args: unknown[]) => void) => ipcMain.on(channel, (event, ...args: unknown[]) => {
       if (event.sender === window.webContents && this.window === window) listener(...args)
@@ -126,23 +127,29 @@ export class FloatBar {
     this.send([])
   }
 
+  /** 锁屏、休眠：没飞完的收掉，回来时只对上现在的数。 */
+  sleep() {
+    this.reader.pause()
+    this.send([], true)
+  }
+
   private async poll() {
     if (this.polling) return
     if (!this.host.awake()) { this.reader.pause(); return }
     this.polling = true
-    const before = JSON.stringify(this.reader.work)
     try {
-      const letters = await this.reader.poll()
-      if (letters.length || JSON.stringify(this.reader.work) !== before) this.send(letters)
+      const letters = await this.reader.poll(), before = JSON.stringify(this.work)
+      this.work = this.reader.work
+      if (letters.length || JSON.stringify(this.work) !== before) this.send(this.host.awake() ? letters : [])
     } catch (error) { this.host.trouble('浮标读派活记录失败', error) }
     finally { this.polling = false }
   }
 
-  private send(letters: FloatLetter[]) {
+  private send(letters: FloatLetter[], stop = false) {
     const window = this.window
     if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return
     const at = this.position()
-    window.webContents.send('float:view', { work: this.reader.work, waiting: this.waiting, letters, room: roomBeside(at, this.areaAt(at)) })
+    window.webContents.send('float:view', { work: this.work, waiting: this.waiting, letters, room: roomBeside(at, this.areaAt(at)), ...(stop && { stop }) })
   }
 
   private position(): Point {
@@ -178,7 +185,8 @@ export class FloatBar {
       const next = this.moveTo({ x: cursor.x - this.grabbed.x, y: cursor.y - this.grabbed.y })
       if (phase !== 'end') return
       this.grabbed = undefined
-      void writeFileAtomic(this.host.place, JSON.stringify(next), { mode: 0o600 }).catch(error => this.host.trouble('浮标位置没存上', error))
+      // 就几十个字节，当场写完：马上隐藏再叫回、马上退出都不会丢。
+      try { writeFileSync(this.host.place, JSON.stringify(next), { mode: 0o600 }) } catch (error) { this.host.trouble('浮标位置没存上', error) }
     }
   }
 

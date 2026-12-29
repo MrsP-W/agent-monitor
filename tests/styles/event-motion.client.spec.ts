@@ -74,6 +74,15 @@ it('运行状态的标记只在状态出现时闪两下或扫一次，播完停�
   expect(sheets).toContain('@keyframes eventSweep { from { transform: translateX(-100%); } 75% { transform: translateX(340%); } 75.01% { transform: translateX(-100%); } to { transform: translateX(0); } }')
 })
 
+it('桌面浮标没有常驻动画：绿圈亮起时闪两下，信封飞完即收', () => {
+  const page = readFileSync('src/float/float.html', 'utf8'), script = readFileSync('src/float/float.ts', 'utf8')
+  expect(page + script).not.toMatch(/\binfinite\b|\bInfinity\b|iterations|requestAnimationFrame|<animate/u)
+  const runs = parseRules(page.slice(page.indexOf('<style>') + 7, page.indexOf('</style>'))).flatMap(rule => animationRuns(rule.declarations)).filter(run => run !== undefined)
+  expect(runs.length).toBeGreaterThan(0)
+  for (const run of runs) expect(run, '动画从开始到停下不能超过 4 秒').toBeLessThanOrEqual(4000)
+  expect([...script.matchAll(/\.animate\(/gu)].length, '浮标只有弹一下和飞信封两处动画').toBe(2)
+})
+
 it('逐项限制渲染层的帧入口，已有入口只许减少；任何文件都不许出现无限动画', async () => {
   const { packageFiles } = await import('./stylesheet-scan.ts')
   const shell = 'workbench/WorkbenchShell'

@@ -11,8 +11,9 @@ const GAP_MS = 260
 const FLY_MS = 1250
 
 let view: FloatView | undefined
-/** 正在飞出去的不先亮绿圈，等信到了再亮。 */
-const flying = { codex: 0, antigravity: 0 }
+/** 正在飞出去的：先不亮绿圈，等信到了再亮；同一件的回信也等它到了再飞。 */
+const outgoing = new Map<number, Promise<void>>()
+let round = 0
 
 function badge(element: HTMLElement, count: number, least: number) {
   const mark = element.querySelector<HTMLElement>('b')!
@@ -22,7 +23,7 @@ function badge(element: HTMLElement, count: number, least: number) {
 function paint() {
   if (!view) return
   for (const name of helpers) {
-    const count = Math.max(0, view.work[name] - flying[name]), element = icon(name)
+    const count = view.work[name].filter(id => !outgoing.has(id)).length, element = icon(name)
     element.classList.toggle('busy', count > 0)
     badge(element, count, 2)
     element.title = count ? `${names[name]} 正在做 ${count} 件` : `${names[name]} 手上没有活`
@@ -51,21 +52,34 @@ async function fly({ to, back }: FloatLetter) {
     { offsetDistance: '86%', opacity: 1, transform: `scale(1) rotate(${lean}deg)`, offset: .8 },
     { offsetDistance: '100%', opacity: 0, transform: 'scale(.35)' },
   ], { duration: FLY_MS, easing: 'cubic-bezier(.45,.05,.3,1)' }).finished
+  if (!letter.isConnected) return
   letter.remove()
   bounce(end)
 }
 
 let next = 0
+const nap = (ms: number) => new Promise(done => setTimeout(done, ms))
+async function post(letter: FloatLetter) {
+  const mine = round, wait = Math.max(0, next - performance.now())
+  next = performance.now() + wait + GAP_MS
+  await nap(wait)
+  if (letter.back) await outgoing.get(letter.id)
+  // 收掉动画会让它中断，不算出错。
+  if (mine === round) await fly(letter).catch(() => {})
+}
 bridge.onView(value => {
   view = value
+  if (value.stop) {
+    round++
+    next = 0
+    outgoing.clear()
+    for (const letter of bar.querySelectorAll('.letter')) letter.remove()
+  }
   if (!calm.matches) for (const letter of value.letters) {
-    const wait = Math.max(0, next - performance.now())
-    next = performance.now() + wait + GAP_MS
-    if (!letter.back) flying[letter.to]++
-    setTimeout(() => void fly(letter).finally(() => {
-      if (!letter.back) flying[letter.to]--
-      paint()
-    }), wait)
+    const flight = post(letter)
+    if (letter.back) continue
+    outgoing.set(letter.id, flight)
+    void flight.then(() => { if (outgoing.get(letter.id) === flight) outgoing.delete(letter.id); paint() })
   }
   paint()
 })

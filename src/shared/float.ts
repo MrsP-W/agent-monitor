@@ -1,12 +1,15 @@
 /** 浮标上除 Claude 以外、会收到活的两家。 */
 export type FloatHelper = 'codex' | 'antigravity'
-export type FloatWork = Record<FloatHelper, number>
-/** back 为 true 是交回来的信。 */
-export interface FloatLetter { to: FloatHelper; back: boolean }
+/** 各家手上的活的编号。 */
+export type FloatWork = Record<FloatHelper, number[]>
+/** 同一件活来回两封信编号相同，back 为 true 是交回来的。 */
+export interface FloatLetter { id: number; to: FloatHelper; back: boolean }
 export interface FloatView {
   work: FloatWork
   waiting: number
   letters: FloatLetter[]
+  /** 锁屏、休眠了：没飞完的都收掉。 */
+  stop?: true
   /** 两边够不够信封飞出去；贴着屏幕边时只走里侧。 */
   room: { left: boolean; right: boolean }
 }

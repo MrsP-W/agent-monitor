@@ -158,7 +158,8 @@ test('成品对照保留作用域、属性、逻辑、字形绑定和 CSS 层叠
     fs.mkdirSync(path.join(dir, '../../MacOS'))
     fs.writeFileSync(path.join(dir, '../../MacOS/group-speech'), '语音助手')
     for (const name of ['package.json', 'model-schemas.json', 'tray-icon.png', 'codex-session-tree.node']) fs.writeFileSync(path.join(dir, name), '{}')
-    for (const name of ['main', 'preload', 'monitor-usage-worker', 'model-resolver']) {
+    for (const name of ['float.html', 'float-glass.node']) fs.writeFileSync(path.join(dir, name), '浮标')
+    for (const name of ['main', 'preload', 'monitor-usage-worker', 'model-resolver', 'float-preload']) {
       const local = i ? 'oldName' : 'newName'
       fs.writeFileSync(path.join(dir, name + '.cjs'), '// source ' + i + '\n' +
         'function check(' + local + '){return ' + local + '.value+1} module.exports=check;throw Error("unexpected execution")')
@@ -177,10 +178,11 @@ test('成品对照保留作用域、属性、逻辑、字形绑定和 CSS 层叠
   const main = path.join(dirs[0], 'main.cjs')
   fs.writeFileSync(main, fs.readFileSync(main, 'utf8').replace('.value+1', '.other+2'))
   fs.writeFileSync(path.join(dirs[0], 'codex-session-tree.node'), 'changed')
+  for (const name of ['float.html', 'float-glass.node', 'float-preload.cjs']) fs.writeFileSync(path.join(dirs[0], name), 'changed')
   fs.writeFileSync(path.join(dirs[0], '../../MacOS/group-speech'), '修改过的助手')
   const changed = compare()
   assert.equal(changed.status, 1)
-  for (const label of ['CSS 选择器', '@keyframes', '@font-face', 'data URL', '中文字符串', 'data-/aria-', 'main.cjs', 'codex-session-tree.node', 'group-speech', '渲染脚本']) {
+  for (const label of ['CSS 选择器', '@keyframes', '@font-face', 'data URL', '中文字符串', 'data-/aria-', 'main.cjs', 'codex-session-tree.node', 'group-speech', '渲染脚本', 'float.html', 'float-glass.node', 'float-preload.cjs']) {
     assert.ok(changed.stderr.includes(label), label)
   }
   fs.writeFileSync(path.join(dirs[0], 'renderer.html'), html.replace('.row[data-active]{color:red}.row{color:blue}',

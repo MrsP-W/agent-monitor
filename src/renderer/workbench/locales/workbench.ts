@@ -860,7 +860,7 @@ export const zh = {
   'monitor.option.float': '显示桌面浮标',
   'monitor.option.float.help': '看 Claude 把活派给谁、谁交回来了；等你处理的数也写在上面',
   'monitor.option.openAtLogin': '开机时自动打开',
-  'monitor.option.openAtLogin.help': '只出现在菜单栏，不弹出窗口',
+  'monitor.option.openAtLogin.help': '不弹出主窗口，从菜单栏打开',
   'monitor.option.needsApproval': '还差一步：到「系统设置 → 通用 → 登录项与扩展」里允许「Agent 监控台」',
   'monitor.dataSources': '数据来源',
   'monitor.defaultRoles': '默认分工',

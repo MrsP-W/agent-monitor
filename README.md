@@ -13,7 +13,7 @@ The interface is currently available in Simplified Chinese only.
 - Shows everything all sessions said in the last 30 minutes as one timeline, newest first, with collapsible tool activity. Click the session count at the top to open any other session.
 - Shows remaining 5-hour and weekly quotas when available, and alerts you when less than 10% remains or usage is projected to run out before the reset.
 - Collects what needs you. Multiple-choice questions, plan confirmations, end-of-turn questions, interrupted turns and proposals that need your input are counted together in the menu bar under "等你处理" (Waiting for you; the number moves to the desktop float when that is available), oldest first. Clicking a native card tries to return to its session: in Terminal it switches to the tab; for other terminal apps and Antigravity it only brings the app to the front. Failed sessions are counted separately under "关注" and open in Agent Monitor.
-- A notification when a task stops mid-turn, on by default. Optional notification when a task finishes, and optional launch at login straight to the menu bar; both are off by default.
+- A notification when a task stops mid-turn, on by default. Optional notification when a task finishes, and optional launch at login without opening the main window; both are off by default.
 - When you come back after a while, lists the sessions that started waiting for you, failed or finished while you were away. Click one to open it.
 - "进度" (Progress) on the overview shows which step each conversation is on, which ones need your decision and what got finished today.
 - "Usage by project" charts daily token usage for the last 7 days and breaks down today's and the last 7 days' usage by project and session.
