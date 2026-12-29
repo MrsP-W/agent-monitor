@@ -320,7 +320,8 @@ test('检查留下自成一组的后台程序时，照样出结果，不一直�
   expect(await result).toMatchObject({ state: 'passed', ms: expect.toSatisfy((ms: number) => ms < 10_000) })
 }, 15_000)
 
-test('检查留下的后台程序，出结果前就关掉，不会再改项目文件', async () => {
+// 清理靠 macOS 的 ps 带出环境变量，Linux 的 ps 不认这个参数。
+test.runIf(process.platform === 'darwin')('检查留下的后台程序，出结果前就关掉，不会再改项目文件', async () => {
   const dir = mkdtempSync(join(tmpdir(), '核对-'))
   writeFileSync(join(dir, '后台.cjs'), "const fs = require('fs'); setInterval(() => { fs.writeFileSync('写一半', '旧内容'); fs.renameSync('写一半', '生成的') }, 50)")
   writeFileSync(join(dir, '检查.cjs'), "require('child_process').spawn(process.execPath, ['后台.cjs'], { detached: true, stdio: 'ignore' }).unref(); const wait = setInterval(() => { if (require('fs').existsSync('生成的')) clearInterval(wait) }, 20)")

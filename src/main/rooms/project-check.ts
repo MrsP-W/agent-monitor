@@ -105,8 +105,7 @@ async function closeLeft(mark: string) {
     const list = await processes(true)
     if (!list.includes('MONITOR_CHECK=' + mark)) return
     const left = checkProcesses(list, await processes(false), mark)
-    // 启动时间可能前后差一秒，两份清单对不上时再列一次。
-    if (!left.size) continue
+    if (!left.size) return
     for (const pid of left) {
       try { process.kill(pid, 'SIGKILL') } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
