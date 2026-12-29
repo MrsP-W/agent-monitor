@@ -1,5 +1,6 @@
 /** 浮标上除 Claude 以外、会收到活的两家。 */
 export type FloatHelper = 'codex' | 'antigravity'
+export type FloatApp = FloatHelper | 'claude'
 /** 各家手上的活的编号。 */
 export type FloatWork = Record<FloatHelper, number[]>
 /** 同一件活来回两封信编号相同，back 为 true 是交回来的。 */
@@ -18,6 +19,8 @@ export interface FloatBridge {
   /** 鼠标是不是在浮标上，不在时点击要落到后面的窗口。 */
   over(inside: boolean): void
   drag(phase: 'start' | 'move' | 'end'): void
-  press(item: FloatHelper | 'claude'): void
-  menu(): void
+  /** 点图标打开那一家；waiting 是点 Claude 角上的红点。 */
+  press(item: FloatApp | 'waiting'): void
+  /** 右键，在图标上就带上是哪一家。 */
+  menu(item?: FloatApp): void
 }

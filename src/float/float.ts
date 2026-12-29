@@ -1,4 +1,4 @@
-import type { FloatBridge, FloatHelper, FloatLetter, FloatView } from '../shared/float.ts'
+import type { FloatApp, FloatBridge, FloatLetter, FloatView } from '../shared/float.ts'
 
 const bridge = (window as unknown as { floatBar: FloatBridge }).floatBar
 const bar = document.querySelector<HTMLElement>('.bar')!
@@ -11,7 +11,7 @@ const GAP_MS = 260
 const FLY_MS = 1250
 
 let view: FloatView | undefined
-/** 正在飞出去的：先不亮绿圈，等信到了再亮；同一件的回信也等它到了再飞。 */
+/** 正在飞出去的：图标先不呼吸，等信到了再开始；同一件的回信也等它到了再飞。 */
 const outgoing = new Map<number, Promise<void>>()
 let round = 0
 
@@ -25,11 +25,13 @@ function paint() {
   for (const name of helpers) {
     const count = view.work[name].filter(id => !outgoing.has(id)).length, element = icon(name)
     element.classList.toggle('busy', count > 0)
-    badge(element, count, 2)
-    element.title = count ? `${names[name]} 正在做 ${count} 件` : `${names[name]} 手上没有活`
+    // 系统设成减少动态效果时图标不呼吸，一件也写上数。
+    badge(element, count, calm.matches ? 1 : 2)
+    element.title = count ? `打开 ${names[name]}（正在做 ${count} 件，右键看是哪些）` : `打开 ${names[name]}`
   }
   badge(icon('claude'), view.waiting, 1)
-  icon('claude').title = view.waiting ? `${view.waiting} 件事等你处理` : 'Claude'
+  icon('claude').title = '打开 Claude'
+  icon('claude').querySelector('b')!.title = `${view.waiting} 件事等你处理`
 }
 const bounce = (element: HTMLElement) => element.firstElementChild!.animate(
   [{ transform: 'none' }, { transform: 'scale(1.13)' }, { transform: 'scale(.97)' }, { transform: 'none' }], { duration: 420, easing: 'ease-out' })
@@ -85,8 +87,9 @@ bridge.onView(value => {
 })
 
 // 整个窗口平时让点击穿过去，鼠标到了玻璃条上才接住。
-let inside = false, held: { x: number; y: number; moved: boolean; item: string | undefined } | undefined
+let inside = false, held: { x: number; y: number; moved: boolean; item: FloatApp | 'waiting' | undefined } | undefined
 const setInside = (value: boolean) => { if (value !== inside) bridge.over(inside = value) }
+const itemOf = (event: MouseEvent) => (event.target as Element).closest<HTMLElement>('[data-item]')?.dataset.item as FloatApp | undefined
 const onBar = (event: MouseEvent) => {
   const box = bar.getBoundingClientRect()
   return event.clientX >= box.left && event.clientX < box.right && event.clientY >= box.top && event.clientY < box.bottom
@@ -95,7 +98,7 @@ addEventListener('mousemove', event => { if (!held) setInside(onBar(event)) })
 document.addEventListener('mouseleave', () => { if (!held) setInside(false) })
 bar.addEventListener('pointerdown', event => {
   if (event.button !== 0 || event.ctrlKey) return
-  held = { x: event.screenX, y: event.screenY, moved: false, item: (event.target as Element).closest<HTMLElement>('[data-item]')?.dataset.item }
+  held = { x: event.screenX, y: event.screenY, moved: false, item: (event.target as Element).closest('[data-item="claude"] b.on') ? 'waiting' : itemOf(event) }
   bar.setPointerCapture(event.pointerId)
   bridge.drag('start')
 })
@@ -109,8 +112,8 @@ bar.addEventListener('pointerup', event => {
   const was = held
   held = undefined
   if (was?.moved) bridge.drag('end')
-  else if (was?.item) bridge.press(was.item as FloatHelper | 'claude')
+  else if (was?.item) bridge.press(was.item)
   setInside(onBar(event))
 })
 bar.addEventListener('pointercancel', () => { if (held?.moved) bridge.drag('end'); held = undefined })
-addEventListener('contextmenu', event => { event.preventDefault(); if (onBar(event)) bridge.menu() })
+addEventListener('contextmenu', event => { event.preventDefault(); if (onBar(event)) bridge.menu(itemOf(event)) })

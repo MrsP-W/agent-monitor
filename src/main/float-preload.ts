@@ -6,6 +6,6 @@ const bridge: FloatBridge = {
   over: inside => ipcRenderer.send('float:over', inside),
   drag: phase => ipcRenderer.send('float:drag', phase),
   press: item => ipcRenderer.send('float:press', item),
-  menu: () => ipcRenderer.send('float:menu'),
+  menu: item => ipcRenderer.send('float:menu', item),
 }
 contextBridge.exposeInMainWorld('floatBar', bridge)

@@ -794,7 +794,7 @@ else {
     }
     tray?.applySettings(settings.disabled, settings.options)
     // 叫回浮标、看等着处理的事都靠菜单栏，没有它就不开浮标。
-    if (tray && floatSupported(homedir())) {
+    if (tray && floatSupported(homedir())) try {
       floatBar = new FloatBar({
         home: homedir(), place: join(root, 'float.json'), awake: () => !screenLocked && !suspended,
         wanted: () => settings.float && !quitting,
@@ -804,7 +804,7 @@ else {
       const bar = floatBar
       tray.attachFloat({ shown: () => bar.shown, toggle: on => settings.setFloat(on), waiting: count => bar.setWaiting(count) })
       if (settings.float) showFloat(true)
-    }
+    } catch (error) { reportBackgroundTrouble('浮标没建成', error) }
     autoloop.start()
     openWindow(!launchHidden)
     void openRecords().catch(error => {

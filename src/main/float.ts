@@ -1,8 +1,9 @@
+import { execFile } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { BrowserWindow, ipcMain, Menu, screen } from 'electron'
-import type { FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
+import { BrowserWindow, dialog, ipcMain, Menu, screen } from 'electron'
+import type { FloatApp, FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
 import { floatRuns, FloatWorkReader } from './float-work.ts'
 
 /** 玻璃条的大小；窗口比它大一圈，信封和影子画在外圈。 */
@@ -11,7 +12,10 @@ const PAD = { x: 64, y: 28 }
 const SIZE = { width: BAR.width + PAD.x * 2, height: BAR.height + PAD.y * 2 }
 const EDGE = 16
 const POLL_MS = 1000
-const names: Record<FloatHelper, string> = { codex: 'Codex', antigravity: 'Antigravity' }
+const apps: Record<FloatApp, { name: string; id: string }> = {
+  codex: { name: 'Codex', id: 'com.openai.codex' }, claude: { name: 'Claude', id: 'com.anthropic.claudefordesktop' }, antigravity: { name: 'Antigravity', id: 'com.google.antigravity' },
+}
+const isApp = (item: unknown): item is FloatApp => typeof item === 'string' && Object.hasOwn(apps, item)
 
 type Point = { x: number; y: number }
 type Area = Point & { width: number; height: number }
@@ -41,7 +45,7 @@ export interface FloatHost {
   place: string
   /** 锁屏、休眠时不看记录、不放动画。 */
   awake: () => boolean
-  /** 点 Claude：打开等着处理的事，和红点上的数是同一份。 */
+  /** 点 Claude 角上的红点：打开等着处理的事，和红点上的数是同一份。 */
   openWaiting: (window: BrowserWindow) => void
   openMonitor: () => void
   /** 设置里开着、应用也没在退出。 */
@@ -100,9 +104,7 @@ export class FloatBar {
     on('float:over', inside => window.setIgnoreMouseEvents(inside !== true, { forward: true }))
     on('float:drag', phase => this.drag(phase))
     on('float:press', item => this.press(item))
-    on('float:menu', () => this.popup(Menu.buildFromTemplate([
-      { label: '打开监控台', click: this.host.openMonitor }, { type: 'separator' }, { label: '隐藏浮标', click: this.host.hide },
-    ])))
+    on('float:menu', item => this.menu(isApp(item) ? item : undefined))
     screen.on('display-metrics-changed', this.place)
     screen.on('display-removed', this.place)
     void window.loadFile(join(__dirname, 'float.html')).catch(error => this.host.trouble('浮标没打开', error))
@@ -191,13 +193,22 @@ export class FloatBar {
   }
 
   private press(item: unknown) {
-    if (item === 'claude') return this.host.openWaiting(this.window!)
-    if (item !== 'codex' && item !== 'antigravity') return
-    const jobs = this.reader.jobs.filter(job => job.helper === item)
-    this.popup(Menu.buildFromTemplate([
-      { label: jobs.length ? `${names[item]} 正在做 ${jobs.length} 件` : `${names[item]} 手上没有活`, enabled: false },
-      ...jobs.map(job => ({ label: `${job.title.replaceAll('&', '&&')} · ${jobMinutes(job.startedAt, Date.now())}`, enabled: false })),
-    ]))
+    if (item === 'waiting') return this.host.openWaiting(this.window!)
+    if (!isApp(item)) return
+    const { name, id } = apps[item]
+    execFile('/usr/bin/open', ['-b', id], { timeout: 10_000 }, error => {
+      if (error) void dialog.showMessageBox({ type: 'info', message: `没打开 ${name}`, detail: `这台电脑上可能没装 ${name} 的应用，装好后再点一次。`, buttons: ['好'] })
+    })
+  }
+
+  private menu(item: FloatApp | undefined) {
+    const jobs = this.reader.jobs.filter(job => job.helper === item), rows: Electron.MenuItemConstructorOptions[] = []
+    if (item === 'claude') {
+      if (this.waiting) rows.push({ label: `处理等你的 ${this.waiting} 件事`, click: () => { if (this.window) this.host.openWaiting(this.window) } })
+    } else if (item) rows.push({ label: jobs.length ? `${apps[item].name} 正在做 ${jobs.length} 件` : `${apps[item].name} 手上没有活`, enabled: false },
+      ...jobs.map(job => ({ label: `${job.title.replaceAll('&', '&&')} · ${jobMinutes(job.startedAt, Date.now())}`, enabled: false })))
+    if (rows.length) rows.push({ type: 'separator' })
+    this.popup(Menu.buildFromTemplate([...rows, { label: '打开监控台', click: this.host.openMonitor }, { label: '隐藏浮标', click: this.host.hide }]))
   }
   private popup(menu: Menu) { if (this.window) menu.popup({ window: this.window }) }
 }

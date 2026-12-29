@@ -63,6 +63,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
       loginItem = { ...loginItem, openAtLogin: next.openAtLogin, status: next.openAtLogin ? 'enabled' : 'not-registered' }
     }
   })
+  const openedApps: string[] = [], missingApps = new Set<string>(), showMessageBox = vi.fn(async (_options: { message: string }) => ({ response: 0 }))
   const codexBarRun = vi.fn(async (_file: string, _args: string[], _options: { timeout: number }) => {})
   const notifications: EventEmitter[] = []
   const tray = new EventEmitter()
@@ -129,7 +130,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
   const workArea = { x: 0, y: 25, width: 1500, height: 900 }
   const electron = {
     net: { fetch: explainFetch, isOnline: () => true, request: () => { throw new Error('测试里不访问网站') } },
-    dialog: { showOpenDialog: chooseRoot },
+    dialog: { showOpenDialog: chooseRoot, showMessageBox },
     shell: { openExternal, openPath },
     webUtils: { getPathForFile },
     ipcMain: Object.assign(float.handlers, { handle: handlers.set.bind(handlers) }),
@@ -186,6 +187,18 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
           readFile: (path: string, ...options: unknown[]) => fs.readFile(inFixture(path), ...options),
         })
       }
+      // 测试里不真的打开别的应用，只记打开了谁。
+      if (id === 'node:child_process') {
+        // 只接住打开应用这一种，其余照原样走，别的测试换掉的假启动也仍然有效。
+        const real = require(id) as typeof import('node:child_process')
+        const run = (file: string, args: string[], options: object, done: (error: Error | null) => void) => {
+          if (file !== '/usr/bin/open' || args[0] !== '-b') return real.execFile(file, args, options, done as never)
+          openedApps.push(args.join(' '))
+          done(missingApps.has(args[1]!) ? new Error('没有这个应用') : null)
+        }
+        Object.defineProperty(run, promisify.custom, { get: () => (real.execFile as unknown as Record<symbol, unknown>)[promisify.custom] })
+        return Object.assign(Object.create(real), { execFile: run })
+      }
       if (id === 'node:os') return { ...require(id), homedir: () => home }
       return require(id)
     }
@@ -202,7 +215,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
   return {
     installations, window, app, powerMonitor, chooseRoot, explainFetch, blocked, pageDocument, pageWindow, bridge, invoke, title,
     menu: electron.Menu.buildFromTemplate, getLoginItemSettings, setLoginItemSettings, openExternal, openPath, getPathForFile,
-    handlers, event, float, notify, codexBarRun, notifications, tray, quit,
+    handlers, event, float, openedApps, missingApps, showMessageBox, notify, codexBarRun, notifications, tray, quit,
     sandboxProcess: mainEnv.sandboxProcess, sandboxConsole: mainEnv.sandboxConsole,
     reloadMain: (reuseEnv = false) => load('main.cjs', reuseEnv ? mainEnv : undefined),
     dispose: () => { window.emit('closed'); app.emit('before-quit', { preventDefault() {} }); app.emit('quit') },

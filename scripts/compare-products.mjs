@@ -142,7 +142,7 @@ function compare(candidate, reference) {
   same('CSS 声明、层叠顺序和动画内容', JSON.stringify(a.sheets), JSON.stringify(b.sheets))
   same('渲染脚本', JSON.stringify(a.programs), JSON.stringify(b.programs))
   for (const name of ['main.cjs', 'preload.cjs', 'monitor-usage-worker.cjs', 'model-resolver.cjs', 'float-preload.cjs']) {
-    if (![candidate, reference].some(app => existsSync(join(resources(app), name)))) continue
+    if (name === 'float-preload.cjs' && ![candidate, reference].some(app => existsSync(join(resources(app), name)))) continue
     const code = app => canonicalJS(read(app, name).toString('utf8'), 'cjs')
     same(name, code(candidate), code(reference))
   }

@@ -154,9 +154,9 @@ it('打开监控台时就有等他答的立项：菜单栏数一件，点了切�
     host.tray.emit('click')
     await vi.waitFor(() => expect(focus).toHaveBeenCalledExactlyOnceWith('committee:' + id))
     off()
-    // 点浮标上的 Claude 和点菜单栏图标一样，只有一件就直接打开。
+    // 点浮标上的红点，只有一件就直接打开。
     const again = vi.fn(), stop = host.bridge.dispatch!.onFocus!(again)
-    host.float.emit('float:press', 'claude')
+    host.float.emit('float:press', 'waiting')
     await vi.waitFor(() => expect(again).toHaveBeenCalledExactlyOnceWith('committee:' + id))
     stop()
     expect(await host.bridge.dispatch!.committee!.drop(id)).toBe(true)
@@ -192,6 +192,21 @@ it('桌面浮标：装了派活脚本才有，设置、菜单栏和浮标自己�
   } finally { host.dispose() }
   const next = await standaloneFixture(home)
   try { expect(next.float.open).toBe(false) } finally { next.dispose() }
+})
+
+it('点浮标上的图标打开那一家的应用，没装时说一声；右键看手上的活', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tray-float-open-')))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
+  await mkdir(join(home, 'agent-tools/runs'), { recursive: true })
+  const host = await standaloneFixture(home)
+  try {
+    for (const item of ['codex', 'claude', 'antigravity', '别的', 'constructor']) host.float.emit('float:press', item)
+    expect(host.openedApps).toEqual(['-b com.openai.codex', '-b com.anthropic.claudefordesktop', '-b com.google.antigravity'])
+    expect(host.showMessageBox).not.toHaveBeenCalled()
+    host.missingApps.add('com.google.antigravity')
+    host.float.emit('float:press', 'antigravity')
+    expect(host.showMessageBox.mock.lastCall![0].message).toBe('没打开 Antigravity')
+  } finally { host.dispose() }
 })
 
 it('同批新卡各有一条通知，点击时带回对应卡号', () => {

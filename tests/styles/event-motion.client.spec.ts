@@ -74,12 +74,16 @@ it('运行状态的标记只在状态出现时闪两下或扫一次，播完停�
   expect(sheets).toContain('@keyframes eventSweep { from { transform: translateX(-100%); } 75% { transform: translateX(340%); } 75.01% { transform: translateX(-100%); } to { transform: translateX(0); } }')
 })
 
-it('桌面浮标没有常驻动画：绿圈亮起时闪两下，信封飞完即收', () => {
+it('桌面浮标只有在干活的图标会一直呼吸，只动缩放和透明度；信封飞完即收', () => {
   const page = readFileSync('src/float/float.html', 'utf8'), script = readFileSync('src/float/float.ts', 'utf8')
-  expect(page + script).not.toMatch(/\binfinite\b|\bInfinity\b|iterations|requestAnimationFrame|<animate/u)
-  const runs = parseRules(page.slice(page.indexOf('<style>') + 7, page.indexOf('</style>'))).flatMap(rule => animationRuns(rule.declarations)).filter(run => run !== undefined)
-  expect(runs.length).toBeGreaterThan(0)
-  for (const run of runs) expect(run, '动画从开始到停下不能超过 4 秒').toBeLessThanOrEqual(4000)
+  const css = page.slice(page.indexOf('<style>') + 7, page.indexOf('</style>'))
+  // 呼吸是用户定的：有活时一直动，活交回就停。
+  expect([...css.matchAll(/^(.+?) \{ animation: (\w+) [\d.]+s ease-in-out infinite; \}$/gmu)].map(match => match.slice(1))).toEqual([['.item.busy .tile', 'breathe'], ['.item.busy .tile::before', 'glow']])
+  expect([...(css + script).matchAll(/\binfinite\b/gu)]).toHaveLength(2)
+  expect([...css.matchAll(/@keyframes \w+ \{ 50% \{ (\w+):[^;]+; \} \}/gu)].map(match => match[1])).toEqual(['transform', 'opacity'])
+  expect([...css.matchAll(/@keyframes/gu)]).toHaveLength(2)
+  expect(css).toContain('@media (prefers-reduced-motion: reduce) { .item.busy .tile, .item.busy .tile::before { animation: none; }')
+  expect(script).not.toMatch(/\bInfinity\b|iterations|requestAnimationFrame/u)
   expect([...script.matchAll(/\.animate\(/gu)].length, '浮标只有弹一下和飞信封两处动画').toBe(2)
 })
 
