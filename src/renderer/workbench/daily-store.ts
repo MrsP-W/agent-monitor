@@ -70,17 +70,18 @@ export class DailyStore {
     this.expire()
     const seq = ++this.readSeq
     if (!this.state.plan) this.set({ loading: true, readError: false })
-    const read = await this.bridge.read().catch(() => null), next = read && read.end * 1000 > Date.now() ? read : null
+    const read = await this.bridge.read().catch(() => null)
     if (seq < this.oldest) return
-    const { phase, editing } = this.state, refreshed = phase === 'refreshing' && { phase: 'idle' as const }
+    const { phase, editing } = this.state
+    // 过了截止时间的不用；正在调的时候没给编号，当没读到，原来的计划和调的数都留着。
+    const next = read && read.end * 1000 > Date.now() && (read.id !== null || !editing) ? read : null, refreshed = phase === 'refreshing' && { phase: 'idle' as const }
     if (!next) {
       // 刚提交过的，旧内容还写着等他同意，不能留。
       this.set({ loading: false, readError: true, ...refreshed, ...(refreshed && { plan: null }) })
       return
     }
     this.oldest = seq
-    // 这次没读到编号的，不算换了计划。
-    const moved = editing !== null && next.id !== null && next.id !== this.editingId
+    const moved = editing !== null && next.id !== this.editingId
     this.set({ plan: next, loading: false, readError: false, ...refreshed,
       ...(editing && { editing: moved ? null : kept(editing, next) }), ...(moved && { feedback: 'stale' }) })
   }
@@ -129,8 +130,8 @@ function applied(plan: DailyPlan, lines: DailyLines): DailyPlan {
   return { ...plan, agreed: true, agents }
 }
 
-/** 改过的几家这次都读到了线，才能提交；缺一家就等它回来，不悄悄少交。 */
-export const complete = (plan: DailyPlan, lines: DailyLines) => dailyAgents.every(agent => lines[agent] === undefined || plan.agents[agent].plan !== null)
+/** 改过的几家这次都读到了线和余量，才能提交；缺一家就等它回来，不悄悄少交。 */
+export const complete = (plan: DailyPlan, lines: DailyLines) => dailyAgents.every(agent => lines[agent] === undefined || (plan.agents[agent].plan !== null && plan.agents[agent].left !== null))
 
 /** 只留和现在的计划不一样的；今天本来就不能用的，少用不算改。 */
 function kept(lines: DailyLines, plan: DailyPlan): DailyLines {

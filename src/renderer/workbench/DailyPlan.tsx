@@ -159,7 +159,8 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
   const moveFocus = useRef(false)
   useEffect(() => {
     if (!moveFocus.current || phase !== 'idle') return
-    const target = editing ? firstStepRef.current ?? saveButtonRef.current : topActionRef.current
+    const first = firstStepRef.current
+    const target = editing ? (first && !first.disabled ? first : saveButtonRef.current) : topActionRef.current
     if (!target) return
     moveFocus.current = false
     target.focus({ preventScroll: true })
@@ -310,7 +311,8 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
                 : t('daily.resetAt', { when: formatDayTime(state.reset, now, t) })
 
               let statusLine: { text: string; warn: boolean } | null = null
-              if (left !== null && itemPlan !== null && line !== null) {
+              // 刚保存、还没读到新额度时，到没到线还是旧的，先不写。
+              if (left !== null && itemPlan !== null && line !== null && !refreshing) {
                 if (state.hit && allHit && editing === null) {
                   statusLine = { text: t('daily.hit.all'), warn: true }
                 } else if (editing !== null && room === 0) {
@@ -342,7 +344,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
                   : t('daily.short.withReset', { time: formatHM(state.short.reset * 1000) }))
                 : null
 
-              const bindFirstStep = editing !== null && itemPlan !== null && !firstStepAssigned
+              const bindFirstStep = editing !== null && left !== null && itemPlan !== null && !firstStepAssigned
               if (bindFirstStep) firstStepAssigned = true
               const clampedLine = line !== null ? Math.max(0, Math.min(100, line)) : 0
               const todayMax = itemPlan !== null && line !== null ? Math.max(0, itemPlan.start - line) : 0
@@ -397,7 +399,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
                     <div className={`${css.sub} ${css.warn}`}>{shortWarn}</div>
                   )}
 
-                  {editing !== null && itemPlan !== null && line !== null && (
+                  {editing !== null && left !== null && itemPlan !== null && line !== null && (
                     <div className={css.step}>
                       <button
                         ref={bindFirstStep ? firstStepRef : undefined}
@@ -444,7 +446,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
                 <span className={css.name}><i className={css.swatch} aria-hidden="true" />{t('daily.family.codex')}</span>
                 <p>
                   {uniqueKindLabels(codexKinds, t)}
-                  {!allHit && !unread && codexDetail.map(({ text, warn }) => <span key={text} className={warn ? `${css.detail} ${css.sub} ${css.warn}` : `${css.detail} ${css.sub}`}>{text}</span>)}
+                  {!allHit && !unread && !refreshing && codexDetail.map(({ text, warn }) => <span key={text} className={warn ? `${css.detail} ${css.sub} ${css.warn}` : `${css.detail} ${css.sub}`}>{text}</span>)}
                 </p>
               </div>
             )}
@@ -453,7 +455,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
                 <span className={css.name}><i className={css.swatch} aria-hidden="true" />{t('daily.family.ag')}</span>
                 <p>
                   {uniqueKindLabels(agKinds, t)}
-                  {!allHit && !unread && agDetail.map(({ text, warn }) => <span key={text} className={warn ? `${css.detail} ${css.sub} ${css.warn}` : `${css.detail} ${css.sub}`}>{text}</span>)}
+                  {!allHit && !unread && !refreshing && agDetail.map(({ text, warn }) => <span key={text} className={warn ? `${css.detail} ${css.sub} ${css.warn}` : `${css.detail} ${css.sub}`}>{text}</span>)}
                 </p>
               </div>
             )}

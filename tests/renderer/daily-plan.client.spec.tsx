@@ -426,6 +426,18 @@ it('偶尔缺一家的线或缺编号，正在调的数还在；换了计划才�
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t('daily.title.ok'))
 })
 
+it('正在立项里时才查到今日分工，只多出页签，不切走', () => {
+  localStorage.setItem('dsh-dispatch-tab', 'daily')
+  const committee = { onChange: () => () => {}, read: async () => null } as unknown as CommitteeBridge
+  const voice = { onHearing: () => () => {}, daily: { need: async () => null, read: async () => null, agree: async () => null } } as unknown as DispatchBridge
+  const page = (need: boolean | null) => <DispatchPage bridge={committee} voice={voice} snapshot={snapshot} t={t} dailyNeed={need} />
+  const view = render(page(null)), box = document.querySelector('[data-committee]')
+  expect(box).not.toBeNull()
+  view.rerender(page(true))
+  expect(screen.getByRole('tablist')).not.toBeNull()
+  expect(document.querySelector('[data-committee]')).toBe(box)
+})
+
 /** 简明 CSS 选择器特异性计算（[id, class/attr/pseudo-class, element]）。 */
 function specificity(selector: string): [number, number, number] {
   const cleaned = selector.replace(/:where\([^)]*\)/gu, '').replace(/:not\(([^)]*)\)/gu, ' $1 ')
