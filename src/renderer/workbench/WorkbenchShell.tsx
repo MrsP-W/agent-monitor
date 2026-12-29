@@ -58,6 +58,7 @@ import { AwaySummary } from './AwaySummary.tsx'
 import { ProjectUsagePage } from './ProjectUsagePage.tsx'
 import { MonitorBackups } from './MonitorBackups.tsx'
 import { committeeFocus } from '../../shared/committee.ts'
+import { dailyStore, useDaily } from './daily-store.ts'
 import { DispatchPage } from './DispatchPage.tsx'
 import { openCase, useCommittee } from './DispatchCommittee.tsx'
 import { DefaultRoles } from './DispatchRoles.tsx'
@@ -125,7 +126,7 @@ export type WorkbenchShellProps = {
   reportUsageAlerts?: import('../../shared/usage-alerts.ts').ReportUsageAlerts
   /** 按会话统计今天和近 7 天的用量；缺省时不出现「项目用量」。 */
   projectUsage?: (() => Promise<import('../../shared/project-usage.ts').ProjectUsage | null>) | undefined
-  /** 立项、默认分工和记录备份；没有立项能力时不出现「调度」。 */
+  /** 立项、今日分工、默认分工和记录备份；立项和今日分工都不可用时不出现「调度」。 */
   dispatch?: import('../../shared/dispatch.ts').DispatchBridge | undefined
   /** Unanswered agent-autoloop cards and the owner's answers, kept by the host process. */
   autoloopBridge?: AutoloopBridge | undefined
@@ -1914,7 +1915,7 @@ type MonitorBoardProps = {
   onOpenSession: (session: MonitorSession) => void
   onOpenSettings: () => void
   projectUsage?: WorkbenchShellProps['projectUsage']
-  dispatch?: { bridge: NonNullable<WorkbenchShellProps['dispatch']>; cases: import('../../shared/committee.ts').CommitteeSnapshot | undefined } | undefined
+  dispatch?: { bridge: NonNullable<WorkbenchShellProps['dispatch']>; cases: import('../../shared/committee.ts').CommitteeSnapshot | undefined; hasCommittee: boolean; hasDaily: boolean; dailyNeed: boolean | null; openCasesOnce: boolean; onCasesOpened: () => void } | undefined
   usage: MonitorSnapshot['usage']
   onOpenDetail: (session: MonitorSession) => void
   onFilter: (next: 'all' | 'codex' | 'antigravity' | 'claude', showConversation?: boolean) => void
@@ -2375,7 +2376,7 @@ function MonitorBoard({
       </div>}
     </MonitorSettings>
   }
-  if (page === 'dispatch' && dispatch?.bridge.committee) return <DispatchPage bridge={dispatch.bridge.committee} voice={dispatch.bridge} snapshot={dispatch.cases} t={t} />
+  if (page === 'dispatch' && dispatch && (dispatch.hasCommittee || dispatch.hasDaily)) return <DispatchPage bridge={dispatch.hasCommittee ? dispatch.bridge.committee : undefined} voice={dispatch.bridge} snapshot={dispatch.cases} t={t} dailyNeed={dispatch.dailyNeed} openCasesOnce={dispatch.openCasesOnce} onCasesOpened={dispatch.onCasesOpened} />
   if (page === 'usage' && projectUsage) return <ProjectUsagePage read={projectUsage} catalog={catalog} agents={agents} t={t} titlesOf={sessions => sessionTitles(sessions, catalog, t)} onOpen={onOpenSession} />
   if (selected !== undefined) {
     const inputRows: TableRow[] = []
@@ -2568,11 +2569,28 @@ export function WorkbenchShell({
   const filter = chosenFilter !== 'all' && !agents.includes(chosenFilter) ? 'all' : chosenFilter
   const activity = useActivity(view => view)
   const foreground = useForeground()
+  const visible = useVisible()
   const cases = useCommittee(dispatch?.committee)
-  // 点了系统提醒：是立项的就直接打开那一份。
-  useEffect(() => dispatch?.onFocus?.(key => { if (key.startsWith(committeeFocus)) openCase(key.slice(committeeFocus.length)); goTo('dispatch') }), [dispatch])
-  const canDispatch = dispatch?.committee !== undefined && cases !== null, dispatchWaiting = !!cases?.waiting.length
-  const dispatchOn = useMemo(() => dispatch && { bridge: dispatch, cases: cases ?? undefined }, [dispatch, cases])
+  const dailyNeed = useDaily(dispatch?.daily)?.need ?? null
+  // 窗口可见时每分钟问一次今日分工要不要他处理，重新可见时马上问。
+  useEffect(() => {
+    if (!dispatch?.daily || !visible) return
+    const { recheck } = dailyStore(dispatch.daily)
+    void recheck()
+    const timer = setInterval(() => { void recheck() }, 60_000)
+    return () => clearInterval(timer)
+  }, [visible, dispatch?.daily])
+  const [openCasesOnce, setOpenCasesOnce] = useState(false)
+  const consumeOpenCases = useCallback(() => setOpenCasesOnce(false), [])
+  // 点了系统提醒：是立项的就直接打开那一份，一次性切到立项页签。
+  useEffect(() => dispatch?.onFocus?.(key => { if (key.startsWith(committeeFocus)) { openCase(key.slice(committeeFocus.length)); setOpenCasesOnce(true) } goTo('dispatch') }), [dispatch])
+  const hasCommittee = dispatch?.committee !== undefined && cases !== null
+  const hasDaily = dispatch?.daily !== undefined && dailyNeed !== null
+  const canDispatch = hasCommittee || hasDaily
+  const casesWaiting = !!cases?.waiting.length, dailyWaiting = dailyNeed === true
+  const dispatchWaiting = casesWaiting || dailyWaiting
+  const dispatchNavLabel: WorkbenchKey = casesWaiting && dailyWaiting ? 'dispatch.navBoth' : casesWaiting ? 'dispatch.navWaiting' : dailyWaiting ? 'dispatch.navDaily' : 'dispatch.title'
+  const dispatchOn = useMemo(() => dispatch && { bridge: dispatch, cases: cases ?? undefined, hasCommittee, hasDaily, dailyNeed, openCasesOnce, onCasesOpened: consumeOpenCases }, [dispatch, cases, hasCommittee, hasDaily, dailyNeed, openCasesOnce, consumeOpenCases])
   useEffect(() => { if (page === 'dispatch' && !canDispatch) setPage('overview') }, [page, canDispatch])
   const lastPresented = useRef<MonitorSnapshot>()
   const monitor = useMonitor?.(view => {
@@ -2630,7 +2648,7 @@ export function WorkbenchShell({
   const activeWaiting = useMemo(() => orderedPoints.filter(point => isWaiting(point, resume, activeAutoloop)), [orderedPoints, resume, activeAutoloop])
   const openFirstWaiting = () => {
     const first = activeWaiting[0]
-    if (!first && cases?.waiting.length) { openCase(cases.waiting[0]!); goTo('dispatch'); return }
+    if (!first && cases?.waiting.length) { openCase(cases.waiting[0]!); setOpenCasesOnce(true); goTo('dispatch'); return }
     if (!first) { autoloop.reveal(); return }
     if (first.card) { autoloop.reveal(first.card.id); return }
     if (first.session) {
@@ -2871,7 +2889,7 @@ export function WorkbenchShell({
                 <IconLayersOutlineMedium size={16} />
                 <span>{t('monitor.overview')}</span>
               </button>
-              {canDispatch && <button type="button" className={css.navItem} aria-label={t(dispatchWaiting ? 'dispatch.navWaiting' : 'dispatch.title')} aria-current={page === 'dispatch' ? 'page' : undefined} onClick={() => goTo('dispatch')}>
+              {canDispatch && <button type="button" className={css.navItem} aria-label={t(dispatchNavLabel)} aria-current={page === 'dispatch' ? 'page' : undefined} onClick={() => goTo('dispatch')}>
                 <IconBranchOutlineMedium size={16} /><span>{t('dispatch.title')}</span>{dispatchWaiting && <i className={css.navMark} data-nav-mark="" aria-hidden="true" />}
               </button>}
               {projectUsage && <button type="button" className={css.navItem} aria-label={t('usage.title')} aria-current={page === 'usage' ? 'page' : undefined} onClick={() => goTo('usage')}>

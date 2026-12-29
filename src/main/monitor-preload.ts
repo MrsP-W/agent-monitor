@@ -155,6 +155,11 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
       },
       roles: () => ipcRenderer.invoke(dispatch, 'roles'),
       setRole: (id, choice) => ipcRenderer.invoke(dispatch, 'set-role', id, choice?.model, choice?.effort, choice?.context),
+      daily: {
+        need: () => ipcRenderer.invoke(dispatch, 'daily-need'),
+        read: () => ipcRenderer.invoke(dispatch, 'daily-read'),
+        agree: (id, lines) => ipcRenderer.invoke(dispatch, 'daily-agree', id, lines),
+      },
     } }),
     ...(settings && { settings: {
       get: () => ipcRenderer.invoke(settings),

@@ -231,6 +231,11 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
     const refused = plain(await dispatch(valid, action, 'dir:/nowhere', {}, {}, {}, {}, {}, {}, {}))
     assert.ok([null, false, undefined].includes(refused) || Array.isArray(refused) || refused.state !== 'ok', action)
   }
+  assert.equal(await dispatch({ ...valid, sender: {} }, 'daily-need'), null)
+  assert.equal(await dispatch(valid, 'daily-need', 'extra'), null)
+  assert.equal(await dispatch(valid, 'daily-read', 'extra'), null)
+  assert.equal(await dispatch(valid, 'daily-agree', 'not-hex', {}), null)
+  assert.equal(await dispatch(valid, 'daily-agree', '53d9', {}, 'extra'), null)
   const external = handlers.get('monitor:open-external')
   for (const href of ['http://example.test/', 'https://example.test/']) assert.equal(await external(valid, href), true)
   for (const href of ['file:///fixture', 'javascript:void(0)', 'custom:sample', 'claude://code/continue?session=local_fake', 'codex://threads/fake', 'invalid', null, 'https://example.test/fail']) {

@@ -86,10 +86,11 @@ cp "$runtime/LICENSES.chromium.html" "$appdir/licenses/Electron-LICENSES.chromiu
 "$src/app-icon.sh" "$bundle" "${MONITOR_APP_ICON_DIR:-$root/resources/icon}"
 # Check the staged IPC inventory before exercising its handlers and signed bundle.
 cp "$root/tests/fixtures/monitor-ipc.json" "$root/tests/security-test.cjs" "$root/tests/model-settings.test.cjs" "$appdir/"
-node -e 'const { requests, events, committeeActions, projectActions, roomActions } = require(process.argv[1])
+node -e 'const { requests, events, committeeActions, projectActions, dailyActions, roomActions } = require(process.argv[1])
 if (new Set(requests).size !== 21 || new Set(events).size !== 11) throw Error("IPC 清单应包含 21 个请求和 11 个推送")
 if (new Set(committeeActions).size !== 22 || !committeeActions.includes("committee-set-project-bot")) throw Error("请同步委员会的 22 个调度动作")
 if (new Set(projectActions).size !== 5) throw Error("请同步立项以后的 5 个调度动作")
+if (new Set(dailyActions).size !== 3) throw Error("请同步今日分工的 3 个调度动作")
 if (new Set(roomActions).size !== 0 || !requests.includes("dispatch") || events.includes("group-changed")) throw Error("请保留调度通道并移除群聊动作和推送")' "$appdir/monitor-ipc.json"
 node --test "$root/tests/network-boundary.test.cjs" "$appdir/security-test.cjs"
 rm "$appdir/monitor-ipc.json" "$appdir/security-test.cjs" "$appdir/model-settings.test.cjs"

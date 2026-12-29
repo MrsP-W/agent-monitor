@@ -33,6 +33,7 @@ import { GroupSpeech } from './group-speech.ts'
 import { Committee, validCase } from './committee.ts'
 import { committeeFocus } from '../shared/committee.ts'
 import { Roles } from './roles.ts'
+import { DailyPlans } from './daily-plan.ts'
 import { showNotice } from './notice.ts'
 import { DraftStore, isNotePlace } from './draft-store.ts'
 import { ProjectStore } from './project-store.ts'
@@ -118,6 +119,7 @@ ipcMain.handle('monitor:autoloop-answer', (event, id: unknown, choice: unknown, 
   allowed(event) ? autoloop.answer(id, choice, text, serviceId, version, digest) : { ok: false, reason: 'unavailable' } as const)
 
 const roles = new Roles(homedir(), () => settings.disabled, controller => quitting ? Promise.resolve(undefined) : runAgy(chatCli, ['models'], controller))
+const dailyPlans = new DailyPlans(homedir(), chatCli)
 /** 弹一条系统提醒，点了就回到那份立项书。 */
 function notice(title: string, body: string, key?: string) {
   if (Notification.isSupported()) showNotice({ title, body }, () => { if (key) focusCommittee(key); else showWindow() })
@@ -275,6 +277,9 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   if (action === 'project-notes' && args.length === 1) return (await drafts.read()).drafts.filter(({ place }) => isNotePlace(place))
   if (action === 'roles' && args.length === 1) return roles.read()
   if (action === 'set-role' && args.length === 5) return roles.set(id, text, ask, args[4])
+  if (action === 'daily-need' && args.length === 1) return dailyPlans.need()
+  if (action === 'daily-read' && args.length === 1) return dailyPlans.read()
+  if (action === 'daily-agree' && args.length === 3) return dailyPlans.agree(id, text)
   return null
 })
 
@@ -793,7 +798,7 @@ else {
     // 等草稿存完会再退一次，收尾只做一遍。
     if (!allowQuit(event) || quitting) return
     quitting = true
-    stoppingModels = roles.cancel().finally(() => { stoppingModels = undefined })
+    stoppingModels = Promise.all([roles.cancel(), dailyPlans.cancel()]).then(() => {}).finally(() => { stoppingModels = undefined })
     clearInterval(reminding?.timer); clearInterval(backingUp)
     reminding = undefined
     if (readable) void committee.shutdown().catch(() => {})

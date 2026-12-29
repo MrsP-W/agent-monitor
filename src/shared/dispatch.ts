@@ -1,4 +1,5 @@
 import type { BotKind, CommitteeBridge } from './committee.ts'
+import type { DailyBridge } from './daily-plan.ts'
 import type { ProjectBridge } from './project.ts'
 
 /** 每次开口都要把整段上下文重读一遍。可选的上限（token 数），到了就自动压缩；0 表示不限，用各家自己的默认。 */
@@ -190,6 +191,8 @@ export interface DispatchBridge {
   setRole(id: RoleId, choice?: { model: string; effort: string; context?: number }): Promise<RolesSnapshot | null>
   /** 项目成立委员会。后台还不会时不带，入口不出现。 */
   committee?: CommitteeBridge
+  /** 今日分工。脚本不可用时由主进程返回 null，入口不出现。 */
+  daily?: DailyBridge
   onFocus?(listener: (key: string) => void): () => void
   project?: Pick<ProjectBridge, 'backups' | 'backupNow' | 'restore' | 'onChange' | 'notes' | 'saveNote'>
 }

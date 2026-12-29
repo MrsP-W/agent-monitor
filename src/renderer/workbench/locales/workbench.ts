@@ -1,5 +1,6 @@
 import { posts, reviewHelp } from '../../../shared/room-posts.ts'
 import { accessNames, agentNames, effortNames } from '../../../shared/committee.ts'
+import { dailyPlanZh } from './daily-plan.ts'
 import { projectZh } from './project.ts'
 import { roomsZh } from './rooms.ts'
 
@@ -1099,6 +1100,7 @@ export const zh = {
   'monitor.watching': '正在监视',
   'monitor.sourcesNote': '只读本机的会话记录。关掉一家后，总览和用量里不再显示它。',
   'monitor.sourcesHubNote': '自动化中台的请求在你确认后回复。',
+  ...dailyPlanZh,
   ...projectZh,
   ...roomsZh,
 }

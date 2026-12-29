@@ -179,10 +179,10 @@ it('主进程和预加载都不提供群聊动作', () => {
   for (const file of ['main.ts', 'monitor-preload.ts']) expect(files[main + file]).not.toMatch(/['"]room-|monitor:group-changed/u)
 })
 
-it('打包和成品检查共用当前的委员会、项目和群聊动作清单', () => {
+it('打包和成品检查共用当前的委员会、项目、今日分工和群聊动作清单', () => {
   const build = readFileSync('scripts/build.sh', 'utf8'), smoke = readFileSync('scripts/smoke-test', 'utf8')
   const inventory = JSON.parse(readFileSync('tests/fixtures/monitor-ipc.json', 'utf8'))
-  for (const prefix of ['committee', 'project', 'room']) {
+  for (const prefix of ['committee', 'project', 'daily', 'room']) {
     const key = prefix + 'Actions', count = inventory[key].length
     expect(build, '打包时检查的动作数要与 monitor-ipc.json 一致').toContain('new Set(' + key + ').size !== ' + count)
     expect(smoke, '成品要逐项核对主进程和预加载脚本里的动作').toContain("('" + prefix + "',")

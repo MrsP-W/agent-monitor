@@ -1,0 +1,284 @@
+/* 今日分工：复用外层 .shell 的 cases 容器分界，全部颜色走监控台已有主题变量。 */
+.wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 24px 32px;
+  background: var(--raised);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  box-shadow: var(--raised-shadow);
+  color: var(--s-ink);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.inner {
+  max-width: 860px;
+  margin: 0 auto;
+}
+
+.wrap [data-daily-agent='claude'] { --c: var(--dsh-agent-claude); }
+.wrap [data-daily-agent='codex'] { --c: var(--dsh-agent-codex); }
+.wrap [data-daily-agent='gemini'],
+.wrap [data-daily-agent='opus'],
+.wrap [data-daily-agent='ag'] { --c: var(--dsh-agent-ag); }
+
+.notice {
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--s-run);
+  border-radius: 4px;
+  color: var(--s-run);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.error {
+  border-color: var(--s-err);
+  color: var(--s-err);
+}
+
+.loading {
+  padding: 40px 0;
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+.top {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 22px;
+}
+
+.top h1 {
+  margin: 0 0 4px;
+  color: var(--s-ink);
+  font-size: 20px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+.top p {
+  margin: 0;
+  max-width: 52em;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.acts {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wrap .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 5px 14px;
+  border: 1px solid var(--s-rule);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--s-ink);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wrap .btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--s-ink) 7%, transparent);
+}
+
+.wrap .btn:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color);
+  outline-offset: 2px;
+}
+
+.wrap .btn:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.wrap .main {
+  border-color: var(--s-ink);
+  background: var(--s-ink);
+  color: var(--s-bg);
+  font-weight: 600;
+}
+
+.wrap .main:hover:not(:disabled) {
+  background: var(--s-ink);
+  opacity: 0.88;
+}
+
+.heading {
+  margin: 26px 0 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--s-rule);
+  color: var(--s-ink);
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 600;
+}
+
+.quota {
+  padding: 14px 0;
+  border-bottom: 1px dashed var(--s-rule);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.name {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-weight: 600;
+}
+
+.swatch {
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  background: var(--c);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.num b {
+  font-size: 16px;
+}
+
+.bar {
+  position: relative;
+  height: 12px;
+  margin: 9px 0 7px;
+  border: 1px solid var(--s-rule);
+  background: color-mix(in srgb, var(--s-ink) 7%, transparent);
+}
+
+.bar span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.keep {
+  left: 0;
+  background: repeating-linear-gradient(90deg, var(--s-rule) 0 1px, transparent 1px 5px);
+}
+
+.can {
+  background: var(--c);
+}
+
+.used {
+  background: repeating-linear-gradient(135deg, var(--c) 0 1px, transparent 1px 5px);
+}
+
+.bar .tick {
+  top: -5px;
+  bottom: -5px;
+  width: 2px;
+  background: var(--s-ink);
+}
+
+.sub {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.warn {
+  color: var(--s-run);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 10px;
+}
+
+.legendItem {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.legendBox {
+  display: inline-block;
+  width: 16px;
+  height: 9px;
+  border: 1px solid var(--s-rule);
+  --c: var(--muted);
+}
+
+.legendCan {
+  background: var(--muted);
+}
+
+.step {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.wrap .stepBtn {
+  width: 34px;
+  padding: 0;
+}
+
+.stepOutput {
+  min-width: 9em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.who {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 4px 16px;
+  padding: 12px 0;
+  border-bottom: 1px dashed var(--s-rule);
+}
+
+.who p {
+  margin: 0;
+}
+
+@container cases (max-width: 699px) {
+  .wrap {
+    padding: 14px 16px 24px;
+  }
+
+  .top {
+    flex-direction: column;
+  }
+
+  .who {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.detail { display: block; }
