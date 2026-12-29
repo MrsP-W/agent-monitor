@@ -198,7 +198,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
   const endText = formatDayTime(plan.end, now, t)
   const hitAgents = dailyAgents.filter(agent => plan.agents[agent].hit)
   const hitSet = new Set(hitAgents)
-  const allHit = dailyAgents.every(agent => plan.agents[agent].hit)
+  const allHit = plan.agreed && dailyAgents.every(agent => plan.agents[agent].hit)
   const movedByHit = plan.kinds.filter(item => hitSet.has(item.home) && item.now !== item.home)
   const movedHomes = dailyAgents.filter(agent => movedByHit.some(item => item.home === agent))
 
@@ -303,7 +303,8 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
               const agentName = t(`daily.agent.${agent}` as WorkbenchKey)
               const line = itemPlan ? (editing?.[agent] ?? itemPlan.line) : null
               const left = state.left
-              const room = left !== null && line !== null ? Math.max(0, left - line) : null
+              // 到过线就一直算用完，读数小幅回升不算又能用。
+              const room = left !== null && line !== null ? (state.hit && editing === null ? 0 : Math.max(0, left - line)) : null
               const used = left !== null && itemPlan !== null ? Math.max(0, itemPlan.start - left) : 0
               const usedLabel = itemPlan?.renewed ? t('daily.usedRenewed') : t('daily.usedToday')
               const resetText = state.reset === null
@@ -313,7 +314,9 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
               let statusLine: { text: string; warn: boolean } | null = null
               // 刚保存、还没读到新额度时，到没到线还是旧的，先不写。
               if (left !== null && itemPlan !== null && line !== null && !refreshing) {
-                if (state.hit && allHit && editing === null) {
+                if (state.hit && !plan.agreed && editing === null) {
+                  statusLine = { text: t('daily.hit.draft'), warn: true }
+                } else if (state.hit && allHit && editing === null) {
                   statusLine = { text: t('daily.hit.all'), warn: true }
                 } else if (editing !== null && room === 0) {
                   statusLine = { text: t('daily.editEmpty'), warn: true }
@@ -329,7 +332,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
                   // 正在改 Claude 时先不写：改完以后留多少，由分工脚本算。
                   const keepValue = itemPlan.keep
                   if (keepValue !== undefined && line === itemPlan.line) {
-                    statusLine = left <= keepValue
+                    statusLine = left <= keepValue || (state.short !== null && isShortLow(agent, state.short.left))
                       ? { text: t('daily.claude.keepHit'), warn: true }
                       : { text: t('daily.claude.keepHint', { keep: keepValue }), warn: false }
                   }

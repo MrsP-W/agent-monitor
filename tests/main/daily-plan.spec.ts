@@ -28,7 +28,7 @@ const samplePlan = (): DailyPlan => ({
   ],
 })
 
-async function makeHome(scriptBody?: string) {
+async function makeHome(scriptBody?: string, off = false) {
   const home = await mkdtemp(join(tmpdir(), 'daily-plan-'))
   dirs.push(home)
   if (scriptBody !== undefined) {
@@ -42,8 +42,9 @@ async function makeHome(scriptBody?: string) {
     home,
     refreshShellEnvironment: async () => {},
     environment: () => ({ ...process.env, HOME: home }),
+    discover: async () => ({ path: '/opt/别处/agy' }) as never,
   }
-  return { home, plans: new DailyPlans(home, cli) }
+  return { home, plans: new DailyPlans(home, cli, () => off) }
 }
 
 it('脚本不存在时全部返回 null', async () => {
@@ -163,4 +164,12 @@ it('非法编号、非普通对象 lines、非法名字或非法数字直接返�
   expect(await plans.agree('53d9', nullProto)).toEqual({ ok: true })
   // 现在的编号是 8 位。
   expect(await plans.agree('53d9a1b2', {})).toEqual({ ok: true })
+})
+
+it('用监控台找到的 Antigravity 命令；设置里关掉它时不去查', async () => {
+  for (const [off, path] of [[false, '/opt/别处/agy'], [true, '/usr/bin/false']] as const) {
+    const { home, plans } = await makeHome('echo "$AGY_BIN" > "$HOME/agy"', off)
+    await plans.read()
+    expect((await readFile(join(home, 'agy'), 'utf8')).trim()).toBe(path)
+  }
 })

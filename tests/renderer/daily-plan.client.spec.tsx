@@ -267,7 +267,7 @@ it('一家到线时的标题、换人说明和换回时间只按实际改派的�
   const topSummary = screen.getByRole('heading', { level: 1 }).nextElementSibling!.textContent!
   expect(topSummary).toContain('要反复测才能查清的问题由 Claude 自己做')
   expect(topSummary).toContain('要先想方案的新功能改派给 Antigravity 的 Claude')
-  expect(topSummary).toContain('明天 08:27重置后换回来')
+  expect(topSummary).toContain('明天 08:27重置，到时重新安排')
   expect(topSummary).not.toContain('13:02')
   cleanup()
 
@@ -396,12 +396,12 @@ it('四家都到线只说停派；都读不到时不能提交正在调的数', a
   expect(document.body.textContent).not.toContain('用完后')
 })
 
-it('偶尔缺一家的线或缺编号，正在调的数还在；换了计划才丢；没认的计划不能再点', async () => {
+it('偶尔缺一家的线或缺编号，正在调的数还在；换了计划也留着；没认的计划不能再点', async () => {
   const plan = makePlan({ agreed: true }), other = makePlan({ id: 'a1b2c3d4', agreed: true })
   const noCodex = { ...plan, agents: { ...plan.agents, codex: { ...plan.agents.codex, plan: null } } }
   const pending = deferred<DailyPlanData | null>()
   const read = vi.fn<DailyBridge['read']>().mockResolvedValueOnce(plan).mockResolvedValueOnce(noCodex).mockResolvedValueOnce({ ...plan, id: null })
-    .mockResolvedValueOnce(plan).mockImplementationOnce(() => pending.promise)
+    .mockResolvedValueOnce(plan).mockImplementationOnce(() => pending.promise).mockResolvedValue(other)
   const agree = vi.fn<DailyBridge['agree']>().mockResolvedValue({ ok: false })
   const daily: DailyBridge = { need: async () => false, read, agree }, store = dailyStore(daily)
   render(<DailyPlan daily={daily} t={t} />)
@@ -422,8 +422,11 @@ it('偶尔缺一家的线或缺编号，正在调的数还在；换了计划才�
   expect(agree).toHaveBeenCalledWith('53d9', { codex: 81 })
   expect(screen.queryByRole('button')).toBeNull()
   await act(async () => { pending.resolve(other) })
-  expect(screen.getByRole('status').textContent).toBe(t('daily.stale'))
-  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t('daily.title.ok'))
+  expect(screen.getByText(t('daily.stale'))).not.toBeNull()
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t('daily.title.edit'))
+  // 他调的数还在，再点一次用的是新编号。
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('daily.btn.save') })) })
+  expect(agree).toHaveBeenLastCalledWith('a1b2c3d4', { codex: 81 })
 })
 
 it('正在立项里时才查到今日分工，只多出页签，不切走', () => {

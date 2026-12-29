@@ -91,7 +91,9 @@ export class DailyPlans {
   private reading: Promise<DailyPlan | null> | undefined
   private cancelled = false
 
-  constructor(private readonly home: string, private readonly cli: Pick<ChatCli, 'home' | 'refreshShellEnvironment' | 'environment'>) {
+  constructor(private readonly home: string, private readonly cli: Pick<ChatCli, 'home' | 'refreshShellEnvironment' | 'environment' | 'discover'>,
+    /** 设置里关掉了 Antigravity：不替他去查它的额度。 */
+    private readonly antigravityOff: () => boolean = () => false) {
     this.script = join(home, 'bin', 'agent-quota')
   }
 
@@ -102,7 +104,9 @@ export class DailyPlans {
     const task = (async () => {
       await this.cli.refreshShellEnvironment()
       if (controller.signal.aborted || this.cancelled) return undefined
-      const env = this.cli.environment('agy', this.cli.home)
+      const agy = args[0] !== '--view' ? undefined : this.antigravityOff() ? '/usr/bin/false' : (await this.cli.discover('agy'))?.path
+      if (controller.signal.aborted || this.cancelled) return undefined
+      const env = { ...this.cli.environment('agy', this.cli.home), ...(agy !== undefined && { AGY_BIN: agy }) }
       return await runCommand(this.script, args, this.home, env, controller).catch(() => undefined)
     })()
     this.running.add(task)

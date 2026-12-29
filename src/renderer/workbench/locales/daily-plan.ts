@@ -26,7 +26,7 @@ export const dailyPlanZh = {
   'daily.title.hitMoved': '{names}今天的用完了，活已改派',
   'daily.title.hitOnly': '{names}今天的用完了',
   'daily.desc.hitOnly': '管到{end}。',
-  'daily.desc.hitReset': '{time}重置后换回来。',
+  'daily.desc.hitReset': '{time}重置，到时重新安排。',
   'daily.desc.hitMovedPart': '{kinds}改派给 {target}',
   'daily.desc.hitMovedSelf': '{kinds}由 Claude 自己做',
   'daily.title.ok': '今天按计划在走',
@@ -88,6 +88,7 @@ export const dailyPlanZh = {
   'daily.nextWeekday.6': '下周六 {time}',
 
   'daily.editEmpty': '照这个数，今天已经用完；要接着派就再多用一点',
+  'daily.hit.draft': '已经超过今天的量，同意后就算用完',
   'daily.hit.all': '今天的已经用完，不派新活',
   'daily.hit.claude': '今天的已经用完，先不开新活',
   'daily.hit.only': '今天的已经用完，只再做{kinds}',

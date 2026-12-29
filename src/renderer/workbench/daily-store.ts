@@ -23,8 +23,6 @@ export class DailyStore {
   private readSeq = 0
   /** 早于这个序号的读取都是提交之前或更旧的，结果不用。 */
   private oldest = 0
-  /** 正在调的数是照哪份计划调的。 */
-  private editingId: string | null = null
   private viewers = 0
 
   constructor(private readonly bridge: DailyBridge) {}
@@ -72,7 +70,7 @@ export class DailyStore {
     if (!this.state.plan) this.set({ loading: true, readError: false })
     const read = await this.bridge.read().catch(() => null)
     if (seq < this.oldest) return
-    const { phase, editing } = this.state
+    const { phase, editing, plan } = this.state
     // 过了截止时间的不用；正在调的时候没给编号，当没读到，原来的计划和调的数都留着。
     const next = read && read.end * 1000 > Date.now() && (read.id !== null || !editing) ? read : null, refreshed = phase === 'refreshing' && { phase: 'idle' as const }
     if (!next) {
@@ -81,15 +79,13 @@ export class DailyStore {
       return
     }
     this.oldest = seq
-    const moved = editing !== null && next.id !== this.editingId
+    // 换了计划也留着他调的数，只提醒他看一眼：恢复一家的读数也会换编号，不能因此清掉。
+    const moved = editing !== null && next.id !== plan?.id
     this.set({ plan: next, loading: false, readError: false, ...refreshed,
-      ...(editing && { editing: moved ? null : kept(editing, next) }), ...(moved && { feedback: 'stale' }) })
+      ...(editing && { editing: kept(editing, next) }), ...(moved && { feedback: 'stale' }) })
   }
 
-  readonly edit = (on: boolean) => {
-    this.editingId = on ? this.state.plan?.id ?? null : null
-    this.set({ editing: on ? {} : null, feedback: null })
-  }
+  readonly edit = (on: boolean) => this.set({ editing: on ? {} : null, feedback: null })
 
   /** 今天多用或少用几个百分点。 */
   readonly step = (agent: keyof DailyLines, more: number) => {
@@ -113,7 +109,7 @@ export class DailyStore {
     this.oldest = this.readSeq + 1
     // 没认的那份已经作废，不能留着再点；认了的先换成刚定的线，额度随后重读。
     this.set(result.ok ? { phase: 'refreshing', plan: applied(plan, lines), editing: null, feedback: null }
-      : { phase: 'idle', plan: null, loading: true, editing: null, feedback: 'stale' })
+      : { phase: 'idle', plan: null, loading: true, feedback: 'stale' })
     void this.recheck()
     await this.load()
     // 有没有都到线，要等读完额度才知道。

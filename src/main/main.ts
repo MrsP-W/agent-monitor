@@ -119,7 +119,7 @@ ipcMain.handle('monitor:autoloop-answer', (event, id: unknown, choice: unknown, 
   allowed(event) ? autoloop.answer(id, choice, text, serviceId, version, digest) : { ok: false, reason: 'unavailable' } as const)
 
 const roles = new Roles(homedir(), () => settings.disabled, controller => quitting ? Promise.resolve(undefined) : runAgy(chatCli, ['models'], controller))
-const dailyPlans = new DailyPlans(homedir(), chatCli)
+const dailyPlans = new DailyPlans(homedir(), chatCli, () => settings.disabled.includes('antigravity'))
 /** 弹一条系统提醒，点了就回到那份立项书。 */
 function notice(title: string, body: string, key?: string) {
   if (Notification.isSupported()) showNotice({ title, body }, () => { if (key) focusCommittee(key); else showWindow() })
