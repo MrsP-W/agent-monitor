@@ -180,6 +180,21 @@ it('不跟着链接读到记录目录外面；名字像的普通文件不影响�
   expect(reader.jobs.map(item => item.title)).toEqual(['写代码或排查'])
 })
 
+it('记录总目录或它的上级是链接时不看，也没有浮标', async () => {
+  const { home, root, poll, reader, send } = await setup()
+  await send('codex-worker', 'a', '不能露出来')
+  for (const path of [root, join(home, 'agent-tools')]) {
+    await rename(path, path + '-别处')
+    await symlink(path + '-别处', path)
+    expect(floatSupported(home)).toBe(false)
+    await poll()
+    expect(reader.jobs).toEqual([])
+    await rm(path)
+    await rename(path + '-别处', path)
+  }
+  expect(floatSupported(home)).toBe(true)
+})
+
 it('活写明在哪个项目，工作树算所属的项目；老记录没写就不写', () => {
   expect(['/a/小铺', '/a/小铺/.burn-wt/x', '/a/小铺/.claude/worktrees/x/src', '/u/committee/1f/work', undefined].map(whereOf)).toEqual(
     [{ project: '小铺', tree: '' }, { project: '小铺', tree: 'x' }, { project: '小铺', tree: 'x' }, { project: '立项评估', tree: '' }, { project: '', tree: '' }])

@@ -1,7 +1,7 @@
-import { existsSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { constants, lstat, open, readdir, stat } from 'node:fs/promises'
 import { uptime } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
 
 const DAY_MS = 86_400_000
@@ -13,7 +13,9 @@ const kinds: Record<string, string> = {
 
 /** 派活脚本的运行记录。没装派活脚本就没有这个目录，也就没有浮标可看。 */
 export const floatRuns = (home: string) => join(home, 'agent-tools', 'runs')
-export const floatSupported = (home: string) => existsSync(floatRuns(home))
+/** 总目录和它的上级都要是真的目录，是链接的不跟过去。 */
+const realRuns = (root: string) => [dirname(root), root].every(path => lstatSync(path, { throwIfNoEntry: false })?.isDirectory())
+export const floatSupported = (home: string) => { try { return realRuns(floatRuns(home)) } catch { return false } }
 
 export interface FloatJob { helper: FloatHelper; title: string; project: string; tree: string; startedAt: number }
 type Running = FloatJob & { id: number; pid: number }
@@ -82,7 +84,9 @@ export class FloatWorkReader {
     }
     // 有目录这轮没读到，恢复后的第一轮就还没对完。
     let failed = false
-    const scripts = (await readdir(this.root).catch((error: NodeJS.ErrnoException) => { failed = error.code !== 'ENOENT'; return [] })).filter(name => /^(?:codex|agy)-/u.test(name))
+    const real = realRuns(this.root)
+    if (!real && await exists(this.root)) failed = true
+    const scripts = (!real ? [] : await readdir(this.root).catch((error: NodeJS.ErrnoException) => { failed = error.code !== 'ENOENT'; return [] })).filter(name => /^(?:codex|agy)-/u.test(name))
     for (const script of scripts) {
       const parent = join(this.root, script)
       // 名字像但不是目录的、是链接的都不看。

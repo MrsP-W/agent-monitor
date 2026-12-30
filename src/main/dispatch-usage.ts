@@ -30,8 +30,11 @@ const outdated = (previous: DispatchUsage | null | undefined) => previous ? { ..
  */
 export class DispatchUsageReader {
   private polled = this.open()
-  /** 上次读时派活目录和默认目录各在哪。 */
-  private seen: string | undefined
+  /** 上次读时派活目录和默认目录各在哪，是不是同一份记录。 */
+  private seen: { key: string; shared: boolean } | undefined
+  /** 两份记录什么时候分开的：在那以前的快照还含着派活那份，不能再加一遍。 */
+  private splitAt: number | undefined
+  get since() { return this.splitAt }
 
   constructor(private readonly home: string, private readonly grants: () => readonly CodexHomeGrant[],
     private readonly enabled = () => true, private readonly applications = '/Applications') {}
@@ -46,22 +49,24 @@ export class DispatchUsageReader {
     if (!this.enabled()) return null
     // 默认目录改指到派活目录（或改回来）时，缓存里那份就可能和快照重复，马上作废。
     const places = await this.places()
-    if (this.seen !== places) {
-      if (this.seen !== undefined) this.reset()
+    if (this.seen?.key !== places.key) {
+      if (this.seen) this.reset()
+      if (this.seen?.shared && !places.shared) this.splitAt = now
       this.seen = places
     }
     const { polled } = this
     if (!refresh) return polled.last
     const value = await polled.read(now, 300_000)
     // 等的时候授权变了、目录改指了，这份就不能用了。
-    if (polled === this.polled && await this.places() === places) return value
+    if (polled === this.polled && (await this.places()).key === places.key) return value
   }
 
   private async places() {
     try {
       const home = await realpath(this.home), root = join(home, 'agent-tools/codex-home')
-      return JSON.stringify([this.grants().find(item => item.path === root)?.sessions, await this.usual(home)])
-    } catch { return '' }
+      const sessions = this.grants().find(item => item.path === root)?.sessions, usual = await this.usual(home)
+      return { key: JSON.stringify([sessions, usual]), shared: sessions !== undefined && sessions === usual }
+    } catch { return { key: '', shared: this.seen?.shared ?? false } } // 这次没看清，按上次的算
   }
   /** 默认目录的会话记录实际在哪；没有就是 null。 */
   private usual(home: string) {
@@ -107,12 +112,13 @@ const windowStart = (now: number) => { const day = new Date(now); return dayKeyO
 
 /**
  * 把派活那份加进 CodexBar 的 Codex 用量；快照里没有的合计不拿派活的数顶替。没读到时只标明不完整。
+ * since 以前的快照已经含着派活那份，等新快照来了再加。
  * 两份都统计到今天，30 天合计才能直接相加；有一份停在前一天时，改用还在 30 天内的每日记录加总，并标明不完整。
  */
-export function addDispatchUsage(codex: LocalUsage, extra: DispatchUsage | null | undefined, now: number): LocalUsage {
+export function addDispatchUsage(codex: LocalUsage, extra: DispatchUsage | null | undefined, now: number, since = -Infinity): LocalUsage {
   const at = codex.tokenObservedAt ?? codex.observedAt
   if (extra === null || at === undefined) return codex
-  if (!extra) return { ...codex, incomplete: true }
+  if (!extra || at <= since) return { ...codex, incomplete: true }
   const { tokens, cost, daily } = codex
   const days = new Map(daily?.map(day => [day.dayKey, day]))
   const plus = (one: number | undefined, other: number | undefined) => one === undefined ? other : one + (other ?? 0)

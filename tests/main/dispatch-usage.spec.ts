@@ -46,7 +46,7 @@ async function setup(text = snapshot(), sessions = true, enabled = true) {
   const root = join(home, 'agent-tools/codex-home')
   const grants: CodexHomeGrant[] = sessions ? [pinCodexHome(root)] : []
   const reader = open(new DispatchUsageReader(home, () => grants, () => enabled, system))
-  return { home, root, grants, reader, install, calls, observe, sample: (at = now, visible = true) => reader.read(at, visible), plain: () => open().read(now, true) }
+  return { renew: (at: number) => { text = snapshot(at) }, home, root, grants, reader, install, calls, observe, sample: (at = now, visible = true) => reader.read(at, visible), plain: () => open().read(now, true) }
 }
 
 it('把派活那份加进今日、每日、30 天和费用，额度、其他助手和断更检查不变', async () => {
@@ -270,16 +270,17 @@ it('装在个人应用目录里的 CodexBar 也能用', async () => {
 })
 
 it('默认目录改指到派活目录：缓存里那份马上作废，不和快照重复算', async () => {
-  const { home, install, calls, sample } = await setup()
+  const { home, install, calls, sample, renew } = await setup()
   await install()
   expect((await sample()).codex?.tokens).toBe(1600)
   await mkdir(join(home, '.codex'))
   await symlink(join(home, 'agent-tools/codex-home/sessions'), join(home, '.codex/sessions'))
   expect((await sample(now + 1000)).codex).toMatchObject({ tokens: 1000, cost: { amount: 10 } })
   await rm(join(home, '.codex/sessions'))
-  // 窗口看不见时不重跑，先标不完整；看得见了再读。
-  expect((await sample(now + 2000, false)).codex).toMatchObject({ tokens: 1000, incomplete: true })
-  expect((await sample(now + 3000)).codex?.tokens).toBe(1600)
+  // 分开以前的快照还含着派活那份：只写它，标不完整；等有了新快照再加。
+  for (const at of [now + 2000, now + 3000]) expect((await sample(at)).codex).toMatchObject({ tokens: 1000, cost: { amount: 10 }, incomplete: true })
+  renew(now + 3500)
+  expect((await sample(now + 4000)).codex).toMatchObject({ tokens: 1600, cost: { amount: 16 } })
   expect(await calls()).toHaveLength(2)
 })
 
