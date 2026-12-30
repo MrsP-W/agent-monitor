@@ -13,7 +13,7 @@ import { AgyUsageReader, runAgy } from './agy-usage.ts'
 import { DispatchUsageReader } from './dispatch-usage.ts'
 import { CodexBarRecovery } from './codexbar-recovery.ts'
 import { attentionSources, type SessionFocus } from '../shared/native-decision.ts'
-import { MonitorTray, registerMonitorSettings, validateCompletions, validateDismissed, validateFailedSessionIds, validateTrayIssues, type TrayHealth } from './monitor-tray.ts'
+import { MonitorTray, registerMonitorSettings, validateCompletions, validateDismissed, validateFailedSessionIds, validateTrayIssues, writeSettings, type TrayHealth } from './monitor-tray.ts'
 import { createModelSettings } from './model-settings.ts'
 import { createExplainKeys } from './explain-key.ts'
 import { createExplainer } from './explain.ts'
@@ -817,7 +817,7 @@ else {
     // 叫回浮标、看等着处理的事都靠菜单栏，没有它就不开浮标。
     if (tray && floatSupported(homedir())) try {
       floatBar = new FloatBar({
-        home: homedir(), place: join(root, 'float.json'), awake: () => !screenLocked && !suspended,
+        home: homedir(), place: join(root, 'float.json'), savePlace: at => writeSettings(join(root, 'float.json'), at), awake: () => !screenLocked && !suspended,
         wanted: () => settings.float && !quitting,
         openWaiting: window => tray?.openWaiting(window), openMonitor: showWindow,
         hide: () => toggleFloat(false), failed: dropFloat, trouble: reportBackgroundTrouble,

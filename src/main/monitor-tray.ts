@@ -111,7 +111,8 @@ function writeSettingsText(path: string, text: string, backup = false) {
   } finally { rmSync(temporary, { force: true }) }
 }
 
-function writeSettings(path: string, data: unknown, backup = false) {
+/** 先写到旁边再换上：写到一半断了不丢旧的，原来是链接也不会写到别的文件里。 */
+export function writeSettings(path: string, data: unknown, backup = false) {
   writeSettingsText(path, JSON.stringify(data), backup)
 }
 

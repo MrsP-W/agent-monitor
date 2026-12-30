@@ -29,7 +29,7 @@ vi.mock('electron', () => ({
 }))
 import { GenerationMonitor } from '../../src/main/generation-monitor.ts'
 import { pinCodexHome } from '../../src/main/codex-home-grant.ts'
-import { MonitorTray, validateCompletions, validateDismissed, validateFailedSessionIds, validateTrayIssues } from '../../src/main/monitor-tray.ts'
+import { MonitorTray, validateCompletions, validateDismissed, validateFailedSessionIds, validateTrayIssues, writeSettings } from '../../src/main/monitor-tray.ts'
 import { formatLocalClock, STOPPED_RESET_NOTICE_BODY } from '../../src/shared/failure-text.ts'
 
 const defaultOptions = { quota: true, done: false, openAtLogin: 'off' as const }
@@ -3538,4 +3538,15 @@ it('校验 completions 和 issues 里的 stopped 字段，非法结构直接拒�
   expect(validateCompletions([{ sessionId: 'codex:/tmp/a', source: 'codex', project: '示例', at: 1000, stopped: { reason: 'unknown' } }], known)).toEqual([])
   expect(validateTrayIssues([{ sessionId: 'codex:/tmp/a', source: 'codex', project: '示例', kind: 'approval', at: 1000, stopped: { reason: 'quota', resetsAt: 2000 } }], known)).toHaveLength(1)
   expect(validateTrayIssues([{ sessionId: 'codex:/tmp/a', source: 'codex', project: '示例', kind: 'error', at: 1000, stopped: { reason: 'quota' } }], known)).toEqual([])
+})
+
+it('存设置和浮标位置时原来是链接也不写到别的文件里', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'monitor-write-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  await writeFile(join(dir, '授权清单'), '原样')
+  await symlink(join(dir, '授权清单'), join(dir, 'float.json'))
+  writeSettings(join(dir, 'float.json'), { x: 1, y: 2 })
+  expect(await readFile(join(dir, '授权清单'), 'utf8')).toBe('原样')
+  expect(JSON.parse(await readFile(join(dir, 'float.json'), 'utf8'))).toEqual({ x: 1, y: 2 })
+  expect((await readdir(dir)).length).toBe(2)
 })

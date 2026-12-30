@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rename, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -164,6 +164,20 @@ it('活的名字取任务卡第一行，没有任务卡按哪种活写', async (
   await send('agy-worker', 'c', '字'.repeat(40))
   await poll()
   expect(new Set(reader.jobs.map(job => job.title))).toEqual(new Set(['查登录报错的原因', '代码审查', '字'.repeat(23) + '…']))
+})
+
+it('不跟着链接读到记录目录外面；名字像的普通文件不影响别的活飞信', async () => {
+  const { home, root, poll, reader, send } = await setup()
+  await mkdir(root, { recursive: true })
+  await writeFile(join(root, 'agy-old.txt'), '')
+  await poll()
+  const job = await send('codex-worker', 'a')
+  await writeFile(join(home, '私人笔记'), '不能露出来')
+  await symlink(join(home, '私人笔记'), join(job.dir, 'task.md'))
+  await symlink(job.dir, join(root, 'codex-worker', '链接'))
+  await symlink(join(root, 'codex-worker'), join(root, 'agy-worker'))
+  expect(await poll()).toEqual([{ to: 'codex', back: false }])
+  expect(reader.jobs.map(item => item.title)).toEqual(['写代码或排查'])
 })
 
 it('活写明在哪个项目，工作树算所属的项目；老记录没写就不写', () => {

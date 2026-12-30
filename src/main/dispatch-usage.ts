@@ -30,6 +30,8 @@ const outdated = (previous: DispatchUsage | null | undefined) => previous ? { ..
  */
 export class DispatchUsageReader {
   private polled = this.open()
+  /** 上次读时派活目录和默认目录各在哪。 */
+  private seen: string | undefined
 
   constructor(private readonly home: string, private readonly grants: () => readonly CodexHomeGrant[],
     private readonly enabled = () => true, private readonly applications = '/Applications') {}
@@ -42,11 +44,31 @@ export class DispatchUsageReader {
   /** @param refresh - 窗口看不见时不重跑，沿用上次的结果。 */
   async read(now: number, refresh: boolean): Promise<DispatchUsage | null | undefined> {
     if (!this.enabled()) return null
+    // 默认目录改指到派活目录（或改回来）时，缓存里那份就可能和快照重复，马上作废。
+    const places = await this.places()
+    if (this.seen !== places) {
+      if (this.seen !== undefined) this.reset()
+      this.seen = places
+    }
     const { polled } = this
     if (!refresh) return polled.last
     const value = await polled.read(now, 300_000)
-    // 等的时候授权变了，这份就不能用了。
-    if (polled === this.polled) return value
+    // 等的时候授权变了、目录改指了，这份就不能用了。
+    if (polled === this.polled && await this.places() === places) return value
+  }
+
+  private async places() {
+    try {
+      const home = await realpath(this.home), root = join(home, 'agent-tools/codex-home')
+      return JSON.stringify([this.grants().find(item => item.path === root)?.sessions, await this.usual(home)])
+    } catch { return '' }
+  }
+  /** 默认目录的会话记录实际在哪；没有就是 null。 */
+  private usual(home: string) {
+    return realpath(join(home, '.codex/sessions')).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
   }
 
   /** 目录授权变了：停下正在跑的，忘掉读过的，旧请求也写不回来。 */
@@ -62,12 +84,8 @@ export class DispatchUsageReader {
     if (!grant) return null
     // 换成了别的目录时不读，也不沿用旧数；设置页会请用户重新选。
     if (!await matchesCodexHome(grant)) return undefined
-    const usual = await realpath(join(home, '.codex/sessions')).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null
-      throw error
-    })
     // 默认目录链到这里时是同一份记录，不再数一遍。
-    if (grant.sessions === usual) return null
+    if (grant.sessions === await this.usual(home)) return null
     for (const applications of [this.applications, join(home, 'Applications')]) {
       const command = join(applications, 'CodexBar.app/Contents/Helpers/CodexBarCLI')
       if (!await access(command, constants.X_OK).then(() => true, () => false)) continue
@@ -98,7 +116,7 @@ export function addDispatchUsage(codex: LocalUsage, extra: DispatchUsage | null 
   const { tokens, cost, daily } = codex
   const days = new Map(daily?.map(day => [day.dayKey, day]))
   const plus = (one: number | undefined, other: number | undefined) => one === undefined ? other : one + (other ?? 0)
-  // 有哪天只有用量或只有金额，合计就少了一块。
+  // 有哪天缺用量或缺金额（几条记录对不上的也算），合计就少了一块。
   const partial = [...daily ?? [], ...extra.daily].some(day => day.tokens === undefined || day.costUSD === undefined)
   for (const day of extra.daily) {
     const base = days.get(day.dayKey)

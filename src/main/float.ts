@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { BrowserWindow, dialog, ipcMain, Menu, screen } from 'electron'
@@ -52,6 +52,7 @@ export interface FloatHost {
   home: string
   /** 记位置的文件。 */
   place: string
+  savePlace: (at: { x: number; y: number }) => void
   /** 锁屏、休眠时不看记录、不放动画。 */
   awake: () => boolean
   /** 点 Claude 角上的红点：打开等着处理的事，和红点上的数是同一份。 */
@@ -71,6 +72,7 @@ export class FloatBar {
   private waiting = 0
   private grabbed: Point | undefined
   private polling = false
+  private crashedAt = -Infinity
   /** 整轮看完才换，免得把看到一半的数送出去。 */
   private work: FloatWork = { codex: [], antigravity: [] }
   private jobs: FloatJob[] = []
@@ -95,6 +97,10 @@ export class FloatBar {
     window.webContents.on('did-finish-load', () => this.send([]))
     window.webContents.on('render-process-gone', () => {
       if (this.window !== window) return
+      const again = Date.now() - this.crashedAt < 60_000
+      this.crashedAt = Date.now()
+      // 刚重开又停，再开也一样：收起来，菜单栏接着写数。
+      if (again) return this.host.failed(new Error('浮标的画面连着停了两次'))
       this.close()
       this.host.trouble('浮标的画面停了，已重开')
       setTimeout(() => {
@@ -215,8 +221,8 @@ export class FloatBar {
       const next = this.moveTo({ x: cursor.x - this.grabbed.x, y: cursor.y - this.grabbed.y })
       if (phase !== 'end') return
       this.grabbed = undefined
-      // 就几十个字节，当场写完：马上隐藏再叫回、马上退出都不会丢。
-      try { writeFileSync(this.host.place, JSON.stringify(next), { mode: 0o600 }) } catch (error) { this.host.trouble('浮标位置没存上', error) }
+      // 当场写完：马上隐藏再叫回、马上退出都不会丢。
+      try { this.host.savePlace(next) } catch (error) { this.host.trouble('浮标位置没存上', error) }
     }
   }
 

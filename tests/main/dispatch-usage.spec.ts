@@ -268,3 +268,32 @@ it('装在个人应用目录里的 CodexBar 也能用', async () => {
   await install(undefined, join(home, 'Applications/CodexBar.app/Contents/Helpers/CodexBarCLI'))
   expect((await sample()).codex?.tokens).toBe(1600)
 })
+
+it('默认目录改指到派活目录：缓存里那份马上作废，不和快照重复算', async () => {
+  const { home, install, calls, sample } = await setup()
+  await install()
+  expect((await sample()).codex?.tokens).toBe(1600)
+  await mkdir(join(home, '.codex'))
+  await symlink(join(home, 'agent-tools/codex-home/sessions'), join(home, '.codex/sessions'))
+  expect((await sample(now + 1000)).codex).toMatchObject({ tokens: 1000, cost: { amount: 10 } })
+  await rm(join(home, '.codex/sessions'))
+  // 窗口看不见时不重跑，先标不完整；看得见了再读。
+  expect((await sample(now + 2000, false)).codex).toMatchObject({ tokens: 1000, incomplete: true })
+  expect((await sample(now + 3000)).codex?.tokens).toBe(1600)
+  expect(await calls()).toHaveLength(2)
+})
+
+it('正在读派活用量时默认目录改指过来：这次的结果不用', async () => {
+  const { install, sample } = await setup()
+  await install('mkdir "$HOME/.codex" && ln -s "$CODEX_HOME/sessions" "$HOME/.codex/sessions" && cat "$HOME/cost.json"')
+  expect((await sample()).codex).toMatchObject({ tokens: 1000, incomplete: true })
+  expect((await sample(now + 1000)).codex?.tokens).toBe(1000)
+})
+
+it('同一天几条记录对不上，整天没有数：合计标明不完整', async () => {
+  const at = new Date(now).toISOString()
+  const { install, sample } = await setup(JSON.stringify({ generatedAt: at, entries: [{ provider: 'codex', updatedAt: at, ...quota, tokenUsage: { updatedAt: at, last30DaysTokens: 1000, last30DaysCostUSD: 10 },
+    dailyUsage: [{ dayKey: '2026-12-24', totalTokens: 300, costUSD: 3 }, { dayKey: '2026-12-25', totalTokens: 7, costUSD: 2 }, { dayKey: '2026-12-25', totalTokens: 8, costUSD: 4 }] }] }))
+  await install()
+  expect(usageToday((await sample()).codex, now)).toMatchObject({ costUSD: 3, incomplete: true })
+})

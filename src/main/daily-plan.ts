@@ -73,6 +73,7 @@ function parseModes(raw: unknown): DailyPlan['modes'] | null {
   return modes
 }
 
+const LONGEST_MS = 8 * 86_400_000
 const pad = (value: number) => String(value).padStart(2, '0')
 
 function arrangeArgs(family: unknown, raw: unknown): string[] | null {
@@ -80,6 +81,9 @@ function arrangeArgs(family: unknown, raw: unknown): string[] | null {
   if (!isFamily(family) || !choice || (family === 'claude' && choice.mode === 'off')) return null
   const { mode, until, reset } = choice
   if (mode === 'normal' || until === null) return reset || (mode === 'normal' && until !== null) ? null : ['--mode', `${family}=${mode}`]
+  // 和页面上能选的一样：以后的、最多八天。
+  const ahead = until * 1000 - Date.now()
+  if (ahead <= 0 || ahead > LONGEST_MS) return null
   if (reset) return ['--mode', `${family}=${mode}@reset:${Math.round(until)}`]
   const at = new Date(until * 1000)
   if (!Number.isFinite(at.getTime()) || at.getFullYear() > 9999 || until < 0) return null

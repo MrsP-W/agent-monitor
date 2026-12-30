@@ -56,7 +56,7 @@ function Row({ family, choice, plan, now, fresh, disabled, onArrange, t }: {
   const name = t(`daily.family.${familyKey(family)}` as WorkbenchKey)
   const reset = family === 'antigravity' ? plan.agents.gemini.reset ?? plan.agents.opus.reset : plan.agents[family].reset
   const { mode, until } = choice, on = mode !== 'normal'
-  const morning = nextNine(now)
+  const morning = nextNine(now), usable = reset !== null && reset * 1000 > now
   // 他定过的时间单独列一项；就是明早 9 点或重置后的，不重复列。
   const current = choice.reset ? 'reset' : until === null || Math.abs(until - morning) < 60 ? 'morning' : 'set'
   const when = (seconds: number) => formatDayTime(seconds, now, t)
@@ -64,13 +64,13 @@ function Row({ family, choice, plan, now, fresh, disabled, onArrange, t }: {
     setCustom(null)
     if (next === mode) return
     // 换一种用法，时间照旧；从照常改过来的，默认到明早 9 点。
-    onArrange(family, next === 'normal' ? { mode: next, until: null, reset: false } : on && until !== null && until * 1000 > Date.now() ? { ...choice, mode: next } : { mode: next, until: morning, reset: false })
+    onArrange(family, next === 'normal' ? { mode: next, until: null, reset: false } : on && until !== null && until * 1000 > Date.now() ? { ...choice, mode: next } : { mode: next, until: nextNine(Date.now()), reset: false })
   }
   const setUntil = (value: string) => {
     if (value === 'custom') { setCustom(localInput(until ?? morning)); return }
     setCustom(null)
-    if (value === 'morning') onArrange(family, { mode, until: morning, reset: false })
-    else if (value === 'reset' && reset !== null) onArrange(family, { mode, until: reset, reset: true })
+    if (value === 'morning') onArrange(family, { mode, until: nextNine(Date.now()), reset: false })
+    else if (value === 'reset' && reset !== null && reset * 1000 > Date.now()) onArrange(family, { mode, until: reset, reset: true })
   }
   const at = custom ? new Date(custom).getTime() / 1000 : NaN
   const good = at * 1000 > Date.now() && at * 1000 < Date.now() + LONGEST * 1000
@@ -89,7 +89,7 @@ function Row({ family, choice, plan, now, fresh, disabled, onArrange, t }: {
             <select className={css.until} aria-label={t('daily.until.label', { name })} disabled={disabled} value={custom !== null ? 'custom' : current} onChange={event => setUntil(event.target.value)}>
               {current === 'set' && until !== null && <option value="set">{t('daily.until.at', { when: when(until) })}</option>}
               <option value="morning">{t('daily.until.at', { when: when(morning) })}</option>
-              {(reset !== null || choice.reset) && <option value="reset">{t('daily.until.reset', { when: when(choice.reset && until !== null ? until : reset!) })}</option>}
+              {(usable || choice.reset) && <option value="reset">{t('daily.until.reset', { when: when(choice.reset && until !== null ? until : reset!) })}</option>}
               <option value="custom">{t('daily.until.custom')}</option>
             </select>
           )}

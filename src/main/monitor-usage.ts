@@ -19,7 +19,8 @@ export const DAILY_USAGE_DAYS = 30
 /**
  * Read CodexBar's per-day rows into an ascending series of at most thirty local days ending today.
  * Rows for one day are merged field by field: a tokens-only row and a cost-only row make one day.
- * A field given two different values for a day is unknown for that day. Malformed and future days are left out.
+ * A field given two different values for a day is unknown for that day; a day whose fields all disagree keeps its
+ * key, so totals built from it can be marked incomplete. Malformed and future days are left out.
  */
 export function parseDailyUsage(input: unknown, now: number): LocalDailyUsage[] {
   if (!Array.isArray(input)) return []
@@ -42,7 +43,7 @@ export function parseDailyUsage(input: unknown, now: number): LocalDailyUsage[] 
   }
   return [...days].sort(([a], [b]) => a < b ? -1 : 1).flatMap(([dayKey, { tokens, costUSD }]) => {
     const known = { ...(typeof tokens === 'number' ? { tokens } : {}), ...(typeof costUSD === 'number' ? { costUSD } : {}) }
-    return Object.keys(known).length ? [{ dayKey, ...known }] : []
+    return Object.keys(known).length || tokens === null || costUSD === null ? [{ dayKey, ...known }] : []
   })
 }
 

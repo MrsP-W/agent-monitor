@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { constants, lstat, open, readdir, stat } from 'node:fs/promises'
 import { uptime } from 'node:os'
 import { basename, join } from 'node:path'
 import type { FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
@@ -24,9 +24,19 @@ const alive = (pid: number) => {
 }
 const exists = (path: string) => stat(path).then(() => true, () => false)
 
+/** 任务目录里的文件只认普通文件，不跟着链接读到别处；只读开头，标题和派活记录都在里面。 */
+async function head(path: string) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    if (!(await file.stat()).isFile()) throw new Error('不是普通文件')
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(65_536), 0, 65_536, 0)
+    return buffer.toString('utf8', 0, bytesRead)
+  } finally { await file.close() }
+}
+
 /** 任务卡第一行是短标题；【】开头的是脚本加的说明。 */
 async function titleOf(dir: string, script: string) {
-  const card = await readFile(join(dir, 'task.md'), 'utf8').catch(() => '')
+  const card = await head(join(dir, 'task.md')).catch(() => '')
   const line = card.split('\n', 20).map(text => text.replace(/^#+\s*/u, '').trim()).find(text => text && !text.startsWith('【'))
   const chars = Array.from((line ?? kinds[script] ?? '一件活').replace(/\p{Cc}/gu, ''))
   return chars.length > 24 ? chars.slice(0, 23).join('') + '…' : chars.join('')
@@ -75,7 +85,8 @@ export class FloatWorkReader {
     const scripts = (await readdir(this.root).catch((error: NodeJS.ErrnoException) => { failed = error.code !== 'ENOENT'; return [] })).filter(name => /^(?:codex|agy)-/u.test(name))
     for (const script of scripts) {
       const parent = join(this.root, script)
-      const changed = await stat(parent).then(info => info.mtimeMs, () => undefined)
+      // 名字像但不是目录的、是链接的都不看。
+      const changed = await lstat(parent).then(info => info.isDirectory() ? info.mtimeMs : undefined, () => undefined)
       if (changed === undefined || this.stamps.get(parent) === changed) continue
       // 有没读到的就不记这次的时间，下一轮再看。
       let retry = false
@@ -83,7 +94,7 @@ export class FloatWorkReader {
       for (const name of names ?? []) {
         const dir = join(parent, name)
         if (this.seen.has(dir)) continue
-        const info = await stat(dir).catch(() => undefined)
+        const info = await lstat(dir).catch(() => undefined)
         if (!info) { retry = true; continue }
         const age = this.now() - info.birthtimeMs
         if (!info.isDirectory() || age > DAY_MS) { this.seen.add(dir); continue }
@@ -113,7 +124,7 @@ export class FloatWorkReader {
 
   private async read(dir: string, script: string): Promise<Running | undefined> {
     try {
-      const { pid, startedAt, dir: at } = JSON.parse(await readFile(join(dir, 'dispatch.json'), 'utf8')) as Record<string, unknown>
+      const { pid, startedAt, dir: at } = JSON.parse(await head(join(dir, 'dispatch.json'))) as Record<string, unknown>
       if (!Number.isSafeInteger(pid) || (pid as number) <= 1 || typeof startedAt !== 'number') return
       return { id: ++this.count, helper: script.startsWith('codex-') ? 'codex' : 'antigravity', title: await titleOf(dir, script), ...whereOf(at), pid: pid as number, startedAt: startedAt * 1000 }
     } catch { return }

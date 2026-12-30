@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi, onTestFinished } from 'vitest'
 import { DailyPlans, parseDailyPlan } from '../../src/main/daily-plan.ts'
 import type { DailyPlan } from '../../src/shared/daily-plan.ts'
 
@@ -178,6 +178,8 @@ it('定今天听谁的：只收认得的安排，拼成脚本的写法，之后�
   const { home, plans } = await makeHome('printf "%s\\n" "$@" > "$HOME/mode.args"\nprintf \'{"ok":true}\\n\'')
   const sent = async () => (await readFile(join(home, 'mode.args'), 'utf8')).trim().split('\n')
   const at = new Date(2027, 0, 6, 18, 5).getTime() / 1000
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 30, 12) })
+  onTestFinished(() => { vi.useRealTimers() })
   expect(await plans.arrange('codex', { mode: 'main', until: at, reset: false })).toEqual({ ok: true })
   expect(await sent()).toEqual(['--mode', 'codex=main@2027-01-06T18:05'])
   await plans.arrange('antigravity', { mode: 'off', until: 1799125332.4, reset: true })
@@ -186,7 +188,9 @@ it('定今天听谁的：只收认得的安排，拼成脚本的写法，之后�
   expect(await sent()).toEqual(['--mode', 'codex=normal'])
   for (const [family, choice] of [['claude', { mode: 'off', until: null, reset: false }], ['gemini', { mode: 'main', until: null, reset: false }],
     ['codex', { mode: 'fast', until: null, reset: false }], ['codex', { mode: 'main', until: '明天', reset: false }], ['codex', { mode: 'main', until: null, reset: true }],
-    ['codex', { mode: 'main', until: Infinity, reset: false }], ['codex', { mode: 'normal', until: 5, reset: false }], ['codex', null]] as const)
+    ['codex', { mode: 'main', until: Infinity, reset: false }], ['codex', { mode: 'normal', until: 5, reset: false }], ['codex', null],
+    // 过去的和八天以后的都不收，重置时间也一样。
+    ['codex', { mode: 'main', until: at - 8 * 86_400, reset: false }], ['codex', { mode: 'main', until: at - 8 * 86_400, reset: true }], ['codex', { mode: 'main', until: at + 3 * 86_400, reset: true }]] as const)
     expect(await plans.arrange(family, choice), `${family} ${JSON.stringify(choice)}`).toBeNull()
 })
 

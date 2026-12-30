@@ -65,6 +65,7 @@ describe('local usage', () => {
       { dayKey: '2026-11-25', totalTokens: 10 },
     ]
     expect(parseDailyUsage(rows, now)).toEqual([
+      { dayKey: '2026-11-25' },
       { dayKey: '2026-11-30', tokens: 0, costUSD: 0 },
       { dayKey: '2026-12-01', tokens: 100, costUSD: 0.5 },
       { dayKey: '2026-12-02', tokens: 200 },
@@ -73,19 +74,20 @@ describe('local usage', () => {
     ])
     expect(parseDailyUsage(undefined, now)).toEqual([])
     expect(parseDailyUsage({ dayKey: '2026-12-04', totalTokens: 1 }, now)).toEqual([])
-    // A day split over rows is one day: fields add up across rows, and only a field the rows disagree on is dropped.
+    // A day split over rows is one day: fields add up across rows, and only a field the rows disagree on is dropped;
+    // a day with nothing left keeps its key so totals can say they are incomplete.
     expect(parseDailyUsage([
       { dayKey: '2026-12-03', costUSD: 1.5 }, { dayKey: '2026-12-03', totalTokens: 300 },
       { dayKey: '2026-12-02', totalTokens: 200, costUSD: 1 }, { dayKey: '2026-12-02', totalTokens: 200, costUSD: 2 },
       { dayKey: '2026-12-01', totalTokens: 1, costUSD: 1 }, { dayKey: '2026-12-01', totalTokens: 2, costUSD: 2 },
-    ], now)).toEqual([{ dayKey: '2026-12-02', tokens: 200 }, { dayKey: '2026-12-03', tokens: 300, costUSD: 1.5 }])
+    ], now)).toEqual([{ dayKey: '2026-12-01' }, { dayKey: '2026-12-02', tokens: 200 }, { dayKey: '2026-12-03', tokens: 300, costUSD: 1.5 }])
     const entry = { provider: 'claude', updatedAt: new Date(now).toISOString(), dailyUsage: rows }
-    expect(parseWidgetSnapshot({ entries: [entry] }, now).claude?.daily).toHaveLength(5)
+    expect(parseWidgetSnapshot({ entries: [entry] }, now).claude?.daily).toHaveLength(6)
     expect(parseWidgetSnapshot({ entries: [{ ...entry, dailyUsage: [{ dayKey: '2026-12-05', totalTokens: 9 }] }] }, now).claude).not.toHaveProperty('daily')
     // The series rides along with the thirty-day totals instead of replacing them.
     const tokenUsage = { updatedAt: new Date(now).toISOString(), last30DaysTokens: 600, last30DaysCostUSD: 4 }
     expect(parseWidgetSnapshot({ entries: [{ ...entry, tokenUsage }] }, now).claude).toMatchObject({
-      tokens: 600, tokenScope: 'last30days', cost: { amount: 4, scope: 'last30days' }, daily: [{ dayKey: '2026-11-30' }, {}, {}, {}, { dayKey: '2026-12-04' }],
+      tokens: 600, tokenScope: 'last30days', cost: { amount: 4, scope: 'last30days' }, daily: [{ dayKey: '2026-11-25' }, { dayKey: '2026-11-30' }, {}, {}, {}, { dayKey: '2026-12-04' }],
     })
   })
   it('keeps only the thirty local days ending on the day of the read from a longer series', () => {
