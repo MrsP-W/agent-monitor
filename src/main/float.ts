@@ -93,6 +93,8 @@ export class FloatBar {
   /** 正在滑回屏幕里，或者正在淡入；拖动和收起时停下。 */
   private stopSlide = () => {}
   private stopFade = () => {}
+  /** 正在淡出的那个：还没淡完又打开，就接着用它，不另开一个。 */
+  private closing: { window: BrowserWindow; stop: () => void } | undefined
   /** 换了屏幕或分辨率：从现在的地方滑回屏幕里，不跳过去。 */
   private readonly place = () => {
     this.stopSlide()
@@ -110,6 +112,17 @@ export class FloatBar {
 
   show() {
     if (this.window) return
+    if (this.closing) {
+      const { window, stop } = this.closing
+      stop()
+      this.closing = undefined
+      this.window = window
+      window.setIgnoreMouseEvents(true, { forward: true })
+      this.fadeIn(window)
+      this.begin()
+      this.place()
+      return
+    }
     const area = this.savedArea()
     const window = new BrowserWindow({ ...SIZE, ...area, type: 'panel', title: '桌面浮标', frame: false, transparent: true, backgroundColor: '#00000000',
       hasShadow: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
@@ -144,7 +157,7 @@ export class FloatBar {
       window.showInactive()
       // 第一次显示时系统会把整个窗口挤进屏幕；外圈是透明的，允许伸出去，浮标才能贴边。
       this.moveTo(area)
-      this.stopFade = ease(MOTION.appear, part => { if (!window.isDestroyed()) window.setOpacity(part) })
+      this.fadeIn(window)
     })
     const on = (channel: string, listener: (...args: unknown[]) => void) => ipcMain.on(channel, (event, ...args: unknown[]) => {
       if (event.sender === window.webContents && this.window === window) listener(...args)
@@ -154,11 +167,18 @@ export class FloatBar {
     on('float:drag', phase => this.drag(phase))
     on('float:press', item => this.press(item))
     on('float:menu', item => this.menu(isApp(item) ? item : undefined))
+    void window.loadFile(join(__dirname, 'float.html')).catch(error => { if (this.window === window) this.host.failed(error) })
+    this.begin()
+  }
+  private begin() {
     screen.on('display-metrics-changed', this.place)
     screen.on('display-removed', this.place)
-    void window.loadFile(join(__dirname, 'float.html')).catch(error => { if (this.window === window) this.host.failed(error) })
     this.reader.pause()
     this.watch()
+  }
+  private fadeIn(window: BrowserWindow) {
+    const from = window.getOpacity()
+    this.stopFade = ease(MOTION.appear, part => { if (!window.isDestroyed()) window.setOpacity(from + (1 - from) * part) })
   }
 
   /** 锁屏、休眠时不看记录，解锁后再接着。 */
@@ -171,7 +191,13 @@ export class FloatBar {
 
   /** fade：用户自己收起的淡出；出错、退出时立刻关。 */
   close(fade = false) {
+    if (!fade && this.closing) {
+      this.closing.stop()
+      if (!this.closing.window.isDestroyed()) this.closing.window.destroy()
+      this.closing = undefined
+    }
     const window = this.window
+    if (!window) return
     this.stopSlide()
     this.stopFade()
     this.window = undefined
@@ -179,14 +205,15 @@ export class FloatBar {
     clearInterval(this.timer)
     screen.off('display-metrics-changed', this.place)
     screen.off('display-removed', this.place)
-    if (!window || window.isDestroyed()) return
+    if (window.isDestroyed()) return
     if (!fade || !window.isVisible()) { window.destroy(); return }
     window.setIgnoreMouseEvents(true)
     const from = window.getOpacity()
-    ease(MOTION.react, part => {
-      if (window.isDestroyed()) return
-      if (part === 1) window.destroy()
-      else window.setOpacity(from * (1 - part))
+    const closing = this.closing = { window, stop: () => {} }
+    closing.stop = ease(MOTION.react, part => {
+      if (part < 1) { if (!window.isDestroyed()) window.setOpacity(from * (1 - part)); return }
+      if (this.closing === closing) this.closing = undefined
+      if (!window.isDestroyed()) window.destroy()
     })
   }
 
@@ -198,6 +225,11 @@ export class FloatBar {
 
   /** 锁屏、休眠：没飞完的收掉、图标停住，回来时只对上现在的数。 */
   sleep() {
+    // 滑到一半、淡到一半的，当场到位。
+    this.stopSlide()
+    this.stopFade()
+    if (this.closing) this.close()
+    else if (this.window && !this.window.isDestroyed()) { this.moveTo(this.position()); if (this.window.isVisible()) this.window.setOpacity(1) }
     this.reader.pause()
     clearInterval(this.timer)
     this.send([])
@@ -257,6 +289,9 @@ export class FloatBar {
       this.stopSlide()
       const at = this.position()
       this.grabbed = { x: cursor.x - at.x, y: cursor.y - at.y }
+    } else if (phase === 'drop') {
+      this.grabbed = undefined
+      this.place()
     } else if (this.grabbed && (phase === 'move' || phase === 'end')) {
       const next = this.moveTo({ x: cursor.x - this.grabbed.x, y: cursor.y - this.grabbed.y })
       if (phase !== 'end') return

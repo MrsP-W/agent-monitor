@@ -85,7 +85,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }:
   const count = (tokens: number) => <Tokens text={tokenCount(tokens, locale)} help={t('monitor.usageTokensHelp')} />
   const rowName = (row: ProjectRow) => row.kind === 'project' ? names.get(row.key)! : t(`usage.${row.kind}`)
   const [totalLabel = '', totalTail = ''] = t('usage.total', { n: '\u0001' }).split('\u0001')
-  return <section className={css.projectUsage} data-monitor-region="usage">
+  return <section className={css.projectUsage} data-page="" data-monitor-region="usage">
     <div className={css.projectBody}>
       {usage && <DayChart days={usage.days} agents={shown} t={t} locale={locale} />}
       <div className={css.projectHead}>
@@ -113,7 +113,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }:
                   <Bar width={row.tokens / rows[0]!.tokens} parts={used.map(agent => [agent, row.agents[agent]!])} />
                   {count(row.tokens)}<Share part={row.tokens} whole={total} />
                 </button>
-                <Appear on={expanded} look="fold" className={css.projectSessions}>
+                <Appear on={expanded} look="fold" className={css.projectSessions}>{expanded && <>
                   {used.length > 1 && <p className={css.projectSplit}>{used.map(agent => <span key={agent} className={css.sourceLabel} data-agent={agent}><b>{t(agentKey(agent))}</b>{count(row.agents[agent]!)}</span>)}</p>}
                   {row.sessions.slice(0, limit).map(item => <button type="button" className={css.projectRow} key={item.key} onClick={() => onOpen(item.session)}>
                     <SessionName item={item} title={titles.get(item.session.id)!} t={t} />
@@ -122,7 +122,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }:
                   </button>)}
                   {row.others.count > 0 && <p className={css.projectRow}><span className={css.projectOthers}>{t('usage.others', { count: row.others.count })}</span>{count(row.others.tokens)}<Share part={row.others.tokens} whole={row.tokens} /></p>}
                   {row.sessions.length > limit && <button type="button" className={css.projectMore} onClick={() => setLimit(limit + SESSION_STEP)}>{t('monitor.sessionListMore', { count: row.sessions.length - limit })}</button>}
-                </Appear>
+                </>}</Appear>
               </li>
             })}</ul>
           </section>

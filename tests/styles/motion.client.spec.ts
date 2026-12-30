@@ -6,31 +6,42 @@ import { packageFiles, packageStylesheets, parseRules } from './stylesheet-scan.
 const read = (path: string) => readFileSync(path, 'utf8')
 const short = (path: string) => path.split('/src/renderer/')[1]!
 const tokens = 'theme/motion.css'
-/** 不跟统一时长走的，写明为什么。只许减少。 */
+/** 不跟统一时长走的规则，按「文件 选择器」一条条登记，写明为什么。只许减少。 */
 const apart: Record<string, string> = {
-  'workbench/MoreBelow.module.css': '跟着滚动条走，没有时长',
-  'workbench/rooms/Rooms.module.css': '跟着滚动条走，没有时长',
-  'primitives/Marquee.module.css': '时长按文字长度算',
-  'primitives/TextShimmer.module.css': '扫光的节奏，不是状态变化',
+  'primitives/Marquee.module.css .text[data-marquee] > .travel': '时长按文字长度算',
+  'primitives/TextShimmer.module.css .sweep, .highlight': '扫光的节奏，不是状态变化',
+  'workbench/MoreBelow.module.css .moreBelow': '跟着滚动条走，没有时长',
+  'workbench/rooms/Rooms.module.css .tabs > div': '跟着滚动条走，没有时长',
 }
 const same = (value: string) => value.replace(/\s+/gu, '')
 
 it('时长和曲线只在 theme/motion.css 里定，样式表各处只引用', () => {
-  const found: string[] = []
+  const found: string[] = [], met = new Set<string>()
   for (const path of packageStylesheets()) {
     const name = short(path)
-    if (name === tokens || name in apart) continue
+    if (name === tokens) continue
     for (const { selectors, declarations } of parseRules(read(path))) for (const [property, value] of declarations) {
       if (!/^(?:transition|animation)(?:-duration|-delay|-timing-function)?$/u.test(property)) continue
       const own = value.replace(/var\([^()]*\)/gu, '').match(/(?<![\w-])(?:\d*\.?\d+m?s\b|ease(?:-in|-out|-in-out)?(?![\w-])|linear(?![\w-])|steps\(|cubic-bezier\()/gu)?.filter(part => !/^0m?s$/u.test(part))
-      if (own?.length) found.push(`${name} ${selectors.join(', ')} { ${property}: ${value} }`)
+      const rule = `${name} ${selectors.join(', ')}`
+      if (own?.length && rule in apart) met.add(rule)
+      else if (own?.length) found.push(`${rule} { ${property}: ${value} }`)
     }
   }
   expect(found, '改用 var(--motion-react / --motion-appear / --motion-move) 和 var(--motion-ease / --motion-out)；状态刚出现时闪两下用 var(--motion-pulse)').toEqual([])
+  expect(Object.keys(apart).filter(rule => !met.has(rule)), '这些已经改好或者不在了，从名单里去掉').toEqual([])
 })
 
-it('不跟统一时长走的名单里没有已经改好的', () => {
-  for (const name of Object.keys(apart)) expect(read('src/renderer/' + name), name + ' 已经没有动画，从名单里去掉').toMatch(/animation/u)
+it('状态刚出现时的闪动播完即停，不超过 4 秒', () => {
+  const [, seconds, times] = /--motion-pulse: motion-pulse ([\d.]+)s [\w-]+ (\d+);/u.exec(read('src/renderer/' + tokens))!
+  expect(Number(seconds) * Number(times)).toBeLessThanOrEqual(4)
+})
+
+it('实测页打包只清 build/ 里自己那一层，写成别处就停下', async () => {
+  const { outputOf } = await import('../../scripts/motion-probe/vite.config.mts')
+  expect(outputOf()).toMatch(/\/build\/motion-probe$/u)
+  expect(outputOf('build/motion-before')).toMatch(/\/build\/motion-before$/u)
+  for (const wrong of ['', '.', '..', '../..', 'build', 'build/', 'src', 'build/motion-a/../..', 'build/motion-a/b', '/tmp/motion-x']) expect(() => outputOf(wrong), wrong).toThrow('MOTION_OUT')
 })
 
 it('过渡写明动哪些属性，不写 all', () => {
@@ -60,9 +71,9 @@ it('系统要求减少动态效果时，几个变量一起归零，脚本也不�
 
 it('选中的底色画在 ::before 上，useSlide 才滑得动', () => {
   const sheets = packageStylesheets().map(read).join('\n')
-  for (const name of ['navItem', 'feedFilters', 'themeButton', 'projectHead', 'sideTabs', 'tab']) {
+  for (const name of ['navItem', 'feedFilters', 'themeButton', 'projectHead', 'sideTabs', 'tab', 'seg']) {
     expect(sheets, `.${name} 选中的那个要有 ::before`).toMatch(new RegExp(`\\.${name}(?![\\w-])[^,{]*\\[aria-(?:pressed|current|selected)=[^,{]*(?:,[^{]*\\))?::before`, 'u'))
   }
   const used = packageFiles(name => name.endsWith('.tsx')).reduce((count, path) => count + [...read(path).matchAll(/\buseSlide</gu)].length, 0)
-  expect(used, '新加一组可切换的按钮并用了 useSlide，把它的类名也加进上面的名单').toBe(6)
+  expect(used, '新加一组可切换的按钮并用了 useSlide，把它的类名也加进上面的名单').toBe(7)
 })

@@ -102,12 +102,12 @@ export function DispatchPage({
     {activeTab === 'daily' && voice.daily ? (
       <DailyPlan daily={voice.daily} t={t} />
     ) : bridge ? (
-      <div className={css.page} data-drawer={drawer ? '' : undefined} data-no-list={folded ? '' : undefined} data-empty={empty ? '' : undefined} style={width > 0 ? { '--list': `${fit.value}px` } as CSSProperties : undefined}>
+      <div className={css.page} data-page="" data-drawer={drawer ? '' : undefined} data-no-list={folded ? '' : undefined} data-empty={empty ? '' : undefined} style={width > 0 ? { '--list': `${fit.value}px` } as CSSProperties : undefined}>
         {!empty && <nav className={css.list} aria-label={t('dispatch.list')}>
           <header><h2>{t('dispatch.list')}</h2><button type="button" className={css.icon} aria-label={t('dispatch.list.hide')} title={t('dispatch.list.hide')} onClick={hide}><IconPanelLeftOutlineMedium size={16} /></button></header>
           <button type="button" className={css.new} aria-current={open === null ? 'true' : undefined} onClick={() => pick(null)}><IconPlusOutlineMedium size={16} />{t('dispatch.list.new')}</button>
           {!!snapshot?.lost && <p className={css.lost} role="note">{t('dispatch.committee.lost', { n: snapshot.lost })}</p>}
-          <Glide within={rows} order={groups.map(({ kind, items }) => kind + items.map(item => item.id).join('\n')).join('\n')}><div ref={rows} className={css.rows}>{snapshot && groups.map(({ kind, items }) => <section key={kind} aria-label={t(`dispatch.list.${kind}`)}>
+          <Glide within={rows} ready={snapshot !== undefined} order={groups.map(({ kind, items }) => kind + items.map(item => item.id).join('\n')).join('\n')}><div ref={rows} className={css.rows}>{snapshot && groups.map(({ kind, items }) => <section key={kind} aria-label={t(`dispatch.list.${kind}`)}>
             <h3>{t(`dispatch.list.${kind}`)}</h3>
             <ul>{items.map(item => <li key={item.id} data-glide={item.id}><button type="button" className={css.row} aria-current={item.id === open ? 'true' : undefined} onClick={() => pick(item.id)}>
               <b>{titleOf(item)}</b><small data-need={kind === 'waiting' ? '' : undefined}>{caseLine(item, snapshot, t, now)}</small></button></li>)}</ul>

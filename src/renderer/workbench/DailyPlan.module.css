@@ -193,8 +193,22 @@
   background: color-mix(in srgb, var(--s-ink) 7%, transparent);
 }
 
-.wrap .seg button[aria-pressed='true'] {
+.wrap .seg button {
+  position: relative;
+  isolation: isolate;
+}
+
+.wrap .seg button[aria-pressed='true']::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
   background: var(--s-ink);
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.wrap .seg button[aria-pressed='true'] {
   color: var(--s-bg);
   font-weight: 600;
 }

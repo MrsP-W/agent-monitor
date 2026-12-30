@@ -267,7 +267,7 @@ function floating() {
   return { bar, window }
 }
 
-it('浮标淡入淡出；还没淡完又叫回来就是新的一个，旧的照样收干净', () => {
+it('浮标淡入淡出；还没淡完又打开，还是那一个从当时的深浅淡回来；这时退出当场收干净', () => {
   const { bar, window } = floating()
   expect(window.opacity).toBe(0)
   vi.advanceTimersByTime(240)
@@ -277,11 +277,16 @@ it('浮标淡入淡出；还没淡完又叫回来就是新的一个，旧的照�
   vi.advanceTimersByTime(40)
   expect(window.gone).toBe(false)
   expect(window.opacity).toBeLessThan(1)
+  const part = window.opacity
   bar.show()
-  vi.advanceTimersByTime(200)
-  expect([window.gone, desk.windows[1]!.gone]).toEqual([true, false])
+  expect(bar.shown).toBe(true)
+  expect(window.opacity, '不从头再淡一遍').toBe(part)
+  vi.advanceTimersByTime(240)
+  expect([desk.windows.length, window.gone, window.opacity]).toEqual([1, false, 1])
+  bar.close(true)
+  vi.advanceTimersByTime(40)
   bar.close()
-  expect(desk.windows[1]!.gone, '出错或退出时当场关').toBe(true)
+  expect(window.gone, '出错或退出时当场关，淡到一半的也是').toBe(true)
 })
 
 it('屏幕变小时滑回屏幕里，抓住就跟手；减少动态效果时一步到位', () => {
@@ -306,4 +311,19 @@ it('屏幕变小时滑回屏幕里，抓住就跟手；减少动态效果时一�
   expect(window.at[0]).toBe(700 - 76 - 64)
   bar.close(true)
   expect(window.gone).toBe(true)
+})
+
+it('点一下没拖动就松手，之后换屏幕照样滑回来；锁屏时滑到一半当场到位', () => {
+  const { bar, window } = floating(), drag = (phase: string) => ipcMain.emit('float:drag', { sender: (window as unknown as { webContents: object }).webContents }, phase)
+  vi.advanceTimersByTime(240)
+  drag('start'); drag('drop')
+  desk.area = { ...desk.area, width: 1000 }
+  screen.emit('display-metrics-changed')
+  vi.advanceTimersByTime(60)
+  expect(window.at[0]).toBeGreaterThan(1000 - 76 - 64)
+  bar.sleep()
+  expect(window.at[0]).toBe(1000 - 76 - 64)
+  window.seen.length = 0
+  vi.advanceTimersByTime(400)
+  expect(window.seen, '停下以后不再动').toEqual([])
 })

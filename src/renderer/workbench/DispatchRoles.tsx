@@ -75,7 +75,7 @@ export function DefaultRoles({ bridge, t, onBack }: { bridge: Pick<DispatchBridg
     else { if (before) row(() => before); setReread(count => count + 1) }
     return next !== null
   }, [bridge])
-  return <div className={css.dispatch} data-solo=""><DispatchRoles snapshot={roles} saving={saving} t={t} onSave={save} onBack={onBack} /></div>
+  return <div className={css.dispatch} data-page="" data-solo=""><DispatchRoles snapshot={roles} saving={saving} t={t} onSave={save} onBack={onBack} /></div>
 }
 
 /** 默认分工页：每类工作用哪个模型、想多深、上下文攒到多少就压缩。选了就存，下一件派出去的活按新的来。 */

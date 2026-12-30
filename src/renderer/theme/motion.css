@@ -38,6 +38,9 @@
 /* 新冒出来的提示和出错说明淡入，不硬跳出来。 */
 :where([role='status'], [role='alert'], [data-appear]) { transition: opacity var(--motion-appear) var(--motion-ease); }
 @starting-style { :where([role='status'], [role='alert'], [data-appear]) { opacity: 0; } }
+/* 换页：新的一页很快淡入，不移动，看惯了的页面来回切也不晃眼。写在每一页最外面那层上。 */
+:where([data-page]) { transition: opacity var(--motion-react) var(--motion-ease); }
+@starting-style { :where([data-page]) { opacity: 0; } }
 /* 数变了：新的数从下面一点浮上来。用法是给它一个跟着数走的 key。 */
 :where([data-tick]) { display: inline-block; transition: opacity var(--motion-appear) var(--motion-ease), translate var(--motion-appear) var(--motion-out); }
 @starting-style { :where([data-tick]) { opacity: 0; translate: 0 .35em; } }

@@ -254,7 +254,7 @@ export function DispatchWave({ model, night, visible, foreground, ready, activit
       <p data-dispatch-sources="" title={looseHint}>运行中 <b key={model.active} data-tick="">{model.active}</b></p>
       {waitCount === 0 && <p data-kind="wait">等你处理 <b>0</b></p>}
       {failCount === 0 && <p data-kind="error">出错停下 <b>0</b></p>}
-      <p>会话 <b>{model.sessions}</b>{model.subtasks > 0 && <span>另有 {model.subtasks} 个子任务</span>}</p>
+      <p>会话 <b key={model.sessions} data-tick="">{model.sessions}</b>{model.subtasks > 0 && <span>另有 <i key={model.subtasks} data-tick="">{model.subtasks}</i> 个子任务</span>}</p>
     </div>
   </div>
 }

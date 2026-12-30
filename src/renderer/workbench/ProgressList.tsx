@@ -18,8 +18,8 @@ function elapsed(ms: number, t: WorkbenchText) {
 }
 
 /** 每个对话做到哪一步：等你处理的在最前，做完的写结果。步骤和结果是助手自己在对话里报的。 */
-export function ProgressList({ rows, view, now, t, empty, nameOf, clock, onPoint, onFailed, onSession }: {
-  rows: Rows; /** 筛选和搜索的范围。 */ view: string; now: number; t: WorkbenchText; empty: string; nameOf: (session: MonitorSession) => Name; clock: (at: number) => string
+export function ProgressList({ rows, view, ready, now, t, empty, nameOf, clock, onPoint, onFailed, onSession }: {
+  rows: Rows; /** 筛选和搜索的范围。 */ view: string; /** 已经读进来了；刚读进来的那一下整份出现，不逐条动。 */ ready: boolean; now: number; t: WorkbenchText; empty: string; nameOf: (session: MonitorSession) => Name; clock: (at: number) => string
   onPoint: (point: StuckPoint) => void; onFailed: (row: Rows['failed'][number]) => void; onSession: (session: MonitorSession) => void
 }) {
   const list = useRef<HTMLDivElement>(null), used = new Set<string>()
@@ -51,6 +51,5 @@ export function ProgressList({ rows, view, now, t, empty, nameOf, clock, onPoint
       }} /></span></span></>, () => onSession(session)))],
     [t('progress.done'), rows.done.map(({ session, completion }) => row(session.id, session, undefined, clock(completion.at), session.recap && safeToolText(session.recap), () => onSession(session)))],
   ]
-  if (groups.every(([, items]) => !items.length)) return <p className={css.none}>{empty}</p>
-  return <Glide within={list} view={view} order={groups.map(([, items]) => items.map(item => (item as ReactElement).key).join('\n')).join('\n\n')}><div ref={list} className={css.list}>{groups.map(([title, items]) => items.length > 0 && <section key={title} aria-label={title}><h4>{title}<span key={items.length} data-tick="">{items.length}</span></h4><ul>{items}</ul></section>)}</div></Glide>
+  return <Glide within={list} view={view} ready={ready} order={groups.map(([, items]) => items.map(item => (item as ReactElement).key).join('\n')).join('\n\n')}>{groups.every(([, items]) => !items.length) ? <p className={css.none} data-appear="">{empty}</p> : <div ref={list} className={css.list}>{groups.map(([title, items]) => items.length > 0 && <section key={title} aria-label={title}><h4>{title}<span key={items.length} data-tick="">{items.length}</span></h4><ul>{items}</ul></section>)}</div>}</Glide>
 }

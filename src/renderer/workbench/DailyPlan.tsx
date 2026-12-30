@@ -141,7 +141,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
 
   if (loading && plan === null) {
     return (
-      <section className={css.wrap} aria-live="polite" data-daily-plan="">
+      <section className={css.wrap} data-page="" aria-live="polite" data-daily-plan="">
         <div className={css.inner}>
           <p className={css.loading}>{t('daily.loading')}</p>
         </div>
@@ -151,7 +151,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
 
   if (plan === null) {
     return (
-      <section className={css.wrap} aria-live="polite" data-daily-plan="">
+      <section className={css.wrap} data-page="" aria-live="polite" data-daily-plan="">
         <div className={css.inner}>
           <div className={css.top}>
             <div>
@@ -227,7 +227,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
   let firstStepAssigned = false
 
   return (
-    <section className={css.wrap} aria-live="polite" data-daily-plan="">
+    <section className={css.wrap} data-page="" aria-live="polite" data-daily-plan="">
       <div className={css.inner}>
         {readError && !refreshing && (
           <p className={css.notice} role="status">{t('daily.readFailedStale', { time: formatHM(plan.at * 1000) })}</p>

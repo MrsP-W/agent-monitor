@@ -226,8 +226,8 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
       lead={<Handoff item={item} bridge={bridge} models={snapshot.models} off={off} now={now} t={t} onBack={() => void act(bridge.back(item.id))} />} />
     return <ProposalView key={item.id} item={item} proposal={item.proposal} models={snapshot.models} off={off} t={t} now={now}
       onPick={(dispute, option) => void act(bridge.pick(item.id, dispute, option))} onBot={(kind, change) => act(bridge.setBot(item.id, kind, change)).then(ok => ok ? 'ok' : 'failed')}
-      foot={focusProblem => <Actions key={item.id} item={item} returned={returned} proposal={item.proposal!} off={off} blocked={blocked} now={now} t={t} onProblem={focusProblem} onApprove={() => setConfirming(true)} onTry={how => void act(bridge.tryFirst(item.id, how))}
-        onRevise={text => act(bridge.revise(item.id, text))} onShelve={item.stage === 'ready' ? shelve : undefined} onDrop={item.stage === 'shelved' ? () => drop(true) : undefined} />} />
+      foot={focusProblem => <div><Actions key={item.id} item={item} returned={returned} proposal={item.proposal!} off={off} blocked={blocked} now={now} t={t} onProblem={focusProblem} onApprove={() => setConfirming(true)} onTry={how => void act(bridge.tryFirst(item.id, how))}
+        onRevise={text => act(bridge.revise(item.id, text))} onShelve={item.stage === 'ready' ? shelve : undefined} onDrop={item.stage === 'shelved' ? () => drop(true) : undefined} /></div>} />
   }
   return <section className={css.chat} data-committee={screen} aria-label={item ? titleOf(item) : t('dispatch.list.new')}>
     <header className={`${css.cHead} ${own.head}`}>
@@ -698,8 +698,8 @@ function useReturn(entry: { current: HTMLButtonElement | null }, shut: () => voi
 /** 底部那一条：左边是补充说明，右边是「取消立项」；点了先确认，确认占整条。 */
 function DropBar({ t, saved, onDrop, children }: { t: WorkbenchText; saved?: boolean; onDrop: () => void; children?: ReactNode }) {
   const [ask, setAsk] = useState(false), entry = useRef<HTMLButtonElement>(null), close = useReturn(entry, () => setAsk(false))
-  if (ask) return <DropAsk t={t} saved={saved} onDrop={onDrop} onClose={close} />
-  return <div className={own.foot}>{children}<button ref={entry} type="button" className={css.btn} data-quiet="" onClick={() => setAsk(true)}>{t(saved ? 'dispatch.committee.delete' : 'dispatch.committee.drop')}</button></div>
+  // 外面这一层一直在，确认框收起时才有地方播完。
+  return <div>{ask ? <DropAsk t={t} saved={saved} onDrop={onDrop} onClose={close} /> : <div className={own.foot}>{children}<button ref={entry} type="button" className={css.btn} data-quiet="" onClick={() => setAsk(true)}>{t(saved ? 'dispatch.committee.delete' : 'dispatch.committee.drop')}</button></div>}</div>
 }
 
 /** 删之前再问一遍。saved 是已搁置的，说法和正在立项的不同。 */
@@ -707,11 +707,11 @@ function DropAsk({ t, saved, onDrop, onClose }: { t: WorkbenchText; saved: boole
   const box = useRef<HTMLDivElement>(null), shown = useAppear<HTMLDivElement>('fold', { ref: box, mount: true }), key = saved ? 'dispatch.committee.delete' as const : 'dispatch.committee.drop' as const
   // 焦点先落在不删的那个上，免得一下回车就丢了；收起后放回原来的按钮。
   useEffect(() => { box.current?.querySelector<HTMLElement>('button')?.focus() }, [])
-  return <div><div ref={shown} className={css.confirm} role="alertdialog" aria-label={t(key)} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); onClose() } }}>
+  return <div ref={shown} className={css.confirm} role="alertdialog" aria-label={t(key)} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); onClose() } }}>
     <p><b>{t(`${key}.title`)}</b>{t(`${key}.body`)}</p>
     {/* 「留着」排在前面，双击入口落到的也是它；连着点出来的不算确认。 */}
     <div><button type="button" className={css.btn} onClick={onClose}>{t(`${key}.no`)}</button><button type="button" className={css.btn} data-danger="" onClick={event => { if (event.detail < 2) onDrop() }}>{t(key)}</button></div>
-  </div></div>
+  </div>
 }
 
 /** edited 是那份文档他自己改过，没有覆盖。 */

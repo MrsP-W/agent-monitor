@@ -17,5 +17,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "tests/fixtures/*.tsx", "tests/fixtures/*.ts", "scripts/*.mts", "*.config.mts"]
+  "include": ["src", "tests/fixtures/*.tsx", "tests/fixtures/*.ts", "scripts/*.mts", "scripts/motion-probe/*", "*.config.mts"]
 }

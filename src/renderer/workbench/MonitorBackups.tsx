@@ -56,7 +56,7 @@ export function MonitorBackups({ bridge, t, now }: { bridge: Pick<ProjectBridge,
     {!shown && items.length > 0 && <ul className={css.settingsFacts} aria-label={t('project.backup.recent')}>{items.slice(0, RECENT).map(item =>
       <li key={item.id}><span>{stampText(item.at, now, t)}</span><span>{t(`project.backup.kind.${item.kind}`)}</span><span>{item.bad ? t('project.backup.bad', { why: item.bad }) : t('project.backup.ready')}</span></li>)}</ul>}
     {shown && view.busy.length > 0 && <p className={own.note} role="status">{t('project.backup.busy', { names: view.busy.map(name => `「${name}」`).join('') })}</p>}
-    <Appear on={shown} look="fold" className={css.backupList}>{items.map(item => { const time = stampText(item.at, now, t), title = t('project.backup.askTitle', { time: near(time) }); return <Fragment key={item.id}>
+    <Appear on={shown} look="fold" className={css.backupList}>{shown && items.map(item => { const time = stampText(item.at, now, t), title = t('project.backup.askTitle', { time: near(time) }); return <Fragment key={item.id}>
       <div className={css.settingRow} data-backup={item.id}>
         <span className={css.backupTime}>{time}</span>
         <span className={css.backupState} data-bad={item.bad !== undefined || undefined}>{item.bad ? t('project.backup.bad', { why: item.bad }) : t(`project.backup.kind.${item.kind}`)}</span>

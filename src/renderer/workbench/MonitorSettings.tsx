@@ -438,7 +438,7 @@ export function MonitorSettings({ t, preferences, sessions, health, processes, t
 }) {
   const { openExternalLink } = useMarkdownDelegate()
   const counts = useMemo(() => mainSessionCounts(sessions), [sessions])
-  return <section className={css.monitorSettings} data-monitor-region="settings">
+  return <section className={css.monitorSettings} data-page="" data-monitor-region="settings">
     {preferences.settingsFileDamaged && <p role="status">{t('monitor.settingsFileDamaged')}</p>}
     {preferences.error && <p role="alert">{t('monitor.settingsError')}{preferences.error === 'read' &&
       <> <button type="button" className={css.settingsButton} onClick={() => void preferences.refresh()}>{t('model.retry')}</button></>}</p>}

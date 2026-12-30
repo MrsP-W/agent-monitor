@@ -42,7 +42,7 @@ import {
 import { InstallLink } from './InstallLink.tsx'
 import { UsageRail } from './UsageRail.tsx'
 import { PaneSplit } from './PaneSplit.tsx'
-import { Appear, enter, Glide, leave, stretch, useAppear, useSlide } from '../motion.ts'
+import { Appear, enter, Glide, leave, stretch, useAppear, useLinger, useSlide } from '../motion.ts'
 import { DEFAULT_LAYOUT, fitLayout, readLayout, resizePane, writeLayout, type PaneKey, type PaneLayout } from './monitor/layout.ts'
 import type { ChatBridge } from '../../shared/chat.ts'
 import { isWaiting, OriginalText, StuckDeck, useResume } from './StuckDeck.tsx'
@@ -730,7 +730,8 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
   const restingListRef = useRef<HTMLElement>(null)
   const wasExpanded = useRef(false)
   const [expanded, setExpanded] = useState(false)
-  const collapse = useCallback(() => { if (frameRef.current?.role === 'dialog') leave(frameRef.current, 'sheet'); setExpanded(false) }, [])
+  const sheetGhost = useRef<HTMLElement>()
+  const collapse = useCallback(() => { if (frameRef.current?.role === 'dialog') sheetGhost.current = leave(frameRef.current, 'sheet'); setExpanded(false) }, [])
   const [layoutMetrics, setLayoutMetrics] = useState({ width: 0, height: 0, chrome: '0:0:0' })
   const [mutationTick, setMutationTick] = useState(0)
   const [fit, setFit] = useState<{ key: string; limit: number; hideCanvas: boolean } | null>(null)
@@ -738,7 +739,7 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
   const visible = useVisible()
   const foreground = useForeground()
   useLayoutEffect(() => {
-    if (expanded) { wasExpanded.current = true; if (frameRef.current) enter(frameRef.current, 'sheet'); closeButton.current?.focus({ preventScroll: true }) }
+    if (expanded) { wasExpanded.current = true; if (frameRef.current) enter(frameRef.current, 'sheet', sheetGhost.current); closeButton.current?.focus({ preventScroll: true }) }
     else if (wasExpanded.current) { wasExpanded.current = false; expandButton.current?.focus({ preventScroll: true }) }
   }, [expanded])
   useEffect(() => {
@@ -909,7 +910,7 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
       ?? errors.sort((a, b) => compareLatestOrder({ at: issueTime(a.issue), key: a.issue.id ?? a.issue.stepId ?? '' }, { at: issueTime(b.issue), key: b.issue.id ?? b.issue.stepId ?? '' }))[0]
   }
   const selectNotice = (kind: 'wait' | 'error', notice: { sessionId?: string; targetKey?: string }) => {
-    setExpanded(false)
+    collapse()
     if (kind === 'wait') {
       const point = (notice.targetKey ? waiting.find(item => pointSortKey(item) === notice.targetKey || item.key === notice.targetKey) : undefined)
         ?? (notice.sessionId
@@ -1079,13 +1080,14 @@ function ToolTarget({ call }: { call: ToolActivity['call'] }) {
 function ToolItem({ item, t, focusSequence }: { item: ToolActivity; t: WorkbenchText; focusSequence: number | undefined }) {
   const [open, setOpen] = useState(false)
   useLayoutEffect(() => { if (focusSequence !== undefined) setOpen(true) }, [focusSequence])
+  const filled = useLinger(open)
   return <details className={css.toolItem} open={open} onToggle={event => setOpen(event.currentTarget.open)}
     data-focus-message={focusSequence !== undefined ? 'true' : undefined}>
     <summary onClick={(event) => { event.preventDefault(); setOpen(value => !value) }}>
       <span>{item.call?.toolName || item.result?.toolName || t('monitor.streamTool')}<ToolTarget call={item.call} /></span>
       <em data-error={item.result?.status === 'error' || item.call?.status === 'error' ? '' : undefined}>{toolState(item, t)}</em>
     </summary>
-    {open && <div className={css.toolSides}>
+    {filled && <div className={css.toolSides}>
       {item.call?.text && <div><p>{t('monitor.streamInput')}</p><StreamBody text={item.call.text} t={t} code /></div>}
       {item.result && <div><p>{t('monitor.streamResult')}</p><StreamBody text={item.result.text || t('monitor.streamNoBody')} t={t} code /></div>}
     </div>}
@@ -1227,10 +1229,10 @@ const handoffItems = (text: string) => text.slice(text.indexOf('这是同一个�
 
 /** 注入内容只占一行，点开才看原文。 */
 function InjectedNote({ note, t }: { note: FoldedNote; t: WorkbenchText }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(false), filled = useLinger(open)
   return <details className={css.chatInjected} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary onClick={(event) => { event.preventDefault(); setOpen(value => !value) }}>{t(noteLabels[note.kind], { count: handoffItems(note.injected) })}</summary>
-    {open && <StreamCode text={note.injected} />}
+    {filled && <StreamCode text={note.injected} />}
   </details>
 }
 
@@ -1636,7 +1638,7 @@ function ConversationPanel({ available, onHold, runningState, catalog, shown, un
     record(el, selectedId)
   }
   const empty = !entries.length && !silent.length
-  const openingNote = useAppear<HTMLDivElement>('fold'), focusNote = useAppear<HTMLDivElement>('fold'), latestButton = useAppear<HTMLButtonElement>('menu')
+  const openingNote = useAppear<HTMLDivElement>('fold'), focusNote = useAppear<HTMLDivElement>('fold'), latestButton = useAppear<HTMLButtonElement>('fold')
   const latestSession = useMemo(() => {
     if (!empty || focus || filter !== 'all') return undefined
     return catalog.filter(isMainSession)
@@ -1998,7 +2000,7 @@ function EventRecords({ items, selected, onSelect, t }: {
   return <>
     <button type="button" className={css.eventMore} aria-expanded={open} aria-label={t(open ? 'monitor.eventCollapse' : 'monitor.eventExpand', { n: items.length })}
       onClick={() => setOpen(!open)}>×{items.length}</button>
-    <Appear on={open} look="fold" tag="ol" className={css.eventRecords}>{items.map(item => <li key={item.id}>
+    <Appear on={open} look="fold" tag="ol" className={css.eventRecords}>{open && items.map(item => <li key={item.id}>
       <button type="button" data-workbench-trace={item.id} aria-current={selected === item.id ? 'true' : undefined}
         onClick={() => onSelect(item.id)}><span>{item.time}</span> <span>{item.label}</span></button>
     </li>)}</Appear>
@@ -2089,7 +2091,7 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
       <div className={css.cardHead}>{tabs}<ScopeLine pulse={pulse} still={reduced || !rows.length} />
         {totals.steps > 0 && <p className={css.cardHint}>{totals.errors > 0 && <><b title={t('monitor.eventErrorsHelp')}>{t('monitor.eventErrors', { n: totals.errors })}</b> · </>}{t('monitor.eventSteps', { n: totals.steps })}{totals.files > 0 && <span> · {t('monitor.eventFiles', { n: totals.files })}</span>}</p>}{attentionMenu}</div>
       {failed && focus?.error && <p className={css.eventErrorNote} role="status" data-event-error-missing="">{t('monitor.eventErrorMissing', { reason: focus.error })}</p>}
-      {rows.length === 0 ? <p className={css.empty}>{t(searching ? 'monitor.noEventMatches' : 'monitor.noEvents')}</p> : <Glide within={list} still={quiet} order={rows.map(row => row.key).join('\n')}><ol ref={list} className={css.eventList} data-dated={dated ? '' : undefined} aria-label={t('monitor.events')}>
+      <Glide within={list} still={quiet} order={rows.map(row => row.key).join('\n')}>{rows.length === 0 ? <p className={css.empty} data-appear="">{t(searching ? 'monitor.noEventMatches' : 'monitor.noEvents')}</p> : <ol ref={list} className={css.eventList} data-dated={dated ? '' : undefined} aria-label={t('monitor.events')}>
         {rows.map(row => {
           const status = row.status === 'running' && liveRows.get(row.sessionId) !== row.id ? 'done' : row.status
           return <li key={row.key} className={css.eventRow} data-status={status} data-agent={row.agent} data-lead={row.lead ? '' : undefined} data-glide={row.key}>
@@ -2116,7 +2118,7 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
           {row.records && <EventRecords items={row.records} selected={selected} onSelect={select} t={t} />}
           {row.command && <div className={css.eventCommand}><OriginalText text={row.command} command /></div>}
         </li>})}
-      </ol></Glide>}
+      </ol>}</Glide>
     </section>
   )
 }
@@ -2147,22 +2149,26 @@ function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onO
     }
     return { rows, nameOf }
   }, [sessions, running, points, all, searching, waitingMessages, tasks, today, now, catalog, t, failedSessionIds])
-  return <ProgressList rows={rows} view={scope} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
+  return <ProgressList rows={rows} view={scope} ready={ready !== false} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
     onPoint={point => { if (point.card) onOpenCard(point.card.id); else openPoint({ ...point, session: point.session! }, point.approval, undefined, onFocus) }}
     onFailed={({ session, issue }) => onFocus({ ...session, attention: issue }, session.steps.find(step => step.id === issue.stepId) ?? issue.step, undefined, undefined, undefined, true)}
     onSession={onOpenSession} />
 }
 
 const SIDE_VIEW = 'dsh-monitor-side-view'
+/** 两个页签跟着各自那一栏一起重建，下划线靠 keep 接着滑。 */
+function SideTabs({ view, t, onPick }: { view: 'progress' | 'events'; t: WorkbenchText; onPick: (view: 'progress' | 'events') => void }) {
+  const group = useSlide<HTMLDivElement>('[aria-pressed="true"]', 'side')
+  return <div ref={group} className={css.sideTabs} role="group" aria-label={t('progress.views')}>{(['progress', 'events'] as const).map(name =>
+    <button key={name} type="button" aria-pressed={view === name} onClick={() => onPick(name)}>{t(name === 'events' ? 'monitor.events' : 'progress.title')}</button>)}</div>
+}
 /** 右下那张卡：各对话进度，或者逐条的事件。点到某一条记录、某次出错时才先翻到事件，换回来就回到他选的那一栏。 */
 function SideCard({ focus, left, setLeft, t, progress, events }: Pick<MonitorBoardProps, 'focus' | 't'> & {
   /** 他已经从事件换回来过的那次定位；存在外层，离开总览再回来不重新翻过去。 */ left: number | undefined; setLeft: (sequence: number | undefined) => void; progress: ReactNode; events: (tabs: ReactNode) => ReactNode }) {
-  const [saved, setSaved] = useState(() => { try { return localStorage.getItem(SIDE_VIEW) === 'events' ? 'events' : 'progress' } catch { return 'progress' } })
+  const [saved, setSaved] = useState<'progress' | 'events'>(() => { try { return localStorage.getItem(SIDE_VIEW) === 'events' ? 'events' : 'progress' } catch { return 'progress' } })
   const asked = focus && (focus.stepId || focus.error) ? focus.sequence : undefined
   const view = asked !== undefined && asked !== left ? 'events' : saved
-  const group = useSlide<HTMLDivElement>('[aria-pressed="true"]')
-  const tabs = <div ref={group} className={css.sideTabs} role="group" aria-label={t('progress.views')}>{(['progress', 'events'] as const).map(name =>
-    <button key={name} type="button" aria-pressed={view === name} onClick={() => { setLeft(asked); setSaved(name); try { localStorage.setItem(SIDE_VIEW, name) } catch { /* 记不住时下次仍先看进度。 */ } }}>{t(name === 'events' ? 'monitor.events' : 'progress.title')}</button>)}</div>
+  const tabs = <SideTabs view={view} t={t} onPick={name => { setLeft(asked); setSaved(name); try { localStorage.setItem(SIDE_VIEW, name) } catch { /* 记不住时下次仍先看进度。 */ } }} />
   return view === 'events' ? events(tabs) : <section className={css.eventCard} data-monitor-region="progress"><div className={css.cardHead}>{tabs}</div>{progress}</section>
 }
 
@@ -2337,7 +2343,7 @@ function MonitorBoard({
     const table = (rows: readonly TableRow[], head: 'monitor.col.file' | 'monitor.col.from', empty: WorkbenchKey) =>
       <IoTable rows={rows} head={head} now={now} empty={t(empty)} t={t} onOpenFile={onOpenFile} selectedPath={file?.path} openable={selected.files.map(item => item.path)} />
     return (
-      <div className={css.detailPage} data-monitor-region="detail">
+      <div className={css.detailPage} data-page="" data-monitor-region="detail">
         <div className={css.detailHeading}>
           <button type="button" className={css.backButton} onClick={onBack}>← {t('monitor.back')}</button>
           <div className={css.detailTitle}><p className={css.cardHint}>{t(agentKey(selected.agent))} · {t(originKey(selected.surface))}</p>
@@ -2392,7 +2398,7 @@ function MonitorBoard({
     onResize={px => onLayout(resizePane(layout, key, px, box))} onReset={() => onLayout({ ...layout, [key]: DEFAULT_LAYOUT[key] })} />
   return (
     <>
-      <div className={css.board} data-monitor-region="overview" ref={board} data-sized={sized ? '' : undefined}
+      <div className={css.board} data-page="" data-monitor-region="overview" ref={board} data-sized={sized ? '' : undefined}
         style={sized ? { '--mon-chat': `${fit.chat.value}px`, '--mon-ops': `${fit.ops.value}px` } as CSSProperties : undefined}>
         <ActivityFlow runningState={runningState} sessions={sessions} catalog={catalog} agents={agents} ready={ready} now={now} night={night} t={t}
           waiting={activeWaiting} issues={attentionItems} waitingMessages={requests.waitingMessages} resumeTasks={resumeTasks} failedSessionIds={failedSessionIds} unlinked={filter === 'all'} filter={filter} onFocus={onFocus} onOpenSession={onOpenSession}

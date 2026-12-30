@@ -40,7 +40,7 @@
 
 /* 谁在做什么；没人在干活时是最近的会话。普通视图按实测高度整行截断不露半行，展开「在干什么」或放大视图时允许滚动看全。 */
 /* 清单按整块面板的宽度排，右端和标题下的刻度线对齐，滚动条落在右边留白里。 */
-.lists { composes: moreBelow from '../MoreBelow.module.css'; --list-width: calc(100cqw - 40px); flex: 0 1 auto; min-height: 0; max-height: 45%; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--dsh-scope-rule); scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
+.lists { composes: moreBelow from '../MoreBelow.module.css'; position: relative; --list-width: calc(100cqw - 40px); flex: 0 1 auto; min-height: 0; max-height: 45%; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--dsh-scope-rule); scrollbar-width: thin; scrollbar-color: var(--dsh-scope-rule) transparent; }
 .wave:not([data-detailed]) .lists:has([data-capped]):not(:has([aria-expanded='true'])) { flex: 0 0 auto; overflow-y: hidden; }
 .wave:not([data-detailed]) .lists:has([aria-expanded='true']) { flex: 1 1 auto; max-height: none; overflow-y: auto; }
 .wave:not([data-detailed]) .lists:has([data-only-more]) { flex: none; max-height: none; overflow-y: visible; }
@@ -90,9 +90,10 @@
 .foot [data-kind='error'][data-on] { color: var(--wave-red); font-weight: 600; }
 .foot [data-kind='error'][data-on] b { padding: 0 6px; background: var(--wave-red); color: var(--wave-bg); }
 .foot p[data-on] > span { font-weight: 400; }
+.foot i { font-style: normal; }
 
 /* 放大查看：左边谁在做什么，右边最近的记录。 */
-.wave[data-detailed] .lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); align-items: start; --list-width: auto; }
+.wave[data-detailed] .lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); align-items: start; --list-width: auto; }
 .wave[data-detailed] .lists > * { padding-right: 20px; }
 .wave[data-detailed] .activity:not([data-empty]) .bars { height: 92px; }
 

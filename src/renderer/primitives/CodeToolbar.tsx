@@ -48,12 +48,12 @@ export function CodeToolbar({ lang, title, status, labels, copyLabel, copiedLabe
         {status !== undefined && <span className={css.status}>{status}</span>}
         {onWrap !== undefined && <Tooltip label={wrapLabel} side="top" portal>
           <button type="button" className={css.action} aria-label={labels.wrapLabel} aria-pressed={wrapped} onClick={onWrap}>
-            {wrapped ? <IconNowrapFillRegular size={14} /> : <IconWrapFillRegular size={14} />}
+            {wrapped ? <IconNowrapFillRegular key="on" data-appear="" size={14} /> : <IconWrapFillRegular key="off" data-appear="" size={14} />}
           </button>
         </Tooltip>}
         {onCopy !== undefined && <Tooltip label={clipboardLabel} side="top" portal>
           <button type="button" className={css.action} aria-label={clipboardLabel} onClick={onCopy}>
-            {copied ? <IconCheckOutlineRegular size={14} /> : <IconCopyOutlineRegular size={14} />}
+            {copied ? <IconCheckOutlineRegular key="done" data-appear="" size={14} /> : <IconCopyOutlineRegular key="copy" data-appear="" size={14} />}
           </button>
         </Tooltip>}
       </div>

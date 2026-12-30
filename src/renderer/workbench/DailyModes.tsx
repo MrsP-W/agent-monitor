@@ -4,6 +4,7 @@ import { formatDayTime, localInput, nextNine } from './daily-time.ts'
 import type { WorkbenchKey } from './locales/workbench.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import css from './DailyPlan.module.css'
+import { useSlide } from '../motion.ts'
 
 const LONGEST = 8 * 86_400
 
@@ -60,6 +61,7 @@ function Row({ family, choice, plan, now, fresh, disabled, onArrange, t }: {
   // 他定过的时间单独列一项；就是明早 9 点或重置后的，不重复列。
   const current = choice.reset ? 'reset' : until === null || Math.abs(until - morning) < 60 ? 'morning' : 'set'
   const when = (seconds: number) => formatDayTime(seconds, now, t)
+  const seg = useSlide<HTMLDivElement>('[aria-pressed="true"]')
   const pick = (next: DailyMode) => {
     setCustom(null)
     if (next === mode) return
@@ -81,7 +83,7 @@ function Row({ family, choice, plan, now, fresh, disabled, onArrange, t }: {
       <span className={css.name}><i className={css.swatch} aria-hidden="true" />{name}</span>
       <div className={css.modeSide}>
         <div className={css.modePick}>
-          <div className={css.seg} role="group" aria-label={t('daily.modes.group', { name })}>
+          <div ref={seg} className={css.seg} role="group" aria-label={t('daily.modes.group', { name })}>
             {dailyModes.filter(item => family !== 'claude' || item !== 'off').map(item => (
               <button key={item} type="button" aria-pressed={item === mode} disabled={disabled} onClick={() => pick(item)}>{t(`daily.mode.${item}` as WorkbenchKey)}</button>
             ))}

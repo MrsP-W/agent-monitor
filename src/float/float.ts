@@ -29,9 +29,11 @@ function badge(element: HTMLElement, count: number) {
 /** 有活就呼吸；活交回时从呼吸到的样子慢慢落回去，不一下子弹回原样。 */
 function breathe(element: HTMLElement, busy: boolean) {
   const tile = element.firstElementChild!, rest = element.classList.contains('busy') && !busy && !calm.matches && !view!.stop
-  const { transform } = getComputedStyle(tile)
+  const { transform } = getComputedStyle(tile), { opacity } = getComputedStyle(tile, '::before')
   element.classList.toggle('busy', busy)
-  if (rest) play(tile, [{ transform }, {}], motion.move)
+  if (!rest) return
+  play(tile, [{ transform }, {}], motion.move)
+  play(tile, [{ opacity }, {}], motion.move, { pseudoElement: '::before' })
 }
 function paint() {
   if (!view) return
@@ -47,7 +49,11 @@ function paint() {
   icon('claude').title = '打开 Claude'
   icon('claude').querySelector('b')!.title = `${view.waiting} 件事等你处理`
 }
-const bounce = (element: HTMLElement) => play(element.firstElementChild!, [{ transform: 'none' }, { transform: 'scale(1.1)' }, { transform: 'none' }], motion.move)
+/** 从当时的大小弹起：最后一件交回时呼吸还没落完，信就起飞了，不从头再来一遍。 */
+function bounce(element: HTMLElement) {
+  const tile = element.firstElementChild!, { transform } = getComputedStyle(tile)
+  play(tile, [{ transform }, { transform: 'scale(1.1)' }, { transform: 'none' }], motion.move)
+}
 
 async function fly({ to, back }: FloatLetter) {
   const start = icon(back ? to : 'claude'), end = icon(back ? 'claude' : to)
@@ -88,7 +94,7 @@ function settle() {
   next = 0
   outgoing.clear()
   for (const letter of bar.querySelectorAll('.letter')) letter.remove()
-  for (const name of [...helpers, 'claude']) for (const motion of icon(name).firstElementChild!.getAnimations()) if (!(motion instanceof CSSAnimation)) motion.cancel()
+  for (const name of [...helpers, 'claude']) for (const motion of icon(name).getAnimations({ subtree: true })) if (!(motion instanceof CSSAnimation)) motion.cancel()
 }
 // 开着浮标时改了系统的「减少动态效果」，当场跟上。
 calm.addEventListener('change', () => { if (calm.matches) settle(); paint() })
@@ -134,11 +140,12 @@ bar.addEventListener('pointerup', event => {
   const was = held
   held = undefined
   bar.classList.remove('dragging')
-  if (was?.moved) bridge.drag('end')
+  if (was) bridge.drag(was.moved ? 'end' : 'drop')
+  if (was?.moved) { /* 拖过了，不算点。 */ }
   else if (was?.item && !was.mark) bridge.press(was.item)
   else if (was?.item === 'claude') bridge.press('waiting')
   else if (was?.item) bridge.menu(was.item)
   setInside(onBar(event))
 })
-bar.addEventListener('pointercancel', () => { if (held?.moved) bridge.drag('end'); held = undefined; bar.classList.remove('dragging') })
+bar.addEventListener('pointercancel', () => { if (held) bridge.drag(held.moved ? 'end' : 'drop'); held = undefined; bar.classList.remove('dragging') })
 addEventListener('contextmenu', event => { event.preventDefault(); if (onBar(event)) bridge.menu(itemOf(event)) })

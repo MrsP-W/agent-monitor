@@ -256,7 +256,7 @@ export function CodeBlock({
           <div className={css.infostring} data-text-interaction-exclude="">{lang ?? ''}</div>
           <div className={css.action}>
             <button type="button" className={css.copyButton} onClick={onCopy}>
-              {copied ? copiedLabel : copyLabel}
+              <span key={String(copied)} data-appear="">{copied ? copiedLabel : copyLabel}</span>
             </button>
           </div>
         </div>}

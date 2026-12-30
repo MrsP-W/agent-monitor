@@ -18,7 +18,8 @@ export interface FloatBridge {
   onView(listener: (view: FloatView) => void): void
   /** 鼠标是不是在浮标上，不在时点击要落到后面的窗口。 */
   over(inside: boolean): void
-  drag(phase: 'start' | 'move' | 'end'): void
+  /** drop 是抓住了没拖动就松手，不算挪过。 */
+  drag(phase: 'start' | 'move' | 'end' | 'drop'): void
   /** 点图标打开那一家；waiting 是点 Claude 角上的红点。 */
   press(item: FloatApp | 'waiting'): void
   /** 右键，或点 Codex、Antigravity 角上的数字：列出手上的活。在图标上就带上是哪一家。 */

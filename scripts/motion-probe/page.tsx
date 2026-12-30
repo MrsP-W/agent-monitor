@@ -12,7 +12,7 @@ import { ICON_SYMBOLS } from '../../src/renderer/primitives/index.ts'
 import { WorkbenchShell, type WorkbenchShellProps, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 import type { MonitorAgent, MonitorMessage, MonitorSession, MonitorSnapshot, MonitorStep } from '../../src/renderer/workbench/monitor/model.ts'
 import { zh } from '../../src/renderer/workbench/start-monitor.ts'
-import type { CommitteeCase, CommitteeSnapshot } from '../../src/shared/committee.ts'
+import type { CommitteeBridge, CommitteeCase, CommitteeSnapshot } from '../../src/shared/committee.ts'
 import type { DailyPlan } from '../../src/shared/daily-plan.ts'
 import type { DispatchBridge, RolesSnapshot } from '../../src/shared/dispatch.ts'
 import '../../src/renderer/standalone.css'
@@ -83,20 +83,24 @@ const second = Math.floor(start / 1000), part = (left: number) => ({ left, reset
 let plan: DailyPlan = { version: 1, at: second, id: '示例', agreed: false, end: second + 40_000, agents: { claude: part(67), codex: part(90), gemini: part(80), opus: part(95) },
   kinds: ['风险', '审查', '常规', '界面'].map((kind, i) => ({ kind, home: i % 2 ? 'claude' : 'codex', now: i % 2 ? 'claude' : 'codex', after: 'gemini' })),
   modes: { claude: { mode: 'main', until: null, reset: false }, codex: { mode: 'normal', until: null, reset: false }, antigravity: { mode: 'normal', until: null, reset: false } } }
-const roles: RolesSnapshot = { roles: [], models: { claude: [], codex: [], antigravity: [] } } as unknown as RolesSnapshot
+const roles: RolesSnapshot = { roles: [], models: { claude: [], codex: [], antigravity: [] } }
 const yes = async () => true
-const dispatch = {
-  listen: async () => ({ state: 'failed' }), stopListening: async () => ({ text: '' }), onHearing: () => () => {}, roles: async () => roles, setRole: async () => roles,
-  committee: new Proxy({ read: async () => committee, onChange: on('committee'), checkName: async () => 'ok' }, { get: (own, name) => Reflect.get(own, name) ?? yes }),
-  daily: { need: async () => !plan.agreed, read: async () => plan, agree: async () => { plan = { ...plan, agreed: true }; return { ok: true } }, arrange: async (family: 'claude' | 'codex' | 'antigravity', choice: never) => { plan = { ...plan, modes: { ...plan.modes!, [family]: choice } }; return { ok: true } } },
-  project: { onChange: () => () => {}, notes: async () => [], saveNote: yes, backupNow: async () => ({ ok: true }), restore: async () => ({ ok: true }), backups: async () => ({ busy: [], items: Array.from({ length: 9 }, (_, i) => ({ id: 'b' + i, at: start - i * 24 * hour, kind: 'day' })) }) },
-} as unknown as DispatchBridge
-let settings = { version: '0.0.0', disabled: [] as string[], extraCodexHomes: [], options: { float: true, quota: true, done: false, openAtLogin: 'off' as const },
+const committeeBridge: CommitteeBridge = {
+  read: async () => committee, onChange: on('committee'), attach: async file => ({ id: file.name, name: file.name, kind: 'file', size: file.size }), discard: yes, begin: async () => '甲', meet: yes, lookup: yes, settle: yes, carryOn: yes, note: yes, drop: yes, pick: yes, setBot: yes, revise: yes,
+  shelve: yes, tryFirst: yes, checkName: async () => 'ok', approve: yes, resume: yes, back: yes, setProjectBot: async () => 'ok', handoff: async () => 'opened', told: yes, openFolder: yes,
+}
+const dispatch: DispatchBridge = {
+  listen: async () => 'failed', stopListening: async () => ({ text: '' }), onHearing: () => () => {}, roles: async () => roles, setRole: async () => roles, committee: committeeBridge,
+  daily: { need: async () => !plan.agreed, read: async () => plan, agree: async () => { plan = { ...plan, agreed: true }; return { ok: true } }, arrange: async (family, choice) => { plan = { ...plan, modes: { ...plan.modes!, [family]: choice } }; return { ok: true } } },
+  project: { onChange: () => () => {}, notes: async () => [], saveNote: yes, backupNow: async () => ({ state: 'ok' }), restore: async () => ({ state: 'ok' }), backups: async () => ({ busy: [], items: Array.from({ length: 9 }, (_, i) => ({ id: 'b' + i, at: start - i * 24 * hour, kind: 'day' })) }) },
+}
+type SettingsBridge = NonNullable<WorkbenchShellProps['settingsBridge']>
+let settings: Awaited<ReturnType<SettingsBridge['get']>> = { version: '0.0.0', disabled: [], extraCodexHomes: [], options: { float: true, quota: true, done: false, openAtLogin: 'off' },
   explain: { enabled: true, projects: ['/示例/小店'], sensitiveWords: ['示例词'], monthTokens: 20_000, monthLimit: 2_000_000, month: key(start).slice(0, 7) } }
-const settingsBridge = { get: async () => settings,
-  set: async (name: string, enabled: boolean) => settings = { ...settings, disabled: enabled ? settings.disabled.filter(one => one !== name) : [...settings.disabled, name] },
-  setOption: async (name: string, enabled: boolean) => settings = { ...settings, options: { ...settings.options, [name]: enabled } },
-} as unknown as NonNullable<WorkbenchShellProps['settingsBridge']>
+const settingsBridge: SettingsBridge = { get: async () => settings,
+  set: async (name, enabled) => settings = { ...settings, disabled: enabled ? settings.disabled.filter(one => one !== name) : [...settings.disabled, name] },
+  setOption: async (name, enabled) => settings = { ...settings, options: { ...settings.options!, [name]: enabled } },
+}
 const usage = { at: start, partial: false, sessions: sessions.map((item, n) => ({ id: `${item.agent}:${item.id}`, agent: item.agent, cwd: item.cwd, today: (10 - n % 10) * 900_000, week: (n % 7 + 1) * 8_000_000 })), days: daily.map((_, i) => ({ at: new Date(start - (6 - i) * 24 * hour).setHours(0, 0, 0, 0), codex: (i + 1) * 9_000_000, claude: (7 - i) * 7_000_000 })) }
 
 let serial = 0
@@ -118,4 +122,4 @@ window.probe = {
 }
 createRoot(document.getElementById('root')!).render(<WorkbenchShell t={t} useMonitor={useMonitor} useActivity={select => select({ steps: [], trace: [], files: [], file: null, sending: false, failed: false })}
   sessionOf={() => undefined} SessionProvider={({ children }) => <>{children}</>} renderSlot={() => null} dispatch={dispatch} settingsBridge={settingsBridge} projectUsage={async () => usage}
-  explain={async () => { await new Promise(done => setTimeout(done, 600)); return { ok: true, text: '它在把两份商品目录合成一份，正在改分类页。' } as never }} openSession={async () => ({ ok: true }) as never} />)
+  explain={async () => { await new Promise(done => setTimeout(done, 600)); return { ok: true, text: '它在把两份商品目录合成一份，正在改分类页。', cached: false } }} openSession={async () => ({ ok: true })} />)

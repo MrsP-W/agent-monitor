@@ -49,13 +49,16 @@
   .page[data-no-list] { grid-template-columns: minmax(0, 1fr); }
   .page[data-no-list] :is(.list, .split) { display: none; }
   .page[data-no-list] .icon[data-list] { display: grid; }
+  /* 重新打开时淡入；收起时正文要立刻用上让出来的宽度，直接收。 */
+  .list { transition: opacity var(--motion-appear) var(--motion-ease); }
+  @starting-style { .list { opacity: 0; } }
 }
 /* 放不下两栏：清单收成抽屉。 */
 @container cases (max-width: 699px) {
   .page { grid-template-columns: minmax(0, 1fr); }
   .list { position: absolute; z-index: 12; inset: 4px auto 6px 6px; visibility: hidden; translate: calc(-100% - 8px); transition: translate var(--motion-appear) var(--motion-out), visibility var(--motion-appear); width: min(320px, calc(100% - 44px)); padding: 0 6px 6px; border: 1px solid var(--s-ink); background: var(--s-bg); }
   .page[data-drawer] .list { visibility: visible; translate: none; }
-  .page[data-drawer] > .shade { position: absolute; z-index: 11; inset: 0; display: block; border: 0; background: rgb(0 0 0 / 35%); }
+  .page > .shade { position: absolute; z-index: 11; inset: 0; display: block; border: 0; background: rgb(0 0 0 / 35%); }
   .split { display: none; }
   .icon[data-list] { display: grid; }
 }

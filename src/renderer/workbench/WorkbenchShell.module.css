@@ -3324,6 +3324,3 @@
 }
 .feedFilters button[aria-pressed='true']::before { inset: -1px; }
 .sideTabs button[aria-pressed='true']::before { inset: auto 0 -4px; height: 2px; }
-/* 换页：新的一页很快淡入，不移动，看惯了的页面来回切也不晃眼。 */
-.board, .monitorSettings, .projectUsage, .detailPage { transition: opacity var(--motion-react) var(--motion-ease); }
-@starting-style { .board, .monitorSettings, .projectUsage, .detailPage { opacity: 0; } }
