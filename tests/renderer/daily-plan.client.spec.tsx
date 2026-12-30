@@ -353,6 +353,21 @@ it('need 为 null 时没有页签；仅今日分工可用时仍显示调度入�
   expect(document.querySelector('[data-daily-plan]')).not.toBeNull()
 })
 
+it('左栏的标记只为今日分工亮着时，点进来直接停在今日分工；立项也在等时照旧', () => {
+  const committee = { onChange: () => () => {}, read: async () => null } as unknown as CommitteeBridge
+  const voice = { onHearing: () => () => {}, daily: { need: async () => null, read: async () => null, agree: async () => null } } as unknown as DispatchBridge
+  const shown = (need: boolean, waiting: string[], openCasesOnce = false) => {
+    cleanup()
+    localStorage.setItem('dsh-dispatch-tab', 'cases')
+    render(<DispatchPage bridge={committee} voice={voice} snapshot={{ ...snapshot, waiting }} t={t} dailyNeed={need} openCasesOnce={openCasesOnce} onCasesOpened={() => {}} />)
+    return document.querySelector('[data-daily-plan]') ? 'daily' : 'cases'
+  }
+  expect(shown(true, [])).toBe('daily')
+  expect(shown(true, ['问'])).toBe('cases')
+  expect(shown(false, [])).toBe('cases')
+  expect(shown(true, [], true), '点系统提醒打开某份立项时不换').toBe('cases')
+})
+
 it('切走页签、偶尔没问到都不丢正在调的数；过期的计划不能再点', async () => {
   vi.useFakeTimers()
   const need = vi.fn<DailyBridge['need']>().mockResolvedValueOnce(false).mockResolvedValue(null)

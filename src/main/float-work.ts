@@ -38,6 +38,8 @@ export class FloatWorkReader {
   private readonly seen = new Set<string>()
   private readonly running = new Map<string, Running>()
   private first = true
+  /** 停看过几回；这一轮看到一半又停看的，不算已经对上。 */
+  private pauses = 0
   private count = 0
   constructor(private readonly root: string, private readonly now = Date.now, private readonly isAlive = alive,
     private readonly bootedAt = Date.now() - uptime() * 1000) {}
@@ -50,10 +52,10 @@ export class FloatWorkReader {
   }
 
   /** 停看一阵以后，中间来往过的不补放信封，只对上现在的数。 */
-  pause() { this.first = true }
+  pause() { this.first = true; this.pauses++ }
 
   async poll(): Promise<FloatLetter[]> {
-    const letters: FloatLetter[] = []
+    const letters: FloatLetter[] = [], { pauses } = this
     for (const [dir, job] of this.running) {
       const state = await this.stateOf(dir, job)
       if (state === 'busy') continue
@@ -87,7 +89,7 @@ export class FloatWorkReader {
       if (names && !retry) this.stamps.set(parent, changed)
     }
     const quiet = this.first
-    this.first = false
+    if (pauses === this.pauses) this.first = false
     return quiet ? [] : letters
   }
 

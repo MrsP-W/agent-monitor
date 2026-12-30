@@ -9,7 +9,7 @@ export interface FloatView {
   work: FloatWork
   waiting: number
   letters: FloatLetter[]
-  /** 锁屏、休眠了：没飞完的都收掉。 */
+  /** 锁屏、休眠着：没飞完的都收掉，图标也不呼吸。 */
   stop?: true
   /** 两边够不够信封飞出去；贴着屏幕边时只走里侧。 */
   room: { left: boolean; right: boolean }

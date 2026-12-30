@@ -44,7 +44,7 @@ function installMonitor() {
     },
     generationMonitor: createMonitorBridge({
       generationAttention: 'monitor:attention', generationFocus: 'monitor:focus',
-      generationSettings: 'monitor:settings', openSession: 'monitor:open-session', explain: 'monitor:explain', explainKey: 'monitor:explain-key',
+      generationSettings: 'monitor:settings', settingsChanged: 'monitor:settings-changed', openSession: 'monitor:open-session', explain: 'monitor:explain', explainKey: 'monitor:explain-key',
       chat: { state: 'monitor:chat-state', send: 'monitor:chat-send', changed: 'monitor:chat-changed' },
       autoloop: { state: 'monitor:autoloop', answer: 'monitor:autoloop-answer', changed: 'monitor:autoloop-changed', focus: 'monitor:autoloop-focus' },
       dispatch: 'monitor:dispatch',

@@ -206,6 +206,64 @@ it('点浮标上的图标打开那一家的应用，没装时说一声；右键�
     host.missingApps.add('com.google.antigravity')
     host.float.emit('float:press', 'antigravity')
     expect(host.showMessageBox.mock.lastCall![0].message).toBe('没打开 Antigravity')
+    host.missingApps.add('com.openai.codex')
+    host.float.emit('float:press', 'codex')
+    expect(host.showMessageBox.mock.lastCall![0].message).toBe('没打开 ChatGPT（Codex）')
+  } finally { host.dispose() }
+})
+
+it('从菜单栏或浮标上隐藏时设置页跟着变；没存上就说一声，勾和浮标都照旧', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tray-float-save-')))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
+  await mkdir(join(home, 'agent-tools/runs'), { recursive: true })
+  const host = await standaloneFixture(home), settings = host.bridge.settings!
+  const last = (label: string) => host.menu.mock.calls.map(([items]) => items as (MenuItem & { checked?: boolean })[]).findLast(items => items.some(item => item.label === label))!.find(item => item.label === label)!
+  const changed = vi.fn()
+  host.pageWindow.addEventListener('monitor-settings-changed', changed)
+  try {
+    last('显示桌面浮标').click!()
+    expect(changed).toHaveBeenCalledOnce()
+    expect((await settings.get()).options.float).toBe(false)
+    last('显示桌面浮标').click!()
+    host.float.emit('float:menu', 'claude')
+    last('隐藏浮标').click!()
+    expect(changed).toHaveBeenCalledTimes(3)
+    expect(host.float.open).toBe(false)
+    last('显示桌面浮标').click!()
+    // 设置文件的位置被占住，写不进去。
+    await rm(join(home, 'monitor-options.json'), { force: true })
+    await mkdir(join(home, 'monitor-options.json/占住'), { recursive: true })
+    expect(() => last('显示桌面浮标').click!()).not.toThrow()
+    expect(host.showMessageBox.mock.lastCall![0].message).toBe('浮标没能隐藏')
+    expect(host.float.open).toBe(true)
+    expect(last('显示桌面浮标').checked).toBe(true)
+  } finally { host.dispose() }
+})
+
+it('浮标打不开时设置里不给开关，菜单栏接着写等你处理的数；存着的选择不改', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tray-float-fail-')))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
+  await mkdir(join(home, 'agent-tools/runs'), { recursive: true })
+  const host = await standaloneFixture(home, undefined, undefined, { floatError: true })
+  try {
+    await vi.waitFor(() => expect(host.float.open).toBe(false))
+    expect((await host.bridge.settings!.get()).options).not.toHaveProperty('float')
+    expect((host.menu.mock.lastCall![0] as MenuItem[]).map(item => item.label)).not.toContain('显示桌面浮标')
+  } finally { host.dispose() }
+  const next = await standaloneFixture(home)
+  try { expect(next.float.open).toBe(true) } finally { next.dispose() }
+})
+
+it('锁屏时浮标的画面停住，解锁后接着动', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tray-float-lock-')))
+  onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
+  await mkdir(join(home, 'agent-tools/runs'), { recursive: true })
+  const host = await standaloneFixture(home), seen = () => host.float.send.mock.lastCall![1]
+  try {
+    host.powerMonitor.emit('lock-screen')
+    expect(seen()).toMatchObject({ stop: true })
+    host.powerMonitor.emit('unlock-screen')
+    expect(seen()).not.toHaveProperty('stop')
   } finally { host.dispose() }
 })
 

@@ -327,8 +327,8 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
     }
     return explain
   }
-  /** 只在启动时认一次，和有没有建浮标一致。 */
-  const withFloat = floatSupported(home)
+  /** 只在启动时认一次，和有没有建浮标一致；没建成的由 dropFloat 去掉。 */
+  let withFloat = floatSupported(home)
   function effectiveExplain(): ExplainSettings {
     const {pending, ...current} = currentExplain()
     current.monthTokens += pending?.reduce((total, item) => total + item.tokens, 0) ?? 0
@@ -446,6 +446,8 @@ export function registerMonitorSettings(allowed: (event: Electron.IpcMainInvokeE
     get options() { return options },
     get float() { return options.float !== false && withFloat },
     setFloat: (on: boolean) => saveOption('float', on),
+    /** 这次运行没有浮标可开；存着的选择不改，下次打开应用再试。 */
+    dropFloat() { withFloat = false },
     loadCodexHomes, refreshCodexHomes,
     get extraCodexHomes() { return homesPending ? [] : homes },
     currentExplain: effectiveExplain,
@@ -686,7 +688,7 @@ export class MonitorTray {
     else (this.waitingClicks[0] ?? this.open)()
   }
   /** 有浮标以后，菜单栏只留图标，等着处理的数写在浮标上。 */
-  attachFloat(float: NonNullable<MonitorTray['float']>) {
+  attachFloat(float: MonitorTray['float']) {
     this.float = float
     this.render()
   }

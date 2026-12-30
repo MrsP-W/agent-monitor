@@ -31,6 +31,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
   fixtureOptions?: {
     loginItem?: Partial<{ openAtLogin: boolean; wasOpenedAtLogin: boolean; status: 'not-registered' | 'enabled' | 'requires-approval' | 'not-found' }>
     trayError?: boolean
+    floatError?: boolean
     consoleError?: (...args: unknown[]) => void
   }) {
   // 同一目录再次启动时模块可能已被加载。原地覆盖会让 Linux 上的进程崩溃，先删再复制换成新文件。
@@ -114,7 +115,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
     setIgnoreMouseEvents() {}
     isDestroyed() { return !float.open }
     destroy() { float.open = false }
-    async loadFile() {}
+    async loadFile() { if (fixtureOptions?.floatError) throw new Error('浮标页面打不开') }
   }
   const openExternal = vi.fn(async (_href: string) => {})
   const openPath = vi.fn(async (_path: string) => '')
@@ -144,7 +145,7 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
     }),
     BrowserWindow: function (options: Electron.BrowserWindowConstructorOptions) { return options.type === 'panel' ? new FloatWindow() : new Window(options) }, powerMonitor,
     session: { defaultSession: { webRequest: { onBeforeRequest(handler: typeof filter) { filter = handler } } } },
-    Menu: { buildFromTemplate: vi.fn((items: unknown) => items) },
+    Menu: { buildFromTemplate: vi.fn((items: unknown[]) => Object.defineProperty(items, 'popup', { value() {}, configurable: true }) as unknown) },
     nativeImage: { createFromPath: () => ({
       isEmpty: () => false,
       getSize: () => ({ width: 200, height: 100 }),

@@ -1,0 +1,83 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { beforeEach, expect, it, vi } from 'vitest'
+import type { FloatBridge, FloatView } from '../../src/shared/float.ts'
+
+const over = vi.fn(), drag = vi.fn(), press = vi.fn(), menu = vi.fn()
+let show: (view: FloatView) => void, calm: { matches: boolean; change: () => void }, flown: number
+const idle: FloatView = { work: { codex: [], antigravity: [] }, waiting: 0, letters: [], room: { left: true, right: true } }
+const icon = (name: string) => document.querySelector<HTMLElement>(`[data-item="${name}"]`)!
+
+beforeEach(async () => {
+  vi.clearAllMocks(); vi.resetModules()
+  flown = 0
+  const page = readFileSync('src/float/float.html', 'utf8')
+  document.body.innerHTML = page.slice(page.indexOf('<body>') + 6, page.indexOf('</body>'))
+  const bar = document.querySelector<HTMLElement>('.bar')!
+  bar.getBoundingClientRect = () => ({ left: 0, top: 0, right: 76, bottom: 236 }) as DOMRect
+  bar.setPointerCapture = () => {}
+  calm = { matches: false, change: () => {} }
+  vi.stubGlobal('matchMedia', () => ({ get matches() { return calm.matches }, addEventListener: (_name: string, change: () => void) => { calm.change = change } }))
+  vi.stubGlobal('CSSAnimation', class {})
+  Element.prototype.getAnimations = () => []
+  Element.prototype.animate = function (this: Element) {
+    if (this.classList.contains('letter')) flown++
+    return { finished: new Promise(() => {}), cancel() {} } as unknown as Animation
+  }
+  const bridge: FloatBridge = { onView: listener => { show = listener }, over, drag, press, menu }
+  Object.assign(window, { floatBar: bridge })
+  await import('../../src/float/float.ts')
+  show(idle)
+})
+const point = (target: Element, type: string, at = 10, button = 0) => target.dispatchEvent(Object.assign(
+  new MouseEvent(type, { bubbles: true, cancelable: true, button, clientX: 10, clientY: at, screenX: 10, screenY: at }), { pointerId: 1 }))
+const click = (target: Element) => { point(target, 'pointerdown'); point(target, 'pointerup') }
+
+it('点图标打开那一家，点红点去处理；红点正在收起时点到它不打开 Claude', () => {
+  const claude = icon('claude'), red = claude.querySelector('b')!
+  click(icon('codex').firstElementChild!)
+  click(claude.firstElementChild!)
+  expect(press.mock.calls).toEqual([['codex'], ['claude']])
+  show({ ...idle, waiting: 2 })
+  click(red)
+  expect(press).toHaveBeenLastCalledWith('waiting')
+  show(idle)
+  click(red)
+  expect(press).toHaveBeenCalledTimes(3)
+})
+
+it('拖动以后松手不打开应用；右键带上是哪一家', () => {
+  const tile = icon('codex').firstElementChild!
+  point(tile, 'pointerdown'); point(tile, 'pointermove', 40); point(tile, 'pointerup', 40)
+  expect(drag.mock.calls).toEqual([['start'], ['move'], ['end']])
+  expect(press).not.toHaveBeenCalled()
+  point(tile, 'contextmenu', 10, 2)
+  expect(menu).toHaveBeenLastCalledWith('codex')
+})
+
+it('开着时打开「减少动态效果」：排队的信不再飞，一件活也马上写上数', async () => {
+  vi.useFakeTimers()
+  try {
+    const letters = [1, 2].map(id => ({ id, to: 'codex' as const, back: false }))
+    show({ ...idle, work: { codex: [1], antigravity: [2] }, letters })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(flown).toBe(1)
+    const mark = icon('codex').querySelector('b')!
+    expect(mark.classList.contains('on')).toBe(false)
+    calm.matches = true
+    calm.change()
+    expect(mark.textContent).toBe('1')
+    expect(mark.classList.contains('on')).toBe(true)
+    expect(document.querySelector('.bar .letter')).toBeNull()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(flown).toBe(1)
+  } finally { vi.useRealTimers() }
+})
+
+it('锁屏时停住不呼吸，解锁后接着', () => {
+  const bar = document.querySelector('.bar')!
+  show({ ...idle, stop: true })
+  expect(bar.classList.contains('still')).toBe(true)
+  show(idle)
+  expect(bar.classList.contains('still')).toBe(false)
+})

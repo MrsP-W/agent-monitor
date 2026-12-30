@@ -11,5 +11,5 @@
   "projectActions": ["project-backups", "project-backup-now", "project-restore", "project-notes", "project-note-save"],
   "dailyActions": ["daily-need", "daily-read", "daily-agree"],
   "roomActions": [],
-  "events": ["autoloop-changed", "autoloop-focus", "changed", "chat-changed", "committee-changed", "focus", "foreground", "fullscreen", "hearing", "group-focus", "visible"]
+  "events": ["autoloop-changed", "autoloop-focus", "changed", "chat-changed", "committee-changed", "focus", "foreground", "fullscreen", "hearing", "group-focus", "settings-changed", "visible"]
 }

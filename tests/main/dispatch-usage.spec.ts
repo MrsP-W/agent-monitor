@@ -197,6 +197,34 @@ it('快照那天只有金额或只有用量时，缺的那项照样加上派活�
   expect(merge({ tokens: 7, costUSD: 2 }).incomplete).toBeUndefined()
 })
 
+it('缺项的那天派活没有记录、派活那份自己缺项，也标明不完整', () => {
+  const day = { dayKey: '2026-12-25', tokens: 7, costUSD: 2 }
+  const merge = (old: object, extra: object[]) => addDispatchUsage({ tokens: 10, tokenObservedAt: now, daily: [{ ...day, dayKey: '2026-12-24', ...old }, day] },
+    { day: '2026-12-25', tokens: 300, costUSD: 3, daily: extra as { dayKey: string }[] }, now).incomplete
+  expect(merge({}, [day])).toBeUndefined()
+  expect(merge({ costUSD: undefined }, [day])).toBe(true)
+  expect(merge({ tokens: undefined }, [])).toBe(true)
+  expect(merge({}, [{ dayKey: '2026-12-25', tokens: 300 }])).toBe(true)
+})
+
+it('快照只有当日金额时，也加上派活同一天的', () => {
+  const cost = { amount: 2, currency: 'USD', kind: 'estimate', scope: 'today', dayKey: '2026-12-25' } as const
+  const merge = (dayKey: string) => addDispatchUsage({ observedAt: now, cost, daily: [{ dayKey: '2026-12-25', tokens: 7, costUSD: 2 }] },
+    { day: '2026-12-25', tokens: 300, costUSD: 3, daily: [{ dayKey, tokens: 300, costUSD: 3 }] }, now).cost
+  expect(merge('2026-12-25')).toEqual({ ...cost, amount: 5 })
+  expect(merge('2026-12-24')).toEqual(cost)
+})
+
+it('派活目录是链接时，按登记的真实位置认出来', async () => {
+  const { home, root, grants, install, calls, sample } = await setup()
+  await install()
+  await rename(root, join(home, '搬走的'))
+  await symlink(join(home, '搬走的'), root)
+  grants.splice(0, 1, pinCodexHome(await realpath(root)))
+  expect((await sample()).codex).toMatchObject({ tokens: 1600 })
+  expect(await calls()).toEqual([expect.stringContaining(join(home, '搬走的') + ' cost ')])
+})
+
 it('默认目录反过来链到派活目录时只算一次', async () => {
   const { home, install, calls, sample, plain } = await setup()
   await install()

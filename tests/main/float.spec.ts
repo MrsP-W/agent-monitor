@@ -128,6 +128,20 @@ it('锁屏停看以后只对上现在的数，不补放信封', async () => {
   expect(doing()).toEqual({ codex: 0, antigravity: 1 })
 })
 
+it('看到一半时锁屏或隐藏，恢复后也不补放这中间的信', async () => {
+  const { poll, doing, reader, send } = await setup()
+  await poll()
+  const job = await send('codex-worker', 'a')
+  const half = poll()
+  reader.pause()
+  expect(await half).toEqual([])
+  await job.reply()
+  expect(await poll()).toEqual([])
+  expect(doing().codex).toBe(0)
+  await send('agy-worker', 'b')
+  expect(await poll()).toEqual([{ to: 'antigravity', back: false }])
+})
+
 it('活的名字取任务卡第一行，没有任务卡按哪种活写', async () => {
   const { poll, doing, reader, send } = await setup()
   await send('codex-worker', 'a', '【只读任务】只查不改\n\n# 查登录报错的原因\n正文')

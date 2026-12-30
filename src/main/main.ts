@@ -94,10 +94,30 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
 let floatBar: FloatBar | undefined
 function showFloat(on: boolean) {
   if (!floatBar) return
-  if (on) floatBar.show()
+  if (on) try { floatBar.show() } catch (error) { dropFloat(error) }
   else floatBar.close()
   tray?.refreshFloat()
 }
+/** 浮标用不了：收掉它，菜单栏接着写等着处理的数，设置里也不再给开关。 */
+function dropFloat(error?: unknown) {
+  if (error !== undefined) reportBackgroundTrouble('浮标没建成', error)
+  floatBar?.close()
+  floatBar = undefined
+  settings.dropFloat()
+  tray?.attachFloat(undefined)
+  settingsChanged()
+}
+/** 在菜单栏、浮标上开关：存不上就说一声，两处的勾都按实际的来。 */
+function toggleFloat(on: boolean) {
+  try { settings.setFloat(on) } catch (error) {
+    reportBackgroundTrouble('浮标开关没存上', error)
+    tray?.refreshFloat()
+    void dialog.showMessageBox({ type: 'info', message: on ? '浮标没能显示' : '浮标没能隐藏', detail: '这个设置没存上，可能是磁盘满了或没有写入权限。处理好后再点一次。', buttons: ['好'] })
+  }
+  settingsChanged()
+}
+/** 设置页开着时跟上别处改的开关。 */
+function settingsChanged() { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:settings-changed') }
 const modelSettings = createModelSettings(join(__dirname, 'model-schemas.json'))
 const explainKeys = createExplainKeys(app.getPath('userData'), modelSettings.installed, settings)
 ipcMain.handle('monitor:explain-key', (event, ...args: unknown[]) =>
@@ -774,10 +794,10 @@ else {
   void app.whenReady().then(() => {
     screenLocked = powerMonitor.getSystemIdleState(1) === 'locked'
     powerMonitor.on('lock-screen', () => { screenLocked = true; sendVisible(); sendForeground(false); floatBar?.sleep() })
-    powerMonitor.on('unlock-screen', () => { screenLocked = false; sendForeground(true); sendVisible(); void remind() })
+    powerMonitor.on('unlock-screen', () => { screenLocked = false; sendForeground(true); sendVisible(); floatBar?.wake(); void remind() })
     powerMonitor.on('suspend', () => { suspended = true; sendVisible(); sendForeground(false); floatBar?.sleep() })
     powerMonitor.on('resume', () => {
-      suspended = false; sendForeground(true); sendVisible()
+      suspended = false; sendForeground(true); sendVisible(); floatBar?.wake()
       void remind()
       if (backingUp) void backup.daily().then(backedUp)
     })
@@ -799,12 +819,13 @@ else {
         home: homedir(), place: join(root, 'float.json'), awake: () => !screenLocked && !suspended,
         wanted: () => settings.float && !quitting,
         openWaiting: window => tray?.openWaiting(window), openMonitor: showWindow,
-        hide: () => settings.setFloat(false), trouble: reportBackgroundTrouble,
+        hide: () => toggleFloat(false), failed: dropFloat, trouble: reportBackgroundTrouble,
       })
       const bar = floatBar
-      tray.attachFloat({ shown: () => bar.shown, toggle: on => settings.setFloat(on), waiting: count => bar.setWaiting(count) })
+      tray.attachFloat({ shown: () => bar.shown, toggle: toggleFloat, waiting: count => bar.setWaiting(count) })
       if (settings.float) showFloat(true)
-    } catch (error) { reportBackgroundTrouble('浮标没建成', error) }
+    } catch (error) { dropFloat(error) }
+    else if (!tray) settings.dropFloat()
     autoloop.start()
     openWindow(!launchHidden)
     void openRecords().catch(error => {

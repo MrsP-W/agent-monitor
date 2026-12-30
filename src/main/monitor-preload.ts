@@ -17,6 +17,7 @@ type Channels = Record<'generationAttention' | 'generationFocus' | 'generationFi
   dispatch?: string
   voice: { listen: string; hearing: string }
   committeeChanged: string
+  settingsChanged: string
   groupFocus: string
 }
 
@@ -51,6 +52,8 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
     lastUsage = undefined
     return updated
   }
+  // 菜单栏、浮标上也能改设置，设置页开着时要跟上。
+  ipcRenderer.on(channels.settingsChanged, () => window.dispatchEvent(new Event('monitor-settings-changed')))
   const settings = channels.generationSettings
   const openSession = channels.openSession
   const chat = channels.chat

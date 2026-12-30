@@ -47,7 +47,10 @@ export function DispatchPage({
   const [tab, setTab] = useState<DispatchTab>(() => {
     // 打开时只有一边能用，就停在那一边：另一边晚一步查到，只多出页签，不把他正在看、正在说的切走。
     if (hasCases !== hasDaily) return hasDaily ? 'daily' : 'cases'
-    return !openCasesOnce && stored(TAB) === 'daily' ? 'daily' : 'cases'
+    if (openCasesOnce) return 'cases'
+    // 左栏的标记只为今日分工亮着时，点进来就停在今日分工。
+    if (dailyNeed && !snapshot?.waiting.length) return 'daily'
+    return stored(TAB) === 'daily' ? 'daily' : 'cases'
   })
   useEffect(() => {
     if (!openCasesOnce) return

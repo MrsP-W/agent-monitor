@@ -13,8 +13,9 @@ const SIZE = { width: BAR.width + PAD.x * 2, height: BAR.height + PAD.y * 2 }
 const EDGE = 16
 const POLL_MS = 1000
 const apps: Record<FloatApp, { name: string; id: string }> = {
-  codex: { name: 'Codex', id: 'com.openai.codex' }, claude: { name: 'Claude', id: 'com.anthropic.claudefordesktop' }, antigravity: { name: 'Antigravity', id: 'com.google.antigravity' },
+  codex: { name: 'ChatGPT（Codex）', id: 'com.openai.codex' }, claude: { name: 'Claude', id: 'com.anthropic.claudefordesktop' }, antigravity: { name: 'Antigravity', id: 'com.google.antigravity' },
 }
+const helperNames: Record<FloatHelper, string> = { codex: 'Codex', antigravity: 'Antigravity' }
 const isApp = (item: unknown): item is FloatApp => typeof item === 'string' && Object.hasOwn(apps, item)
 
 type Point = { x: number; y: number }
@@ -51,6 +52,8 @@ export interface FloatHost {
   /** 设置里开着、应用也没在退出。 */
   wanted: () => boolean
   hide: () => void
+  /** 画面没打开，浮标用不了。 */
+  failed: (error: unknown) => void
   trouble: (...parts: unknown[]) => void
 }
 
@@ -107,7 +110,7 @@ export class FloatBar {
     on('float:menu', item => this.menu(isApp(item) ? item : undefined))
     screen.on('display-metrics-changed', this.place)
     screen.on('display-removed', this.place)
-    void window.loadFile(join(__dirname, 'float.html')).catch(error => this.host.trouble('浮标没打开', error))
+    void window.loadFile(join(__dirname, 'float.html')).catch(error => { if (this.window === window) this.host.failed(error) })
     this.reader.pause()
     void this.poll()
     this.timer = setInterval(() => void this.poll(), POLL_MS)
@@ -129,11 +132,13 @@ export class FloatBar {
     this.send([])
   }
 
-  /** 锁屏、休眠：没飞完的收掉，回来时只对上现在的数。 */
+  /** 锁屏、休眠：没飞完的收掉、图标停住，回来时只对上现在的数。 */
   sleep() {
     this.reader.pause()
-    this.send([], true)
+    this.send([])
   }
+  /** 解锁、唤醒：图标接着呼吸。 */
+  wake() { this.send([]) }
 
   private async poll() {
     if (this.polling) return
@@ -147,11 +152,11 @@ export class FloatBar {
     finally { this.polling = false }
   }
 
-  private send(letters: FloatLetter[], stop = false) {
+  private send(letters: FloatLetter[]) {
     const window = this.window
     if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return
     const at = this.position()
-    window.webContents.send('float:view', { work: this.work, waiting: this.waiting, letters, room: roomBeside(at, this.areaAt(at)), ...(stop && { stop }) })
+    window.webContents.send('float:view', { work: this.work, waiting: this.waiting, letters, room: roomBeside(at, this.areaAt(at)), ...(!this.host.awake() && { stop: true }) })
   }
 
   private position(): Point {
@@ -205,7 +210,7 @@ export class FloatBar {
     const jobs = this.reader.jobs.filter(job => job.helper === item), rows: Electron.MenuItemConstructorOptions[] = []
     if (item === 'claude') {
       if (this.waiting) rows.push({ label: `处理等你的 ${this.waiting} 件事`, click: () => { if (this.window) this.host.openWaiting(this.window) } })
-    } else if (item) rows.push({ label: jobs.length ? `${apps[item].name} 正在做 ${jobs.length} 件` : `${apps[item].name} 手上没有活`, enabled: false },
+    } else if (item) rows.push({ label: jobs.length ? `${helperNames[item]} 正在做 ${jobs.length} 件` : `${helperNames[item]} 手上没有活`, enabled: false },
       ...jobs.map(job => ({ label: `${job.title.replaceAll('&', '&&')} · ${jobMinutes(job.startedAt, Date.now())}`, enabled: false })))
     if (rows.length) rows.push({ type: 'separator' })
     this.popup(Menu.buildFromTemplate([...rows, { label: '打开监控台', click: this.host.openMonitor }, { label: '隐藏浮标', click: this.host.hide }]))

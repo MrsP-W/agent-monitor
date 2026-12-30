@@ -127,7 +127,7 @@ def check(bundle):
     inventory = json.loads((source / 'tests/fixtures/monitor-ipc.json').read_text())
     channels = set(inventory['requests'])
     events = set(inventory['events'])
-    require((len(channels), len(events)) == (21, 11), 'IPC 清单应包含 21 个请求和 11 个推送')
+    require((len(channels), len(events)) == (21, 12), 'IPC 清单应包含 21 个请求和 12 个推送')
     require(tuple(len(set(inventory[key])) for key in ('committeeActions', 'projectActions', 'dailyActions', 'roomActions')) == (22, 5, 3, 0),
             '调度应保留 22 个委员会动作、5 个项目动作、3 个今日分工动作，移除全部群聊动作')
     check_model_schemas(app / 'model-schemas.json')

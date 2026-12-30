@@ -57,7 +57,12 @@ export class DispatchUsageReader {
 
   private async query(now: number, controller: AbortController): Promise<DispatchUsage | null | undefined> {
     const home = await realpath(this.home)
-    const root = join(home, 'agent-tools/codex-home')
+    const place = join(home, 'agent-tools/codex-home')
+    // 登记时记的是真实位置，这个目录是链接时也要对得上。
+    const root = await realpath(place).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return place
+      throw error
+    })
     const grant = this.grants().find(item => item.path === root)
     if (!grant) return null
     // 换成了别的目录时不读，也不沿用旧数；设置页会请用户重新选。
@@ -98,12 +103,11 @@ export function addDispatchUsage(codex: LocalUsage, extra: DispatchUsage | null 
   const { tokens, cost, daily } = codex
   const days = new Map(daily?.map(day => [day.dayKey, day]))
   const plus = (one: number | undefined, other: number | undefined) => one === undefined ? other : one + (other ?? 0)
-  // 快照那天只有用量或只有金额时，缺的那项只剩派活的数。
-  let partial = false
+  // 有哪天只有用量或只有金额，合计就少了一块。
+  const partial = [...daily ?? [], ...extra.daily].some(day => day.tokens === undefined || day.costUSD === undefined)
   for (const day of extra.daily) {
     const base = days.get(day.dayKey)
     const tokens = plus(base?.tokens, day.tokens), costUSD = plus(base?.costUSD, day.costUSD)
-    if (base && (base.tokens === undefined || base.costUSD === undefined)) partial = true
     days.set(day.dayKey, { dayKey: day.dayKey, ...(tokens !== undefined && { tokens }), ...(costUSD !== undefined && { costUSD }) })
   }
   const today = dayKeyOf(new Date(now))
@@ -115,5 +119,6 @@ export function addDispatchUsage(codex: LocalUsage, extra: DispatchUsage | null 
   return { ...codex, ...(incomplete && { incomplete: true }),
     ...(tokens !== undefined && { tokens: current ? tokens + extra.tokens : sum('tokens') }),
     ...(recent.length > 0 && { daily: recent }),
-    ...(cost?.scope === 'last30days' && { cost: { ...cost, amount: current ? cost.amount + (extra.costUSD ?? 0) : sum('costUSD') } }) }
+    ...(cost?.scope === 'last30days' && { cost: { ...cost, amount: current ? cost.amount + (extra.costUSD ?? 0) : sum('costUSD') } }),
+    ...(cost?.scope === 'today' && { cost: { ...cost, amount: cost.amount + (extra.daily.find(day => day.dayKey === cost.dayKey)?.costUSD ?? 0) } }) }
 }

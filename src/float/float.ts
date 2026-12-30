@@ -4,7 +4,7 @@ const bridge = (window as unknown as { floatBar: FloatBridge }).floatBar
 const bar = document.querySelector<HTMLElement>('.bar')!
 const icon = (name: string) => bar.querySelector<HTMLElement>(`[data-item="${name}"]`)!
 const helpers = ['codex', 'antigravity'] as const
-const names = { codex: 'Codex', antigravity: 'Antigravity' }
+const names = { codex: 'ChatGPT（Codex）', antigravity: 'Antigravity' }
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
 /** 前后两封信隔开这么久，看得出是两封。 */
 const GAP_MS = 260
@@ -69,14 +69,20 @@ async function post(letter: FloatLetter) {
   // 收掉动画会让它中断，不算出错。
   if (mine === round) await fly(letter).catch(() => {})
 }
+/** 没飞完的、还在排队的和正在弹的都收掉。 */
+function settle() {
+  round++
+  next = 0
+  outgoing.clear()
+  for (const letter of bar.querySelectorAll('.letter')) letter.remove()
+  for (const name of [...helpers, 'claude']) for (const motion of icon(name).firstElementChild!.getAnimations()) if (!(motion instanceof CSSAnimation)) motion.cancel()
+}
+// 开着浮标时改了系统的「减少动态效果」，当场跟上。
+calm.addEventListener('change', () => { if (calm.matches) settle(); paint() })
 bridge.onView(value => {
   view = value
-  if (value.stop) {
-    round++
-    next = 0
-    outgoing.clear()
-    for (const letter of bar.querySelectorAll('.letter')) letter.remove()
-  }
+  bar.classList.toggle('still', value.stop === true)
+  if (value.stop) settle()
   if (!calm.matches) for (const letter of value.letters) {
     const flight = post(letter)
     if (letter.back) continue
@@ -98,7 +104,9 @@ addEventListener('mousemove', event => { if (!held) setInside(onBar(event)) })
 document.addEventListener('mouseleave', () => { if (!held) setInside(false) })
 bar.addEventListener('pointerdown', event => {
   if (event.button !== 0 || event.ctrlKey) return
-  held = { x: event.screenX, y: event.screenY, moved: false, item: (event.target as Element).closest('[data-item="claude"] b.on') ? 'waiting' : itemOf(event) }
+  // 红点正在收起时点到它，不当成点 Claude。
+  const red = (event.target as Element).closest('[data-item="claude"] b')
+  held = { x: event.screenX, y: event.screenY, moved: false, item: red ? red.classList.contains('on') ? 'waiting' : undefined : itemOf(event) }
   bar.setPointerCapture(event.pointerId)
   bridge.drag('start')
 })

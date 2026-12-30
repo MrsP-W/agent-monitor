@@ -187,7 +187,7 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
 
   const valid = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
   assert.equal(handlers.size, require('./monitor-ipc.json').requests.length)
-  assert.equal(require('./monitor-ipc.json').events.length, 11)
+  assert.equal(require('./monitor-ipc.json').events.length, 12)
   // 不关这两样，被巡检的网站能让监控台去访问别的地址，拦请求那里还看不到。
   assert.deepEqual(switches, [['disable-features', 'Reporting,NetworkErrorLogging'], ['disable-quic']])
   const listen = handlers.get('monitor:listen')
