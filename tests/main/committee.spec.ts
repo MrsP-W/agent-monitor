@@ -862,55 +862,40 @@ it('修改途中 Claude 额度用完自动交给 Codex。两家都用完就等�
   expect([stayed.reviseKept, stayed.reviseFailed, stayed.proposal!.version]).toEqual([text, undefined, 3])
 })
 
-it('改版换了问法也认得他选过的那一处；认不出来就空着请他再选，不悄悄换成推荐', async () => {
+it('改版后认不出他选过的那一处，空着请他再选，再改几版也不悄悄换成推荐', async () => {
   const { c, wait, config, store, start } = await fixture()
   const id = (await c.begin('测试', []))!
   const d = (await wait(id, 'ready')).proposal!.disputes[0]!, mine = d.options[1]!
   expect(await c.pick(id, d.id, mine.id)).toBe(true)
-  const revised = (more: object, second: object = {}) => ({ ...book, changes: ['换了问法'], disputes: [{ ...book.disputes[0]!, ...more, options: [{ ...option, recommended: true }, { ...option, title: '放在网上', days: 3, ...second }] }] })
-  await config({ 修改立项书: revised({ id: d.id, question: '存在哪里' }, { title: mine.title }) })
+  const revised = (...disputes: object[]) => ({ ...book, changes: ['改了'], disputes: disputes.map(more => ({ ...book.disputes[0]!, ...more })) })
+  // 原话没变的认得，带回的编号是错的也不管。
+  await config({ 修改立项书: revised({ id: crypto.randomUUID(), options: [{ ...option, id: mine.id, recommended: true }, { ...option, id: d.options[0]!.id, title: mine.title, days: 3 }] }) })
+  await c.revise(id, '只改工期')
+  expect((await wait(id, item => item.proposal?.version === 2)).picks).toEqual({ [d.id]: mine.id })
+  // 换了问法就不认，两处的编号对调也一样。
+  await config({ 修改立项书: revised({ question: '问法一', id: d.id }, { question: '问法二', id: d.id }) })
   await c.revise(id, '换个问法')
-  const second = await wait(id, item => item.proposal?.version === 2)
-  expect(second.proposal!.disputes[0]).toMatchObject({ id: d.id, question: '存在哪里' })
-  expect(second.picks).toEqual({ [d.id]: mine.id })
-  await config({ 修改立项书: revised({ question: '资料怎么保管' }) })
-  await c.revise(id, '再换')
   const third = await wait(id, item => item.proposal?.version === 3), next = third.proposal!.disputes[0]!
   expect(third.picks).toEqual({})
   const { home } = (await c.read())!
   expect(await c.approve(id, '资料册', home)).toBe(false)
-  // 重开、再改一版，没选的还是空着。
+  // 还欠着没选就又换问法，照样空着。
+  await config({ 修改立项书: revised({ question: '问法三', id: next.id }) })
+  await c.revise(id, '再换')
+  expect((await wait(id, item => item.proposal?.version === 4)).picks).toEqual({})
+  // 重开、问法不变再改一版，还是空着。
   await c.shutdown()
   const again = start()
   expect((await wait(id, 'ready', again)).picks).toEqual({})
   await again.revise(id, '只改工期')
-  expect((await wait(id, item => item.proposal?.version === 4, again)).picks).toEqual({})
-  expect(await again.pick(id, next.id, next.options[1]!.id)).toBe(true)
+  const last = await wait(id, item => item.proposal?.version === 5, again), open = last.proposal!.disputes[0]!
+  expect(last.picks).toEqual({})
+  expect(await again.pick(id, open.id, open.options[1]!.id)).toBe(true)
   await again.shutdown()
   // 退回旧版选过再升级：旧版不记谁选的，不是推荐的就是他选的。
   const path = join(store, id, 'case.json')
   await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), chosen: [] }))
-  expect((await wait(id, 'ready', start())).picks).toEqual({ [next.id]: next.options[1]!.id })
-})
-
-it('助手带回的编号重复、填错：认原话，不会把他选的换成另一个，费用不变', async () => {
-  const { c, wait, config } = await fixture()
-  const id = (await c.begin('测试', []))!
-  const d = (await wait(id, 'ready')).proposal!.disputes[0]!, [, mine] = d.options
-  expect(await c.pick(id, d.id, mine!.id)).toBe(true)
-  const local = { ...option, id: mine!.id, recommended: true }, online = { ...option, title: '在线', days: 3, id: mine!.id }
-  const revise = async (version: number, disputes: object[]) => {
-    await config({ 修改立项书: { ...book, changes: ['改了'], disputes } })
-    expect(await c.revise(id, '改一下')).toBe(true)
-    const item = await wait(id, x => x.proposal?.version === version)
-    return item.proposal!.disputes.map(one => one.options.find(o => o.id === item.picks[one.id])?.title)
-  }
-  const first = book.disputes[0]!
-  // 选法的编号重复、两处分歧的编号重复、编号被别的分歧拿走，都认原话。
-  expect(await revise(2, [{ ...first, id: d.id, options: [local, online] }])).toEqual(['在线'])
-  expect(await revise(3, [{ ...first, question: '谁来维护', id: d.id, options: [local, online] }, { ...first, id: d.id, options: [local, online] }])).toEqual(['本地', '在线'])
-  // 两处都带着同一个编号，原话又都变了：说不清是哪一处，都空着请他再选。
-  expect(await revise(4, [{ ...first, question: '问法一', id: d.id, options: [local, online] }, { ...first, question: '问法二', id: d.id, options: [local, online] }])).toEqual([undefined, undefined])
+  expect((await wait(id, 'ready', start())).picks).toEqual({ [open.id]: open.options[1]!.id })
 })
 
 it('修改时谁有额度谁来改，已知用完的不叫', async () => {

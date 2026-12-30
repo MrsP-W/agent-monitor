@@ -163,22 +163,18 @@ export function changeBot({ bots, spares }: Proposal, kind: unknown, change: unk
 
 function disputes(value: unknown, reports: Reports, cost: number, milestones: Proposal['milestones'], old?: Proposal): Proposal['disputes'] {
   const seen = new Set<string>(), left = milestones.map(step => step.wait?.days ?? 0)
-  const rows = list(value, 'disputes', 0, 3).map(item => object(item, '分歧'))
-  // 原话一样的就是同一处。换了问法的才看带回来的编号，编号重复、或那一处原话还在的不认。
-  const same = (row: Record<string, unknown>, question: string) => old?.disputes.find(d => d.question === question) ??
-    old?.disputes.find(d => d.id === row.id && rows.filter(one => one.id === row.id).length === 1 && !rows.some(one => typeof one.question === 'string' && one.question.trim() === d.question))
-  const found = rows.map(row => {
-    const question = line(row.question, '分歧问题')
+  const found = list(value, 'disputes', 0, 3).map(item => {
+    const row = object(item, '分歧'), question = line(row.question, '分歧问题')
     check(!seen.has(question), '分歧问题不能重复')
     seen.add(question)
-    const previous = same(row, question)
+    // 分歧和选法都只按原话认，不信助手带回的编号：填错会把他选的换成另一个，费用跟着错。
+    const previous = old?.disputes.find(d => d.question === question)
     const options = list(row.options, '分歧选法', 2, 3).map(entry => {
       const option = object(entry, '选法'), title = line(option.title, '选法标题', 80)
       const by = list(option.by, '主张者', 1, 3).map(agentOf)
       check(new Set(by).size === by.length && by.every(a => reports[a]), '主张者必须参会且不能重复')
       check(option.recommended === undefined || typeof option.recommended === 'boolean', 'recommended 应为布尔值')
       const wait = amount(option.wait, '选法的 wait', 90)
-      // 选法只按原话认：编号填错会把他选的换成另一个，费用跟着错。
       return { id: previous?.options.find(o => o.title === title)?.id ?? randomUUID(), title, by,
         effect: line(option.effect, '选法影响'), days: amount(option.days, '选法的 days', 30, 1), cost: amount(option.cost, '选法的 cost', 10000),
         wait, ...(wait && { waitFor: line(option.waitFor, '选法的 waitFor', 40) }),

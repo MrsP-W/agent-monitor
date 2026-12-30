@@ -135,7 +135,8 @@ function shortage(item: Saved, missing: Agent[], now: number) {
 function fillPicks(item: Saved, old?: Saved['proposal']) {
   const disputes = item.proposal?.disputes ?? [], own = item.chosen ?? Object.keys(item.picks)
   const chosen = own.filter(id => disputes.some(d => d.id === id && d.options.some(option => option.id === item.picks[id])))
-  const lost = own.some(id => !disputes.some(d => d.id === id))
+  // 上一版还欠着没选的也算：再改一版不能就当他选过了。
+  const lost = own.some(id => !disputes.some(d => d.id === id)) || old?.disputes.some(d => !item.picks[d.id])
   item.picks = Object.fromEntries(disputes.flatMap(({ id, options }) => {
     const known = old?.disputes.some(d => d.id === id)
     if (!chosen.includes(id) && (own.includes(id) || (known ? !item.picks[id] : old && lost))) return []
