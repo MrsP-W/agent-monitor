@@ -1741,9 +1741,13 @@ it('备份取回的旧版记录还停在起草那一步，也等他点继续', a
   expect(await wait(id, 'scoping', next)).toMatchObject({ paused: true, trouble: true })
   await next.tick()
   expect(await calls('独立评估')).toHaveLength(before)
-  await chmod(path, 0)
+  // 列不出目录、读不出那一份，都中止恢复，不当成没有。
+  await chmod(store, 0)
   await expect(quietDown(home, home)).rejects.toMatchObject({ code: 'EACCES' })
-  await chmod(path, 0o600)
+  await chmod(store, 0o700)
+  await rm(path)
+  await mkdir(path)
+  await expect(quietDown(home, home)).rejects.toMatchObject({ code: 'EISDIR' })
 })
 
 it('备份取回的调研停住，手动继续也不连接助手', async () => {
