@@ -12,8 +12,10 @@ const familyKey = (family: DailyFamily) => family === 'antigravity' ? 'ag' : fam
 function hint(family: DailyFamily, mode: DailyMode, plan: DailyPlan, fresh: boolean, t: WorkbenchText): string | null {
   if (mode === 'normal') return null
   if (mode === 'main') {
-    const line = plan.agents[family === 'antigravity' ? 'gemini' : family].plan?.line
-    return !fresh || line === undefined ? t('daily.modeHint.mainPlain') : t('daily.modeHint.main', { line })
+    // Antigravity 有两份额度，你给它们定得不一样时不写一个数。
+    const lines = new Set((family === 'antigravity' ? ['gemini', 'opus'] as const : [family]).flatMap(agent => plan.agents[agent].plan?.line ?? []))
+    const [line] = lines
+    return !fresh || line === undefined || lines.size > 1 ? t('daily.modeHint.mainPlain') : t('daily.modeHint.main', { line })
   }
   if (mode === 'less') return t(family === 'claude' ? 'daily.modeHint.lessClaude' : 'daily.modeHint.less')
   return t(family === 'codex' ? 'daily.modeHint.offCodex' : 'daily.modeHint.off')
@@ -62,7 +64,7 @@ function Row({ family, choice, plan, now, fresh, disabled, onArrange, t }: {
     setCustom(null)
     if (next === mode) return
     // 换一种用法，时间照旧；从照常改过来的，默认到明早 9 点。
-    onArrange(family, next === 'normal' ? { mode: next, until: null, reset: false } : on ? { ...choice, mode: next } : { mode: next, until: morning, reset: false })
+    onArrange(family, next === 'normal' ? { mode: next, until: null, reset: false } : on && until !== null && until * 1000 > Date.now() ? { ...choice, mode: next } : { mode: next, until: morning, reset: false })
   }
   const setUntil = (value: string) => {
     if (value === 'custom') { setCustom(localInput(until ?? morning)); return }

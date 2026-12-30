@@ -417,7 +417,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
             <h2 className={css.heading}>{t('daily.section.who')}</h2>
             <div className={css.who} data-daily-agent="claude">
               <span className={css.name}><i className={css.swatch} aria-hidden="true" />{t('daily.family.claude')}</span>
-              <p>{t('daily.who.claude')}</p>
+              <p>{t(modeOf('claude') === 'less' ? 'daily.who.claudeLess' : 'daily.who.claude')}</p>
             </div>
             {codexKinds.length > 0 && (
               <div className={css.who} data-daily-agent="codex">

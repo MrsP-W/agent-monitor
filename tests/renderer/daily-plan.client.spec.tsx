@@ -73,7 +73,7 @@ it('没同意时点同意，先显示已经生效且隐藏操作按钮，读完�
     .mockResolvedValueOnce(initial)
     .mockImplementationOnce(() => nextRead.promise)
   const agree = vi.fn<DailyBridge['agree']>().mockResolvedValueOnce({ ok: true })
-  const need = vi.fn(async () => true), daily: DailyBridge = { need, read, agree }
+  const need = vi.fn(async () => true), daily: DailyBridge = { arrange: async () => null, need, read, agree }
   await act(async () => { render(<DailyPlan daily={daily} t={t} />) })
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t('daily.title.need'))
 
@@ -97,7 +97,7 @@ it('同意成功后重读失败，转为暂时读不到额度，不再显示等�
   const initial = makePlan({ agreed: false })
   const read = vi.fn<DailyBridge['read']>().mockResolvedValueOnce(initial).mockResolvedValueOnce(null)
   const agree = vi.fn<DailyBridge['agree']>().mockResolvedValueOnce({ ok: true })
-  const daily: DailyBridge = { need: async () => true, read, agree }
+  const daily: DailyBridge = { arrange: async () => null, need: async () => true, read, agree }
   await act(async () => { render(<DailyPlan daily={daily} t={t} />) })
 
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('daily.btn.agree') })) })
@@ -127,7 +127,7 @@ it('调整时只提交改过的几家；未改项跟随后台刷新；一家都�
     .mockResolvedValueOnce(refreshed)
     .mockResolvedValueOnce(afterAgree)
   const agree = vi.fn<DailyBridge['agree']>().mockResolvedValue({ ok: true })
-  const daily: DailyBridge = { need: async () => false, read, agree }
+  const daily: DailyBridge = { arrange: async () => null, need: async () => false, read, agree }
   await act(async () => { render(<DailyPlan daily={daily} t={t} />) })
 
   // 进入调整但一家都没改，点「就按这个」等同「不改了」，不发请求。
@@ -157,7 +157,7 @@ it('同意返回 ok:false 时重新读取并提示计划刚更新过', async () 
   const second = makePlan({ id: 'a1b2', agreed: false })
   const read = vi.fn<DailyBridge['read']>().mockResolvedValueOnce(first).mockResolvedValueOnce(second)
   const agree = vi.fn<DailyBridge['agree']>().mockResolvedValueOnce({ ok: false })
-  const daily: DailyBridge = { need: async () => true, read, agree }
+  const daily: DailyBridge = { arrange: async () => null, need: async () => true, read, agree }
   await act(async () => { render(<DailyPlan daily={daily} t={t} />) })
 
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('daily.btn.agree') })) })
@@ -176,7 +176,7 @@ it('提交前发起的旧读取晚于提交成功返回时被丢弃；提交途�
     .mockImplementationOnce(() => stalePending.promise)
     .mockResolvedValue(fresh)
   const agree = vi.fn<DailyBridge['agree']>().mockImplementationOnce(() => agreePending.promise)
-  const need = vi.fn(async () => true), daily: DailyBridge = { need, read, agree }
+  const need = vi.fn(async () => true), daily: DailyBridge = { arrange: async () => null, need, read, agree }
 
   const view = render(<DailyPlan daily={daily} t={t} />)
   await act(async () => {})
@@ -217,7 +217,7 @@ it('旧内容提示用 plan.at、刚好 7 天后写下周几、调整中写快�
     },
   })
   const read = vi.fn<DailyBridge['read']>().mockResolvedValueOnce(plan).mockResolvedValueOnce(null)
-  const daily: DailyBridge = { need: async () => true, read, agree: async () => null }
+  const daily: DailyBridge = { arrange: async () => null, need: async () => true, read, agree: async () => null }
   await act(async () => { render(<DailyPlan daily={daily} t={t} />) })
 
   // 刚好 7 天后的 2027-01-05（周二）应显示「下周二 08:27」。
@@ -262,7 +262,7 @@ it('一家到线时的标题、换人说明和换回时间只按实际改派的�
       { kind: '常规', home: 'gemini', now: 'gemini', after: 'codex' },
     ],
   })
-  const dailyMoved: DailyBridge = { need: async () => false, read: async () => movedPlan, agree: async () => null }
+  const dailyMoved: DailyBridge = { arrange: async () => null, need: async () => false, read: async () => movedPlan, agree: async () => null }
   await act(async () => { render(<DailyPlan daily={dailyMoved} t={t} />) })
   const topSummary = screen.getByRole('heading', { level: 1 }).nextElementSibling!.textContent!
   expect(topSummary).toContain('要反复测才能查清的问题由 Claude 自己做')
@@ -282,7 +282,7 @@ it('一家到线时的标题、换人说明和换回时间只按实际改派的�
       { kind: '审查', home: 'codex', now: 'codex', after: 'codex' },
     ],
   })
-  const dailyStay: DailyBridge = { need: async () => false, read: async () => stayPlan, agree: async () => null }
+  const dailyStay: DailyBridge = { arrange: async () => null, need: async () => false, read: async () => stayPlan, agree: async () => null }
   await act(async () => { render(<DailyPlan daily={dailyStay} t={t} />) })
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Codex今天的用完了')
   expect(screen.getByRole('heading', { level: 1 }).textContent).not.toContain('活已改派')
@@ -295,7 +295,7 @@ it('need 为 null 时没有页签；仅今日分工可用时仍显示调度入�
   cleanup()
 
   // 仅今日分工可用（立项返回 null）时，调度入口仍显示，读屏为「调度，今日分工等你处理」，进去直接看今日分工无页签。
-  const dailyOnly: DailyBridge = { need: async () => true, read: async () => makePlan(), agree: async () => null }
+  const dailyOnly: DailyBridge = { arrange: async () => null, need: async () => true, read: async () => makePlan(), agree: async () => null }
   const dispatchOnly = {
     onHearing: () => () => {},
     roles: async () => null,
@@ -316,7 +316,7 @@ it('need 为 null 时没有页签；仅今日分工可用时仍显示调度入�
   // 两者都可用时：记住上次停在「今日分工」；点左上「等你处理」或系统提醒一次性切到立项并消费掉，之后平时点「调度」恢复「今日分工」。
   let focus = (_key: string) => {}
   const snapWithWaiting: CommitteeSnapshot = { ...snapshot, cases: [makeCase('问', '小区拼车', 'asking')], waiting: ['问'] }
-  const dailyBoth: DailyBridge = { need: async () => false, read: async () => makePlan({ agreed: true }), agree: async () => null }
+  const dailyBoth: DailyBridge = { arrange: async () => null, need: async () => false, read: async () => makePlan({ agreed: true }), agree: async () => null }
   const dispatchBoth = {
     onHearing: () => () => {},
     roles: async () => null,
@@ -386,7 +386,7 @@ it('切走页签、偶尔没问到都不丢正在调的数；过期的计划不�
   const need = vi.fn<DailyBridge['need']>().mockResolvedValueOnce(false).mockResolvedValue(null)
   const plan = makePlan({ agreed: true, end: Math.floor(Date.now() / 1000) + 600 })
   const read = vi.fn<DailyBridge['read']>().mockResolvedValueOnce(plan).mockResolvedValueOnce(plan).mockResolvedValue(null)
-  const daily: DailyBridge = { need, read, agree: async () => null }, store = dailyStore(daily)
+  const daily: DailyBridge = { arrange: async () => null, need, read, agree: async () => null }, store = dailyStore(daily)
   await act(async () => { await store.recheck() })
   const view = render(<DailyPlan daily={daily} t={t} />)
   await act(async () => {})
@@ -410,7 +410,7 @@ it('四家都到线只说停派；都读不到时不能提交正在调的数', a
   const each = (change: object) => Object.fromEntries(Object.entries(base.agents).map(([name, item]) => [name, { ...item, ...change }])) as DailyPlanData['agents']
   const stopped = { ...base, agents: each({ hit: true }) }, unread = { ...base, agents: each({ left: null }) }
   const read = vi.fn<DailyBridge['read']>().mockResolvedValueOnce(stopped).mockResolvedValueOnce(unread)
-  const daily: DailyBridge = { need: async () => true, read, agree: async () => null }
+  const daily: DailyBridge = { arrange: async () => null, need: async () => true, read, agree: async () => null }
   render(<DailyPlan daily={daily} t={t} />)
   await act(async () => {})
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t('daily.title.allHit'))
@@ -431,7 +431,7 @@ it('偶尔缺一家的线或缺编号，正在调的数还在；换了计划也�
   const read = vi.fn<DailyBridge['read']>().mockResolvedValueOnce(plan).mockResolvedValueOnce(noCodex).mockResolvedValueOnce({ ...plan, id: null })
     .mockResolvedValueOnce(plan).mockImplementationOnce(() => pending.promise).mockResolvedValue(other)
   const agree = vi.fn<DailyBridge['agree']>().mockResolvedValue({ ok: false })
-  const daily: DailyBridge = { need: async () => false, read, agree }, store = dailyStore(daily)
+  const daily: DailyBridge = { arrange: async () => null, need: async () => false, read, agree }, store = dailyStore(daily)
   render(<DailyPlan daily={daily} t={t} />)
   await act(async () => {})
   fireEvent.click(screen.getByRole('button', { name: t('daily.btn.edit') }))
@@ -577,4 +577,22 @@ it('停用的那家不算在内：其余都到线就算全到线', async () => {
   for (const agent of ['claude', 'gemini', 'opus'] as const) plan.agents[agent] = { ...plan.agents[agent], hit: true }
   await showModes(plan)
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t('daily.title.allHit'))
+})
+
+it('换了安排但没读到额度：页面留着，还能接着改', async () => {
+  const { read } = await showModes(makePlan({ agreed: true, modes: plain }))
+  read.mockResolvedValue(null)
+  await act(async () => { fireEvent.click(row('codex').getByRole('button', { name: t('daily.mode.off') })) })
+  const normalButton = row('codex').getByRole<HTMLButtonElement>('button', { name: t('daily.mode.normal') })
+  expect(normalButton.disabled).toBe(false)
+  expect(row('codex').getByRole('button', { name: t('daily.mode.off') }).getAttribute('aria-pressed')).toBe('true')
+})
+
+it('安排到点了，例行检查时重新读一次', async () => {
+  const plan = makePlan({ agreed: true, modes: { ...plain, codex: { mode: 'off', until: nowSec - 1, reset: false } } })
+  const read = vi.fn<DailyBridge['read']>().mockResolvedValueOnce(plan).mockResolvedValue(makePlan({ agreed: true, modes: plain }))
+  const daily: DailyBridge = { arrange: async () => null, need: async () => false, read, agree: async () => null }
+  await act(async () => { render(<DailyPlan daily={daily} t={t} />) })
+  await act(async () => { await dailyStore(daily).recheck() })
+  expect(row('codex').getByRole('button', { name: t('daily.mode.normal') }).getAttribute('aria-pressed')).toBe('true')
 })

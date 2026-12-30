@@ -130,6 +130,7 @@ export const dailyPlanZh = {
   'daily.step.advice': '建议 {n}%',
 
   'daily.who.claude': '拆任务、做新页面、写文案、核对和验收、和你沟通',
+  'daily.who.claudeLess': '拆任务、核对和验收、和你沟通',
   'daily.who.nowPrefix': '现在：{text}',
   'daily.who.afterPrefix': '用完后：{text}',
   'daily.who.noChange': '用完后也不换人',

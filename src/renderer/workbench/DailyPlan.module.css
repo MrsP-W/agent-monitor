@@ -189,7 +189,7 @@
   border-left: 0;
 }
 
-.wrap .seg button:hover:not(:disabled) {
+.wrap .seg button:hover:not(:disabled, [aria-pressed='true']) {
   background: color-mix(in srgb, var(--s-ink) 7%, transparent);
 }
 

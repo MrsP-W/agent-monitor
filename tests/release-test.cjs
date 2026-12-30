@@ -686,6 +686,7 @@ test('包版本和使用文档中的当前版本及成品路径与 version 一�
   const guide = read('使用说明.md')
   assert.ok(guide.includes('当前版本为 ' + version + '。'))
   assert.ok(guide.includes('工程目录 → out → ' + version + '”'))
+  assert.ok(read('.github/ISSUE_TEMPLATE/bug_report.yml').includes('placeholder: "' + version + '"'), '缺陷报告模板里的版本号也要一起改')
 })
 
 test('通用发布步骤从 version 定位新成品', () => {

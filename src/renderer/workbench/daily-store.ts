@@ -24,6 +24,8 @@ export class DailyStore {
   /** 早于这个序号的读取都是提交之前或更旧的，结果不用。 */
   private oldest = 0
   private viewers = 0
+  /** 刚换过安排：这次没读到额度也留着页面，好接着改。 */
+  private arranging = false
 
   constructor(private readonly bridge: DailyBridge) {}
 
@@ -52,7 +54,8 @@ export class DailyStore {
     const changed = need !== null && this.state.need !== null && need !== this.state.need
     if (need !== null && need !== this.state.need) this.set({ need })
     // 对话里同意了、三家都到线了或计划过期了，开着的页面跟着更新。
-    const expired = this.expire()
+    const over = Object.values(this.state.plan?.modes ?? {}).some(({ until }) => until !== null && until * 1000 <= Date.now())
+    const expired = this.expire() || over // 停用这类安排到点了，也要换成新的
     if (this.viewers > 0 && this.state.phase === 'idle' && (changed || expired)) void this.load()
   }
 
@@ -75,10 +78,11 @@ export class DailyStore {
     const next = read && read.end * 1000 > Date.now() && (read.id !== null || !editing) ? read : null, refreshed = phase === 'refreshing' && { phase: 'idle' as const }
     if (!next) {
       // 刚提交过的，旧内容还写着等他同意，不能留。
-      this.set({ loading: false, readError: true, ...refreshed, ...(refreshed && { plan: null }) })
+      this.set({ loading: false, readError: true, ...refreshed, ...(refreshed && !this.arranging && { plan: null }) })
       return
     }
     this.oldest = seq
+    this.arranging = false
     // 换了计划也留着他调的数，只提醒他看一眼：恢复一家的读数也会换编号，不能因此清掉。
     const moved = editing !== null && next.id !== plan?.id
     this.set({ plan: next, loading: false, readError: false, ...refreshed,
@@ -104,7 +108,10 @@ export class DailyStore {
     this.oldest = this.readSeq + 1
     const current = this.state.plan
     if (!result?.ok || !current) this.set({ phase: 'idle', feedback: 'failed' })
-    else this.set({ phase: 'refreshing', plan: arranged(current, family, choice) })
+    else {
+      this.arranging = true
+      this.set({ phase: 'refreshing', plan: arranged(current, family, choice) })
+    }
     await this.load()
     void this.recheck()
   }
@@ -121,6 +128,7 @@ export class DailyStore {
     const result = await this.bridge.agree(plan.id, lines).catch(() => null)
     if (!result) { this.set({ phase: 'idle', feedback: 'failed' }); return }
     this.oldest = this.readSeq + 1
+    this.arranging = false
     // 没认的那份已经作废，不能留着再点；认了的先换成刚定的线，额度随后重读。
     this.set(result.ok ? { phase: 'refreshing', plan: applied(plan, lines), editing: null, feedback: null }
       : { phase: 'idle', plan: null, loading: true, feedback: 'stale' })
