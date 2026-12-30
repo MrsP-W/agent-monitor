@@ -5,7 +5,7 @@ import type { AutoloopAnswerResult, AutoloopBridge, AutoloopCard, AutoloopSnapsh
 export type { AutoloopBridge, AutoloopCard } from './monitor/model.ts'
 import { focusWithoutRing } from '../primitives/focus.ts'
 import { useModalLayer } from '../primitives/useModalLayer.ts'
-import { useAppear } from '../motion.ts'
+import { useAppear, bringIntoView } from '../motion.ts'
 import css from './Autoloop.module.css'
 
 type Text = (key: WorkbenchKey, params?: Record<string, unknown>) => string
@@ -183,7 +183,7 @@ export function RequestCard({ card, t, state, focused, origin }: {
 }) {
   const text = state.answerDrafts[cardKey(card)] ?? ''
   const root = useRef<HTMLElement>(null)
-  useLayoutEffect(() => { if (focused !== undefined) root.current?.scrollIntoView?.({ block: 'nearest' }) }, [focused])
+  useEffect(() => { if (focused !== undefined) bringIntoView(root.current) }, [focused])
   const record = state.records[cardKey(card)]
   const outcome = record?.outcome
   const pending = state.current.has(cardKey(card))

@@ -91,3 +91,8 @@ it('会话详情里的对话留在自己的格子里：脱离格子只许写给�
   expect(loose, '.conversation 在会话详情里也用；写成绝对定位要限定在 `.board >` 下面，不然会盖住返回按钮和文件清单').toEqual([])
   expect(css).toContain('.board > :is(.conversation, .eventCard) { position: absolute;')
 })
+
+it('滚到某一处只走 bringIntoView', () => {
+  const direct = packageFiles(name => /\.tsx?$/u.test(name)).filter(path => !path.endsWith('src/renderer/motion.ts') && read(path).includes('scrollIntoView'))
+  expect(direct, '改用 motion.ts 的 bringIntoView：直接滚的话，外面正在展开时等于没滚，要看的那一条露不出来').toEqual([])
+})

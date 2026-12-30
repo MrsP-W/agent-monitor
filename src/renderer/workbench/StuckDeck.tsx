@@ -18,7 +18,7 @@ import { splitCodexReply } from './monitor/fold.ts'
 import { safeToolText } from './monitor/tool-text.ts'
 import type { StuckPoint } from './monitor/stuck.ts'
 import { dismiss } from './monitor/dismissed.ts'
-import { Appear, useAppear } from '../motion.ts'
+import { Appear, useAppear, bringIntoView } from '../motion.ts'
 import css from './WorkbenchShell.module.css'
 
 export function SourceLabel({ session, t, nameOnly, cwd }: { cwd?: string | undefined; session?: MonitorSession | undefined; t: WorkbenchText; nameOnly?: boolean }) {
@@ -221,7 +221,7 @@ function StuckCard({ point, resume, target, hub, t, now, focused, openSession, p
   useEffect(() => {
     if (focused !== undefined) {
       setAnswer(true)
-      article.current?.scrollIntoView?.({ block: 'nearest' })
+      bringIntoView(article.current)
       if (point.kind === 'native' || point.kind === 'question' || point.kind === 'stopped') article.current?.focus({ preventScroll: true })
     }
   }, [focused, point.kind])

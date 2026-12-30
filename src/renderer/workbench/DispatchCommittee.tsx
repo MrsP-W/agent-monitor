@@ -13,7 +13,7 @@ import { agentKeys, clockText, dispatchAgents, firstSentence, keepEffort, spanTe
 import { isComposing, isEscape } from './monitor/keys.ts'
 import { noteGone, joinOld, keepNotes, noteChanged, noteFailed, noteMoved, useNotes, wordOf, wordsOf } from './monitor/notes.ts'
 import css from './DispatchPage.module.css'
-import { stretch, useAppear } from '../motion.ts'
+import { stretch, useAppear, bringIntoView } from '../motion.ts'
 import own from './DispatchCommittee.module.css'
 
 type Waiting = { local: string; name: string; file?: GroupFile }
@@ -73,7 +73,7 @@ keepNotes('revise', {
 export function resetCommitteeMemory(draft = '') { setShown({ confirming: false }); memory.unsent = new Map(); handing.clear(); handed.clear(); idea = { draft, files: [], again: [], sending: false, mic: 'off' } }
 /** 点了底下「还有几样没做」：滚到第一处还没做的，光标也放过去。 */
 function goTo(target: HTMLElement | null | undefined) {
-  target?.scrollIntoView?.({ block: 'center' })
+  bringIntoView(target, 'center')
   target?.focus({ preventScroll: true })
 }
 
@@ -432,7 +432,7 @@ const Points = ({ text }: { text: string }) => <ol className={own.points}>{point
 /** 查到的资料：按 Markdown 排，来源可以点开。收着时用键盘走到了看不见的链接，就整段展开。 */
 function Report({ text, t }: { text: string; t: WorkbenchText }) {
   const { open, setOpen, cut, box, id, more } = useFold<HTMLDivElement>(text, t)
-  const show = () => { flushSync(() => setOpen(true)); document.activeElement?.scrollIntoView({ block: 'nearest' }) }
+  const show = () => { flushSync(() => setOpen(true)); bringIntoView(document.activeElement) }
   return <><div ref={box} id={id} className={own.report} data-fold={open ? undefined : ''} data-cut={cut && !open ? '' : undefined} onKeyUp={event => { if (event.key === 'Tab' && cut && !open) { event.currentTarget.scrollTop = 0; show() } }} onScroll={event => { if (!open && event.target === event.currentTarget) { event.currentTarget.scrollTop = 0; show() } }}><Markdown text={text} links /></div>{more}</>
 }
 

@@ -8,24 +8,34 @@ export const motion = { react: 140, appear: 220, move: 320, ease: 'cubic-bezier(
 /** 现在能不能动：窗口在前面，系统也没要求减少动态效果。读不到系统设置时当作不能动。 */
 export const canMove = () => foregroundSnapshot() && window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches === true
 
-const playing = new Set<Animation>()
+const playing = new Map<Animation, Element>()
 let crossing: ViewTransition | undefined
 /** 除样式过渡以外，界面上的动画都从这里播。播完、中途停下都会走到 done。 */
 function play(node: Element, frames: Keyframe[], duration: number, more?: KeyframeAnimationOptions, done?: () => void) {
   const animation = node.animate(frames, { duration, easing: motion.out, ...more })
-  playing.add(animation)
+  playing.set(animation, node)
   void animation.finished.catch(() => {}).then(() => { playing.delete(animation); done?.() })
   return animation
 }
 /** 播到一半窗口去了后面，或者系统改成减少动态效果：当场停在最后的样子，回来也不接着播。 */
 function settle() {
   if (canMove()) return
-  for (const animation of playing) animation.cancel()
+  for (const animation of playing.keys()) animation.cancel()
   crossing?.skipTransition()
 }
 if (typeof window !== 'undefined') {
   subscribeForeground(settle)
   window.matchMedia?.('(prefers-reduced-motion: no-preference)').addEventListener?.('change', settle)
+}
+
+/**
+ * 滚到看得见的地方。外面正在展开的先当场到位：展开到一半高度不对，也不让滚，这时滚等于没滚。
+ * 要在展开它的那次更新之后调用（useEffect），早了外面还没开始播。
+ */
+export function bringIntoView(node: Element | null | undefined, block: ScrollLogicalPosition = 'nearest') {
+  if (!node) return
+  for (const [animation, target] of playing) if (target !== node && target.contains(node)) animation.cancel()
+  node.scrollIntoView?.({ block })
 }
 
 /**

@@ -42,7 +42,7 @@ import {
 import { InstallLink } from './InstallLink.tsx'
 import { UsageRail } from './UsageRail.tsx'
 import { PaneSplit } from './PaneSplit.tsx'
-import { Appear, enter, Glide, leave, stretch, useAppear, useLinger, useSlide } from '../motion.ts'
+import { Appear, bringIntoView, enter, Glide, leave, stretch, useAppear, useLinger, useSlide } from '../motion.ts'
 import { DEFAULT_LAYOUT, fitLayout, readLayout, resizePane, writeLayout, type PaneKey, type PaneLayout } from './monitor/layout.ts'
 import type { ChatBridge } from '../../shared/chat.ts'
 import { isWaiting, OriginalText, StuckDeck, useResume } from './StuckDeck.tsx'
@@ -1515,10 +1515,10 @@ function ConversationPanel({ available, onHold, runningState, catalog, shown, un
     if (!focus || focus.whole || !activeConversation || (!exact && (outside || noTime)) || positioned.current === focus) return
     const el = viewport.current
     const first = el?.querySelector('[data-focus-message="true"]')
-    if (el && first && typeof first.scrollIntoView === 'function') {
+    if (el && first) {
       gliding.current = false
       finishReveal()
-      first.scrollIntoView({ block: 'start' })
+      bringIntoView(first, 'start')
       positioned.current = focus
       const position = readingPosition(el)
       positions.set(focus.sessionId, position)
@@ -1736,7 +1736,7 @@ function ConversationPanel({ available, onHold, runningState, catalog, shown, un
 }
 
 /** 窗口矮时，点开的文件在一屏之外，滚到看得见的地方。 */
-const showPreview = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest' })
+const showPreview = (el: HTMLElement | null) => bringIntoView(el)
 
 const noAnchor = () => false
 
@@ -2080,7 +2080,7 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
     const target = [...el.querySelectorAll<HTMLElement>('[data-workbench-trace]')].find(node => node.dataset.workbenchTrace === selected)
     if (!target) return
     scrolledSequence.current = focus.sequence
-    target.scrollIntoView?.({ block: 'nearest' })
+    bringIntoView(target)
   }, [focus, selected, selectedFound, rows])
   const select = (id: string) => {
     for (const { records } of groups) {
