@@ -57,15 +57,9 @@ export class DispatchUsageReader {
 
   private async query(now: number, controller: AbortController): Promise<DispatchUsage | null | undefined> {
     const home = await realpath(this.home)
-    const place = join(home, 'agent-tools/codex-home')
-    // 登记时记的是真实位置，这个目录是链接时也要对得上。
-    const root = await realpath(place).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return place
-      throw error
-    })
-    const grants = this.grants(), grant = grants.find(item => item.path === root)
-    // 登记过的目录后来换成了通往别处的链接：不读，也不当成没有这一份。
-    if (!grant) return grants.some(item => item.path === place) ? undefined : null
+    const root = join(home, 'agent-tools/codex-home')
+    const grant = this.grants().find(item => item.path === root)
+    if (!grant) return null
     // 换成了别的目录时不读，也不沿用旧数；设置页会请用户重新选。
     if (!await matchesCodexHome(grant)) return undefined
     const usual = await realpath(join(home, '.codex/sessions')).catch((error: NodeJS.ErrnoException) => {
@@ -80,7 +74,7 @@ export class DispatchUsageReader {
       if (controller.signal.aborted) break
       // 不加 --refresh 时，隔一阵没跑过的第一次会交回旧的合计，少掉中间几天。
       const text = await runCommand(command, ['cost', '--provider', 'codex', '--json', '--json-only', '--provider-native-only', '--days', '30', '--refresh'],
-        home, { HOME: home, PATH: '/usr/bin:/bin', CODEX_HOME: grant.path }, controller)
+        home, { HOME: home, PATH: '/usr/bin:/bin', CODEX_HOME: root }, controller)
       // 跑命令时目录可能被换掉，换了就不用这次的数。
       if (text) return await matchesCodexHome(grant) ? parse(text, now) : undefined
       break

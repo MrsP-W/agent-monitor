@@ -215,16 +215,6 @@ it('快照只有当日金额时，也加上派活同一天的', () => {
   expect(merge('2026-12-24')).toEqual(cost)
 })
 
-it('派活目录是链接时，按登记的真实位置认出来', async () => {
-  const { home, root, grants, install, calls, sample } = await setup()
-  await install()
-  await rename(root, join(home, '搬走的'))
-  await symlink(join(home, '搬走的'), root)
-  grants.splice(0, 1, pinCodexHome(await realpath(root)))
-  expect((await sample()).codex).toMatchObject({ tokens: 1600 })
-  expect(await calls()).toEqual([expect.stringContaining(join(home, '搬走的') + ' cost ')])
-})
-
 it('登记过的目录换成指向别处的链接时不读，标明不完整', async () => {
   const { home, root, install, calls, sample } = await setup()
   await install()
