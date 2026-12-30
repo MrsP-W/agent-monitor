@@ -565,6 +565,18 @@ it('可以改到重置后，或自己定时间；过去的时间不能定', asyn
   expect(arrange).toHaveBeenLastCalledWith('codex', { mode: 'main', until: at.getTime() / 1000, reset: false })
 })
 
+it('页面开着跨过早上 6 点，选「今天 9 点」存的还是今天 9 点', async () => {
+  const early = new Date(2027, 0, 6, 5, 59).getTime(), nine = new Date(2027, 0, 6, 9).getTime() / 1000
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(early)
+  try {
+    const { arrange } = await showModes(makePlan({ agreed: true, at: early / 1000, end: early / 1000 + 86_400, modes: { ...plain, codex: { mode: 'off', until: nine + 7200, reset: false } } }))
+    clock.mockReturnValue(early + 120_000)
+    const select = row('codex').getByLabelText(t('daily.until.label', { name: 'Codex' }))
+    await act(async () => { fireEvent.change(select, { target: { value: 'morning' } }) })
+    expect(arrange).toHaveBeenLastCalledWith('codex', { mode: 'off', until: nine, reset: false })
+  } finally { clock.mockRestore() }
+})
+
 it('没改成时说一声，不假装生效', async () => {
   await showModes(makePlan({ agreed: true, modes: plain }), null)
   await act(async () => { fireEvent.click(row('codex').getByRole('button', { name: t('daily.mode.off') })) })

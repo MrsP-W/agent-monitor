@@ -69,7 +69,8 @@ function Row({ family, choice, plan, now, fresh, disabled, onArrange, t }: {
   const setUntil = (value: string) => {
     if (value === 'custom') { setCustom(localInput(until ?? morning)); return }
     setCustom(null)
-    if (value === 'morning') onArrange(family, { mode, until: nextNine(Date.now()), reset: false })
+    // 选项写着几点就存几点；页面开久了、那个点已经过去时，主进程不收，会提示没改成。
+    if (value === 'morning') onArrange(family, { mode, until: morning, reset: false })
     else if (value === 'reset' && reset !== null && reset * 1000 > Date.now()) onArrange(family, { mode, until: reset, reset: true })
   }
   const at = custom ? new Date(custom).getTime() / 1000 : NaN
