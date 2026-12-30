@@ -511,3 +511,70 @@ it('守卫：在 .dispatch 外壳里主按钮、页签和刻度不被通用选�
   expect(dailyCss).not.toMatch(/container:\s*daily/u)
   expect(dailyCss).toMatch(/@container\s+cases\s*\(\s*max-width:\s*699px\s*\)/u)
 })
+
+const normal = { mode: 'normal', until: null, reset: false } as const
+const plain = { claude: normal, codex: normal, antigravity: normal }
+const row = (family: string) => within(document.querySelector<HTMLElement>(`[data-daily-mode][data-daily-agent="${family}"]`)!)
+const showModes = async (plan: DailyPlanData, reply: { ok: boolean } | null = { ok: true }) => {
+  const read = vi.fn<DailyBridge['read']>().mockResolvedValue(plan), arrange = vi.fn<DailyBridge['arrange']>().mockResolvedValue(reply)
+  const daily: DailyBridge = { need: async () => false, read, agree: async () => ({ ok: true }), arrange }
+  await act(async () => { render(<DailyPlan daily={daily} t={t} />) })
+  return { read, arrange }
+}
+
+it('点主力马上生效，默认到明早 9 点；原来的主力让出来，读额度时还能接着点', async () => {
+  const at = nowSec + 3600 * 20
+  const { read, arrange } = await showModes(makePlan({ agreed: true, modes: { ...plain, antigravity: { mode: 'main', until: at, reset: false } } }))
+  const later = deferred<DailyPlanData | null>()
+  read.mockImplementation(() => later.promise)
+  await act(async () => { fireEvent.click(row('codex').getByRole('button', { name: t('daily.mode.main') })) })
+  const [family, choice] = arrange.mock.calls[0]!
+  expect([family, choice.mode, choice.reset, new Date(choice.until! * 1000).getHours()]).toEqual(['codex', 'main', false, 9])
+  expect(row('codex').getByRole('button', { name: t('daily.mode.main') }).getAttribute('aria-pressed')).toBe('true')
+  expect(row('ag').getByRole('button', { name: t('daily.mode.normal') }).getAttribute('aria-pressed')).toBe('true')
+  expect(row('codex').getByText(t('daily.modeHint.mainPlain'))).not.toBeNull() // 新的线还没读到，不写数
+  await act(async () => { fireEvent.click(row('claude').getByRole('button', { name: t('daily.mode.less') })) })
+  expect(arrange).toHaveBeenCalledTimes(2)
+})
+
+it('Claude 没有停用；停用 Codex 时写明哪些活先等着；旧脚本不显示这一块', async () => {
+  await showModes(makePlan({ agreed: true, modes: { ...plain, codex: { mode: 'off', until: nowSec + 7200, reset: false } },
+    kinds: [{ kind: '审查', home: 'codex', now: 'codex', after: 'codex', wait: true }, { kind: '常规', home: 'codex', now: 'gemini', after: 'gemini' }] }))
+  expect(row('claude').queryByRole('button', { name: t('daily.mode.off') })).toBeNull()
+  expect(screen.getByText(t('daily.offState'))).not.toBeNull()
+  expect(screen.getByText(t('daily.who.wait', { kinds: t('daily.kind.审查') }))).not.toBeNull()
+  cleanup()
+  await showModes(makePlan({ agreed: true }))
+  expect(screen.queryByText(t('daily.section.modes'))).toBeNull()
+})
+
+it('可以改到重置后，或自己定时间；过去的时间不能定', async () => {
+  const reset = nowSec + 3600 * 96
+  const { arrange } = await showModes(makePlan({ agreed: true, modes: { ...plain, codex: { mode: 'main', until: nowSec + 7200, reset: false } } }))
+  const until = () => row('codex').getByLabelText(t('daily.until.label', { name: 'Codex' }))
+  await act(async () => { fireEvent.change(until(), { target: { value: 'reset' } }) })
+  expect(arrange).toHaveBeenLastCalledWith('codex', { mode: 'main', until: reset, reset: true })
+  await act(async () => { fireEvent.change(until(), { target: { value: 'custom' } }) })
+  const input = row('codex').getByLabelText(t('daily.until.pick', { name: 'Codex' })), set = () => row('codex').getByRole<HTMLButtonElement>('button', { name: t('daily.until.set') })
+  await act(async () => { fireEvent.change(input, { target: { value: '2020-01-01T09:00' } }) })
+  expect(set().disabled).toBe(true)
+  const at = new Date(Date.now() + 5 * 3_600_000); at.setSeconds(0, 0)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  await act(async () => { fireEvent.change(input, { target: { value: `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}` } }) })
+  await act(async () => { fireEvent.click(set()) })
+  expect(arrange).toHaveBeenLastCalledWith('codex', { mode: 'main', until: at.getTime() / 1000, reset: false })
+})
+
+it('没改成时说一声，不假装生效', async () => {
+  await showModes(makePlan({ agreed: true, modes: plain }), null)
+  await act(async () => { fireEvent.click(row('codex').getByRole('button', { name: t('daily.mode.off') })) })
+  expect(row('codex').getByRole('button', { name: t('daily.mode.normal') }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByText(t('daily.agreeFailed'))).not.toBeNull()
+})
+
+it('停用的那家不算在内：其余都到线就算全到线', async () => {
+  const plan = makePlan({ agreed: true, modes: { ...plain, codex: { mode: 'off', until: nowSec + 7200, reset: false } } })
+  for (const agent of ['claude', 'gemini', 'opus'] as const) plan.agents[agent] = { ...plan.agents[agent], hit: true }
+  await showModes(plan)
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(t('daily.title.allHit'))
+})

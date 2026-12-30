@@ -310,6 +310,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   if (action === 'daily-need' && args.length === 1) return dailyPlans.need()
   if (action === 'daily-read' && args.length === 1) return dailyPlans.read()
   if (action === 'daily-agree' && args.length === 3) return dailyPlans.agree(id, text)
+  if (action === 'daily-arrange' && args.length === 3) return dailyPlans.arrange(id, text)
   return null
 })
 

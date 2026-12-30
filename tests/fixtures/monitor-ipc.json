@@ -9,7 +9,7 @@
     "committee-check-name", "committee-approve", "committee-resume", "committee-handoff", "committee-open-folder", "committee-told", "committee-try-first"
   ],
   "projectActions": ["project-backups", "project-backup-now", "project-restore", "project-notes", "project-note-save"],
-  "dailyActions": ["daily-need", "daily-read", "daily-agree"],
+  "dailyActions": ["daily-need", "daily-read", "daily-agree", "daily-arrange"],
   "roomActions": [],
   "events": ["autoloop-changed", "autoloop-focus", "changed", "chat-changed", "committee-changed", "focus", "foreground", "fullscreen", "hearing", "group-focus", "settings-changed", "visible"]
 }

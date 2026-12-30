@@ -236,6 +236,8 @@ test('成品只接受监控主窗口的调用，默认关闭解读并拦截窗�
   assert.equal(await dispatch(valid, 'daily-read', 'extra'), null)
   assert.equal(await dispatch(valid, 'daily-agree', 'not-hex', {}), null)
   assert.equal(await dispatch(valid, 'daily-agree', '53d9', {}, 'extra'), null)
+  assert.equal(await dispatch(valid, 'daily-arrange', 'claude', { mode: 'off', until: null, reset: false }), null)
+  assert.equal(await dispatch(valid, 'daily-arrange', 'codex', { mode: 'main', until: null, reset: false }, 'extra'), null)
   const external = handlers.get('monitor:open-external')
   for (const href of ['http://example.test/', 'https://example.test/']) assert.equal(await external(valid, href), true)
   for (const href of ['file:///fixture', 'javascript:void(0)', 'custom:sample', 'claude://code/continue?session=local_fake', 'codex://threads/fake', 'invalid', null, 'https://example.test/fail']) {

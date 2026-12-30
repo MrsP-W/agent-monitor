@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { dailyAgents, type DailyAgent, type DailyBridge, type DailyKind, type DailyPlan as DailyPlanData } from '../../shared/daily-plan.ts'
+import { dailyAgents, familyOf, type DailyAgent, type DailyBridge, type DailyKind, type DailyPlan as DailyPlanData } from '../../shared/daily-plan.ts'
 import { complete, dailyStore, useDaily } from './daily-store.ts'
+import { DailyModes } from './DailyModes.tsx'
+import { formatDayTime, formatHM } from './daily-time.ts'
 import { useVisible } from './foreground.ts'
 import type { WorkbenchKey } from './locales/workbench.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
@@ -11,44 +13,10 @@ const STEP = 5
 
 const knownKinds = new Set(['风险', '设计', '实测', '审查', '常规', '界面', '走查', '排查', '文案', '机械', '查找'])
 
-const pad2 = (n: number) => String(n).padStart(2, '0')
-const formatHM = (ms: number) => {
-  const d = new Date(ms)
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
-}
-
-function dayStart(ms: number): Date {
-  const d = new Date(ms)
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate())
-}
-
-function mondayStart(day: Date): number {
-  const offset = (day.getDay() + 6) % 7
-  return new Date(day.getFullYear(), day.getMonth(), day.getDate() - offset).getTime()
-}
-
-function formatDayTime(seconds: number, nowMs: number, t: WorkbenchText): string {
-  const ms = seconds * 1000
-  const time = formatHM(ms)
-  const targetDay = dayStart(ms)
-  const today = dayStart(nowMs)
-  const diffDays = Math.round((targetDay.getTime() - today.getTime()) / 86_400_000)
-  if (diffDays === 0) return t('daily.day.today', { time })
-  if (diffDays === 1) return t('daily.day.tomorrow', { time })
-  if (diffDays > 1 && diffDays <= 7) {
-    const weekday = targetDay.getDay()
-    const nextWeek = mondayStart(targetDay) > mondayStart(today)
-    const key = `${nextWeek ? 'daily.nextWeekday' : 'daily.weekday'}.${weekday}` as WorkbenchKey
-    return t(key, { time })
-  }
-  return t('daily.day.date', { m: targetDay.getMonth() + 1, d: targetDay.getDate(), time })
-}
-
 /** 换回时间：今天只写时分，不是今天带上明天或星期。 */
 function formatResetTime(seconds: number, nowMs: number, t: WorkbenchText): string {
   const ms = seconds * 1000
-  const diffDays = Math.round((dayStart(ms).getTime() - dayStart(nowMs).getTime()) / 86_400_000)
-  return diffDays === 0 ? formatHM(ms) : formatDayTime(seconds, nowMs, t)
+  return new Date(ms).toDateString() === new Date(nowMs).toDateString() ? formatHM(ms) : formatDayTime(seconds, nowMs, t)
 }
 
 function kindLabel(kind: string, t: WorkbenchText): string {
@@ -107,10 +75,12 @@ function formatRoutes(
 
 /** 换了人的写现在给谁；还没换的写用完后给谁。 */
 function groupDetail(groupKinds: readonly DailyKind[], inAg: boolean, t: WorkbenchText): { text: string; warn: boolean }[] {
+  const waiting = groupKinds.filter(item => item.wait)
   const moved = groupKinds.filter(item => item.now !== item.home)
   const later = groupKinds.filter(item => item.now === item.home && item.after !== item.home)
-  if (!moved.length && !later.length) return [{ text: t('daily.who.noChange'), warn: false }]
+  if (!waiting.length && !moved.length && !later.length) return [{ text: t('daily.who.noChange'), warn: false }]
   return [
+    ...(waiting.length ? [{ text: waiting.length === groupKinds.length ? t('daily.who.waitAll') : t('daily.who.wait', { kinds: uniqueKindLabels(waiting, t) }), warn: true }] : []),
     ...(moved.length ? [{ text: t('daily.who.nowPrefix', { text: formatRoutes(moved, 'now', inAg, groupKinds.length, t) }), warn: true }] : []),
     ...(later.length ? [{ text: t('daily.who.afterPrefix', { text: formatRoutes(later, 'after', inAg, groupKinds.length, t) }), warn: false }] : []),
   ]
@@ -196,9 +166,10 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
 
   const unread = isAllUnread(plan)
   const endText = formatDayTime(plan.end, now, t)
-  const hitAgents = dailyAgents.filter(agent => plan.agents[agent].hit)
+  const modeOf = (agent: DailyAgent) => plan.modes?.[familyOf(agent)].mode ?? 'normal'
+  const hitAgents = dailyAgents.filter(agent => plan.agents[agent].hit && modeOf(agent) !== 'off')
   const hitSet = new Set(hitAgents)
-  const allHit = plan.agreed && dailyAgents.every(agent => plan.agents[agent].hit)
+  const allHit = plan.agreed && dailyAgents.every(agent => plan.agents[agent].hit || modeOf(agent) === 'off')
   const movedByHit = plan.kinds.filter(item => hitSet.has(item.home) && item.now !== item.home)
   const movedHomes = dailyAgents.filter(agent => movedByHit.some(item => item.home === agent))
 
@@ -294,6 +265,8 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
           )}
         </div>
 
+        {plan.modes && <DailyModes plan={plan} modes={plan.modes} now={now} fresh={phase === 'idle'} disabled={submitting || editing !== null} onArrange={(family, choice) => void store.arrange(family, choice)} t={t} />}
+
         {!unread && (
           <>
             <h2 className={css.heading}>{t('daily.section.quota')}</h2>
@@ -314,7 +287,9 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
               let statusLine: { text: string; warn: boolean } | null = null
               // 刚保存、还没读到新额度时，到没到线还是旧的，先不写。
               if (left !== null && itemPlan !== null && line !== null && !refreshing) {
-                if (state.hit && !plan.agreed && editing === null) {
+                if (modeOf(agent) === 'off' && editing === null) {
+                  statusLine = { text: t('daily.offState'), warn: false }
+                } else if (state.hit && !plan.agreed && editing === null) {
                   statusLine = { text: t('daily.hit.draft'), warn: true }
                 } else if (state.hit && allHit && editing === null) {
                   statusLine = { text: t('daily.hit.all'), warn: true }
@@ -332,7 +307,7 @@ export function DailyPlan({ daily, t }: { daily: DailyBridge; t: WorkbenchText }
                   // 正在改 Claude 时先不写：改完以后留多少，由分工脚本算。
                   const keepValue = itemPlan.keep
                   if (keepValue !== undefined && line === itemPlan.line) {
-                    statusLine = left <= keepValue || (state.short !== null && isShortLow(agent, state.short.left))
+                    statusLine = modeOf(agent) === 'less' || left <= keepValue || (state.short !== null && isShortLow(agent, state.short.left))
                       ? { text: t('daily.claude.keepHit'), warn: true }
                       : { text: t('daily.claude.keepHint', { keep: keepValue }), warn: false }
                   }

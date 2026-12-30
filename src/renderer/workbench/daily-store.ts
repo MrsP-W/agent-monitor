@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { dailyAgents, type DailyBridge, type DailyLines, type DailyPlan } from '../../shared/daily-plan.ts'
+import { dailyAgents, dailyFamilies, type DailyBridge, type DailyChoice, type DailyFamily, type DailyLines, type DailyPlan } from '../../shared/daily-plan.ts'
 
 export interface DailyState {
   /** 要不要他处理；null 表示这台机器上没有今日分工，页面不出现。 */
@@ -95,6 +95,20 @@ export class DailyStore {
     this.set({ editing: kept({ ...editing, [agent]: line }, plan) })
   }
 
+  /** 定某一家怎么用，马上生效。上一次还在读额度时也能接着点。 */
+  readonly arrange = async (family: DailyFamily, choice: DailyChoice) => {
+    const { plan, editing, phase } = this.state
+    if (!plan?.modes || editing || phase === 'saving') return
+    this.set({ phase: 'saving', feedback: null })
+    const result = await this.bridge.arrange(family, choice).catch(() => null)
+    this.oldest = this.readSeq + 1
+    const current = this.state.plan
+    if (!result?.ok || !current) this.set({ phase: 'idle', feedback: 'failed' })
+    else this.set({ phase: 'refreshing', plan: arranged(current, family, choice) })
+    await this.load()
+    void this.recheck()
+  }
+
   /** 同意，或带着改动同意。 */
   readonly agree = async () => {
     const { plan, editing, phase } = this.state
@@ -115,6 +129,16 @@ export class DailyStore {
     // 有没有都到线，要等读完额度才知道。
     if (result.ok) void this.recheck()
   }
+}
+
+/** 先按他点的显示：主力只有一家，原来的回到照常。 */
+function arranged(plan: DailyPlan, family: DailyFamily, choice: DailyChoice): DailyPlan {
+  if (!plan.modes) return plan
+  const modes = { ...plan.modes, [family]: choice }
+  for (const other of dailyFamilies) {
+    if (choice.mode === 'main' && other !== family && modes[other].mode === 'main') modes[other] = { mode: 'normal', until: null, reset: false }
+  }
+  return { ...plan, modes }
 }
 
 function applied(plan: DailyPlan, lines: DailyLines): DailyPlan {

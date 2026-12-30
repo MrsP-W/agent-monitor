@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { DailyPlans } from '../../src/main/daily-plan.ts'
+import { DailyPlans, parseDailyPlan } from '../../src/main/daily-plan.ts'
 import type { DailyPlan } from '../../src/shared/daily-plan.ts'
 
 const dirs: string[] = []
@@ -172,4 +172,29 @@ it('用监控台找到的 Antigravity 命令；设置里关掉它时不去查', 
     await plans.read()
     expect((await readFile(join(home, 'agy'), 'utf8')).trim()).toBe(path)
   }
+})
+
+it('定今天听谁的：只收认得的安排，拼成脚本的写法，之后重新读', async () => {
+  const { home, plans } = await makeHome('printf "%s\\n" "$@" > "$HOME/mode.args"\nprintf \'{"ok":true}\\n\'')
+  const sent = async () => (await readFile(join(home, 'mode.args'), 'utf8')).trim().split('\n')
+  const at = new Date(2027, 0, 6, 18, 5).getTime() / 1000
+  expect(await plans.arrange('codex', { mode: 'main', until: at, reset: false })).toEqual({ ok: true })
+  expect(await sent()).toEqual(['--mode', 'codex=main@2027-01-06T18:05'])
+  await plans.arrange('antigravity', { mode: 'off', until: 1799125332.4, reset: true })
+  expect(await sent()).toEqual(['--mode', 'antigravity=off@reset:1799125332'])
+  await plans.arrange('codex', { mode: 'normal', until: null, reset: false })
+  expect(await sent()).toEqual(['--mode', 'codex=normal'])
+  for (const [family, choice] of [['claude', { mode: 'off', until: null, reset: false }], ['gemini', { mode: 'main', until: null, reset: false }],
+    ['codex', { mode: 'fast', until: null, reset: false }], ['codex', { mode: 'main', until: '明天', reset: false }], ['codex', { mode: 'main', until: null, reset: true }],
+    ['codex', { mode: 'main', until: Infinity, reset: false }], ['codex', { mode: 'normal', until: 5, reset: false }], ['codex', null]] as const)
+    expect(await plans.arrange(family, choice), `${family} ${JSON.stringify(choice)}`).toBeNull()
+})
+
+it('读得出今天听谁的和先等着的活；旧脚本没有这一项也能读，写坏了不收', () => {
+  const normal = { mode: 'normal', until: null, reset: false }, modes = { claude: normal, codex: { mode: 'off', until: 1799125332, reset: false }, antigravity: normal }
+  const kinds = [{ kind: '审查', home: 'codex', now: 'codex', after: 'codex', wait: true }]
+  expect(parseDailyPlan({ ...samplePlan(), modes, kinds })).toMatchObject({ modes, kinds })
+  expect(parseDailyPlan(samplePlan())).not.toHaveProperty('modes')
+  expect(parseDailyPlan({ ...samplePlan(), modes: { claude: normal } })).toBeNull()
+  expect(parseDailyPlan({ ...samplePlan(), modes: { ...modes, codex: { ...normal, mode: '别的' } } })).toBeNull()
 })

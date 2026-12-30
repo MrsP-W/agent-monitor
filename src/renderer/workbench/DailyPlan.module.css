@@ -131,6 +131,110 @@
   font-weight: 600;
 }
 
+.modesNote {
+  margin: 8px 0 0;
+}
+
+.mode {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 6px 16px;
+  align-items: start;
+  padding: 12px 0;
+  border-bottom: 1px dashed var(--s-rule);
+}
+
+.mode .name {
+  min-height: 34px;
+}
+
+.modeSide {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.modeSide p {
+  margin: 0;
+}
+
+.modePick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--s-ink);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.wrap .seg button {
+  min-width: 56px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 0;
+  border-left: 1px solid var(--s-rule);
+  background: transparent;
+  color: var(--s-ink);
+  font: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.wrap .seg button:first-child {
+  border-left: 0;
+}
+
+.wrap .seg button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--s-ink) 7%, transparent);
+}
+
+.wrap .seg button[aria-pressed='true'] {
+  background: var(--s-ink);
+  color: var(--s-bg);
+  font-weight: 600;
+}
+
+.wrap .seg button:disabled {
+  cursor: default;
+}
+
+.wrap .seg button:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color);
+  outline-offset: -3px;
+}
+
+.wrap .until {
+  max-width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--s-rule);
+  border-radius: 3px;
+  background-color: var(--raised);
+  color: var(--s-ink);
+  color-scheme: inherit;
+  font: inherit;
+}
+
+.wrap select.until {
+  appearance: none;
+  padding-right: 28px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-repeat: no-repeat;
+  background-size: 5px 5px;
+  background-position: right 14px center, right 9px center;
+  cursor: pointer;
+}
+
+.wrap .until:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color);
+  outline-offset: 1px;
+}
+
 .quota {
   padding: 14px 0;
   border-bottom: 1px dashed var(--s-rule);
@@ -276,8 +380,13 @@
     flex-direction: column;
   }
 
-  .who {
+  .who,
+  .mode {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mode .name {
+    min-height: 0;
   }
 }
 

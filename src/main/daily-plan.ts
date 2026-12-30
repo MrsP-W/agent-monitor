@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { dailyAgents, type DailyAgent, type DailyAgentPlan, type DailyAgentState, type DailyKind, type DailyPlan, type DailyShort } from '../shared/daily-plan.ts'
+import { dailyAgents, dailyFamilies, dailyModes, type DailyAgent, type DailyAgentPlan, type DailyAgentState, type DailyChoice, type DailyFamily, type DailyKind, type DailyMode, type DailyPlan, type DailyShort } from '../shared/daily-plan.ts'
 import type { ChatCli } from './chat-cli.ts'
 import { runCommand } from './polled-command.ts'
 
@@ -48,7 +48,42 @@ function parseAgentState(raw: unknown): DailyAgentState | undefined {
 function parseKind(raw: unknown): DailyKind | undefined {
   if (!isRecord(raw) || typeof raw.kind !== 'string' || !raw.kind) return undefined
   if (!isDailyAgent(raw.home) || !isDailyAgent(raw.now) || !isDailyAgent(raw.after)) return undefined
-  return { kind: raw.kind, home: raw.home, now: raw.now, after: raw.after }
+  if (raw.wait !== undefined && typeof raw.wait !== 'boolean') return undefined
+  return { kind: raw.kind, home: raw.home, now: raw.now, after: raw.after, ...(raw.wait === true && { wait: true }) }
+}
+
+const isFamily = (value: unknown): value is DailyFamily => dailyFamilies.some(family => family === value)
+const isMode = (value: unknown): value is DailyMode => dailyModes.some(mode => mode === value)
+
+function parseChoice(raw: unknown): DailyChoice | undefined {
+  if (!isRecord(raw) || !isMode(raw.mode) || typeof raw.reset !== 'boolean') return undefined
+  if (raw.until !== null && !isFiniteNumber(raw.until)) return undefined
+  return { mode: raw.mode, until: raw.until, reset: raw.reset }
+}
+
+function parseModes(raw: unknown): DailyPlan['modes'] | null {
+  if (raw === undefined) return undefined
+  if (!isRecord(raw)) return null
+  const modes = {} as Record<DailyFamily, DailyChoice>
+  for (const family of dailyFamilies) {
+    const choice = parseChoice(raw[family])
+    if (!choice) return null
+    modes[family] = choice
+  }
+  return modes
+}
+
+const pad = (value: number) => String(value).padStart(2, '0')
+
+function arrangeArgs(family: unknown, raw: unknown): string[] | null {
+  const choice = isPlainObject(raw) ? parseChoice(raw) : undefined
+  if (!isFamily(family) || !choice || (family === 'claude' && choice.mode === 'off')) return null
+  const { mode, until, reset } = choice
+  if (mode === 'normal' || until === null) return reset || (mode === 'normal' && until !== null) ? null : ['--mode', `${family}=${mode}`]
+  if (reset) return ['--mode', `${family}=${mode}@reset:${Math.round(until)}`]
+  const at = new Date(until * 1000)
+  if (!Number.isFinite(at.getTime()) || at.getFullYear() > 9999 || until < 0) return null
+  return ['--mode', `${family}=${mode}@${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`]
 }
 
 /** 逐字段校验今日分工数据，任一项不合格就视为无效。 */
@@ -70,7 +105,9 @@ export function parseDailyPlan(raw: unknown): DailyPlan | null {
     if (!parsed) return null
     kinds.push(parsed)
   }
-  return { version: raw.version, at: raw.at, id: raw.id, agreed: raw.agreed, end: raw.end, agents, kinds }
+  const modes = parseModes(raw.modes)
+  if (modes === null) return null
+  return { version: raw.version, at: raw.at, id: raw.id, agreed: raw.agreed, end: raw.end, agents, kinds, ...(modes && { modes }) }
 }
 
 function parseAgreeArgs(id: unknown, lines: unknown): string[] | null {
@@ -145,8 +182,11 @@ export class DailyPlans {
     return current
   }
 
-  async agree(id: unknown, lines: unknown): Promise<{ ok: boolean } | null> {
-    const args = parseAgreeArgs(id, lines)
+  agree(id: unknown, lines: unknown) { return this.change(parseAgreeArgs(id, lines)) }
+
+  arrange(family: unknown, choice: unknown) { return this.change(arrangeArgs(family, choice)) }
+
+  private async change(args: string[] | null): Promise<{ ok: boolean } | null> {
     if (!args) return null
     const text = await this.run(args)
     // 同意或调整结束后，之前仍在途的读取结果已经过期，后续 read() 必须新跑一次。

@@ -28,7 +28,24 @@ export interface DailyKind {
   home: DailyAgent
   now: DailyAgent
   after: DailyAgent
+  /** 只有停用的那家能做，先放着。 */
+  wait?: boolean
 }
+
+/** 「今天听谁的」按三家定；Antigravity 的两份额度一起管。 */
+export const dailyFamilies = ['claude', 'codex', 'antigravity'] as const
+export type DailyFamily = typeof dailyFamilies[number]
+export const dailyModes = ['main', 'normal', 'less', 'off'] as const
+export type DailyMode = typeof dailyModes[number]
+
+/** until 是恢复照常的时间（秒）；reset 表示等它重置后恢复，提前重置也算。 */
+export interface DailyChoice {
+  mode: DailyMode
+  until: number | null
+  reset: boolean
+}
+
+export const familyOf = (agent: DailyAgent): DailyFamily => agent === 'gemini' || agent === 'opus' ? 'antigravity' : agent
 
 export interface DailyPlan {
   version: number
@@ -38,6 +55,8 @@ export interface DailyPlan {
   end: number
   agents: Record<DailyAgent, DailyAgentState>
   kinds: DailyKind[]
+  /** 旧的分工脚本没有这一项，页面就不显示「今天听谁的」。 */
+  modes?: Record<DailyFamily, DailyChoice>
 }
 
 /** 今天的警戒线：剩到百分之几就停。 */
@@ -47,4 +66,6 @@ export interface DailyBridge {
   need(): Promise<boolean | null>
   read(): Promise<DailyPlan | null>
   agree(id: string, lines: DailyLines): Promise<{ ok: boolean } | null>
+  /** 定某一家怎么用，马上生效。until 不写就到明早 9 点。 */
+  arrange(family: DailyFamily, choice: DailyChoice): Promise<{ ok: boolean } | null>
 }

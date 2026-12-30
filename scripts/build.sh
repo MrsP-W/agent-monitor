@@ -105,7 +105,7 @@ node -e 'const { requests, events, committeeActions, projectActions, dailyAction
 if (new Set(requests).size !== 21 || new Set(events).size !== 12) throw Error("IPC 清单应包含 21 个请求和 12 个推送")
 if (new Set(committeeActions).size !== 22 || !committeeActions.includes("committee-set-project-bot")) throw Error("请同步委员会的 22 个调度动作")
 if (new Set(projectActions).size !== 5) throw Error("请同步立项以后的 5 个调度动作")
-if (new Set(dailyActions).size !== 3) throw Error("请同步今日分工的 3 个调度动作")
+if (new Set(dailyActions).size !== 4) throw Error("请同步今日分工的 4 个调度动作")
 if (new Set(roomActions).size !== 0 || !requests.includes("dispatch") || events.includes("group-changed")) throw Error("请保留调度通道并移除群聊动作和推送")' "$appdir/monitor-ipc.json"
 node --test "$root/tests/network-boundary.test.cjs" "$appdir/security-test.cjs"
 rm "$appdir/monitor-ipc.json" "$appdir/security-test.cjs" "$appdir/model-settings.test.cjs"
