@@ -167,16 +167,16 @@ function disputes(value: unknown, reports: Reports, cost: number, milestones: Pr
     const row = object(item, '分歧'), question = line(row.question, '分歧问题')
     check(!seen.has(question), '分歧问题不能重复')
     seen.add(question)
-    // 分歧和选法都只按原话认，不信助手带回的编号：填错会把他选的换成另一个，费用跟着错。
+    // 分歧和选法都只按原话认，不信助手带回的编号：填错会把他选的换成另一个，费用跟着错。同名却变了价的也不算同一个。
     const previous = old?.disputes.find(d => d.question === question)
     const options = list(row.options, '分歧选法', 2, 3).map(entry => {
       const option = object(entry, '选法'), title = line(option.title, '选法标题', 80)
       const by = list(option.by, '主张者', 1, 3).map(agentOf)
       check(new Set(by).size === by.length && by.every(a => reports[a]), '主张者必须参会且不能重复')
       check(option.recommended === undefined || typeof option.recommended === 'boolean', 'recommended 应为布尔值')
-      const wait = amount(option.wait, '选法的 wait', 90)
-      return { id: previous?.options.find(o => o.title === title)?.id ?? randomUUID(), title, by,
-        effect: line(option.effect, '选法影响'), days: amount(option.days, '选法的 days', 30, 1), cost: amount(option.cost, '选法的 cost', 10000),
+      const wait = amount(option.wait, '选法的 wait', 90), cost = amount(option.cost, '选法的 cost', 10000)
+      return { id: previous?.options.find(o => o.title === title && o.cost === cost)?.id ?? randomUUID(), title, by,
+        effect: line(option.effect, '选法影响'), days: amount(option.days, '选法的 days', 30, 1), cost,
         wait, ...(wait && { waitFor: line(option.waitFor, '选法的 waitFor', 40) }),
         ...(option.recommended && { recommended: true as const }) }
     })

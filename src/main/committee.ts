@@ -58,6 +58,8 @@ interface Saved extends Omit<CommitteeCase, 'merger' | 'views'> {
   trusted?: true
   /** 在这台电脑上开的工，因为退出停下时下次打开自己接着做。从备份取回的、没做成的、旧版留下的没有这个标记，等他点继续。 */
   auto?: true
+  /** 改版时有过认不出的亲选。从那以后新出现的分歧都请他选，不替他按推荐定。 */
+  unsure?: true
   /** 当前等待轮次标记与进入等待的时间，用于各入口统一按等得最久排序。 */
   waitingRound?: string
   waitingAt?: number
@@ -110,7 +112,7 @@ const vanished = async (dir: string) => await stat(dir).then(() => false, error 
 
 const merger = (item: Saved) => item.substitute ? 'codex' : 'claude'
 function visible(saved: Saved): CommitteeCase {
-  const { lookup, parked, pinned, returnedDirs, formerApproval, files, reports, substitute, revision, lastAttempt, trusted, auto, waitingRound, waitingAt, ...item } = saved
+  const { lookup, parked, pinned, returnedDirs, formerApproval, files, reports, substitute, revision, lastAttempt, trusted, auto, unsure, waitingRound, waitingAt, ...item } = saved
   return structuredClone({ ...item, files: files.map(path => basename(path)), views: reports, merger: merger(saved) })
 }
 
@@ -136,10 +138,10 @@ function fillPicks(item: Saved, old?: Saved['proposal']) {
   const disputes = item.proposal?.disputes ?? [], own = item.chosen ?? Object.keys(item.picks)
   const chosen = own.filter(id => disputes.some(d => d.id === id && d.options.some(option => option.id === item.picks[id])))
   // 上一版还欠着没选的也算：再改一版不能就当他选过了。
-  const lost = own.some(id => !disputes.some(d => d.id === id)) || old?.disputes.some(d => !item.picks[d.id])
+  if (old && (own.some(id => !chosen.includes(id)) || old.disputes.some(d => !item.picks[d.id]))) item.unsure = true
   item.picks = Object.fromEntries(disputes.flatMap(({ id, options }) => {
     const known = old?.disputes.some(d => d.id === id)
-    if (!chosen.includes(id) && (own.includes(id) || (known ? !item.picks[id] : old && lost))) return []
+    if (!chosen.includes(id) && (own.includes(id) || (known ? !item.picks[id] : old && item.unsure))) return []
     const pick = chosen.includes(id) ? item.picks[id] : options.find(option => option.recommended)?.id
     return pick ? [[id, pick]] : []
   }))
@@ -809,8 +811,8 @@ export class Committee {
         return true
       }
       if (item.stage !== 'waiting' || how !== 'without' || this.full() || !canGoWithout({ ...item, merger: merger(item) }, this.options.disabled()) || !await this.supported()) return false
-      // 等的这会儿，别家也可能用完了。
-      const out = (await this.quotas()).filter(q => q.state === 'out' && !this.off(q.agent) && item.seats.find(s => s.agent === q.agent)?.state !== 'done').map(q => q.agent)
+      // 等的这会儿，别家也可能用完了。意见已经交了的也看：可能要由它汇总。
+      const out = (await this.quotas()).filter(q => q.state === 'out' && !this.off(q.agent)).map(q => q.agent)
       item.missing = [...new Set([...item.missing, ...out])]
       if (!canGoWithout({ ...item, merger: merger(item) }, this.options.disabled())) return true
       delete item.lastAttempt

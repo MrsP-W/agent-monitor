@@ -199,14 +199,13 @@ function showCases() {
   return waiting
 }
 /** 今日分工等不等他同意。和左上角的数用同一个答案。 */
-let dailyWaits = false
+let dailyWaits = false, dailyAsked = 0
 async function dailyNeed() {
+  dailyAsked = Date.now()
   const need = await dailyPlans.need()
   if (need !== null && dailyWaits !== need) {
     dailyWaits = need
     showCases()
-    // 开着的窗口马上跟着变，不等它下一次自己查。
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:committee-changed')
   }
   return need
 }
@@ -749,7 +748,11 @@ async function openRecords() {
   await committee.look()
   if (!accepting()) return
   showCases()
-  reminding = { timer: setInterval(() => { void remind(); void dailyNeed() }, 60_000) }
+  reminding = { timer: setInterval(() => { 
+    void remind()
+    // 窗口开着时它每分钟会问，菜单栏用同一个答案，不再另问一遍。
+    if (Date.now() - dailyAsked >= 59_000) void dailyNeed()
+  }, 60_000) }
   void remind()
   void dailyNeed()
   backingUp = setInterval(() => void backup.daily().then(backedUp), 3_600_000)

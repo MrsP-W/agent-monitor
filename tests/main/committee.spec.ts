@@ -898,6 +898,31 @@ it('改版后认不出他选过的那一处，空着请他再选，再改几版�
   expect((await wait(id, 'ready', start())).picks).toEqual({ [open.id]: open.options[1]!.id })
 })
 
+it('他选过的那一处中间没了又回来、同名却变了价，都空着请他再选，不替他批准收费的', async () => {
+  const { c, wait, config, start } = await fixture()
+  const id = (await c.begin('测试', []))!
+  const d = (await wait(id, 'ready')).proposal!.disputes[0]!, mine = d.options[1]!
+  expect(await c.pick(id, d.id, mine.id)).toBe(true)
+  const revise = async (to: typeof c, version: number, disputes: object[]) => {
+    await config({ 修改立项书: { ...book, cost: 100, changes: ['改了'], disputes } })
+    expect(await to.revise(id, '改一下')).toBe(true)
+    return await wait(id, item => item.proposal?.version === version, to)
+  }
+  expect((await revise(c, 2, [])).picks).toEqual({})
+  // 重开也记着。
+  await c.shutdown()
+  const again = start()
+  const third = await revise(again, 3, book.disputes), back = third.proposal!.disputes[0]!
+  expect(third.picks).toEqual({})
+  const { home } = (await again.read())!
+  expect(await again.approve(id, '资料册', home)).toBe(false)
+  expect(await again.pick(id, back.id, back.options[1]!.id)).toBe(true)
+  const dearer = await revise(again, 4, [{ ...book.disputes[0]!, options: [{ ...option, recommended: true }, { ...option, title: back.options[1]!.title, days: 3, cost: 60 }] }])
+  expect(dearer.proposal!.disputes[0]!.id).toBe(back.id)
+  expect(dearer.picks).toEqual({})
+  expect(await again.approve(id, '资料册', home)).toBe(false)
+})
+
 it('修改时谁有额度谁来改，已知用完的不叫', async () => {
   const { c, wait, calls, state } = await fixture()
   const id = (await c.begin('测试', []))!
