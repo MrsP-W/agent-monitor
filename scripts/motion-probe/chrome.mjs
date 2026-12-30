@@ -15,12 +15,31 @@ const browser = () => {
 }
 const page = pathToFileURL(resolve(import.meta.dirname, '../../build/motion-probe/index.html')).href
 
-export async function open({ width = 1440, height = 900, dark = false, reduced = false, long = false, url = page } = {}) {
+/** 开着的浏览器各自怎么收：结束整组进程，删掉临时用户目录。 */
+const opened = new Set()
+// 正常退出、报错都会走到 exit；收到信号时先转成退出。漏了这一步，脚本中途停下时浏览器就一直占着内存。
+process.on('exit', () => { for (const stop of opened) stop() })
+for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => process.exit(code))
+
+export async function open(options = {}) {
   const home = mkdtempSync(join(tmpdir(), 'motion-probe-'))
-  const child = spawn(browser(), ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + home, '--allow-file-access-from-files', '--no-first-run', '--hide-scrollbars', '--host-resolver-rules=MAP * ~NOTFOUND', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
+  let child
+  const stop = () => {
+    opened.delete(stop)
+    try { if (child?.pid) process.kill(-child.pid, 'SIGKILL') } catch { /* 已经退出了。 */ }
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+  opened.add(stop)
+  try { return await connect(home, one => { child = one }, stop, options) } catch (error) { stop(); throw error }
+}
+
+async function connect(home, started, stop, { width = 1440, height = 900, dark = false, reduced = false, long = false, url = page }) {
+  const child = spawn(browser(), ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + home, '--allow-file-access-from-files', '--no-first-run', '--hide-scrollbars', '--host-resolver-rules=MAP * ~NOTFOUND', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
+  started(child)
   const port = await new Promise((ok, fail) => {
     let text = ''
     child.stderr.on('data', data => { text += data; const found = /ws:\/\/127\.0\.0\.1:(\d+)/u.exec(text); if (found) ok(found[1]) })
+    child.on('error', fail)
     child.on('exit', () => fail(new Error('浏览器没起来：' + text.slice(-400))))
   })
   const target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.type === 'page')
@@ -53,6 +72,6 @@ export async function open({ width = 1440, height = 900, dark = false, reduced =
   return {
     send, run, wait, size, errors, on: (name, listener) => events.set(name, listener),
     shot: async (file, clip) => writeFileSync(file, Buffer.from((await send('Page.captureScreenshot', { format: 'png', ...(clip && { clip: { ...clip, scale: 1 } }) })).data, 'base64')),
-    close: async () => { await send('Browser.close').catch(() => {}); socket.close(); await wait(300); rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) },
+    close: async () => { socket.close(); stop() },
   }
 }
