@@ -218,7 +218,7 @@ export const maxResearch = 1000
 export type ResearchWhy = 'permission' | 'helper' | 'busy' | 'timeout' | 'stopped' | 'other'
 export const maxNotes = 10, maxNote = 500
 /** 还能补充的几步。立项书写好以后改用「提出修改」。 */
-export const canAddNote = (stage: CommitteeCase['stage']) => stage === 'preparing' || stage === 'asking' || stage === 'scoping' || stage === 'confirming' || stage === 'researching' || stage === 'short' || stage === 'waiting' || stage === 'meeting'
+export const canAddNote = (stage: CommitteeCase['stage']) => stage === 'preparing' || stage === 'asking' || stage === 'scoping' || stage === 'confirming' || stage === 'researching' || stage === 'waiting' || stage === 'meeting'
 
 export const buildSteps = ['folder', 'docs', 'list'] as const
 export type BuildStep = typeof buildSteps[number]
@@ -233,7 +233,7 @@ export interface CommitteeCase {
    * preparing 正在想要问什么；asking 等他答追问；scoping 按回答起草要查的问题；confirming 等他确认查什么、怎么查；researching 调研或等空位开评；short 有一家额度用完，等他选；waiting 等那家恢复；meeting 开会中；
    * ready 立项书好了；shelved 先放着；building 正在建文件夹、写文档；started 文档写好了，交给 Claude 的情况看 approved.handoff。
    */
-  stage: 'preparing' | 'asking' | 'scoping' | 'confirming' | 'researching' | 'short' | 'waiting' | 'meeting' | 'ready' | 'shelved' | 'building' | 'started'
+  stage: 'preparing' | 'asking' | 'scoping' | 'confirming' | 'researching' | 'waiting' | 'meeting' | 'ready' | 'shelved' | 'building' | 'started'
   research?: {
     question: string
     deep: boolean
@@ -254,7 +254,7 @@ export interface CommitteeCase {
   notes?: CommitteeNote[]
   /** 各位委员交回的意见，交回一份多一份。 */
   views: Partial<Record<CommitteeAgent, CommitteeView>>
-  /** 额度用完、正等着的几家；short 和 waiting 时才有。 */
+  /** 额度用完、正等着的几家；waiting 时才有。 */
   missing?: CommitteeAgent[]
   /** took 是评估用了几毫秒。 */
   seats: { agent: CommitteeAgent; model: string; state: 'reading' | 'done' | 'absent'; took?: number }[]
@@ -344,7 +344,7 @@ export function schedule(proposal: Proposal, picks: CommitteeCase['picks']) {
 export const onlyMerge = ({ seats }: Pick<CommitteeCase, 'seats'>, missing: readonly CommitteeAgent[]): boolean => missing.every(agent => seats.find(seat => seat.agent === agent)?.state === 'done')
 export function canGoWithout(item: Pick<CommitteeCase, 'stage' | 'missing' | 'merger' | 'seats'>): boolean {
   const { stage, missing, seats, merger } = item
-  if ((stage !== 'short' && stage !== 'waiting') || !missing?.length) return false
+  if (stage !== 'waiting' || !missing?.length) return false
   // 已交回的意见仍然有效，但还要有一家能汇总。
   if (missing.includes('codex') && (merger === 'codex' || missing.includes('claude'))) return false
   return committeeAgents.filter(agent => {
@@ -390,7 +390,7 @@ export interface CommitteeBridge {
   /** 确认查什么、怎么查；null 是不查，直接开评。 */
   lookup(id: string, research: { question: string; deep: boolean } | null): Promise<boolean>
   /** 有一家额度用完：等它恢复，还是先看另外两家的。 */
-  settle(id: string, how: 'wait' | 'without'): Promise<boolean>
+  settle(id: string, how: 'without'): Promise<boolean>
   /** 调研时不再等，直接开评。其余时候接着准备问题或开会，只补没写完的那几家。 */
   carryOn(id: string): Promise<boolean>
   /** 补充一句，汇总时一起考虑；正在汇总的会带上它重新汇总。立项书已经写好、写满了为 false。 */

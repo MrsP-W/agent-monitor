@@ -177,14 +177,13 @@ it('从附件和问题到立项书，三家只读且不互传意见，按岗位�
 })
 
 it('零问题直接检查额度，等到重启后自动开会，快用完仍能参加', async () => {
-  const { c, state, wait, start, calls } = await fixture()
+  const { c, state, wait, start, calls, notify } = await fixture()
   state.quotas = [out]
   const id = (await c.begin('测试', []))!
-  await wait(id, 'short')
+  await wait(id, 'waiting')
   expect((await c.read())!.members[2]!.backAt).toBe(out.resetsAt)
-  expect(c.waiting()).toMatchObject([{ title: '「测试」要你选：等不等额度恢复', body: 'Antigravity 的额度用完了。点「等待恢复」，或者点「先由两家评估」。' }])
-  expect(await c.settle(id, 'wait')).toBe(true)
-  // 选了等，恢复了会自己接着做。
+  // 默认就等，恢复了自己接着做：只说一声，不算等他处理。
+  expect(notify.mock.calls).toEqual([[id, '「测试」在等 Antigravity 的额度恢复', '恢复后自动接着做，不用管它。不想等，点进来可以现在就接着做。', false]])
   expect([c.waiting(), (await c.read())!.waiting]).toEqual([[], []])
   await c.shutdown()
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
@@ -203,8 +202,7 @@ it('零问题直接检查额度，等到重启后自动开会，快用完仍能�
 it('Claude 明确报额度用完，另两家的成果保留，等待中改选缺席时由 Codex 汇总', async () => {
   const { c, calls, wait } = await fixture({ 独立评估claude: '额度报错' })
   const id = (await c.begin('测试', []))!
-  await wait(id, 'short')
-  expect(await c.settle(id, 'wait')).toBe(true)
+  await wait(id, 'waiting')
   expect(await c.settle(id, 'without')).toBe(true)
   const ready = await wait(id, 'ready')
   expect(ready.proposal!.absent).toEqual(['claude'])
@@ -219,7 +217,7 @@ it('Claude 明确报额度用完，另两家的成果保留，等待中改选缺
 it('脚本退出码 75 不重试，用户选缺席后保留两份意见', async () => {
   const { c, calls, wait } = await fixture({ '独立评估agy-ask': '用完' })
   const id = (await c.begin('测试', []))!
-  await wait(id, 'short')
+  await wait(id, 'waiting')
   await c.settle(id, 'without')
   expect((await wait(id, 'ready')).proposal!.absent).toEqual(['antigravity'])
   expect(await calls('独立评估')).toHaveLength(3)
@@ -281,7 +279,7 @@ it('汇总和修改都要求逐条验收，标准不合格时重试，修改失�
   }
 })
 
-it('退出时停掉未交回的进程，重启后只补那一家', async () => {
+it('退出时停掉未交回的进程，重启后不用他点，自己只补那一家', async () => {
   const { c, start, calls, wait, config } = await fixture({ '独立评估agy-ask': '挂起' })
   const id = (await c.begin('测试', []))!
   await wait(id, item => item.seats.filter(s => s.state === 'done').length === 2)
@@ -289,9 +287,8 @@ it('退出时停掉未交回的进程，重启后只补那一家', async () => {
   await c.shutdown()
   await config()
   const next = start()
-  expect((await wait(id, item => item.paused, next)).trouble).toBeUndefined()
-  expect(next.waiting()).toMatchObject([{ id: `case:${id}:paused:meeting`, body: '上次退出监控台时停下了，做完的都留着。点「继续评估」接着做。' }])
-  expect(await next.carryOn(id)).toBe(true)
+  await next.initialize()
+  expect(next.waiting()).toEqual([])
   await wait(id, 'ready', next)
   expect((await calls('独立评估')).map(row => row.agent).sort()).toEqual(['agy-ask', 'agy-ask', 'claude', 'codex-worker'])
 })
@@ -316,8 +313,10 @@ it('意见交回一份就给界面一份，连同用时、附件名和每题的�
   await c.shutdown()
   const path = join(store, id, 'case.json'), saved = JSON.parse(await readFile(path, 'utf8'))
   for (const broken of [{ notes: '一句' }, { notes: [{ at: 1, text: '' }] }, { replies: { [key]: 3 } }, { files: [3] }]) expect(validCase({ ...saved, ...broken }, id), JSON.stringify(broken)).toBe(false)
-  const old = await wait(id, item => item.paused, start())
-  expect(old.since).toBeUndefined()
+  expect(saved.since).toBeUndefined()
+  // 重开后从停下的地方重新计时，交回的还在。
+  const old = await wait(id, item => item.since !== undefined, start())
+  expect(old.since).toBe(state.now)
   expect(Object.keys(old.views).sort()).toEqual(['claude', 'codex'])
 })
 
@@ -361,13 +360,10 @@ it('补充的话：评估前写的三家都读得到；汇总时写的，停下�
 })
 
 it('没有补充时不向汇总的一家提补充；最多补充十条，停在半路时也能写，继续以后没交的那家读得到', async () => {
-  const { c, calls, config, store, start, wait } = await fixture({ '独立评估agy-ask': '挂起' })
-  const id = (await c.begin('整理', []))!
-  await wait(id, item => item.seats.filter(s => s.state === 'done').length === 2)
-  await c.shutdown()
-  await config()
-  const next = start()
+  const { c: next, calls, config, store, wait } = await fixture({ '独立评估agy-ask': '失败', '独立评估codex-worker': '失败' })
+  const id = (await next.begin('整理', []))!
   await wait(id, item => item.paused, next)
+  await config()
   for (let n = 1; n <= maxNotes; n++) expect(await next.note(id, `第 ${n} 句`)).toBe(true)
   expect(await next.note(id, '多出来的一句')).toBe(false)
   // 写补充不等于继续，还要他点。
@@ -416,9 +412,18 @@ it('搁置后修改，选法仍在就保留。修改失败或中断不覆盖旧�
   await c.revise(id, '再试')
   expect((await wait(id, item => item.revising)).reviseFailed).toBeUndefined()
   await c.shutdown()
-  const restored = await wait(id, item => item.reviseFailed, start())
+  // 改到一半退出，重开后自己重做这一次，没做成才要他看。
+  expect(JSON.parse(await readFile(join(store, id, 'case.json'), 'utf8'))).toMatchObject({ revising: true, revision: '再试' })
+  await config({ 修改立项书: '失败' })
+  const next = start(), restored = await wait(id, item => item.reviseFailed, next)
   expect(restored.proposal).toEqual(second.proposal)
   expect(restored.reviseKept).toBe('再试')
+  await config()
+  await next.shutdown()
+  const last = start()
+  expect(await last.revise(id, '再试')).toBe(true)
+  await last.shutdown()
+  expect((await wait(id, item => item.proposal?.version === 3 && !item.revising, start())).reviseFailed).toBeUndefined()
 })
 
 it('只允许两个立项同时运行，放弃停进程且只删除自己的目录', async () => {
@@ -551,9 +556,8 @@ it('问题不合格先暂停，继续时重整问题。两家失败只补没写�
 it('汇总时用完额度，改由另一家汇总时保留三份原话', async () => {
   const { c, calls, wait } = await fixture({ 汇总立项书claude: '额度报错' })
   const id = (await c.begin('测试', []))!
-  await wait(id, 'short')
-  // 三家意见都交了，提醒里写的按钮和页面上的一样：换 Codex 汇总，不是少一家评估。
-  expect(c.waiting()[0]!.body).toBe('Claude Code 的额度用完了。点「等待恢复」，或者点「由 Codex 汇总」。')
+  await wait(id, 'waiting')
+  expect(c.waiting()).toEqual([])
   expect(await c.settle(id, 'without')).toBe(true)
   const item = await wait(id, 'ready')
   expect(item.proposal!.opinions).toHaveLength(3)
@@ -578,11 +582,10 @@ const minute = 60_000
 it('Codex 退出码为 1 时从事件末尾认出额度。读不到用量每半小时只补它一次，重启不重置间隔', async () => {
   const { c, state, wait, start, calls, asked, config } = await fixture({ '独立评估codex-worker': '用完' })
   const id = (await c.begin('测试', []))!
-  const short = await wait(id, 'short')
-  expect(short.missing).toEqual(['codex'])
-  expect(canGoWithout(short)).toBe(true)
+  const lacking = await wait(id, 'waiting')
+  expect(lacking.missing).toEqual(['codex'])
+  expect(canGoWithout(lacking)).toBe(true)
   expect(await calls('独立评估')).toHaveLength(3)
-  expect(await c.settle(id, 'wait')).toBe(true)
   state.now += 29 * minute
   await c.tick()
   expect((await c.read())!.cases[0]!.stage).toBe('waiting')
@@ -597,20 +600,19 @@ it('Codex 退出码为 1 时从事件末尾认出额度。读不到用量每半�
   await next.tick()
   expect((await next.read())!.cases[0]!.stage).toBe('waiting')
   expect(await calls('独立评估')).toHaveLength(4)
-  expect(asked()).toEqual(['short'])
+  expect(asked()).toEqual([])
   await config()
   state.now += minute
   await next.tick()
   await wait(id, 'ready', next)
   expect((await calls('独立评估')).slice(3).map(row => row.agent)).toEqual(['codex-worker', 'codex-worker'])
-  expect(asked()).toEqual(['short', 'ready'])
+  expect(asked()).toEqual(['ready'])
 })
 
 it('整理问题时额度不明不提前重跑，再次用完静候，正常读数一到立即继续', async () => {
   const { c, state, wait, calls, asked, config } = await fixture({ 整理问题: '额度报错' })
   const id = (await c.begin('测试', []))!
-  expect((await wait(id, 'short')).missing).toEqual(['claude'])
-  expect(await c.settle(id, 'wait')).toBe(true)
+  expect((await wait(id, 'waiting')).missing).toEqual(['claude'])
   state.now += minute
   await c.tick()
   expect((await c.read())!.cases[0]!.stage).toBe('waiting')
@@ -618,13 +620,13 @@ it('整理问题时额度不明不提前重跑，再次用完静候，正常读�
   await c.tick()
   await wait(id, 'waiting')
   expect(await calls('整理问题')).toHaveLength(2)
-  expect(asked()).toEqual(['short'])
+  expect(asked()).toEqual([])
   state.quotas = [{ ...out, agent: 'claude', state: 'ok', left: 80 }]
   state.now += minute
   await c.tick()
   await wait(id, 'waiting')
   expect(await calls('整理问题')).toHaveLength(3)
-  expect(asked()).toEqual(['short'])
+  expect(asked()).toEqual([])
   // 读数说还有、试了却仍用完：不能每分钟白试一次。
   state.now += minute
   await c.tick()
@@ -641,9 +643,8 @@ it('两家用完不能缺席。恢复一家后更新缺席名单，明确用完�
   const { c, state, wait, calls } = await fixture()
   state.quotas = [out, { ...out, agent: 'codex' }]
   const id = (await c.begin('测试', []))!
-  expect(canGoWithout(await wait(id, 'short'))).toBe(false)
+  expect(canGoWithout(await wait(id, 'waiting'))).toBe(false)
   expect(await c.settle(id, 'without')).toBe(false)
-  expect(await c.settle(id, 'wait')).toBe(true)
   state.quotas = [out, { ...out, agent: 'codex', state: 'ok', left: 60 }]
   state.now += 31 * minute
   await c.tick()
@@ -658,17 +659,16 @@ it('两家用完不能缺席。恢复一家后更新缺席名单，明确用完�
 it('Codex 负责汇总时从错误日志识别额度，不能再让它缺席。恢复后只补汇总', async () => {
   const { c, state, wait, calls, config, asked } = await fixture({ 汇总立项书claude: '额度报错', '汇总立项书codex-worker': '错误日志用完' })
   const id = (await c.begin('测试', []))!
-  expect(canGoWithout(await wait(id, 'short'))).toBe(true)
+  expect(canGoWithout(await wait(id, 'waiting'))).toBe(true)
   expect(await c.settle(id, 'without')).toBe(true)
-  const short = await wait(id, 'short')
-  expect(short).toMatchObject({ missing: ['codex'], merger: 'codex' })
-  expect(canGoWithout(short)).toBe(false)
+  const lacking = await wait(id, 'waiting')
+  expect(lacking).toMatchObject({ missing: ['codex'], merger: 'codex' })
+  expect(canGoWithout(lacking)).toBe(false)
   expect(await c.settle(id, 'without')).toBe(false)
-  expect(await c.settle(id, 'wait')).toBe(true)
   state.now += 30 * minute
   await c.tick()
   await wait(id, 'waiting')
-  expect(asked()).toEqual(['short', 'short'])
+  expect(asked()).toEqual([])
   await config()
   state.quotas = [{ ...out, agent: 'codex', state: 'ok', left: 40 }]
   await c.tick()
@@ -938,10 +938,9 @@ it('搁置后确认两次只建一个项目，先保存批准再逐步通知，�
   expect((await start().read())?.home).toBe(dirname(dir))
 })
 
-it('拒绝未决分歧、没有另一家把关的开发岗位、修改中、无效名称、临时重名和不可用脚本', async () => {
+it('没点过的分歧按推荐定，直接能批准；拒绝没有另一家把关的开发岗位、修改中、无效名称、临时重名和不可用脚本', async () => {
   const { c, id, name, dir, state, dispute, config, bin } = await building(false)
-  expect(await c.approve(id, name, dirname(dir))).toBe(false)
-  await c.pick(id, dispute.id, dispute.options[0]!.id)
+  expect((await c.read())!.cases.find(item => item.id === id)!.picks).toEqual({ [dispute.id]: dispute.options.find(option => option.recommended)!.id })
   expect(await c.setBot(id, 'review', 'remove')).toBe(true)
   expect(await c.setBot(id, 'backend', { agent: 'claude', model: '', effort: '' })).toBe(true)
   expect(await c.approve(id, name, dirname(dir))).toBe(false)
@@ -1038,7 +1037,7 @@ it('清单不可写时停在第三步；目录被替换后拒绝继续，恢复�
   expect(await readFile(list, 'utf8')).toBe(text)
 })
 
-it('创建中退出，重启停在断点，重做已完成的提交和清单也只有一份', async () => {
+it('创建中退出，重启后不用他点，自己从断点接着建，重做已完成的提交和清单也只有一份', async () => {
   const { c, id, name, dir, path, changed, start, git, list, wait } = await building()
   const table = '项目 | 说明\n--- | ---\n'
   await writeFile(list, table)
@@ -1052,8 +1051,6 @@ it('创建中退出，重启停在断点，重做已完成的提交和清单也�
   saved.build = { done: 1 }
   await writeFile(path, JSON.stringify(saved))
   const next = start()
-  expect((await next.read())!.cases[0]?.build).toEqual({ done: 1, broken: 'quit' })
-  expect(await next.resume(id)).toBe(true)
   await wait(id, 'started', next)
   expect(await readFile(list, 'utf8')).toBe(previous)
   expect(git('rev-list', '--count', 'HEAD')).toBe('1')
@@ -1478,13 +1475,12 @@ it('调研只发确认的那一句，敏感或不合格一概不改，报告截�
   const bytes = Buffer.from(done(0, '资料'.repeat(40000) + '\nhttps://example.org/price'))
   sockets[0]!.push(bytes.subarray(0, 35))
   sockets[0]!.push(bytes.subarray(35))
-  const report = (await wait(id, 'short')).research!
+  const report = (await wait(id, 'waiting')).research!
   expect(report.state).toBe('done')
   expect(report.text!.length).toBeLessThanOrEqual(60000)
   expect(report.text).toMatch(/^资料.*截断.*https:\/\/example.org\/price$/su)
   const work = join(store, id, 'work')
   expect(await readFile(join(work, '调研.md'), 'utf8')).toBe(report.text)
-  expect(await c.settle(id, 'wait')).toBe(true)
   state.quotas = [{ ...out, state: 'low', left: 4 }]
   await config({ 独立评估: '挂起' })
   await c.tick()
@@ -1766,7 +1762,7 @@ it('起草失败也继续评估', async () => {
   expect(requests).toEqual([])
 })
 
-it('起草中退出后恢复，起草和确认都能补充、搁置和继续', async () => {
+it('起草中退出后自己接着做，起草和确认都能补充、搁置和继续', async () => {
   const { c, wait, config, start, requests, calls } = await researchFixture([])
   await config({ 起草调研问题: '挂起' })
   const id = (await c.begin('想法', []))!
@@ -1777,8 +1773,6 @@ it('起草中退出后恢复，起草和确认都能补充、搁置和继续', a
   await c.shutdown()
   await config({ 起草调研问题: { research: draft } })
   const next = start()
-  expect((await wait(id, 'scoping', next)).paused).toBe(true)
-  expect(await next.carryOn(id)).toBe(true)
   await wait(id, 'confirming', next)
   expect((await next.read())?.waiting).toEqual([id])
   expect(await next.note(id, '补充一点')).toBe(true)

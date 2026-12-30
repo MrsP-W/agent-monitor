@@ -197,12 +197,9 @@
 .later { margin-top: -6px; max-width: none; }
 
 /* 额度不够：两种选法各一格，写清几点开始、几点出、缺谁。 */
-.ways { display: grid; gap: 16px; }
-.way { display: grid; grid-template-rows: auto 1fr auto; gap: 12px; justify-items: start; padding: 14px 16px 16px; border: 1px solid var(--s-ink); }
-.way h4 { font-size: 15px; line-height: 22px; font-weight: 600; }
-.way dl, .place { display: grid; gap: 6px; align-content: start; font-size: 14px; line-height: 21px; text-wrap: pretty; }
-.way dl > div, .place { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 0 10px; }
-:is(.way, .place) dt { color: var(--s-dim); font-size: 13px; }
+.place { display: grid; gap: 6px; align-content: start; font-size: 14px; line-height: 21px; text-wrap: pretty; }
+.place { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 0 10px; }
+.place dt { color: var(--s-dim); font-size: 13px; }
 /* 等额度时的时间点：连线只画在相邻两点之间，到最后一个点收住。 */
 .line { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 .line li { position: relative; padding: 0 0 14px 20px; }
@@ -243,13 +240,10 @@
 .trialParts ol { list-style: decimal; }
 .trialParts ul { list-style: square; }
 .dispute { min-width: 0; margin: 0; padding: 0 12px 4px; border: 1px solid var(--s-rule); }
-.dispute[data-open] { border-color: var(--s-ink); background: color-mix(in srgb, var(--amber) 15%, var(--raised)); }
 .dispute legend { float: left; width: 100%; padding: 9px 0 7px; font-size: 14px; line-height: 21px; font-weight: 600; text-wrap: pretty; }
 .dispute legend b { margin-right: 10px; padding: 0 5px; border: 1px solid var(--s-ink); font: 600 12px/16px var(--mono); vertical-align: 1px; display: inline-block; }
-.dispute[data-open] legend b { border-color: var(--s-run); background: var(--s-run); color: var(--s-bg); }
 .options { display: grid; clear: both; }
 .option { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 10px 0 11px; border-top: 1px solid var(--edge); cursor: pointer; }
-.dispute[data-open] .option { border-top-color: color-mix(in srgb, var(--s-ink) 16%, transparent); }
 .option:has(:disabled) { cursor: default; }
 .option:has(:disabled):not(:has(:checked)) { color: var(--s-dim); }
 .body .option input { margin-top: 4px; }
@@ -362,7 +356,7 @@
   .pendingRow[data-n='3'] { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; align-items: start; }
 }
 @container (min-width: 620px) {
-  .ways:has(> :nth-child(2)), .options[data-n='2'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .options[data-n='2'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .options[data-n='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .options { column-gap: 24px; }
   .line { grid-template-columns: repeat(3, minmax(0, max-content)); gap: 0 36px; }

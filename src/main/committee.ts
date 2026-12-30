@@ -118,14 +118,31 @@ function pinModel(item: Saved, kind: unknown, change: unknown) {
   item.pinned = pinned
 }
 
-function shortage(item: Saved, missing: Agent[]) {
+/** 额度不够就等，恢复了自己接着做；不想等的，页面上可以点「先由两家评估」。 */
+function shortage(item: Saved, missing: Agent[], now: number) {
   delete item.merging
-  item.stage = item.lastAttempt === undefined ? 'short' : 'waiting'
+  item.stage = 'waiting'
+  item.lastAttempt ??= now
   item.missing = missing
 }
 
-function interrupted(item: Saved) {
+/** 分歧先按推荐选好，他改过的留着。old 是上一版：那时选的就是推荐的，跟着新一版的推荐走。 */
+function fillPicks(item: Saved, old?: Saved['proposal']) {
+  item.picks = Object.fromEntries((item.proposal?.disputes ?? []).flatMap(({ id, options }) => {
+    const pick = item.picks[id], recommended = options.find(option => option.recommended)?.id
+    const own = options.some(option => option.id === pick) && !old?.disputes.find(d => d.id === id)?.options.some(option => option.id === pick && option.recommended)
+    const chosen = own ? pick : recommended
+    return chosen ? [[id, chosen]] : []
+  }))
+}
+
+/** 因为退出停在半路的，重新打开后不用他点，自己接着做。没做成的不算，要他看过再说。 */
+const halted = (item: Saved) => item.paused === true && !item.trouble || item.build?.broken === 'quit'
+
+/** quit 是退出停下的；修改到一半的留着原样，下次打开重做这一次。 */
+function interrupted(item: Saved, quit = false) {
   delete item.since
+  if (quit && item.revising) return true
   if (item.stage === 'building' && item.build && !item.build.broken) {
     item.build.broken = 'quit'
     delete item.build.detail
@@ -145,6 +162,9 @@ function interrupted(item: Saved) {
 function upgrade(item: Saved) {
   // 那时没有问题要答、只等确认调研的，也停在 asking。
   if (item.stage === 'asking' && Array.isArray(item.questions) && !item.questions.length) item.stage = validResearch(item.research) && item.research.state === 'draft' ? 'confirming' : 'scoping'
+  // 8.6.0 和更早的版本额度不够时停下来问要不要等，分歧也要他逐项选。
+  if (item.stage as string === 'short') Object.assign(item, { stage: 'waiting', lastAttempt: item.lastAttempt ?? 0 })
+  if (item.proposal && (item.stage === 'ready' || item.stage === 'shelved') && Array.isArray(item.proposal.disputes) && record(item.picks)) fillPicks(item)
   const a = item.approved as (NonNullable<Saved['approved']> & { step?: unknown; key?: unknown }) | undefined, b = item.build
   if (!record(a) || a.step === undefined) return
   item.formerApproval ??= structuredClone(a) as Record<string, unknown>
@@ -160,7 +180,7 @@ function upgrade(item: Saved) {
 function restored(item: Saved, id: string) {
   upgrade(item)
   if (item.id !== id || !validText(item.idea, maxGroupText) || !Number.isFinite(item.at) ||
-    !['preparing', 'asking', 'scoping', 'confirming', 'researching', 'short', 'waiting', 'meeting', 'ready', 'shelved', 'building', 'started'].includes(item.stage) ||
+    !['preparing', 'asking', 'scoping', 'confirming', 'researching', 'waiting', 'meeting', 'ready', 'shelved', 'building', 'started'].includes(item.stage) ||
     !record(item.replies) || !record(item.picks) || !record(item.reports) ||
     !Array.isArray(item.files) || !Array.isArray(item.answers) || !Array.isArray(item.questions) ||
     !Array.isArray(item.missing) || !item.missing.every(a => agents.includes(a)) ||
@@ -231,12 +251,12 @@ const editable = (item: Saved) => !item.revising && (item.stage === 'ready' || i
 const called = (item: Saved) => `「${firstSentence(item.approved?.name ?? item.proposal?.title ?? item.idea, 20).replace(/[。！？；!?;.]+$/u, '')}」`
 const unrevised = (item: Saved) => ({ title: called(item) + '的立项书没改成', body: '还是上一版，你写的修改意见留着。可以点「提出修改」再交一次，或者就按这一版批准。' })
 
-/** 他不动手就没法往下走的，要他做什么。正在评估、正在修改、正在建、等额度自己恢复的，都不算；搁置的是他自己放下的，也不算。 */
+/** 他不动手就没法往下走的，要他做什么。正在评估、正在修改、正在建、等额度自己恢复的、退出过正要自动接着做的，都不算；搁置的是他自己放下的，也不算。 */
 function waitsFor(item: Saved, now: number): { round: string; title: string; body: string; at?: number } | undefined {
   const { stage, build, questions, missing = [], proposal } = item, name = called(item)
-  if (item.revising) return
+  if (item.revising || halted(item)) return
   if (item.paused) return { round: 'paused:' + stage, title: name + '的评估停在半路',
-    body: `${item.trouble ? '这次没评估成' : '上次退出监控台时停下了'}，做完的都留着。点「${stage !== 'meeting' ? '继续' : item.seats.length && item.seats.every(seat => seat.state !== 'reading') ? '继续汇总' : '继续评估'}」接着做。` }
+    body: `这次没评估成，做完的都留着。点「${stage !== 'meeting' ? '继续' : item.seats.length && item.seats.every(seat => seat.state !== 'reading') ? '继续汇总' : '继续评估'}」接着做。` }
   if (build?.broken) return { round: `broken:${build.done}:${build.broken}`, title: name + '没建成，停在半路', body: build.detail ?? '打开看看停在哪一步，处理好以后点「继续创建」。' }
   if (stage === 'started' && !item.approved!.handoff) return { round: 'handoff', title: name + '的项目文档写好了', body: '看过以后，点「交给 Claude」开工。' }
   if (stage === 'confirming') return {
@@ -244,8 +264,6 @@ function waitsFor(item: Saved, now: number): { round: string; title: string; bod
     body: '可以改好问题再发给 Gemini，也可以跳过调研直接评估。',
   }
   if (stage === 'asking') return { round: 'asking:' + questions[0]!.id, title: `${name}有 ${questions.length} 个问题要你答`, body: '没选的问题由委员会决定。' }
-  if (stage === 'short') return { round: 'short:' + missing.join('+'), title: name + '要你选：等不等额度恢复',
-    body: `${missing.map(agent => agentNames[agent]).join('、')} 的额度用完了。点「等待恢复」${canGoWithout({ ...item, merger: merger(item) }) ? `，或者点「${onlyMerge(item, missing) ? '由 Codex 汇总' : '先由两家评估'}」` : '，恢复了会自己接着做'}。` }
   if (item.trying && !item.trying.enough && item.trying.until <= now) return { round: 'trial:' + item.trying.until, at: item.trying.until,
     title: name + '试用到期，等你定', body: '现成的办法够用，就不立项了；不够用，再回来批准。' }
   if (stage !== 'ready') return
@@ -340,7 +358,7 @@ export class Committee {
       try {
         const item: Saved = JSON.parse(await readFile(join(this.options.store, entry.name, 'case.json'), 'utf8'))
         if (!restored(item, entry.name)) { this.unread.add(entry.name); continue }
-        if (interrupted(item)) { syncWaiting(item, this.now()); await this.save(item) }
+        if (interrupted(item, true)) { syncWaiting(item, this.now()); await this.save(item) }
         this.items.set(item.id, item)
       } catch (error) {
         // 一份损坏的记录应留在原处，其他立项仍可继续。只有文件夹、没有记录的，是新建时没建完，不算坏。
@@ -354,7 +372,8 @@ export class Committee {
   }
 
   private schedule() {
-    const waiting = !this.closed && [...this.items.values()].some(item => item.stage === 'waiting' || queued(item))
+    const waiting = !this.closed && [...this.items.values()].some(item => item.stage === 'waiting' || queued(item) || this.idle(item))
+    if (waiting) this.pickUp()
     if (waiting && !this.full()) this.openMeetings()
     if (waiting && !this.timer) this.timer = setInterval(() => void this.tick(), minute)
     if (!waiting && this.timer) { clearInterval(this.timer); this.timer = undefined }
@@ -362,6 +381,34 @@ export class Committee {
     const now = this.now(), next = Math.min(...[...this.items.values()].flatMap(({ trying }) => trying && !trying.enough && trying.until > now ? [trying.until] : []))
     // 电脑睡过去时计时会停，所以最多隔一分钟看一次。
     if (!this.closed && Number.isFinite(next)) this.trialTimer = setTimeout(() => { if (this.now() >= next) this.options.changed(); this.schedule() }, Math.min(next - now, minute))
+  }
+
+  /** 退出时停在半路、现在没有在做的。 */
+  private idle(item: Saved) { return halted(item) || item.revising === true && !this.jobs.has(item.id) }
+  /** 自己接着做。没有空位或工具暂时不可用时由 tick 再试。 */
+  private pickUp() {
+    for (const { id } of [...this.items.values()].filter(item => this.idle(item))) {
+      if (this.entering.has(id)) continue
+      this.entering.add(id)
+      void this.change(id, async item => {
+        if (!this.idle(item) || !await this.supported()) return false
+        if (item.revising) return true
+        if (item.build?.broken) { delete item.build.broken; return true }
+        return this.proceed(item)
+      }).finally(() => this.entering.delete(id))
+    }
+  }
+  /** 从停下的那一步往下做。 */
+  private async proceed(item: Saved) {
+    if (!item.paused || this.full() || (item.stage !== 'preparing' && item.stage !== 'scoping' && item.stage !== 'meeting') || !await this.supported()) return false
+    delete item.paused
+    delete item.trouble
+    if (item.stage === 'meeting') {
+      const settings = await this.options.roles.read()
+      if (!settings) return false
+      await this.enter(item, settings)
+    }
+    return true
   }
 
   /** 调研结果先存盘。每次有空位就试着开评，工具暂时不可用时由 tick 再试。 */
@@ -500,7 +547,9 @@ export class Committee {
     }
     const items = [...this.items.values()].reverse().sort((a, b) => b.at - a.at), lost = (await this.lost()).length
     await this.look()
-    const cases = items.map(item => ({ ...visible(item), ...(this.gone.has(item.id) && { folderGone: true as const }) }))
+    // 马上就会自己接着做的，不闪一下「已中断」；接不下去时才照实写。
+    const going = (item: Saved) => !halted(item) || blocked || item.paused && this.full() ? item : { ...item, paused: undefined, build: item.build && { ...item.build, broken: undefined } }
+    const cases = items.map(item => ({ ...visible(going(item) as Saved), ...(this.gone.has(item.id) && { folderGone: true as const }) }))
     return { home, busy: this.full(), ...(blocked && { blocked }), ...(lost && { lost }), models: settings ? this.models(settings) : { claude: [], codex: [], antigravity: [] }, cases, waiting: this.waiting().map(({ key }) => key.slice(committeeFocus.length)), members: members(settings).map(member => {
       const used = out.find(q => q.agent === member.agent), backAt = used?.resetsAt
       return { ...member, ...(used && { out: true as const }), ...(backAt !== undefined && { backAt }), ...(this.off(member.agent) && { off: true as const }) }
@@ -562,6 +611,10 @@ export class Committee {
       this.builds.add(step)
       void step.finally(() => this.builds.delete(step))
     }
+    if (item.stage === 'waiting' && before && before.stage !== 'waiting' && before.lastAttempt === undefined) {
+      this.options.notify(item.id, called(item) + '在等 ' + item.missing.map(agent => agentNames[agent]).join('、') + ' 的额度恢复',
+        '恢复后自动接着做，不用管它。' + (canGoWithout({ ...item, merger: merger(item) }) ? '不想等，点进来可以现在就接着做。' : ''), false)
+    }
     if (item.trouble && !before?.trouble || item.reviseFailed && !before?.reviseFailed) {
       // 名单里没有的只有一种：搁置着让改，没改成。
       const waits = waitsFor(item, this.now()), { title, body } = waits ?? unrevised(item)
@@ -620,7 +673,7 @@ export class Committee {
     item.seats = seats
     if (!without && item.stage !== 'waiting') {
       const out = (await this.quotas()).filter(q => q.state === 'out' && this.needed(item, q.agent))
-      if (out.length) return shortage(item, out.map(q => q.agent))
+      if (out.length) return shortage(item, out.map(q => q.agent), this.now())
     }
     item.missing = []
     item.stage = 'meeting'
@@ -697,13 +750,7 @@ export class Committee {
 
   settle(id: unknown, how: unknown) {
     return this.change(id, async item => {
-      if (item.stage !== 'short' && item.stage !== 'waiting') return false
-      if (how === 'wait' && item.stage === 'short') {
-        item.stage = 'waiting'
-        item.lastAttempt = this.now()
-        return true
-      }
-      if (how !== 'without' || this.full() || !canGoWithout({ ...item, merger: merger(item) }) || !await this.supported()) return false
+      if (item.stage !== 'waiting' || how !== 'without' || this.full() || !canGoWithout({ ...item, merger: merger(item) }) || !await this.supported()) return false
       delete item.lastAttempt
       delete item.trusted
       const settings = await this.options.roles.read()
@@ -716,6 +763,7 @@ export class Committee {
   async tick() {
     await this.initialize()
     if (!await this.supported()) return
+    this.pickUp()
     if (!this.full()) this.openMeetings()
     for (const entry of this.items.values()) {
       if (entry.stage !== 'waiting') continue
@@ -779,15 +827,7 @@ export class Committee {
         delete item.parked
         return true
       }
-      if (!item.paused || this.full() || (item.stage !== 'preparing' && item.stage !== 'scoping' && item.stage !== 'meeting') || !await this.supported()) return false
-      delete item.paused
-      delete item.trouble
-      if (item.stage === 'meeting') {
-        const settings = await this.options.roles.read()
-        if (!settings) return false
-        await this.enter(item, settings)
-      }
-      return true
+      return this.proceed(item)
     })
   }
 
@@ -1131,7 +1171,7 @@ export class Committee {
         }))
         if (!await update(item => {
           if (missing.length) {
-            shortage(item, missing)
+            shortage(item, missing, this.now())
           } else if (item.seats.filter(s => s.state === 'done').length < 2) {
             item.paused = item.trouble = true
           } else {
@@ -1158,21 +1198,21 @@ export class Committee {
           if (before && draft.pinned?.includes(bot.kind)) Object.assign(bot, { agent: before.agent, model: before.model, effort: before.effort })
         }
         if (draft.pinned) draft.pinned = draft.pinned.filter(kind => next.bots.some(b => b.kind === kind))
+        const old = draft.proposal
         draft.proposal = next
         draft.stage = 'ready'
         delete draft.reviseKept
         delete draft.revision
         delete draft.revising
         delete draft.merging
-        draft.picks = Object.fromEntries(Object.entries(draft.picks).filter(([key, choice]) =>
-          next.disputes.some(d => d.id === key && d.options.some(o => o.id === choice))))
+        fillPicks(draft, old)
         await this.archive(draft)
       })) throw new Error('未能保存立项书')
     } catch (error) {
       if (!(error instanceof Exhausted)) await failed('run', error)
       await update(item => {
         if (!item.revising && error instanceof Exhausted) {
-          shortage(item, [speaker])
+          shortage(item, [speaker], this.now())
         } else {
           interrupted(item)
           if (item.paused) item.trouble = true
@@ -1198,7 +1238,7 @@ export class Committee {
     await this.writes
     await Promise.all([...this.jobs.values()].map(job => job.stop()))
     this.jobs.clear()
-    for (const item of this.items.values()) if (interrupted(item)) { syncWaiting(item, this.now()); await this.save(item) }
+    for (const item of this.items.values()) if (interrupted(item, true)) { syncWaiting(item, this.now()); await this.save(item) }
     await this.drafts.clear()
   }
 }

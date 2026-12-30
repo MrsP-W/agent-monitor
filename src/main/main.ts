@@ -36,6 +36,7 @@ import { Committee, validCase } from './committee.ts'
 import { committeeFocus } from '../shared/committee.ts'
 import { Roles } from './roles.ts'
 import { DailyPlans } from './daily-plan.ts'
+import { dailyFocus } from '../shared/daily-plan.ts'
 import { showNotice } from './notice.ts'
 import { DraftStore, isNotePlace } from './draft-store.ts'
 import { ProjectStore } from './project-store.ts'
@@ -192,8 +193,15 @@ const committee = new Committee({
 /** 立项里等他动手的几条交给菜单栏，和提醒用同一份。 */
 function showCases() {
   const waiting = committee.waiting()
-  tray?.setCases(waiting)
+  tray?.setCases([...waiting, ...(dailyWaits ? [{ key: dailyFocus, title: '今日分工等你同意' }] : [])])
   return waiting
+}
+/** 今日分工等不等他同意。和左上角的数用同一个答案。 */
+let dailyWaits = false
+async function dailyNeed() {
+  const need = await dailyPlans.need()
+  if (dailyWaits !== (need === true)) { dailyWaits = need === true; showCases() }
+  return need
 }
 const reminders = new Reminders({
   store: projectStore, now: Date.now, on: () => !settings.disabled.includes('approval'), front: monitorForeground,
@@ -307,7 +315,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   if (action === 'project-notes' && args.length === 1) return (await drafts.read()).drafts.filter(({ place }) => isNotePlace(place))
   if (action === 'roles' && args.length === 1) return roles.read()
   if (action === 'set-role' && args.length === 5) return roles.set(id, text, ask, args[4])
-  if (action === 'daily-need' && args.length === 1) return dailyPlans.need()
+  if (action === 'daily-need' && args.length === 1) return dailyNeed()
   if (action === 'daily-read' && args.length === 1) return dailyPlans.read()
   if (action === 'daily-agree' && args.length === 3) return dailyPlans.agree(id, text)
   if (action === 'daily-arrange' && args.length === 3) return dailyPlans.arrange(id, text)
@@ -354,7 +362,7 @@ const allowQuit = chatQuit(quitTasks, () => {
   const names = busy()
   return !names.length || dialog.showMessageBoxSync({
     type: 'question', message: '还有活在做，要退出吗？',
-    detail: names.join('、') + '会停下，已经改的文件留着。',
+    detail: [committee.working().length > 0 && committee.working().join('、') + '会先停下，下次打开监控台自动接着做。', chat.count > 0 && '快捷回复会停下，已经改的文件留着。'].filter(Boolean).join('\n'),
     buttons: ['停下并退出', '取消'], defaultId: 1, cancelId: 1,
   }) === 0
 }, () => app.quit())
@@ -731,8 +739,9 @@ async function openRecords() {
   await committee.look()
   if (!accepting()) return
   showCases()
-  reminding = { timer: setInterval(() => void remind(), 60_000) }
+  reminding = { timer: setInterval(() => { void remind(); void dailyNeed() }, 60_000) }
   void remind()
+  void dailyNeed()
   backingUp = setInterval(() => void backup.daily().then(backedUp), 3_600_000)
 }
 

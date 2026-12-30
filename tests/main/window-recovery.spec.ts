@@ -216,7 +216,7 @@ it('还有活在做时退出会先问一句，取消不打断，确认后停掉�
   app.emit('before-quit', event)
   expect(dialog.showMessageBoxSync).toHaveBeenCalledWith(expect.objectContaining({
     message: '还有活在做，要退出吗？',
-    detail: '书店、快捷回复会停下，已经改的文件留着。',
+    detail: expect.stringContaining('自动接着做'),
   }))
   expect(state.stopChat).not.toHaveBeenCalled()
   expect(state.stopCommittee).not.toHaveBeenCalled()

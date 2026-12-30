@@ -203,7 +203,7 @@ describe('小窗口与夜间界面行为守卫', () => {
     expect(idleLabel.y).toBeGreaterThanOrEqual(topScene.layout.top + 13)
   })
 
-  it('条 7：同一件等你的事全页统一叫「等你处理」，三处默认排第一均为等得最久那一件', async () => {
+  it('条 7：同一件等你的事全页统一叫「等你处理」，两处默认排第一均为等得最久那一件', async () => {
     const earliestAt = T0 - 600_000
     const laterAt = T0 - 60_000
     const earlySession = makeSession('s-early', 'codex', {
@@ -219,11 +219,10 @@ describe('小窗口与夜间界面行为守卫', () => {
       useMonitor={s => s({ running: 0, sessions: [earlySession] })}
       autoloopBridge={hub.bridge} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
     await waitFor(() => expect(view.container.querySelector('[data-attention-menu] > summary')?.textContent).toBe('等你处理 · 2'))
-    // 左栏、顶栏、调度中心都使用「等你处理」
+    // 左栏、顶栏都使用「等你处理」
     expect(within(view.getByRole('navigation')).getByRole('button', { name: '等你处理 · 2' })).toBeTruthy()
-    const urgentWait = view.container.querySelector('[data-dispatch-urgent] button[data-kind="wait"]')!
-    expect(urgentWait.textContent).toContain('等你处理 2')
-    expect(urgentWait.textContent).toContain('最早等你批准的任务')
+    // 调度中心不再重复一条
+    expect(view.container.querySelector('[data-dispatch-urgent]')).toBeNull()
     // 对话区顶部折叠条排第一的也是最早的 Codex 原生授权
     const deckFold = view.container.querySelector('[data-monitor-region="stuck"] > button')!
     expect(deckFold.textContent).toContain('Codex')
@@ -234,9 +233,9 @@ describe('小窗口与夜间界面行为守卫', () => {
     const firstMenuBtn = within(menu as HTMLElement).getAllByRole('button')[0]!
     expect(firstMenuBtn.textContent).toContain('最早等你批准的任务')
 
-    // 反过来：如果中台提问更早，三处排第一的全部换成中台提问。
+    // 反过来：如果中台提问更早，两处排第一的全部换成中台提问。
     hub.push({ running: true, serviceId: 'svc', cards: [{ ...lateCard, createdAt: earliestAt - 300_000 }] })
-    await waitFor(() => expect(view.container.querySelector('[data-dispatch-urgent] button[data-kind="wait"]')!.textContent).toContain('较晚来的中台提问'))
+    await waitFor(() => expect(view.container.querySelector('[data-monitor-region="stuck"] > button')!.textContent).toContain('自动化中台'))
     const deckFoldAfter = view.container.querySelector<HTMLButtonElement>('[data-monitor-region="stuck"] > button')!
     expect(deckFoldAfter.textContent).toContain('自动化中台')
     expect(deckFoldAfter.textContent).not.toContain('最早那道授权题')
@@ -390,7 +389,7 @@ describe('小窗口与夜间界面行为守卫', () => {
 
     // 反过来把中台提问改成更早：再点左栏按钮，真正聚焦并展开的是中台提问卡（301）。
     hub.push({ running: true, serviceId: 'svc', cards: [{ ...lateAsk, createdAt: earliestAt - 120_000 }, noticeCard] })
-    await waitFor(() => expect(mixView.container.querySelector('[data-dispatch-urgent] button[data-kind="wait"]')?.textContent).toContain('较晚中台提问'))
+    await waitFor(() => expect(within(mixMenu as HTMLElement).getAllByRole('button')[0]!.textContent).toContain('较晚中台提问'))
     fireEvent.click(mixNav.getByRole('button', { name: '等你处理 · 3' }))
     expect(mixView.container.querySelector('[data-monitor-region="stuck"] [data-autoloop-card="301"][data-focused]')).toBeTruthy()
   })

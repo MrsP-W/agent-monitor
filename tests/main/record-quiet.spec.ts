@@ -75,7 +75,7 @@ it('只取回标准那一份时，对话从现在的记录里读', async () => {
   expect(existsSync(join(root, 'groups/groups.json'))).toBe(false)
 })
 
-it('恢复立项时保留交接，等额度的不自己接着开会', async () => {
+it('恢复立项时保留交接，等额度的停住，不自己接着开会', async () => {
   const started = committeeCase('started'), waiting = committeeCase('waiting'), ready = committeeCase('ready')
   started.approved!.handoff = { openedAt: 4, session: 'claude:会话' }
   await put(`committee/${started.id}/case.json`, started)
@@ -85,7 +85,7 @@ it('恢复立项时保留交接，等额度的不自己接着开会', async () =
   await quietDown(root, live)
   expect(await read(`committee/${started.id}/case.json`)).toEqual(started)
   const waited = await read(`committee/${waiting.id}/case.json`)
-  expect(waited).toMatchObject({ stage: 'short', missing: ['codex'] })
+  expect(waited).toMatchObject({ stage: 'preparing', paused: true, trouble: true })
   expect(waited).not.toHaveProperty('lastAttempt')
   expect(waited).not.toHaveProperty('trusted')
   expect(await read(`committee/${ready.id}/case.json`)).toEqual(ready)

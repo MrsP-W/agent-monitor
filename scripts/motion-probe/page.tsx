@@ -70,7 +70,7 @@ const useMonitor: NonNullable<WorkbenchShellProps['useMonitor']> = select => use
 const base = { at: start, answers: [], seats: agents.map(agent => ({ agent, model: '示例模型', state: 'done' as const })), merger: 'claude' as const, replies: {}, files: [], picks: {}, questions: [] }
 const view = { verdict: 'do', opinion: '值得做，先做能找到资料的那一步。第二步再加上传。'.repeat(6), scope: words, answers: words, cost: 0, milestones: ['看样稿', '交付'], risks: ['资料太散'], bots: ['总负责', '审查'] }
 const cases: CommitteeCase[] = [
-  { ...base, id: '甲', idea: '把散在各处的说明书收到一起，能搜能看。'.repeat(8), stage: 'ready', views: Object.fromEntries(agents.map(agent => [agent, view])), proposal: {
+  { ...base, id: '甲', picks: { 存: 'a' }, idea: '把散在各处的说明书收到一起，能搜能看。'.repeat(8), stage: 'ready', views: Object.fromEntries(agents.map(agent => [agent, view])), proposal: {
     version: 1, title: '资料整理', verdict: 'do', reason: '现在找一份说明书要翻三个地方。', days: { smooth: 3, steady: 5 }, cost: 0, goal: '一处能搜到', done: [{ text: '能找到资料' }], deliver: ['说明书'], skip: [], risk: '延期',
     disputes: [{ id: '存', question: '资料放在哪？', step: 1, options: [{ by: ['codex'], days: 1, wait: 0, cost: 0, id: 'a', title: '本机', effect: '不花钱', recommended: true }, { by: ['claude'], days: 2, wait: 0, cost: 0, id: 'b', title: '网盘', effect: '手机也能看' }] }], risks: [{ text: '资料太散', plan: '先收最常用的' }],
     bots: [{ kind: 'lead', name: '总负责', duty: '组织验收', agent: 'claude', model: 'opus', effort: 'default', write: true }],

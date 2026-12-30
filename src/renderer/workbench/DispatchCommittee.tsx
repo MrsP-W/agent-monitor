@@ -139,7 +139,7 @@ export function caseLine(item: CommitteeCase, snapshot: CommitteeSnapshot, t: Wo
     case 'scoping': return t('dispatch.committee.rowScoping')
     case 'confirming': return t('dispatch.committee.rowConfirming')
     case 'researching': return t(!queued(item) ? 'dispatch.committee.rowResearching' : item.research?.state === 'done' ? 'dispatch.committee.rowResearched' : item.research?.state === 'failed' ? 'dispatch.committee.rowResearchFailed' : 'dispatch.committee.rowQueued')
-    case 'short': case 'waiting': return t(item.stage === 'short' ? 'dispatch.committee.rowShort' : 'dispatch.committee.rowWaiting', { agent: names(outOf(item, snapshot).map(member => member.agent), t) })
+    case 'waiting': return t('dispatch.committee.rowWaiting', { agent: names(outOf(item, snapshot).map(member => member.agent), t) })
     case 'meeting': return assessed(item) ? t('dispatch.committee.rowMerging') : t('dispatch.committee.rowMeeting', { n: item.seats.filter(seat => seat.state === 'done').length })
     case 'ready': return t('dispatch.committee.rowReady')
     case 'shelved': return item.trying ? t(`dispatch.committee.trial.row.${trialState(item.trying, now)}`, { date: dateText(item.trying.until, 0, t) }) : t('dispatch.committee.rowShelved')
@@ -216,7 +216,7 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
     if (item.stage === 'confirming') return <Lookup key={item.id} item={item} snapshot={snapshot} blocked={blocked} now={now} returned={returned} t={t} onShelve={shelve}
       onGo={research => hand(item, () => bridge.lookup(item.id, research), NO_LOOKUP, ...(research ? ['research.refused' as const] : []))} />
     if (item.stage === 'researching') return <Researching item={item} snapshot={snapshot} blocked={blocked} now={now} t={t} onCarryOn={carryOn} />
-    if (item.stage === 'short' || item.stage === 'waiting') return <Quota item={item} snapshot={snapshot} stop={stop} now={now} t={t} onSettle={how => void act(bridge.settle(item.id, how))} />
+    if (item.stage === 'waiting') return <Quota item={item} snapshot={snapshot} stop={stop} now={now} t={t} onSettle={how => void act(bridge.settle(item.id, how))} />
     if (item.stage === 'meeting') return <Meeting item={item} snapshot={snapshot} stop={stop} now={now} t={t} onCarryOn={carryOn} />
     if (item.stage === 'building' && item.approved) return <Building item={item} models={snapshot.models} blocked={blocked} now={now} t={t} onResume={() => void act(bridge.resume(item.id))} onBack={() => void act(bridge.back(item.id))} />
     if (!item.proposal) return <Shelved item={item} snapshot={snapshot} blocked={blocked} now={now} t={t} onCarryOn={carryOn} />
@@ -251,7 +251,7 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
 function Mark({ state }: { state: 'done' | 'doing' | 'todo' | 'broken' }) {
   return <i key={state} className={own.mark} data-appear="" data-state={state} aria-hidden="true">{state === 'done' ? <IconCheckOutlineMedium size={10} /> : state === 'broken' ? <IconCloseOutlineMedium size={10} /> : null}</i>
 }
-const stageTags = { preparing: 'live', asking: 'ask', scoping: 'live', confirming: 'ask', researching: 'live', short: 'ask', waiting: 'live', meeting: 'live', ready: 'ask', shelved: 'stopped', building: 'live' } as const
+const stageTags = { preparing: 'live', asking: 'ask', scoping: 'live', confirming: 'ask', researching: 'live', waiting: 'live', meeting: 'live', ready: 'ask', shelved: 'stopped', building: 'live' } as const
 const handoffTags = { ready: ['ask', 'toHand'], sent: ['ask', 'sent'], taken: ['report', 'taken'] } as const
 function CaseTag({ item, now, t }: { item: CommitteeCase; now: number; t: WorkbenchText }) {
   if (item.revising) return <Tag s="live">{t('dispatch.committee.stage.revising')}</Tag>
@@ -472,7 +472,7 @@ const Verdict = ({ of, t }: { of: Proposal['verdict']; t: WorkbenchText }) => <T
 
 /** 各位委员的意见：已交回的排在前面展开，没交回的只占一行并排。还没分好席位时，照现在能参加的列。 */
 function Views({ item, snapshot, now, t }: { item: CommitteeCase; snapshot: CommitteeSnapshot; now: number; t: WorkbenchText }) {
-  const quota = item.stage === 'short' || item.stage === 'waiting'
+  const quota = item.stage === 'waiting'
   const seats = item.seats.length > 0 ? item.seats : snapshot.members.filter(member => !member.off).map(({ agent, model }) => ({ agent, model, state: 'reading' as const, took: undefined }))
   const here = seats.filter(seat => seat.state !== 'absent'), absent = seats.filter(seat => seat.state === 'absent')
   const statusOf = (seat: typeof here[number]): { mark: 'done' | 'doing' | 'todo'; text: string } => {
@@ -591,8 +591,8 @@ function Researching({ item, snapshot, blocked, now, t, onCarryOn }: { item: Com
 
 /** 从开始评估到立项书写好，通常要几分钟；和 meet.note 里写的一致。 */
 const MEET_MS = [5 * 60_000, 20 * 60_000] as const
-function Quota({ item, snapshot, stop, now, t, onSettle }: { item: CommitteeCase; snapshot: CommitteeSnapshot; stop: string | undefined; now: number; t: WorkbenchText; onSettle: (how: 'wait' | 'without') => void }) {
-  const out = outOf(item, snapshot), waiting = item.stage === 'waiting', without = canGoWithout(item)
+function Quota({ item, snapshot, stop, now, t, onSettle }: { item: CommitteeCase; snapshot: CommitteeSnapshot; stop: string | undefined; now: number; t: WorkbenchText; onSettle: (how: 'without') => void }) {
+  const out = outOf(item, snapshot), without = canGoWithout(item)
   const missing = item.missing ?? out.map(member => member.agent), agent = names(missing, t)
   // 已经交回意见的不算缺席，只是要换一家汇总。
   const lack = missing.filter(one => !onlyMerge(item, [one])), swap = onlyMerge(item, missing)
@@ -602,32 +602,16 @@ function Quota({ item, snapshot, stop, now, t, onSettle }: { item: CommitteeCase
   const back = Math.max(...out.map(member => member.backAt ?? NaN)), known = Number.isFinite(back), time = known ? backText(back, now, t) : ''
   const readyBy = (start: number) => t('dispatch.committee.quota.range', { from: backText(start + MEET_MS[0], now, t), to: clockText(start + MEET_MS[1]) })
   const ends = at !== 'assess' ? t(`dispatch.committee.quota.after.${at}`) : known ? readyBy(Math.max(back, now)) : t('dispatch.committee.quota.after')
-  const all = item.seats.length > 0 ? item.seats.filter(seat => seat.state !== 'absent').map(seat => seat.agent) : snapshot.members.filter(member => !member.off).map(member => member.agent)
   const other = swap ? 'byCodex' : 'without'
-  const way = (how: 'wait' | 'without', facts: [string, string][]) => { const name = how === 'wait' ? how : other; return <section className={own.way} aria-label={t(`dispatch.committee.quota.${name}`)}>
-    <h4>{t(`dispatch.committee.quota.${name}`)}</h4>
-    <dl>{facts.map(([name, text]) => <div key={name}><dt>{name}</dt><dd>{text}</dd></div>)}</dl>
-    <button type="button" className={css.btn} data-solid={how === 'wait' ? '' : undefined} disabled={how === 'without' && stop !== undefined} onClick={() => onSettle(how)}>{t(`dispatch.committee.quota.${name}Go`)}</button>
-  </section> }
-  const start = t('dispatch.committee.quota.start'), end = t('dispatch.committee.quota.end'), who = t('dispatch.committee.quota.who'), merger = t('dispatch.committee.quota.merger')
   return <Desk side={<Brief item={item} now={now} t={t} />}>
-    <Lead item={item} at={at !== 'confirm' ? 'assess' : item.questions.length > 0 ? 'research' : 'answer'} title={waiting ? t('dispatch.committee.quota.waiting', { agent }) : t(known ? 'dispatch.committee.quota.title' : 'dispatch.committee.quota.titleUnknown', { agent, time })}
-      {...(at === 'merge' ? { note: t('dispatch.committee.quota.mergeNote') } : !waiting && !without && { note: t('dispatch.committee.quota.only') })} now={now} t={t} />
-    {waiting ? <>
-      <ol className={own.line}>
-        <li data-state="doing"><time>{t('dispatch.committee.quota.now')}</time><p>{t('dispatch.committee.quota.lineWait', { agent })}</p></li>
-        <li><time>{known ? time : t('dispatch.committee.quota.unknown')}</time><p>{t(`dispatch.committee.quota.lineStart.${at}`)}</p></li>
-        <li><time>{ends}</time><p>{t(at === 'confirm' ? 'dispatch.committee.quota.lineAsk' : 'dispatch.committee.quota.lineEnd')}</p></li>
-      </ol>
-      {without && <div className={own.actions}><button type="button" className={css.btn} disabled={stop !== undefined} onClick={() => onSettle('without')}>{t(`dispatch.committee.quota.${other}Go`)}</button><span className={own.dim}>{stop ?? t(`dispatch.committee.quota.${other}Note`, { agent: names(lack, t) })}</span></div>}
-    </> : <>
-      <div className={own.ways}>
-        {way('wait', [[start, known ? t('dispatch.committee.quota.auto', { time }) : t('dispatch.committee.quota.autoUnknown')], ...(at === 'assess' ? [[end, ends] as [string, string]] : []), ...(swap ? [[merger, t(agentKeys[item.merger])] as [string, string]] : []), [who, names(all, t)]])}
-        {without && way('without', [[start, t('dispatch.committee.quota.atOnce')], ...(at === 'merge' ? [] : [[end, readyBy(now)] as [string, string]]), ...(swap ? [[merger, t(agentKeys.codex)] as [string, string]] : []), [who, names(all.filter(one => !lack.includes(one)), t)],
-          ...(swap ? [] : [[t('dispatch.committee.quota.lack'), t('dispatch.committee.quota.lackNote', { agent: names(lack, t) })] as [string, string]])])}
-      </div>
-      {without && stop && <p className={own.dim}>{stop}</p>}
-    </>}
+    <Lead item={item} at={at !== 'confirm' ? 'assess' : item.questions.length > 0 ? 'research' : 'answer'} title={t('dispatch.committee.quota.waiting', { agent })}
+      {...(at === 'merge' && { note: t('dispatch.committee.quota.mergeNote') })} now={now} t={t} />
+    <ol className={own.line}>
+      <li data-state="doing"><time>{t('dispatch.committee.quota.now')}</time><p>{t('dispatch.committee.quota.lineWait', { agent })}</p></li>
+      <li><time>{known ? time : t('dispatch.committee.quota.unknown')}</time><p>{t(`dispatch.committee.quota.lineStart.${at}`)}</p></li>
+      <li><time>{ends}</time><p>{t(at === 'confirm' ? 'dispatch.committee.quota.lineAsk' : 'dispatch.committee.quota.lineEnd')}</p></li>
+    </ol>
+    {without && <div className={own.actions}><button type="button" className={css.btn} disabled={stop !== undefined} onClick={() => onSettle('without')}>{t(`dispatch.committee.quota.${other}Go`)}</button><span className={own.dim}>{stop ?? t(`dispatch.committee.quota.${other}Note`, { agent: names(lack, t) })}</span></div>}
     <Views item={item} snapshot={snapshot} now={now} t={t} />
   </Desk>
 }
@@ -840,9 +824,8 @@ function ProposalView({ item, proposal, models, off = [], t, now, lead, onPick, 
   // 第一句是结论，单独突出；理由按正文排。
   const [, verdict, why] = /^([^。！？]*[。！？]?)(.*)$/su.exec(proposal.reason)!
   const focusProblem = () => {
-    const open = proposal.disputes.find(dispute => item.picks[dispute.id] === undefined)
     const kind = proposal.bots.find(bot => off.includes(bot.agent))?.kind ?? proposal.bots.find(bot => bot.kind === 'review' || bot.kind === 'backend' || bot.kind === 'routine')?.kind
-    goTo(desk.current?.querySelector<HTMLElement>(open ? `[data-dispute="${open.id}"] input` : `[data-bot="${kind}"] select`))
+    goTo(desk.current?.querySelector<HTMLElement>(`[data-bot="${kind}"] select`))
   }
   /** 批准以后就不再标哪里改过。 */
   const readOnly = lead !== undefined, fresh = !readOnly
@@ -859,8 +842,8 @@ function ProposalView({ item, proposal, models, off = [], t, now, lead, onPick, 
       {(item.tried || proposal.trial && !item.approved) && <TryFirst trial={proposal.trial} item={item} now={now} t={t} />}
       {proposal.disputes.map(dispute => readOnly ? <p key={dispute.id} className={own.settled}><b>{t('dispatch.committee.decided')}</b><span>{dispute.question}</span><strong>{dispute.options.find(option => option.id === item.picks[dispute.id])?.title}</strong>
           <small>{t('dispatch.committee.unpicked', { titles: dispute.options.filter(option => option.id !== item.picks[dispute.id]).map(option => option.title).join('、') })}</small></p>
-        : <fieldset key={dispute.id} className={own.dispute} data-dispute={dispute.id} data-open={item.picks[dispute.id] === undefined ? '' : undefined}>
-          <legend><b>{t(item.picks[dispute.id] === undefined ? 'dispatch.committee.decide' : 'dispatch.committee.decided')}</b>{dispute.question}</legend>
+        : <fieldset key={dispute.id} className={own.dispute} data-dispute={dispute.id}>
+          <legend><b>{t(dispute.options.some(option => option.recommended && option.id === item.picks[dispute.id]) ? 'dispatch.committee.byDefault' : 'dispatch.committee.chosen')}</b>{dispute.question}</legend>
           <div className={own.options} data-n={dispute.options.length}>{dispute.options.map(option => { const then = schedule(proposal, { ...item.picks, [dispute.id]: option.id })
             return <label key={option.id} className={own.option}>
               <input type="radio" name={`${item.id}:${dispute.id}`} checked={item.picks[dispute.id] === option.id} disabled={item.revising} onChange={() => onPick?.(dispute.id, option.id)} />
@@ -984,8 +967,7 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
   // 放回来的那一框不抢焦点。
   const shown = useRef(returned)
   useEffect(() => { if (shown.current === returned) return; shown.current = returned; back.current = true; setDraft(unsentOf(item.id)) }, [item.id, returned])
-  const left = proposal.disputes.filter(dispute => item.picks[dispute.id] === undefined).length
-  const why = left > 0 ? t('dispatch.committee.needPick', { n: left }) : proposal.bots.some(bot => off.includes(bot.agent)) ? t('dispatch.committee.needAgent') : clashes(proposal.bots) ? t('dispatch.committee.needSwap') : proposal.bots.some(invalidReview) ? t('dispatch.committee.needReviewModel') : undefined
+  const why = proposal.bots.some(bot => off.includes(bot.agent)) ? t('dispatch.committee.needAgent') : clashes(proposal.bots) ? t('dispatch.committee.needSwap') : proposal.bots.some(invalidReview) ? t('dispatch.committee.needReviewModel') : undefined
   const write = (change: Partial<Unsent>, done = false) => { keepUnsent(item.id, change, done); setDraft(unsentOf(item.id)) }
   const close = useReturn(entry, () => write({ revising: false }))
   const [dropping, setDropping] = useState(false), dropEntry = useRef<HTMLButtonElement>(null), keep = useReturn(dropEntry, () => setDropping(false)), dropBox = useRef<HTMLDivElement>(null), dropShown = useAppear<HTMLDivElement>('fold', { ref: dropBox })

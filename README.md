@@ -24,7 +24,7 @@ The interface is currently available in Simplified Chinese only.
 - Desktop float (桌面浮标): a small glass strip with the three assistants' icons. A letter flies out when Claude Code hands off a task and flies back when the reply arrives. The icons of busy assistants breathe, and the number of items waiting for you sits on the Claude icon. Click an icon to open that assistant's app, click the red badge to see what is waiting, or click a green badge to see that assistant's current tasks. You can drag or hide it. It appears only if you have the local dispatch scripts (the `~/agent-tools/runs` folder).
 - Proposal records are backed up daily, and you can go back to any of the last 14 days.
 - Change default model and thinking-effort assignments under Settings (设置 → 默认分工). They apply when you delegate work directly in Claude and to roles in new projects that follow the defaults.
-- Quick replies: on a question at the end of a Codex or Claude Code reply, clicking "继续" (Continue) or an option sends it immediately. This uses that assistant's quota and lets it edit files in the project.
+- Quick replies: on a question at the end of a Codex or Claude Code reply, clicking "继续" (Continue) or an option sends it after 5 seconds, and you can undo it before then. This uses that assistant's quota and lets it edit files in the project.
 - Optional "帮我解读" (Explain): when you click it, asks OpenAI to explain a pending question or recent activity. Off by default.
 
 ![Session list in the dark theme](docs/images/sessions.png)

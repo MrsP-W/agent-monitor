@@ -58,7 +58,7 @@ it.each([
   ['asking', { questions: [{ id: '问', text: '给谁用？', options: ['自己', '团队'] }] }, 'dispatch.committee.ask.go'],
   ['preparing', { paused: true }, 'dispatch.committee.ask.carryOn'], ['scoping', { paused: true }, 'dispatch.committee.ask.carryOn'],
   ['confirming', { research: { question: '有哪些做法？', deep: false, state: 'draft' } }, 'dispatch.committee.research.skip'], ['meeting', { paused: true }, 'dispatch.committee.meet.carryOn'],
-  ['short', { missing: ['antigravity'] }, 'dispatch.committee.quota.without'],
+  ['waiting', { missing: ['antigravity'] }, 'dispatch.committee.quota.withoutGo'],
   ['building', { approved: { at, name: '资料册', dir: '/项目/资料册' }, build: { done: 1, broken: 'quit' } }, 'dispatch.committee.build.resume'],
 ] as const)('停在半路的立项也写明为什么现在接不下去（%s）', (stage, more, key) => {
   openCase('甲')
@@ -195,18 +195,17 @@ describe('各家都评估完、只差汇总', () => {
   const step = () => document.querySelector('[aria-current="step"]')!.textContent
   const quota = (item: CommitteeCase) => { cleanup(); openCase('甲'); return show({ cases: [item], members: [{ agent: 'claude', model: '最新版', out: true }, { agent: 'codex', model: '最新版' }, { agent: 'antigravity', model: '最新版' }] }) }
 
-  it.each(['short', 'waiting'] as const)('Claude 的额度在汇总时用完：不说缺它的意见，另一种选法是由 Codex 汇总（%s）', stage => {
-    const page = quota({ ...all, stage, since: undefined, missing: ['claude'] } as unknown as CommitteeCase)
+  it('Claude 的额度在汇总时用完：不说缺它的意见，不等的话由 Codex 汇总', () => {
+    const page = quota({ ...all, stage: 'waiting', since: undefined, missing: ['claude'] } as unknown as CommitteeCase)
     expect(step()).toBe(t('dispatch.committee.step.assess'))
     expect(page.container.textContent).not.toMatch(/缺少|立项书会注明|先由两家评估|开始评估/u)
     expect(screen.getByRole('button', { name: t('dispatch.committee.quota.byCodexGo') })).toBeTruthy()
-    if (stage === 'short') expect(screen.getByRole('region', { name: t('dispatch.committee.quota.byCodex') }).textContent).toContain('Claude Code、Codex、Antigravity')
   })
 
   it('没交意见的那家额度用完，仍写明缺少它的意见；已交的不算缺', () => {
-    quota({ ...all, stage: 'short', seats: [seat('claude', 'done'), seat('codex', 'done'), seat('antigravity', 'reading')], missing: ['claude', 'antigravity'] })
+    quota({ ...all, stage: 'waiting', seats: [seat('claude', 'done'), seat('codex', 'done'), seat('antigravity', 'reading')], missing: ['claude', 'antigravity'] })
     expect(step()).toBe(t('dispatch.committee.step.assess'))
-    expect(screen.getByText(t('dispatch.committee.quota.lackNote', { agent: 'Antigravity' }))).toBeTruthy()
+    expect(screen.getByText(t('dispatch.committee.quota.withoutNote', { agent: 'Antigravity' }))).toBeTruthy()
   })
 
   it('问题还没整理好额度就用完：进度停在「回答问题」，答完以后用完的停在「查资料」，不写立项书几点完成', () => {
@@ -757,7 +756,7 @@ describe('评估前查资料', () => {
 
   const approved = { at, name: '资料册', dir: '/项目/资料册' }
   it.each<[string, CommitteeCase]>([
-    ['等空位', running], ['额度用完', { ...base, stage: 'short', missing: ['codex'] }], ['等额度', { ...base, stage: 'waiting', missing: ['codex'] }], ['评估中', meeting], ['待审阅', ready],
+    ['等空位', running], ['等额度', { ...base, stage: 'waiting', missing: ['codex'] }], ['评估中', meeting], ['待审阅', ready],
     ['搁置', { ...ready, stage: 'shelved' }], ['创建中', { ...ready, stage: 'building', approved, build: { done: 1 } }], ['文档写好', { ...ready, stage: 'started', approved, build: { done: 3 } }],
   ])('查到的资料一直看得到，来源点了用系统浏览器打开（%s）', async (_, item) => {
     put({ ...item, research: done })

@@ -1,6 +1,7 @@
 import { closeSync, constants, copyFileSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
 import { isHomeGrant, matchesCodexHome, matchesPinnedCodexHome, pinCodexHome, pinCodexHomeAsync, type CodexHomeGrant } from './codex-home-grant.ts'
+import { dailyFocus } from '../shared/daily-plan.ts'
 import { revokedCodexSession as sessionInCodexHomes } from '../shared/codex-records.ts'
 import {
   STOPPED_RESET_NOTICE_BODY, stoppedNoticeBody, stoppedReasonText, type StoppedInfo, type StoppedReason,
@@ -649,7 +650,7 @@ export class MonitorTray {
   private signature = '[]'
   private pending: readonly { id: number; title: string; createdAt?: number | null }[] = []
   private cases: { key: string; label: string; sortKey: string; at?: number }[] = []
-  private get asks() { return this.disabled.includes('claude') ? [] : this.cases }
+  private get asks() { return this.disabled.includes('claude') ? this.cases.filter(({ key }) => key === dailyFocus) : this.cases }
   private readonly reportedQuotas = new Map<string, { resetsAt: number | undefined; reportedAt: number }>()
   private usageWasFresh = false
   private staleReportAt: number | undefined

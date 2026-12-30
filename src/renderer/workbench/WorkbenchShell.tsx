@@ -49,6 +49,7 @@ import { isWaiting, OriginalText, StuckDeck, useResume } from './StuckDeck.tsx'
 import { ExplainProvider, useExplain, useHasExplain, type ExplainBridge } from './Explain.tsx'
 import { activityExplainSnapshot } from './monitor/explain-text.ts'
 import { currentSessionIssues, isMainSession, mainSessionCounts } from './monitor/model.ts'
+import { DismissedBar } from './Undo.tsx'
 import { dismiss, dismissedSnapshot, failurePoint, subscribeDismissed } from './monitor/dismissed.ts'
 import { childWork, finishedCompletion, unfinishedSessions } from './monitor/finished.ts'
 import { awayItems, useAwayPeriod } from './monitor/away.ts'
@@ -59,6 +60,7 @@ import { AwaySummary } from './AwaySummary.tsx'
 import { ProjectUsagePage } from './ProjectUsagePage.tsx'
 import { MonitorBackups } from './MonitorBackups.tsx'
 import { committeeFocus } from '../../shared/committee.ts'
+import { dailyFocus } from '../../shared/daily-plan.ts'
 import { dailyStore, useDaily } from './daily-store.ts'
 import { DispatchPage } from './DispatchPage.tsx'
 import { openCase, useCommittee } from './DispatchCommittee.tsx'
@@ -67,7 +69,7 @@ import { chatSessions, MAX_SHOWN, mergedOutput, pointSortKey, streamRowId, sessi
 import { compareLatestOrder, compareWaitingOrder } from '../../shared/waiting-order.ts'
 import { whenText } from './monitor/dispatch-view.ts'
 import {
-  AutoloopConfirm, AutoloopCount, DecisionMark, useAutoloop,
+  AutoloopCount, DecisionMark, useAutoloop,
   type AutoloopBridge, type AutoloopState,
 } from './Autoloop.tsx'
 import { outputBody } from './monitor/autoloop-messages.ts'
@@ -579,7 +581,8 @@ function SourceStatusBar({ runningState, agents, filter, onSelect, t, waiting }:
   return <div ref={group} className={css.feedFilters} role="group" aria-label={t('monitor.filter')} data-monitor-region="source-status">
     {(['all', ...agents] as const).map(agent => {
       const running = agent === 'all' ? runningState.items.length > 0 : runningState.counts[agent] > 0
-      const count = waiting.filter(point => agent === 'all' || point.session?.agent === agent).length
+      // 总数只写在左上角，这里只写是哪一家的。
+      const count = agent === 'all' ? 0 : waiting.filter(point => point.session?.agent === agent).length
       return <button key={agent} type="button" data-state={running ? 'running' : 'idle'} aria-pressed={filter === agent} onClick={() => onSelect(agent)}>
         {agent !== 'all' && <i className={css.statusDot} aria-hidden="true" />}{agent === 'all' ? t('monitor.all') : t(agentKey(agent))}
         {count > 0 && <> <b key={count} data-tick="" aria-label={`${count} 件等你处理`}>{count}</b></>}</button>
@@ -2518,12 +2521,12 @@ export function WorkbenchShell({
   const [openOnce, setOpenOnce] = useState<'cases' | 'daily'>()
   const opened = useCallback(() => setOpenOnce(undefined), [])
   // 点了系统提醒：是立项的就直接打开那一份，一次性切到立项页签。
-  useEffect(() => dispatch?.onFocus?.(key => { if (key.startsWith(committeeFocus)) { openCase(key.slice(committeeFocus.length)); setOpenOnce('cases') } goTo('dispatch') }), [dispatch])
+  useEffect(() => dispatch?.onFocus?.(key => { if (key.startsWith(committeeFocus)) { openCase(key.slice(committeeFocus.length)); setOpenOnce('cases') } else if (key === dailyFocus) setOpenOnce('daily'); goTo('dispatch') }), [dispatch])
   const hasCommittee = dispatch?.committee !== undefined && cases !== null
   const hasDaily = dispatch?.daily !== undefined && dailyNeed !== null
   const canDispatch = hasCommittee || hasDaily
   const casesWaiting = !!cases?.waiting.length, dailyWaiting = dailyNeed === true
-  const dispatchWaiting = casesWaiting || dailyWaiting
+  const dispatchWaiting = (cases?.waiting.length ?? 0) + Number(dailyWaiting)
   const dispatchNavLabel: WorkbenchKey = casesWaiting && dailyWaiting ? 'dispatch.navBoth' : casesWaiting ? 'dispatch.navWaiting' : dailyWaiting ? 'dispatch.navDaily' : 'dispatch.title'
   // 标记只为今日分工亮着时，点进来就停在今日分工。
   const openDispatch = () => { if (dailyWaiting && !casesWaiting) setOpenOnce('daily'); goTo('dispatch') }
@@ -2586,6 +2589,7 @@ export function WorkbenchShell({
   const openFirstWaiting = () => {
     const first = activeWaiting[0]
     if (!first && cases?.waiting.length) { openCase(cases.waiting[0]!); setOpenOnce('cases'); goTo('dispatch'); return }
+    if (!first && dailyWaiting) { openDispatch(); return }
     if (!first) { autoloop.reveal(); return }
     if (first.card) { autoloop.reveal(first.card.id); return }
     if (first.session) {
@@ -2814,7 +2818,7 @@ export function WorkbenchShell({
             <>
               <div className={css.railTop}>
                 <span className={css.mark} role="img" aria-label={t('monitor.title')}>{t('monitor.mark')}</span>
-                <AutoloopCount count={activeWaiting.length + (cases?.waiting.length ?? 0)} state={autoloop} t={t} onOpen={openFirstWaiting} />
+                <AutoloopCount count={activeWaiting.length + dispatchWaiting} state={autoloop} t={t} onOpen={openFirstWaiting} />
               </div>
               <button
                 type="button"
@@ -2827,7 +2831,7 @@ export function WorkbenchShell({
                 <span>{t('monitor.overview')}</span>
               </button>
               {canDispatch && <button type="button" className={css.navItem} aria-label={t(dispatchNavLabel)} aria-current={page === 'dispatch' ? 'page' : undefined} onClick={openDispatch}>
-                <IconBranchOutlineMedium size={16} /><span>{t('dispatch.title')}</span>{dispatchWaiting && <i className={css.navMark} data-appear="" data-nav-mark="" aria-hidden="true" />}
+                <IconBranchOutlineMedium size={16} /><span>{t('dispatch.title')}</span>{dispatchWaiting > 0 && <i key={dispatchWaiting} className={css.navMark} data-appear="" data-nav-mark="" aria-hidden="true">{dispatchWaiting}</i>}
               </button>}
               {projectUsage && <button type="button" className={css.navItem} aria-label={t('usage.title')} aria-current={page === 'usage' ? 'page' : undefined} onClick={() => goTo('usage')}>
                 <IconGaugeOutlineMedium size={16} /><span>{t('usage.title')}</span>
@@ -3143,7 +3147,7 @@ export function WorkbenchShell({
       )}
       {monitor !== undefined && container > 0 && <PaneSplit pane="rail" axis="x" label={t('resize.rail')} fit={railFit}
         onResize={px => changeLayout(resizePane(layout, 'rail', px, shellBox))} onReset={() => changeLayout({ ...layout, rail: DEFAULT_LAYOUT.rail })} />}
-      <AutoloopConfirm state={autoloop} t={t} />
+      {monitor !== undefined && <DismissedBar t={t} />}
     </div>
   )
 }

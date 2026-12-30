@@ -162,7 +162,7 @@ function quietStandards(book: Record<string, Task>, log: GroupMessage[]) {
   }
 }
 
-interface Case { stage: string; research?: unknown; lookup?: unknown; lastAttempt?: number; trusted?: true }
+interface Case { stage: string; research?: unknown; lookup?: unknown; lastAttempt?: number; trusted?: true; seats?: unknown; paused?: boolean; trouble?: boolean; revising?: boolean; revision?: string; reviseKept?: string; reviseFailed?: boolean; build?: { broken?: string; done?: number } }
 function quietCase(item: Case) {
   // 取回的对话不能自己去读。让它和中断的评估一样，等他点继续。
   if (item.stage === 'researching') {
@@ -173,12 +173,20 @@ function quietCase(item: Case) {
       item.research.why = 'stopped'
     }
   }
-  // 等额度的那种一恢复就会自己接着开会，改回请他选等不等。其余做到一半的，立项载入时本来就会停下。
-  if (item.stage === 'waiting') {
-    item.stage = 'short'
+  // 等额度的、做到一半的，载入后都会自己接着做。取回来的是旧进度，都停住，等他点继续。
+  if (item.stage === 'waiting' || item.stage === 'short') {
+    item.stage = Array.isArray(item.seats) && item.seats.length ? 'meeting' : 'preparing'
     delete item.lastAttempt
     delete item.trusted
   }
+  if (item.stage === 'preparing' || item.stage === 'scoping' || item.stage === 'meeting') item.paused = item.trouble = true
+  if (item.revising) {
+    delete item.revising
+    if (item.revision !== undefined) item.reviseKept = item.revision
+    delete item.revision
+    item.reviseFailed = true
+  }
+  if (item.stage === 'building' && item.build && (!item.build.broken || item.build.broken === 'quit')) item.build.broken = 'other'
 }
 
 /**

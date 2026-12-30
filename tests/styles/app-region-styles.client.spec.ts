@@ -245,7 +245,7 @@ describe('window drag-region ownership', () => {
         if (!name || !full || !/^(?:absolute|fixed)$/u.test(value('position') ?? '') || Number(value('z-index')) < 3 || value('z-index') === undefined || value('pointer-events') === 'none') return []
         return [{ file, name, ok: value('-webkit-app-region') === 'no-drag' || owned(file, name) }]
       }))
-    expect(covering.map(item => item.name)).toEqual(expect.arrayContaining(['scrim', 'opsOverlay', 'shade']))
+    expect(covering.map(item => item.name)).toEqual(expect.arrayContaining(['opsOverlay', 'shade']))
     expect(covering.filter(item => !item.ok).map(item => `${item.file} 的 .${item.name} 盖住了窗口顶部，给它的元素加上 data-window-drag-exclude`)).toEqual([])
   })
 })

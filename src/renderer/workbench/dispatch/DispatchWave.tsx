@@ -226,14 +226,15 @@ export function DispatchWave({ model, night, visible, foreground, ready, activit
   const fails = model.sources.flatMap(source => source.error ? [{ name: source.name, notice: source.error }] : []).sort((a, b) => byLatest(a.notice, b.notice))
   const total = (items: readonly { notice: { count: number } }[]) => items.reduce((n, item) => n + item.notice.count, 0)
   const waitCount = total(waits), failCount = total(fails)
-  const hasUrgent = waitCount > 0 || failCount > 0
+  // 待办卡就在旁边，平时不再说一遍；放大以后看不到待办卡才写。
+  const showWaits = detailed && waitCount > 0, hasUrgent = showWaits || failCount > 0
   const loose = model.sources.reduce((n, source) => n + source.loose, 0)
   const looseHint = loose > 0 ? `其中 ${loose} 个没对上对话记录` : undefined
   const summary = `运行中 ${model.active}${looseHint ? `（${looseHint}）` : ''}，等你处理 ${waitCount}，出错停下 ${failCount}`
   return <div ref={box} className={css.wave} data-dispatch-wave="" data-theme={night ? 'night' : 'day'} data-moving="false" data-detailed={detailed ? '' : undefined} data-hide-canvas={!detailed && hideCanvas ? '' : undefined}
     data-dispatch={JSON.stringify({ sessions: model.sessions, active: model.active, sources: model.sources.map(s => ({ count: s.count, active: s.active, waiting: s.waiting?.count ?? 0, errors: s.error?.count ?? 0 })) })}>
     {hasUrgent && <div className={css.urgent} data-dispatch-urgent="">
-      {waitCount > 0 && <button type="button" className={css.urgentItem} data-kind="wait" data-on="" onClick={() => onSelectNotice?.('wait', waits[0]!.notice)}>
+      {showWaits && <button type="button" className={css.urgentItem} data-kind="wait" data-on="" onClick={() => onSelectNotice?.('wait', waits[0]!.notice)}>
         <span className={css.urgentLead}>等你处理 <b key={waitCount} data-tick="">{waitCount}</b></span>
         <Notice name={waits[0]!.name} notice={waits[0]!.notice} label={waits[0]!.notice.label} />
       </button>}
@@ -252,7 +253,6 @@ export function DispatchWave({ model, night, visible, foreground, ready, activit
     <ActivityChart slots={slots} sources={model.sources} />
     <div className={css.foot} data-dispatch-foot="">
       <p data-dispatch-sources="" title={looseHint}>运行中 <b key={model.active} data-tick="">{model.active}</b></p>
-      {waitCount === 0 && <p data-kind="wait">等你处理 <b data-tick="">0</b></p>}
       {failCount === 0 && <p data-kind="error">出错停下 <b data-tick="">0</b></p>}
       <p>会话 <b key={model.sessions} data-tick="">{model.sessions}</b>{model.subtasks > 0 && <span>另有 <i key={model.subtasks} data-tick="">{model.subtasks}</i> 个子任务</span>}</p>
     </div>

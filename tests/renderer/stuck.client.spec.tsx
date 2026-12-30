@@ -13,6 +13,8 @@ import type { MonitorConversation, MonitorMessage, MonitorSession, MonitorSnapsh
 import { createDraft, ingestLines, publishDrafts } from '../../src/renderer/workbench/monitor/parse.ts'
 import { chatSessions, mergedOutput, MAX_SHOWN, nativePoints, nextChatExpiry, RECENT_CHAT_MS, recentOutput, recentSessions, sessionIssues, sessionRequests, shownSessions, stuckPoints } from '../../src/renderer/workbench/monitor/stuck.ts'
 
+vi.mock('../../src/renderer/workbench/monitor/held.ts', () => import('./no-hold.ts'))
+
 // jsdom has no SubtleCrypto. Use the platform SHA-256 for the same on-click contract.
 beforeEach(() => {
   vi.spyOn(Date, 'now').mockReturnValue(now)
@@ -182,7 +184,7 @@ it('同名消息按时间混排，按来源筛选，卡片和停点跟着切换'
   fireEvent.click(shell.filter(/^Claude Code 1/u))
   expect([...log.children].map(row => row.getAttribute('data-stream-id'))).toEqual(['notes#a', 'notes#q'])
   fireEvent.click(shell.deck().getByRole('button', { name: '其他助手还有 1 件等你处理 · 看全部' }))
-  expect(shell.filter(/^全部 2/u).getAttribute('aria-pressed')).toBe('true')
+  expect(shell.filter(/^全部/u).getAttribute('aria-pressed')).toBe('true')
 })
 
 it('发送所点选项后下一张顶上来，已送达后保留状态，旧 IPC 返回不能倒退', async () => {
@@ -198,7 +200,7 @@ it('发送所点选项后下一张顶上来，已送达后保留状态，旧 IPC
   await act(async () => pending.resolve({ ok: true, task: service.task('starting') }))
   expect(shell.deck().getByText('已发送，等它继续')).toBeTruthy()
   service.push('done')
-  expect(shell.filter(/^全部 1/u)).toBeTruthy()
+  expect(document.querySelector('[data-autoloop-count="1"]')).toBeTruthy()
   expect(service.send).toHaveBeenCalledTimes(1)
 })
 
@@ -318,7 +320,7 @@ it('同一日志快照跨过 24 小时后，回合末提问和批准一起退出
     a: view('a', m), b: view('b', { id: 'tool', kind: 'call' as const, callId: 'ask', role: 'tool' as const, text: '批准', at }),
   } }
   const shell = await mount(fakeChat().bridge, data)
-  expect(shell.filter(/^全部 2/u)).toBeTruthy()
+  expect(document.querySelector('[data-autoloop-count="2"]')).toBeTruthy()
   expect(shell.filter(/^Antigravity 1/u)).toBeTruthy()
   expect(shell.filter(/^Claude Code 1/u)).toBeTruthy()
   for (const source of [/^Claude Code 1/u, /^Antigravity 1/u]) {
