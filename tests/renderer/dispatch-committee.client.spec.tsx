@@ -973,3 +973,21 @@ describe('先试现成的办法', () => {
     expect(bridge.approve).toHaveBeenLastCalledWith('甲', '资料整理', '/项目', 'local')
   })
 })
+
+it('分歧写明是默认的还是他选的：他选的恰好也是推荐的，照样写「你选的」；点一下默认的那个也算他选', async () => {
+  const pick = vi.fn(async (..._: unknown[]) => true)
+  const options = [{ id: 'a', title: '本机', by: ['codex' as const], effect: '不联网', days: 0, wait: 0, cost: 0, recommended: true as const }, { id: 'b', title: '网盘', by: ['claude' as const], effect: '手机能看', days: 1, wait: 0, cost: 0 }]
+  const item = { ...ready, proposal: { ...ready.proposal!, disputes: [{ id: '存', question: '放哪？', step: 1, options }] }, picks: { 存: 'a' }, chosen: [] as string[] }
+  const page = (chosen: string[]) => <Committee bridge={{ ...calls, pick } as unknown as CommitteeBridge} voice={{ onHearing: () => () => {} } as unknown as DispatchBridge}
+    snapshot={{ home: '/项目', cases: [{ ...item, chosen }], waiting: [], members: [], busy: false, models: { claude: [], codex: [], antigravity: [] } }} t={t} now={at} />
+  openCase('甲')
+  const view = render(page([]))
+  expect(screen.getByText(t('dispatch.committee.byDefault'))).toBeTruthy()
+  await fireAndSettle(screen.getByRole('radio', { name: /本机/u }))
+  expect(pick.mock.calls).toEqual([['甲', '存', 'a']])
+  view.rerender(page(['存']))
+  expect(screen.queryByText(t('dispatch.committee.byDefault'))).toBeNull()
+  expect(screen.getByText(t('dispatch.committee.chosen'))).toBeTruthy()
+  await fireAndSettle(screen.getByRole('radio', { name: /本机/u }))
+  expect(pick).toHaveBeenCalledTimes(1)
+})

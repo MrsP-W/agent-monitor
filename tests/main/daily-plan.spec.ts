@@ -54,6 +54,25 @@ it('脚本不存在时全部返回 null', async () => {
   expect(await plans.agree('53d9', { codex: 70 })).toBeNull()
 })
 
+it('窗口和菜单栏问的是同一次；偶尔没问到用上次的；同意以前问的不作数', async () => {
+  const { home, plans } = await makeHome([
+    'case "$1" in',
+    '  --need) echo 1 >> "$HOME/need.count"; answer="$(cat "$HOME/answer")"; sleep 0.2; printf "%s\\n" "$answer" ;;',
+    '  --agree) printf \'{"need":false}\' > "$HOME/answer"; printf \'{"ok":true}\\n\' ;;',
+    'esac',
+  ].join('\n'))
+  await writeFile(join(home, 'answer'), '{"need":true}')
+  expect(await Promise.all([plans.need(), plans.need()])).toEqual([true, true])
+  expect((await readFile(join(home, 'need.count'), 'utf8')).trim().split('\n')).toHaveLength(1)
+  await writeFile(join(home, 'answer'), '坏的')
+  expect(await plans.need()).toBe(true)
+  await writeFile(join(home, 'answer'), '{"need":true}')
+  const early = plans.need()
+  await new Promise(done => setTimeout(done, 80))
+  expect(await plans.agree('53d9', {})).toEqual({ ok: true })
+  expect(await early).toBe(false)
+})
+
 it('正常读取 need、合并并发 read，并能正确提交 agree', async () => {
   const plan = samplePlan()
   const { home, plans } = await makeHome([

@@ -20,7 +20,7 @@ import type { StuckPoint } from './monitor/stuck.ts'
 import { dismiss } from './monitor/dismissed.ts'
 import { hold, useHeld } from './monitor/held.ts'
 import { HeldLine } from './Undo.tsx'
-import { Appear, useAppear } from '../motion.ts'
+import { Appear, useAppear, bringIntoView } from '../motion.ts'
 import { focusWithoutRing } from '../primitives/focus.ts'
 import css from './WorkbenchShell.module.css'
 
@@ -224,7 +224,7 @@ function StuckCard({ point, resume, target, hub, t, now, focused, openSession, p
   const article = useRef<HTMLElement>(null)
   useEffect(() => {
     if (focused !== undefined) {
-      article.current?.scrollIntoView?.({ block: 'nearest' })
+      bringIntoView(article.current)
       if (point.kind === 'native' || point.kind === 'question' || point.kind === 'stopped') article.current?.focus({ preventScroll: true })
     }
   }, [focused, point.kind])

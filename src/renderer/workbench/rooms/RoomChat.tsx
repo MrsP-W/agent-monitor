@@ -1,4 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { bringIntoView } from '../../motion.ts'
 import { checkText, splitTurn, turnLive, type Room, type RoomAsk, type RoomEntry, type RoomFile, type RoomPage, type RoomPost, type RoomStep, type RoomTurn, type RoomsBridge } from '../../../shared/rooms.ts'
 import { IconChevronDownOutlineMedium, IconDeliverDocMedium, IconStopFillMedium } from '../../primitives/icons/index.tsx'
 import { markMentions, stampText } from './shared.tsx'
@@ -194,7 +195,7 @@ export function RoomChat({ found, room, chat, older, bridge, t, now, target, onE
     watch.observe(view); if (view.firstElementChild) watch.observe(view.firstElementChild)
     return () => watch.disconnect()
   }, [])
-  useEffect(() => { if (!target) return; const row = box.current?.querySelector<HTMLElement>(`[data-entry="${CSS.escape(target.id)}"]`); if (row) { stick.current = false; row.scrollIntoView({ block: 'center' }); row.dataset.found = ''; const timer = setTimeout(() => delete row.dataset.found, 2_000); return () => clearTimeout(timer) } }, [target, older.length])
+  useEffect(() => { if (!target) return; const row = box.current?.querySelector<HTMLElement>(`[data-entry="${CSS.escape(target.id)}"]`); if (row) { stick.current = false; bringIntoView(row, 'center'); row.dataset.found = ''; const timer = setTimeout(() => delete row.dataset.found, 2_000); return () => clearTimeout(timer) } }, [target, older.length])
   const down = () => { stick.current = true; setAway(false); setFresh(false); box.current!.scrollTop = box.current!.scrollHeight }
   return <>
     <div className={css.flowBox}>

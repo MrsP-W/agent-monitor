@@ -159,7 +159,18 @@ export class DailyPlans {
     }
   }
 
+  private asking: Promise<boolean | null> | undefined
+  private round = 0
+  private last: boolean | null = null
+  /** 要不要他处理。窗口和菜单栏问的是同一次，同意以前问的作废重问；偶尔没问到就用上次的。 */
   async need(): Promise<boolean | null> {
+    const round = this.round, asking = this.asking ??= this.ask(), need = await asking
+    if (round !== this.round) return this.need()
+    if (this.asking === asking) this.asking = undefined
+    return this.last = need ?? this.last
+  }
+
+  private async ask(): Promise<boolean | null> {
     const text = await this.run(['--need'])
     if (text === undefined) return null
     try {
@@ -195,6 +206,9 @@ export class DailyPlans {
     const text = await this.run(args)
     // 同意或调整结束后，之前仍在途的读取结果已经过期，后续 read() 必须新跑一次。
     this.reading = undefined
+    this.round++
+    this.asking = undefined
+    this.last = null
     if (text === undefined) return null
     try {
       const data: unknown = JSON.parse(text)

@@ -74,6 +74,21 @@ for (const [width, height] of [[390, 800], [800, 700], [1100, 800], [1440, 900],
   await p.wait(100)
   if (covered.length) wrong.push(`${width}×${height} 会话详情：对话盖住了「${covered.join('、')}」`)
 }
+// 从提醒跳到收着的卡片清单里靠后的一张：要整张露出来。展开动画会让清单滚不动，出过这个错。
+await p.run(`const at = Date.now(); probe.change(0, { attentions: Array.from({ length: 9 }, (_, i) => ({ id: 'x' + i, kind: 'approval', at: at - i * 60000, native: { kind: 'question', questions: [{ question: '第 ' + i + ' 件：图片存哪一份？', header: '图片', multiSelect: false, options: [{ label: '原图', description: '清楚' }] }] } })) })`)
+for (const [width, height] of [[390, 800], [1440, 900]]) {
+  await p.size(width, height)
+  const hidden = await p.run(`${tools} page('总览'); button('进度').click(); await wait(400); const missed = []
+    for (const i of [8, 4]) {
+      const fold = must(document.querySelector('[data-monitor-region=stuck] > button'), '等你处理的卡片')
+      if (fold.getAttribute('aria-expanded') === 'true') { fold.click(); await wait(400) }
+      must(document.querySelectorAll('[data-monitor-region=progress] section:first-of-type li button')[i], '进度里第 ' + (i + 1) + ' 件').click(); await wait(500)
+      const card = document.activeElement.closest('article'), box = card?.parentElement.getBoundingClientRect(), at = card?.getBoundingClientRect()
+      if (!card || Math.min(at.bottom, box.bottom) - Math.max(at.top, box.top) < Math.min(at.height, box.height) - 2) missed.push(i + 1)
+    }
+    return missed`)
+  if (hidden.length) wrong.push(`${width}×${height} 从提醒跳过去：第 ${hidden.join('、')} 件没露出来`)
+}
 await p.size(1440, 900)
 await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
 // 跟着滚动条走的遮罩也算在 getAnimations 里，它没有时长，不算在播。
@@ -84,6 +99,6 @@ const moving = await p.run(`${tools} page('总览'); await wait(200); let most =
 if (moving[0] || moving[1]) wrong.push(`减少动态效果时还有 ${moving[0]} 段在播，影子 ${moving[1]}`)
 wrong.push(...p.errors)
 await p.close()
-console.log(wrong.length ? '没过：\n' + wrong.join('\n') : '6 种窗口大小、日间夜间、4 个页面都没有溢出和残影；会话详情没有盖住别的栏；减少动态效果时什么都不播；没有报错')
+console.log(wrong.length ? '没过：\n' + wrong.join('\n') : '6 种窗口大小、日间夜间、4 个页面都没有溢出和残影；会话详情没有盖住别的栏；从提醒跳过去的卡片都露出来了；减少动态效果时什么都不播；没有报错')
 writeFileSync(join(out, '帧率.json'), JSON.stringify({ ...report, 没过: wrong }, null, 1))
 if (wrong.length) process.exitCode = 1

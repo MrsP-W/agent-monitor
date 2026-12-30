@@ -42,7 +42,7 @@ import {
 import { InstallLink } from './InstallLink.tsx'
 import { UsageRail } from './UsageRail.tsx'
 import { PaneSplit } from './PaneSplit.tsx'
-import { Appear, enter, Glide, leave, stretch, useAppear, useLinger, useSlide } from '../motion.ts'
+import { Appear, bringIntoView, enter, Glide, leave, stretch, useAppear, useLinger, useSlide } from '../motion.ts'
 import { DEFAULT_LAYOUT, fitLayout, readLayout, resizePane, writeLayout, type PaneKey, type PaneLayout } from './monitor/layout.ts'
 import type { ChatBridge } from '../../shared/chat.ts'
 import { isWaiting, OriginalText, StuckDeck, useResume } from './StuckDeck.tsx'
@@ -1518,10 +1518,10 @@ function ConversationPanel({ available, onHold, runningState, catalog, shown, un
     if (!focus || focus.whole || !activeConversation || (!exact && (outside || noTime)) || positioned.current === focus) return
     const el = viewport.current
     const first = el?.querySelector('[data-focus-message="true"]')
-    if (el && first && typeof first.scrollIntoView === 'function') {
+    if (el && first) {
       gliding.current = false
       finishReveal()
-      first.scrollIntoView({ block: 'start' })
+      bringIntoView(first, 'start')
       positioned.current = focus
       const position = readingPosition(el)
       positions.set(focus.sessionId, position)
@@ -1739,7 +1739,7 @@ function ConversationPanel({ available, onHold, runningState, catalog, shown, un
 }
 
 /** 窗口矮时，点开的文件在一屏之外，滚到看得见的地方。 */
-const showPreview = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest' })
+const showPreview = (el: HTMLElement | null) => bringIntoView(el)
 
 const noAnchor = () => false
 
@@ -2083,7 +2083,7 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
     const target = [...el.querySelectorAll<HTMLElement>('[data-workbench-trace]')].find(node => node.dataset.workbenchTrace === selected)
     if (!target) return
     scrolledSequence.current = focus.sequence
-    target.scrollIntoView?.({ block: 'nearest' })
+    bringIntoView(target)
   }, [focus, selected, selectedFound, rows])
   const select = (id: string) => {
     for (const { records } of groups) {
@@ -2495,7 +2495,7 @@ export function WorkbenchShell({
   const [restore, setRestore] = useState<ConversationRestore | undefined>()
   const [query, setQuery] = useState('')
   const [page, setPage] = useState<MonitorPage>('overview')
-  const goTo = (next: MonitorPage) => { stopOpening(); setPage(next) }
+  const goTo = (next: MonitorPage) => { stopOpening(); setOpenOnce(undefined); setPage(next) }
   const goSettings = () => { if (openSettings) { stopOpening(); showSettings() } else goTo('settings') }
   useEffect(() => {
     if (page === 'settings') onEnterSettings?.()
@@ -2521,7 +2521,7 @@ export function WorkbenchShell({
   const [openOnce, setOpenOnce] = useState<'cases' | 'daily'>()
   const opened = useCallback(() => setOpenOnce(undefined), [])
   // 点了系统提醒：是立项的就直接打开那一份，一次性切到立项页签。
-  useEffect(() => dispatch?.onFocus?.(key => { if (key.startsWith(committeeFocus)) { openCase(key.slice(committeeFocus.length)); setOpenOnce('cases') } else if (key === dailyFocus) setOpenOnce('daily'); goTo('dispatch') }), [dispatch])
+  useEffect(() => dispatch?.onFocus?.(key => { goTo('dispatch'); if (key.startsWith(committeeFocus)) { openCase(key.slice(committeeFocus.length)); setOpenOnce('cases') } else if (key === dailyFocus) setOpenOnce('daily') }), [dispatch])
   const hasCommittee = dispatch?.committee !== undefined && cases !== null
   const hasDaily = dispatch?.daily !== undefined && dailyNeed !== null
   const canDispatch = hasCommittee || hasDaily
@@ -2529,9 +2529,15 @@ export function WorkbenchShell({
   const dispatchWaiting = (cases?.waiting.length ?? 0) + Number(dailyWaiting)
   const dispatchNavLabel: WorkbenchKey = casesWaiting && dailyWaiting ? 'dispatch.navBoth' : casesWaiting ? 'dispatch.navWaiting' : dailyWaiting ? 'dispatch.navDaily' : 'dispatch.title'
   // 标记只为今日分工亮着时，点进来就停在今日分工。
-  const openDispatch = () => { if (dailyWaiting && !casesWaiting) setOpenOnce('daily'); goTo('dispatch') }
+  const openDispatch = () => { goTo('dispatch'); if (dailyWaiting && !casesWaiting) setOpenOnce('daily') }
   const dispatchOn = useMemo(() => dispatch && { bridge: dispatch, cases: cases ?? undefined, hasCommittee, hasDaily, dailyNeed, openOnce, onOpened: opened }, [dispatch, cases, hasCommittee, hasDaily, dailyNeed, openOnce, opened])
-  useEffect(() => { if (page === 'dispatch' && !canDispatch) setPage('overview') }, [page, canDispatch])
+  useEffect(() => {
+    if (page !== 'dispatch' || canDispatch) return
+    if (!openOnce) { setPage('overview'); return }
+    // 从菜单栏点进来时可能还没查到，等一会儿再说。
+    const timer = setTimeout(opened, 15_000)
+    return () => clearTimeout(timer)
+  }, [page, canDispatch, openOnce, opened])
   const lastPresented = useRef<MonitorSnapshot>()
   const monitor = useMonitor?.(view => {
     const previous = lastPresented.current
@@ -2588,7 +2594,7 @@ export function WorkbenchShell({
   const activeWaiting = useMemo(() => orderedPoints.filter(point => isWaiting(point, resume, activeAutoloop)), [orderedPoints, resume, activeAutoloop])
   const openFirstWaiting = () => {
     const first = activeWaiting[0]
-    if (!first && cases?.waiting.length) { openCase(cases.waiting[0]!); setOpenOnce('cases'); goTo('dispatch'); return }
+    if (!first && cases?.waiting.length) { openCase(cases.waiting[0]!); goTo('dispatch'); setOpenOnce('cases'); return }
     if (!first && dailyWaiting) { openDispatch(); return }
     if (!first) { autoloop.reveal(); return }
     if (first.card) { autoloop.reveal(first.card.id); return }

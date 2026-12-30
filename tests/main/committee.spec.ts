@@ -862,6 +862,47 @@ it('修改途中 Claude 额度用完自动交给 Codex。两家都用完就等�
   expect([stayed.reviseKept, stayed.reviseFailed, stayed.proposal!.version]).toEqual([text, undefined, 3])
 })
 
+it('修改时谁有额度谁来改，已知用完的不叫', async () => {
+  const { c, wait, calls, state } = await fixture()
+  const id = (await c.begin('测试', []))!
+  await wait(id, 'ready')
+  state.quotas = [{ ...out, agent: 'claude' }]
+  await c.revise(id, '改一')
+  await wait(id, item => item.proposal?.version === 2)
+  state.quotas = [{ ...out, agent: 'codex' }]
+  await c.revise(id, '改二')
+  await wait(id, item => item.proposal?.version === 3)
+  expect((await calls('修改立项书')).map(row => row.agent)).toEqual(['codex-worker', 'claude'])
+})
+
+it('改完了却存不下：不再写着正在修改，原来那版和意见都在，重开后重做这一次', async () => {
+  const { c, wait, store, slow, start } = await fixture()
+  const id = (await c.begin('测试', []))!
+  await wait(id, 'ready')
+  const open = slow(), path = join(store, id, 'case.json')
+  expect(await c.revise(id, '改一')).toBe(true)
+  await rename(path, path + '.备份')
+  await mkdir(path)
+  open()
+  expect(await wait(id, item => item.reviseFailed)).toMatchObject({ reviseKept: '改一', proposal: { version: 1 } })
+  expect([c.working(), c.waiting().length]).toEqual([[], 1])
+  await rm(path, { recursive: true })
+  await rename(path + '.备份', path)
+  await c.shutdown()
+  await wait(id, item => item.proposal, start())
+})
+
+it('备份里写着认不得的步骤，也停住等他点', async () => {
+  const { c, wait, store, home, start } = await fixture({ 整理问题: '额度报错' })
+  const id = (await c.begin('测试', []))!
+  await wait(id, 'waiting')
+  await c.shutdown()
+  const path = join(store, id, 'case.json')
+  await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), resume: 'researching' }))
+  await quietDown(home, home)
+  expect(await wait(id, 'preparing', start())).toMatchObject({ paused: true, trouble: true })
+})
+
 it('他亲手选过的分歧，推荐来回变也不动；没选过的跟着新推荐走', async () => {
   const { c, wait, config } = await fixture()
   const swap = (local: boolean) => ({ ...book, changes: ['换了推荐'], disputes: [{ ...book.disputes[0]!, options: [{ ...option, recommended: local }, { ...option, title: '在线', days: 3, recommended: !local }] }] })

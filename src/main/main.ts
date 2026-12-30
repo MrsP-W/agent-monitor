@@ -200,7 +200,6 @@ function showCases() {
 let dailyWaits = false
 async function dailyNeed() {
   const need = await dailyPlans.need()
-  // 偶尔一次没问到不算没有，和左上角一样。
   if (need !== null && dailyWaits !== need) { dailyWaits = need; showCases() }
   return need
 }
@@ -354,6 +353,8 @@ const quitTasks = {
   get count() { return chat.count + committee.count + drafts.count },
   async shutdown() {
     leaving = true
+    // 还没发出去的中台回复不再发，收尾要等几秒，等不到真的退出。
+    autoloop.stop()
     await Promise.all([chat.shutdown(), committee.shutdown().catch(error => console.error('保存立项中断记录失败', error))])
     await drafts.flush()
   },

@@ -13,7 +13,7 @@ import { agentKeys, clockText, dispatchAgents, firstSentence, keepEffort, spanTe
 import { isComposing, isEscape } from './monitor/keys.ts'
 import { noteGone, joinOld, keepNotes, noteChanged, noteFailed, noteMoved, useNotes, wordOf, wordsOf } from './monitor/notes.ts'
 import css from './DispatchPage.module.css'
-import { stretch, useAppear } from '../motion.ts'
+import { stretch, useAppear, bringIntoView } from '../motion.ts'
 import own from './DispatchCommittee.module.css'
 
 type Waiting = { local: string; name: string; file?: GroupFile }
@@ -73,7 +73,7 @@ keepNotes('revise', {
 export function resetCommitteeMemory(draft = '') { setShown({ confirming: false }); memory.unsent = new Map(); handing.clear(); handed.clear(); idea = { draft, files: [], again: [], sending: false, mic: 'off' } }
 /** 点了底下「还有几样没做」：滚到第一处还没做的，光标也放过去。 */
 function goTo(target: HTMLElement | null | undefined) {
-  target?.scrollIntoView?.({ block: 'center' })
+  bringIntoView(target, 'center')
   target?.focus({ preventScroll: true })
 }
 
@@ -433,7 +433,7 @@ const Points = ({ text }: { text: string }) => <ol className={own.points}>{point
 /** 查到的资料：按 Markdown 排，来源可以点开。收着时用键盘走到了看不见的链接，就整段展开。 */
 function Report({ text, t }: { text: string; t: WorkbenchText }) {
   const { open, setOpen, cut, box, id, more } = useFold<HTMLDivElement>(text, t)
-  const show = () => { flushSync(() => setOpen(true)); document.activeElement?.scrollIntoView({ block: 'nearest' }) }
+  const show = () => { flushSync(() => setOpen(true)); bringIntoView(document.activeElement) }
   return <><div ref={box} id={id} className={own.report} data-fold={open ? undefined : ''} data-cut={cut && !open ? '' : undefined} onKeyUp={event => { if (event.key === 'Tab' && cut && !open) { event.currentTarget.scrollTop = 0; show() } }} onScroll={event => { if (!open && event.target === event.currentTarget) { event.currentTarget.scrollTop = 0; show() } }}><Markdown text={text} links /></div>{more}</>
 }
 
@@ -598,19 +598,19 @@ function Quota({ item, snapshot, stop, now, t, onSettle }: { item: CommitteeCase
   // 已经交回意见的不算缺席，只是要换一家汇总。
   const lack = missing.filter(one => !onlyMerge(item, [one])), swap = onlyMerge(item, missing)
   // 还没分席位就用完的，停在准备问题那一步。
-  const at = assessed(item) ? 'merge' : item.seats.length > 0 ? 'assess' : 'confirm'
+  const at = assessed(item) ? 'merge' : item.seats.length > 0 ? 'assess' : item.resume ? 'scope' : 'confirm', asking = at === 'confirm' || at === 'scope'
   // 脚本说额度用完时，用量里不一定读得到恢复时间。
   const back = Math.max(...out.map(member => member.backAt ?? NaN)), known = Number.isFinite(back), time = known ? backText(back, now, t) : ''
   const readyBy = (start: number) => t('dispatch.committee.quota.range', { from: backText(start + MEET_MS[0], now, t), to: clockText(start + MEET_MS[1]) })
   const ends = at !== 'assess' ? t(`dispatch.committee.quota.after.${at}`) : known ? readyBy(Math.max(back, now)) : t('dispatch.committee.quota.after')
   const other = swap ? 'byCodex' : 'without'
   return <Desk side={<Brief item={item} now={now} t={t} />}>
-    <Lead item={item} at={at !== 'confirm' ? 'assess' : item.questions.length > 0 ? 'research' : 'answer'} title={t('dispatch.committee.quota.waiting', { agent })}
+    <Lead item={item} at={!asking ? 'assess' : item.resume || item.questions.length > 0 ? 'research' : 'answer'} title={t('dispatch.committee.quota.waiting', { agent })}
       {...(at === 'merge' && { note: t('dispatch.committee.quota.mergeNote') })} now={now} t={t} />
     <ol className={own.line}>
       <li data-state="doing"><time>{t('dispatch.committee.quota.now')}</time><p>{t('dispatch.committee.quota.lineWait', { agent })}</p></li>
       <li><time>{known ? time : t('dispatch.committee.quota.unknown')}</time><p>{t(`dispatch.committee.quota.lineStart.${at}`)}</p></li>
-      <li><time>{ends}</time><p>{t(at === 'confirm' ? 'dispatch.committee.quota.lineAsk' : 'dispatch.committee.quota.lineEnd')}</p></li>
+      <li><time>{ends}</time><p>{t(at === 'confirm' ? 'dispatch.committee.quota.lineAsk' : at === 'scope' ? 'dispatch.committee.quota.lineScope' : 'dispatch.committee.quota.lineEnd')}</p></li>
     </ol>
     {without && <div className={own.actions}><button type="button" className={css.btn} disabled={stop !== undefined} onClick={() => onSettle('without')}>{t(`dispatch.committee.quota.${other}Go`)}</button><span className={own.dim}>{stop ?? t(`dispatch.committee.quota.${other}Note`, { agent: names(lack, t) })}</span></div>}
     <Views item={item} snapshot={snapshot} now={now} t={t} />
@@ -844,10 +844,12 @@ function ProposalView({ item, proposal, models, off = [], t, now, lead, onPick, 
       {proposal.disputes.map(dispute => readOnly ? <p key={dispute.id} className={own.settled}><b>{t('dispatch.committee.decided')}</b><span>{dispute.question}</span><strong>{dispute.options.find(option => option.id === item.picks[dispute.id])?.title}</strong>
           <small>{t('dispatch.committee.unpicked', { titles: dispute.options.filter(option => option.id !== item.picks[dispute.id]).map(option => option.title).join('、') })}</small></p>
         : <fieldset key={dispute.id} className={own.dispute} data-dispute={dispute.id}>
-          <legend><b>{t(dispute.options.some(option => option.recommended && option.id === item.picks[dispute.id]) ? 'dispatch.committee.byDefault' : 'dispatch.committee.chosen')}</b>{dispute.question}</legend>
+          <legend><b>{t(dispute.options.some(option => option.recommended && option.id === item.picks[dispute.id]) && !item.chosen?.includes(dispute.id) ? 'dispatch.committee.byDefault' : 'dispatch.committee.chosen')}</b>{dispute.question}</legend>
           <div className={own.options} data-n={dispute.options.length}>{dispute.options.map(option => { const then = schedule(proposal, { ...item.picks, [dispute.id]: option.id })
             return <label key={option.id} className={own.option}>
-              <input type="radio" name={`${item.id}:${dispute.id}`} checked={item.picks[dispute.id] === option.id} disabled={item.revising} onChange={() => onPick?.(dispute.id, option.id)} />
+              <input type="radio" name={`${item.id}:${dispute.id}`} checked={item.picks[dispute.id] === option.id} disabled={item.revising} onChange={() => onPick?.(dispute.id, option.id)}
+                // 点已经默认选中的那个，也算他亲手选的，往后不跟着推荐变。
+                onClick={() => { if (item.chosen && item.picks[dispute.id] === option.id && !item.chosen.includes(dispute.id)) onPick?.(dispute.id, option.id) }} />
               <span><strong>{option.title}{option.recommended && <Tag s="plan">{t('dispatch.committee.recommended')}</Tag>}</strong><span>{option.effect}</span>
                 <span className={own.then}><span>{t('dispatch.committee.then', { smooth: dateText(base, then.smooth, t), steady: dateText(base, then.steady, t) })}</span><span>{t('dispatch.committee.pastCost', { cost: costText(then.cost) })}</span></span>
                 <small>{t('dispatch.committee.by', { agents: names(option.by, t) })}</small></span></label> })}</div>

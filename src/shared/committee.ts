@@ -270,6 +270,10 @@ export interface CommitteeCase {
   proposal?: Proposal
   /** 正在按他说的改。 */
   revising?: true
+  /** 他亲手选过的分歧。没选过的才跟着新一版的推荐走。 */
+  chosen?: string[]
+  /** 等额度恢复后接着做哪一步。没写的从准备问题开始。 */
+  resume?: 'scoping'
   /** 改到一半，能改的几家额度都用完了：等哪几家，恢复了自己接着改。 */
   reviseWaiting?: CommitteeAgent[]
   /** 上一次没改成：原来那一版还在。 */

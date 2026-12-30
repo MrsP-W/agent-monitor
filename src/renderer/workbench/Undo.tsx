@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { takeBack, type Held } from './monitor/held.ts'
 import { justDismissed, restoreDismissed, subscribeDismissed } from './monitor/dismissed.ts'
-import { Appear } from '../motion.ts'
+import { Appear, bringIntoView } from '../motion.ts'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import css from './Undo.module.css'
 
@@ -14,7 +14,7 @@ export function HeldLine({ held, id, t, onBack }: { held: Held; id: string; t: W
     return () => clearInterval(timer)
   }, [held])
   // 选项多、补充长时，撤回可能在看不见的地方。
-  useEffect(() => { button.current?.scrollIntoView?.({ block: 'nearest' }) }, [])
+  useEffect(() => { bringIntoView(button.current) }, [])
   // 刚按过的按钮收走了，焦点接到「撤回」上；他已经在别处操作的不抢。
   useEffect(() => {
     const now = document.activeElement

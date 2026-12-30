@@ -121,7 +121,7 @@ export async function readIndex(root: string, skipped?: (path: string, error: un
 /** 和 groups.ts 的 log() 同一个读法：读不出来的行跳过。 */
 async function messages(roots: readonly string[], name: string): Promise<GroupMessage[]> {
   for (const root of roots) {
-    const text = await readFile(join(root, 'groups', name), 'utf8').catch(() => undefined)
+    const text = await readFile(join(root, 'groups', name), 'utf8').catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error; return undefined })
     if (text !== undefined) return text.split('\n').flatMap(line => { try { return line ? [JSON.parse(line) as GroupMessage] : [] } catch { return [] } }).sort((a, b) => a.at - b.at)
   }
   return []
@@ -162,7 +162,7 @@ function quietStandards(book: Record<string, Task>, log: GroupMessage[]) {
   }
 }
 
-interface Case { stage: string; auto?: true; resume?: 'scoping'; reviseWaiting?: unknown; questions?: unknown; research?: unknown; lookup?: unknown; lastAttempt?: number; trusted?: true; seats?: unknown; paused?: boolean; trouble?: boolean; revising?: boolean; revision?: string; reviseKept?: string; reviseFailed?: boolean; build?: { broken?: string; done?: number } }
+interface Case { stage: string; auto?: true; resume?: unknown; reviseWaiting?: unknown; questions?: unknown; research?: unknown; lookup?: unknown; lastAttempt?: number; trusted?: true; seats?: unknown; paused?: boolean; trouble?: boolean; revising?: boolean; revision?: string; reviseKept?: string; reviseFailed?: boolean; build?: { broken?: string; done?: number } }
 function quietCase(item: Case) {
   // 取回的对话不能自己去读。让它和中断的评估一样，等他点继续。
   if (item.stage === 'researching') {
@@ -178,7 +178,7 @@ function quietCase(item: Case) {
   delete item.auto
   // 等额度的、做到一半的，载入后都会自己接着做。取回来的是旧进度，都停住，等他点继续。
   if (item.stage === 'waiting' || item.stage === 'short') {
-    item.stage = Array.isArray(item.seats) && item.seats.length ? 'meeting' : item.resume ?? 'preparing'
+    item.stage = Array.isArray(item.seats) && item.seats.length ? 'meeting' : item.resume === 'scoping' ? 'scoping' : 'preparing'
     delete item.resume
     delete item.lastAttempt
     delete item.trusted
@@ -191,7 +191,7 @@ function quietCase(item: Case) {
     delete item.revision
     item.reviseFailed = true
   }
-  if (item.stage === 'building' && item.build && (!item.build.broken || item.build.broken === 'quit')) item.build.broken = 'other'
+  if (item.stage === 'building' && record(item.build) && (!item.build.broken || item.build.broken === 'quit')) item.build.broken = 'other'
 }
 
 /**
@@ -218,7 +218,10 @@ const names = async (dir: string) => await present(readdir(dir)) ?? []
  * 一时读不到的就中止恢复：当成没有的话，换上去以后又读得到，就会自己开工。
  */
 export async function quietDown(root: string, live: string) {
-  const dir = join(root, 'groups'), index = await readIndex(root)
+  const dir = join(root, 'groups')
+  // 登记读不到时不能悄悄换成备用的那份。
+  for (const name of ['groups.json', 'groups.json.bak']) await present(readFile(join(dir, name)))
+  const index = await readIndex(root)
   const change = async <T>(path: string, valid: (value: unknown) => boolean, edit: (value: T) => void) => {
     const text = await present(readFile(path, 'utf8'))
     let value: unknown

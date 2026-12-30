@@ -53,13 +53,9 @@ interface Saved extends Omit<CommitteeCase, 'merger' | 'views'> {
   missing: Agent[]
   substitute?: true
   revision?: string
-  /** 额度恢复后接着做哪一步。没写的从准备问题开始。 */
-  resume?: 'scoping'
   lastAttempt?: number
   /** 上次是读数说还有额度才试的。仍用完就半小时后再试：读数不含单个模型的上限。 */
   trusted?: true
-  /** 他亲手选过的分歧。没选过的才跟着新一版的推荐走。 */
-  chosen?: string[]
   /** 因为退出停下的，下次打开自己接着做。从备份取回的、没做成的没有这个标记，等他点继续。 */
   auto?: true
   /** 当前等待轮次标记与进入等待的时间，用于各入口统一按等得最久排序。 */
@@ -114,7 +110,7 @@ const vanished = async (dir: string) => await stat(dir).then(() => false, error 
 
 const merger = (item: Saved) => item.substitute ? 'codex' : 'claude'
 function visible(saved: Saved): CommitteeCase {
-  const { lookup, parked, pinned, returnedDirs, formerApproval, files, reports, substitute, revision, resume, lastAttempt, trusted, chosen, auto, waitingRound, waitingAt, ...item } = saved
+  const { lookup, parked, pinned, returnedDirs, formerApproval, files, reports, substitute, revision, lastAttempt, trusted, auto, waitingRound, waitingAt, ...item } = saved
   return structuredClone({ ...item, files: files.map(path => basename(path)), views: reports, merger: merger(saved) })
 }
 
@@ -212,6 +208,7 @@ function restored(item: Saved, id: string) {
   if (item.approved?.since !== undefined && !Number.isFinite(item.approved.since)) delete item.approved.since
   if (item.release !== undefined && !releases.includes(item.release)) delete item.release
   if (item.reviseWaiting !== undefined && !(item.revising && Array.isArray(item.reviseWaiting) && item.reviseWaiting.length && item.reviseWaiting.every(a => agents.includes(a)))) delete item.reviseWaiting
+  if (item.resume !== undefined && !(item.resume === 'scoping' && item.stage === 'waiting')) delete item.resume
   if (item.waitingRound !== undefined && typeof item.waitingRound !== 'string') delete item.waitingRound
   if (item.waitingAt !== undefined && (!Number.isFinite(item.waitingAt) || item.waitingAt <= 0)) delete item.waitingAt
   for (const report of Object.values(item.reports)) assessment(report)
@@ -369,7 +366,8 @@ export class Committee {
       try {
         const item: Saved = JSON.parse(await readFile(join(this.options.store, entry.name, 'case.json'), 'utf8'))
         if (!restored(item, entry.name)) { this.unread.add(entry.name); continue }
-        if (interrupted(item, true)) { syncWaiting(item, this.now()); await this.save(item) }
+        // 存不下时先用着，原来那份还在，下次打开再改。
+        if (interrupted(item, true)) { syncWaiting(item, this.now()); await this.save(item).catch(() => {}) }
         this.items.set(item.id, item)
       } catch (error) {
         // 一份损坏的记录应留在原处，其他立项仍可继续。只有文件夹、没有记录的，是新建时没建完，不算坏。
@@ -422,11 +420,15 @@ export class Committee {
       else if (item.build?.broken) item.build.broken = 'other'
       else item.trouble = true
       try { await this.publish(item, current) } catch {
-        // 存不下时先在这次运行里写明。
-        this.items.set(id, item)
-        this.options.changed()
+        this.keep(item)
       }
     }, undefined)
+  }
+  /** 存不下时先在这次运行里写明。 */
+  private keep(item: Saved) {
+    syncWaiting(item, this.now())
+    this.items.set(item.id, item)
+    this.options.changed()
   }
   /** 从停下的那一步往下做。 */
   private async proceed(item: Saved) {
@@ -1253,10 +1255,16 @@ export class Committee {
       const item = this.items.get(id)
       if (!item || this.jobs.get(id) !== job || !(item.merging || item.revising)) return
       speaker = this.off('codex') ? 'claude' : merger(item)
+      // 修改时谁有额度谁来改，已知用完的不叫。
+      const out = item.revising ? (await this.quotas()).filter(q => q.state === 'out').map(q => q.agent) : []
+      const able = this.writers().filter(agent => !out.includes(agent)), other = () => able.find(agent => agent !== speaker)
+      if (item.revising && !able.length) throw new Exhausted()
+      if (item.revising && !able.some(agent => agent === speaker)) speaker = able[0]!
       const write = (agent: Agent) => ask(agent, item.revising ? 'revision' : 'merge', synthesis(item, item.reports, item.revision),
         value => proposal(value, { ...settings, models: this.models(settings) }, item.reports, item.proposal, agents.filter(agent => this.off(agent))))
       const next = await write(speaker).catch(error => {
-        if (item.revising && speaker === 'claude' && error instanceof Exhausted && !this.off('codex')) return write('codex')
+        const next = item.revising && error instanceof Exhausted && other()
+        if (next && !this.off(next)) return write(next)
         throw error
       })
       if (!await update(async draft => {
@@ -1276,7 +1284,7 @@ export class Committee {
       })) throw new Error('未能保存立项书')
     } catch (error) {
       if (!(error instanceof Exhausted)) await failed('run', error)
-      await update(item => {
+      const saved = await update(item => {
         if (error instanceof Exhausted && item.revising) {
           item.reviseWaiting = this.writers()
           item.lastAttempt ??= this.now()
@@ -1288,6 +1296,16 @@ export class Committee {
           if (item.paused) item.trouble = true
         }
       })
+      // 做完了却存不下，不能一直写着正在做。
+      if (!saved) await this.serial(async () => {
+        const current = this.items.get(id)
+        if (!current || this.jobs.get(id) !== job) return
+        const item = structuredClone(current)
+        interrupted(item)
+        if (item.paused) item.trouble = true
+        this.jobs.delete(id)
+        this.keep(item)
+      }, undefined)
     }
   }
 
