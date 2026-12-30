@@ -18,6 +18,7 @@ import { splitCodexReply } from './monitor/fold.ts'
 import { safeToolText } from './monitor/tool-text.ts'
 import type { StuckPoint } from './monitor/stuck.ts'
 import { dismiss } from './monitor/dismissed.ts'
+import { Appear, useAppear } from '../motion.ts'
 import css from './WorkbenchShell.module.css'
 
 export function SourceLabel({ session, t, nameOnly, cwd }: { cwd?: string | undefined; session?: MonitorSession | undefined; t: WorkbenchText; nameOnly?: boolean }) {
@@ -140,11 +141,11 @@ const markdownLabels: MarkdownLabels = { code: { copyLabel: '复制', copiedLabe
 export function OriginalText({ text, command, options }: { text: string; command?: boolean; options?: readonly string[] | undefined }) {
   const [open, setOpen] = useState(false)
   return <><button className={css.stuckLink} type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{command ? (open ? '收起' : '看原命令') : (open ? '收起原文' : '展开原文')}</button>
-    {open && (command ? <pre className={css.original} data-command="">{safeToolText(text, Infinity)}</pre>
+    {command ? <Appear on={open} look="fold" tag="pre" className={css.original} data-command="">{open && safeToolText(text, Infinity)}</Appear>
       // 提问原文和对话区的正文同一个 Markdown 渲染、同一套字体。
-      : <div className={css.original}><div className={css.chatMarkdown} data-human="">
+      : <Appear on={open} look="fold" className={css.original}>{open && <><div className={css.chatMarkdown} data-human="">
         <MarkdownText text={text} previewLimit={Infinity} labels={markdownLabels} variant="compact" readOnly /></div>
-        {!!options?.length && <ol className={css.originalOptions}>{options.map((option, index) => <li key={index}>{option}</li>)}</ol>}</div>)}</>
+        {!!options?.length && <ol className={css.originalOptions}>{options.map((option, index) => <li key={index}>{option}</li>)}</ol>}</>}</Appear>}</>
 }
 
 /** 两行题干是纯文字：只去掉 Markdown 标题前面的井号，代码里的 # 注释和普通文字里的 # 不动。 */
@@ -251,8 +252,8 @@ function StuckCard({ point, resume, target, hub, t, now, focused, openSession, p
     {!point.card && <button type="button" className={css.stuckLink} onClick={() => dismiss(point)}>{t('deck.dismiss')}</button>}
     {explain && <button type="button" className={css.explainButton} aria-expanded={explain.open} onClick={explain.toggle}>{t(explain.open ? 'explain.cardClose' : 'explain.card')}</button>}
     {explain?.panel}
-    {point.card && hub && open && <div className={css.hubAnswer}>
-      <RequestCard card={point.card} state={hub.cardState} t={t} focused={focused} {...(point.origin && { origin: point.origin })} /></div>}
+    <Appear on={!!point.card && !!hub && open} look="fold" className={css.hubAnswer}>
+      {point.card && hub && <RequestCard card={point.card} state={hub.cardState} t={t} focused={focused} {...(point.origin && { origin: point.origin })} />}</Appear>
   </article>
 }
 
@@ -261,7 +262,7 @@ type DeckProps = { openSession?: OpenSession | undefined; processes?: import('./
 export function StuckDeck({ points, filter, showAll, ...props }: DeckProps & {
   points: readonly StuckPoint[]; filter: string; showAll: () => void
 }) {
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(false), deck = useAppear<HTMLElement>('fold')
   const handledFocus = useRef<string>()
   const { resume, hub } = props
   const nativeFocus = props.nativeFocus
@@ -309,7 +310,7 @@ export function StuckDeck({ points, filter, showAll, ...props }: DeckProps & {
     return () => { live = false; clearInterval(timer) }
   }, [chat, sessionIds, foreground])
   if (!visible.length && !others) return null
-  return <section className={css.stuckDeck} data-monitor-region="stuck" aria-label="等你处理">
+  return <section ref={deck} className={css.stuckDeck} data-monitor-region="stuck" aria-label="等你处理">
     {latest && <button type="button" className={css.stackFold} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {!expanded && <><SourceLabel session={latest.session} t={props.t} nameOnly />
       <span className={css.stackConclusion} title={summary}>{summary}</span></>}
@@ -317,10 +318,10 @@ export function StuckDeck({ points, filter, showAll, ...props }: DeckProps & {
         && !resume.delivery(point) && !hub?.records[point.key]?.outcome) ? 'deck.morePending' : 'deck.more', { n: visible.length - 1 })}</span>}{' '}
       <span className={css.stackToggle}>{props.t(expanded ? 'deck.collapse' : 'deck.expand')}</span>
     </button>}
-    {(shown.length > 0 || others > 0) && <div className={css.stuckList}>
+    <Appear on={shown.length > 0 || others > 0} look="fold" className={css.stuckList}>
       {shown.map(point => <StuckCard key={point.key} point={point} {...props} target={point.session && targets.get(point.session.id)}
         focused={nativeFocus?.decisionId && point.decisionId === nativeFocus.decisionId ? nativeFocus.sequence : point.card && focus?.id === point.card.id ? focus.sequence : undefined} />)}
       {!!others && <button type="button" className={css.stuckLink} onClick={showAll}>其他助手还有 {others} 件等你处理 · 看全部</button>}
-    </div>}
+    </Appear>
   </section>
 }

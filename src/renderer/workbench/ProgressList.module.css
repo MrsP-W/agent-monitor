@@ -15,7 +15,7 @@
 .line[data-state='ask'] { color: var(--dsh-scope-run); }
 .line[data-state='error'] { color: var(--dsh-scope-err); }
 .bar { display: flex; gap: 3px; padding: 4px 0 6px; }
-.bar i { flex: 1; height: 4px; background: var(--dsh-scope-rule); }
+.bar i { flex: 1; height: 4px; background: var(--dsh-scope-rule); transition: background-color var(--motion-move) var(--motion-ease); }
 .bar i[data-step='done'] { background: var(--dsh-scope-ink); }
 .bar i[data-step='now'] { background: var(--dsh-scope-run); }
 .doing { display: flex; flex-wrap: wrap; column-gap: 10px; }

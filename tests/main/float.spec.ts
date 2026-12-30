@@ -5,9 +5,33 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { FloatWorkReader, floatSupported, readHead, whereOf } from '../../src/main/float-work.ts'
-import { clampFloat, jobMinutes, jobRows, roomBeside, startOfFloat } from '../../src/main/float.ts'
+import { ipcMain, screen } from 'electron'
+import { clampFloat, FloatBar, jobMinutes, jobRows, roomBeside, startOfFloat } from '../../src/main/float.ts'
 
-vi.mock('electron', () => ({ BrowserWindow: class {}, ipcMain: {}, Menu: {}, screen: {} }))
+const desk = vi.hoisted(() => ({ windows: [] as { at: number[]; opacity: number; seen: number[][]; gone: boolean; emit: (name: string) => boolean }[], area: { x: 0, y: 25, width: 1500, height: 900 }, calm: false, cursor: { x: 0, y: 0 } }))
+vi.mock('electron', async () => {
+  const { EventEmitter } = await import('node:events')
+  class BrowserWindow extends EventEmitter {
+    at = [0, 0]; opacity = 1; seen: number[][] = []; gone = false; visible = false
+    webContents = Object.assign(new EventEmitter(), { isDestroyed: () => false, setWindowOpenHandler() {}, send() {} })
+    constructor(options: { x: number; y: number }) { super(); this.at = [options.x, options.y]; desk.windows.push(this) }
+    setPosition(x: number, y: number) { this.at = [x, y]; this.seen.push(this.at) }
+    getPosition() { return this.at }
+    setOpacity(value: number) { this.opacity = value }
+    getOpacity() { return this.opacity }
+    showInactive() { this.visible = true }
+    isVisible() { return this.visible }
+    isDestroyed() { return this.gone }
+    destroy() { this.gone = true }
+    setVisibleOnAllWorkspaces() {}
+    setIgnoreMouseEvents() {}
+    getNativeWindowHandle() { return Buffer.alloc(8) }
+    async loadFile() {}
+  }
+  return { BrowserWindow, ipcMain: new EventEmitter(), Menu: {}, dialog: {},
+    screen: Object.assign(new EventEmitter(), { getPrimaryDisplay: () => ({ workArea: desk.area }), getDisplayNearestPoint: () => ({ workArea: desk.area }), getCursorScreenPoint: () => desk.cursor }),
+    systemPreferences: { getAnimationSettings: () => ({ prefersReducedMotion: desk.calm }) } }
+})
 
 async function setup() {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'monitor-float-')))
@@ -229,4 +253,57 @@ it('浮标整条留在屏幕里，贴边时信封只走里侧', () => {
 
 it('做了多久写成人话', () => {
   expect([20_000, 12 * 60_000, 75 * 60_000].map(ms => jobMinutes(0, ms))).toEqual(['刚开始', '12 分钟', '1 小时 15 分钟'])
+})
+
+function floating() {
+  vi.stubGlobal('__dirname', tmpdir())
+  vi.useFakeTimers()
+  desk.windows.length = 0; desk.calm = false; desk.area = { x: 0, y: 25, width: 1500, height: 900 }
+  const bar = new FloatBar({ home: '/没有', place: '/没有/位置', savePlace() {}, awake: () => true, openWaiting() {}, openMonitor() {}, wanted: () => true, hide() {}, failed(error) { throw error }, trouble() {} })
+  onTestFinished(() => { bar.close(); vi.useRealTimers(); vi.unstubAllGlobals() })
+  bar.show()
+  const window = desk.windows[0]!
+  window.emit('ready-to-show')
+  return { bar, window }
+}
+
+it('浮标淡入淡出；还没淡完又叫回来就是新的一个，旧的照样收干净', () => {
+  const { bar, window } = floating()
+  expect(window.opacity).toBe(0)
+  vi.advanceTimersByTime(240)
+  expect(window.opacity).toBe(1)
+  bar.close(true)
+  expect(bar.shown).toBe(false)
+  vi.advanceTimersByTime(40)
+  expect(window.gone).toBe(false)
+  expect(window.opacity).toBeLessThan(1)
+  bar.show()
+  vi.advanceTimersByTime(200)
+  expect([window.gone, desk.windows[1]!.gone]).toEqual([true, false])
+  bar.close()
+  expect(desk.windows[1]!.gone, '出错或退出时当场关').toBe(true)
+})
+
+it('屏幕变小时滑回屏幕里，抓住就跟手；减少动态效果时一步到位', () => {
+  const { bar, window } = floating()
+  vi.advanceTimersByTime(240)
+  const start = window.at[0]!
+  desk.area = { ...desk.area, width: 1000 }
+  screen.emit('display-metrics-changed')
+  window.seen.length = 0
+  vi.advanceTimersByTime(60)
+  const part = window.at[0]!
+  expect(part).toBeLessThan(start)
+  expect(part).toBeGreaterThan(1000 - 76 - 64)
+  desk.cursor = { x: part + 100, y: 300 }
+  ipcMain.emit('float:drag', { sender: (window as unknown as { webContents: object }).webContents }, 'start')
+  vi.advanceTimersByTime(400)
+  expect(window.at[0], '抓住以后不再自己滑').toBe(part)
+  ipcMain.emit('float:drag', { sender: (window as unknown as { webContents: object }).webContents }, 'end')
+  desk.calm = true
+  desk.area = { ...desk.area, width: 700 }
+  screen.emit('display-metrics-changed')
+  expect(window.at[0]).toBe(700 - 76 - 64)
+  bar.close(true)
+  expect(window.gone).toBe(true)
 })

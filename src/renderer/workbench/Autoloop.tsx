@@ -5,6 +5,7 @@ import type { AutoloopAnswerResult, AutoloopBridge, AutoloopCard, AutoloopSnapsh
 export type { AutoloopBridge, AutoloopCard } from './monitor/model.ts'
 import { focusWithoutRing } from '../primitives/focus.ts'
 import { useModalLayer } from '../primitives/useModalLayer.ts'
+import { useAppear } from '../motion.ts'
 import css from './Autoloop.module.css'
 
 type Text = (key: WorkbenchKey, params?: Record<string, unknown>) => string
@@ -218,13 +219,13 @@ export function RequestCard({ card, t, state, focused, origin }: {
 /** The left rail's count; quiet when the hub is not there. */
 export function AutoloopCount({ state, t, onOpen, count: totalCount, nativeCount = 0 }: { count?: number; nativeCount?: number; state: AutoloopState; t: Text; onOpen: () => void }) {
   const count = totalCount ?? (state.count + nativeCount)
-  if (count > 0) return <button type="button" className={css.count} data-autoloop-count={count} onClick={onOpen}>{t('autoloop.count', { n: count })}</button>
+  if (count > 0) return <button type="button" className={css.count} data-autoloop-count={count} onClick={onOpen}><span key={count} data-tick="">{t('autoloop.count', { n: count })}</span></button>
   return !state.available || state.running ? null : <span className={css.offline} data-autoloop-offline="">{t('autoloop.offline')}</span>
 }
 
 /** The second look before anything is sent: which option, its words, and the owner's own words. */
 export function AutoloopConfirm({ state, t }: { state: AutoloopState; t: Text }) {
-  const dialog = useRef<HTMLDivElement>(null)
+  const dialog = useRef<HTMLDivElement>(null), veil = useAppear<HTMLDivElement>('veil'), sheet = useAppear<HTMLDivElement>('sheet', { ref: dialog })
   const draft = state.draft
   const returnCard = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
@@ -242,8 +243,8 @@ export function AutoloopConfirm({ state, t }: { state: AutoloopState; t: Text })
   if (!draft) return null
   const { card, choice, text } = draft
   const words = text.trim()
-  return <div className={css.scrim} onClick={(event) => { if (event.target === event.currentTarget) state.cancel() }}>
-    <div ref={dialog} className={css.dialog} role="dialog" aria-modal="true" aria-label={t(card.kind === 'notice' ? 'autoloop.confirmTitleNotice' : 'autoloop.confirmTitle')}>
+  return <div ref={veil} className={css.scrim} onClick={(event) => { if (event.target === event.currentTarget) state.cancel() }}>
+    <div ref={sheet} className={css.dialog} role="dialog" aria-modal="true" aria-label={t(card.kind === 'notice' ? 'autoloop.confirmTitleNotice' : 'autoloop.confirmTitle')}>
       <h3>{t(card.kind === 'notice' ? 'autoloop.confirmTitleNotice' : 'autoloop.confirmTitle')}</h3>
       <p className={css.dialogCard}>#{card.id} {card.title}</p>
       {card.text && <p className={css.dialogCard}>{card.text.length > 240 ? card.text.slice(0, 240) + '…' : card.text}</p>}

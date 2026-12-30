@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useRef, type ReactElement, type ReactNode } from 'react'
+import { Glide } from '../motion.ts'
 import { agentKey } from './MonitorSettings.tsx'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import type { MonitorSession } from './monitor/model.ts'
@@ -17,13 +18,17 @@ function elapsed(ms: number, t: WorkbenchText) {
 }
 
 /** 每个对话做到哪一步：等你处理的在最前，做完的写结果。步骤和结果是助手自己在对话里报的。 */
-export function ProgressList({ rows, now, t, empty, nameOf, clock, onPoint, onFailed, onSession }: {
-  rows: Rows; now: number; t: WorkbenchText; empty: string; nameOf: (session: MonitorSession) => Name; clock: (at: number) => string
+export function ProgressList({ rows, view, now, t, empty, nameOf, clock, onPoint, onFailed, onSession }: {
+  rows: Rows; /** 筛选和搜索的范围。 */ view: string; now: number; t: WorkbenchText; empty: string; nameOf: (session: MonitorSession) => Name; clock: (at: number) => string
   onPoint: (point: StuckPoint) => void; onFailed: (row: Rows['failed'][number]) => void; onSession: (session: MonitorSession) => void
 }) {
+  const list = useRef<HTMLDivElement>(null), used = new Set<string>()
   const row = (key: string, session: MonitorSession | undefined, title: string | undefined, side: ReactNode, line: ReactNode, open: () => void, state?: 'ask' | 'error') => {
     const name = session && nameOf(session)
-    return <li key={key} data-agent={session?.agent}><button type="button" className={css.row} onClick={open}>
+    // 同一个对话从「正在做」挪到「做完的」，认得出是同一条，才能滑过去。
+    const glide = session && !used.has(session.id) ? session.id : key
+    used.add(glide)
+    return <li key={key} data-glide={glide} data-agent={session?.agent}><button type="button" className={css.row} onClick={open}>
       <span className={css.head}><i className={css.mark} aria-hidden="true" /><b title={name?.long}>{name?.title ?? title}</b>{(name?.project || name?.started) && <small>{[name.project, name.started].filter(Boolean).join(' · ')}</small>}<span className={css.side}>{side}</span></span>
       {line && <span className={css.line} data-state={state}>{line}</span>}
     </button></li>
@@ -47,5 +52,5 @@ export function ProgressList({ rows, now, t, empty, nameOf, clock, onPoint, onFa
     [t('progress.done'), rows.done.map(({ session, completion }) => row(session.id, session, undefined, clock(completion.at), session.recap && safeToolText(session.recap), () => onSession(session)))],
   ]
   if (groups.every(([, items]) => !items.length)) return <p className={css.none}>{empty}</p>
-  return <div className={css.list}>{groups.map(([title, items]) => items.length > 0 && <section key={title} aria-label={title}><h4>{title}<span>{items.length}</span></h4><ul>{items}</ul></section>)}</div>
+  return <Glide within={list} view={view} order={groups.map(([, items]) => items.map(item => (item as ReactElement).key).join('\n')).join('\n\n')}><div ref={list} className={css.list}>{groups.map(([title, items]) => items.length > 0 && <section key={title} aria-label={title}><h4>{title}<span key={items.length} data-tick="">{items.length}</span></h4><ul>{items}</ul></section>)}</div></Glide>
 }

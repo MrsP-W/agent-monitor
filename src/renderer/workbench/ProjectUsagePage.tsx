@@ -7,6 +7,7 @@ import { tokenCount, usageLocale } from './UsageRail.tsx'
 import type { SessionTitle, WorkbenchText } from './WorkbenchShell.tsx'
 import { dayTotals, projectNames, projectRows, topSessions, type ProjectRow, type ProjectSession, type UsagePeriod } from './monitor/project-usage.ts'
 import type { MonitorAgent, MonitorSession } from './monitor/model.ts'
+import { Appear, useSlide } from '../motion.ts'
 import css from './WorkbenchShell.module.css'
 
 const REFRESH_MS = 60_000
@@ -30,7 +31,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }:
   // 过了零点，昨天的数字不能当今天的看。
   const usage = latest && today(latest.at) ? latest : undefined
   const [limit, setLimit] = useState(SESSION_STEP)
-  const foreground = useForeground()
+  const foreground = useForeground(), periods = useSlide<HTMLDivElement>('[aria-pressed="true"]')
   useEffect(() => {
     if (!foreground) return
     let live = true
@@ -88,7 +89,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }:
     <div className={css.projectBody}>
       {usage && <DayChart days={usage.days} agents={shown} t={t} locale={locale} />}
       <div className={css.projectHead}>
-        <div role="group" aria-label={t('usage.period')}>{(['today', 'week'] as const).map(value =>
+        <div ref={periods} role="group" aria-label={t('usage.period')}>{(['today', 'week'] as const).map(value =>
           <button key={value} type="button" aria-pressed={period === value} onClick={() => setPeriod(value)}>{t(`usage.${value}`)}</button>)}</div>
         <span className={css.projectLegend}>{shown.map(agent => <span key={agent} className={css.sourceLabel} data-agent={agent}><b>{t(agentKey(agent))}</b>
           {usage && count(rows.reduce((sum, row) => sum + (row.agents[agent] ?? 0), 0))}</span>)}</span>
@@ -112,7 +113,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }:
                   <Bar width={row.tokens / rows[0]!.tokens} parts={used.map(agent => [agent, row.agents[agent]!])} />
                   {count(row.tokens)}<Share part={row.tokens} whole={total} />
                 </button>
-                {expanded && <div className={css.projectSessions}>
+                <Appear on={expanded} look="fold" className={css.projectSessions}>
                   {used.length > 1 && <p className={css.projectSplit}>{used.map(agent => <span key={agent} className={css.sourceLabel} data-agent={agent}><b>{t(agentKey(agent))}</b>{count(row.agents[agent]!)}</span>)}</p>}
                   {row.sessions.slice(0, limit).map(item => <button type="button" className={css.projectRow} key={item.key} onClick={() => onOpen(item.session)}>
                     <SessionName item={item} title={titles.get(item.session.id)!} t={t} />
@@ -121,7 +122,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }:
                   </button>)}
                   {row.others.count > 0 && <p className={css.projectRow}><span className={css.projectOthers}>{t('usage.others', { count: row.others.count })}</span>{count(row.others.tokens)}<Share part={row.others.tokens} whole={row.tokens} /></p>}
                   {row.sessions.length > limit && <button type="button" className={css.projectMore} onClick={() => setLimit(limit + SESSION_STEP)}>{t('monitor.sessionListMore', { count: row.sessions.length - limit })}</button>}
-                </div>}
+                </Appear>
               </li>
             })}</ul>
           </section>

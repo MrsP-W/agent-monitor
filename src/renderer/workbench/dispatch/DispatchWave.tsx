@@ -234,12 +234,12 @@ export function DispatchWave({ model, night, visible, foreground, ready, activit
     data-dispatch={JSON.stringify({ sessions: model.sessions, active: model.active, sources: model.sources.map(s => ({ count: s.count, active: s.active, waiting: s.waiting?.count ?? 0, errors: s.error?.count ?? 0 })) })}>
     {hasUrgent && <div className={css.urgent} data-dispatch-urgent="">
       {waitCount > 0 && <button type="button" className={css.urgentItem} data-kind="wait" data-on="" onClick={() => onSelectNotice?.('wait', waits[0]!.notice)}>
-        <span className={css.urgentLead}>等你处理 <b>{waitCount}</b></span>
+        <span className={css.urgentLead}>等你处理 <b key={waitCount} data-tick="">{waitCount}</b></span>
         <Notice name={waits[0]!.name} notice={waits[0]!.notice} label={waits[0]!.notice.label} />
       </button>}
       {failCount > 0 && <div className={css.urgentPair}>
         <button type="button" className={css.urgentItem} data-kind="error" data-on="" onClick={() => onSelectNotice?.('error', fails[0]!.notice)}>
-          <span className={css.urgentLead}>出错停下 <b>{failCount}</b></span>
+          <span className={css.urgentLead}>出错停下 <b key={failCount} data-tick="">{failCount}</b></span>
           <Notice name={fails[0]!.name} notice={fails[0]!.notice} />
         </button>
         {fails[0]!.notice.sessionId && <button key={`${fails[0]!.notice.sessionId}\n${fails[0]!.notice.targetKey}`} type="button" className={css.urgentDismiss} onClick={() => onDismissError?.(fails[0]!.notice)}>不用处理</button>}
@@ -251,7 +251,7 @@ export function DispatchWave({ model, night, visible, foreground, ready, activit
         {model.events.length ? <ol>{model.events.map(event => <li key={event.key}><time>{hms(event.at)}</time> <span>{model.sources[event.source]?.name}</span> <b>{event.text}</b></li>)}</ol> : <p>近 30 分钟没有</p>}</section>}</div>}
     <ActivityChart slots={slots} sources={model.sources} />
     <div className={css.foot} data-dispatch-foot="">
-      <p data-dispatch-sources="" title={looseHint}>运行中 <b>{model.active}</b></p>
+      <p data-dispatch-sources="" title={looseHint}>运行中 <b key={model.active} data-tick="">{model.active}</b></p>
       {waitCount === 0 && <p data-kind="wait">等你处理 <b>0</b></p>}
       {failCount === 0 && <p data-kind="error">出错停下 <b>0</b></p>}
       <p>会话 <b>{model.sessions}</b>{model.subtasks > 0 && <span>另有 {model.subtasks} 个子任务</span>}</p>

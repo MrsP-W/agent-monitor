@@ -2,10 +2,11 @@
 import { forwardRef, useId, useLayoutEffect, useRef, type ComponentPropsWithoutRef, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
+import { motion } from '../motion.ts'
 import css from './MenuSurface.module.css'
 
 /** Context-menu transition durations in milliseconds, shared with its lifecycle owner. */
-export const MENU_TRANSITION_MS = Object.freeze({ enter: 40, dismiss: 80, replace: 10, prepare: 20 })
+export const MENU_TRANSITION_MS = Object.freeze({ enter: motion.react, dismiss: motion.react, replace: 10, prepare: 20 })
 
 /** Menu containers preserve native div props and refs. */
 export interface MenuSurfaceProps extends ComponentPropsWithoutRef<'div'> {

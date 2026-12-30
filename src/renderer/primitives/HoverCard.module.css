@@ -101,7 +101,7 @@
   color: var(--dsw-alias-label-primary);
   box-shadow: var(--dsw-elevation-panel);
   opacity: 1;
-  transition: opacity var(--dsh-hover-preview-fade) linear;
+  transition: opacity var(--dsh-hover-preview-fade) var(--motion-ease);
 }
 
 @starting-style {

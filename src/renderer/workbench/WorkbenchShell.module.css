@@ -333,7 +333,7 @@
 
 .chevron {
   flex: none;
-  transition: transform 160ms ease;
+  transition: transform var(--motion-appear) var(--motion-out);
 }
 
 .paneToggle[aria-expanded='true'] .chevron {
@@ -1713,9 +1713,6 @@
   .shell[data-monitor] .traceOpen:hover { background: var(--dsh-lookout-hover); }
   .shell[data-monitor] .attentionButton:hover { filter: brightness(1.05); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .shell[data-monitor] .session, .shell[data-monitor] .attentionButton, .shell[data-monitor] .traceOpen { transition: none; }
-}
 @media (max-width: 760px) {
   .shell[data-monitor] .attentionBody h2 { font-size: 25px; }
   .shell[data-monitor] .attentionAction strong { font-size: 24px; }
@@ -1753,7 +1750,7 @@
 .shell[data-monitor] .themeButton + .themeButton { border-left: 1px solid var(--dsh-scope-ink); }
 .shell[data-monitor] .search input { color: var(--dsh-monitor-ink); }
 .shell[data-monitor] .themeButton { color: var(--dsh-monitor-muted); }
-.shell[data-monitor] .themeButton[aria-pressed='true'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); font-weight: 600; box-shadow: none; }
+.shell[data-monitor] .themeButton[aria-pressed='true'] { background: transparent; color: var(--dsh-scope-bg); font-weight: 600; box-shadow: none; }
 .shell[data-monitor] .board {
   grid-template-columns: minmax(0, 1.07fr) minmax(0, 1fr); grid-template-rows: minmax(355px, 1.2fr) minmax(235px, .8fr);
   gap: 14px; padding: 0; overflow: auto;
@@ -1827,10 +1824,7 @@
 /* A column keeps its slot while its recorded count changes. */
 .shell[data-monitor] .chartBar {
   height: 100%; transform-origin: center bottom;
-  transition: transform 550ms cubic-bezier(.22, .7, .25, 1);
-}
-@media (prefers-reduced-motion: reduce) {
-  .shell[data-monitor] .chartBar { transition: none; }
+  transition: transform var(--motion-move) var(--motion-out);
 }
 
 .sourceProcesses summary { cursor: pointer; }
@@ -1850,7 +1844,7 @@
 .opsExpand:focus-visible, .opsClose:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
 /* 一路纵向弹性布局撑到波形面板：窄窗口里卡片高度不定，百分比高度会塌成 0。 */
 .opsPreview { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; overflow: hidden; }
-.opsFrame { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; width: 100%; overflow: hidden; }
+.opsFrame { position: relative; display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; width: 100%; overflow: hidden; }
 .opsOverlay { display: flex; flex-direction: column; position: fixed; z-index: 100; inset: 16px; padding: 42px 12px 12px; background: var(--dsh-scope-bg); color: var(--dsh-scope-ink); border: 1px solid var(--dsh-scope-rule); box-shadow: var(--dsh-monitor-raised-shadow); }
 .opsClose { position: absolute; right: 16px; top: 7px; padding: 6px 10px; border-radius: 4px; }
 /* 窄窗口里各卡片上下叠放、高度不定：给波形和下面的数据格留够地方。 */
@@ -2113,11 +2107,11 @@
   background: color-mix(in srgb, var(--dsh-monitor-muted) 22%, var(--dsh-monitor-raised)); cursor: pointer;
 }
 .settingSwitch::before {
-  content: ''; display: block; width: 15px; height: 15px; margin-inline-start: 0;
+  content: ''; display: block; width: 15px; height: 15px; transition: translate var(--motion-appear) var(--motion-out), background-color var(--motion-react) var(--motion-ease);
   background: var(--dsh-monitor-raised); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsh-monitor-ink) 38%, transparent);
 }
 .settingSwitch:checked { background: var(--dsh-mon-green); border-color: var(--dsh-mon-green); }
-.settingSwitch:checked::before { margin-inline-start: auto; background: rgb(255, 255, 255); box-shadow: none; }
+.settingSwitch:checked::before { translate: 18px; background: rgb(255, 255, 255); box-shadow: none; }
 .shell[data-theme='night'] .settingSwitch {
   background: rgb(52, 53, 52); border-color: rgb(164, 164, 160);
 }
@@ -2375,13 +2369,9 @@
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--stream-edge, 20px)), transparent);
 }
 .chatViewport > [data-stream-enter='wait'] { display: none; }
-.streamRunning[data-enter] { animation: streamEnter 220ms ease-out backwards; }
+.streamRunning[data-enter] { animation: streamEnter var(--motion-appear) var(--motion-out) backwards; }
 @keyframes streamEnter { from { opacity: 0; transform: translateY(-6px); } }
-.streamRunningDot { flex: none; width: 7px; height: 7px; border-radius: 50%; corner-shape: round; background: var(--dsh-scope-run); animation: streamPulse 1.6s ease-in-out 2; }
-@keyframes streamPulse { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) {
-  .streamRunning[data-enter], .streamRunningDot { animation: none; }
-}
+.streamRunningDot { flex: none; width: 7px; height: 7px; border-radius: 50%; corner-shape: round; background: var(--dsh-scope-run); animation: var(--motion-pulse); }
 .conversation .chatNote { color: var(--dsh-event-card-muted); }
 
 /* Replies are Markdown; its tokens follow the paper in both themes. */
@@ -2482,7 +2472,7 @@
   background: transparent; color: var(--dsh-scope-dim); font: inherit; font-size: 12px; text-align: start; cursor: pointer;
 }
 .navItem svg { flex: none; width: 16px; height: 16px; }
-.navItem[aria-current='page'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); font-weight: 600; }
+.navItem[aria-current='page'] { color: var(--dsh-scope-bg); font-weight: 600; }
 /* 有立项在等你处理：一个小方块，选中那一项上换成反色才看得见。 */
 .navMark { flex: none; width: 7px; height: 7px; margin-left: auto; background: var(--dsh-scope-run); }
 .navItem[aria-current='page'] .navMark { background: currentColor; }
@@ -2517,7 +2507,7 @@
 .usageTag { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; line-height: 18px; font-weight: 600; white-space: nowrap; }
 .usageRun { color: var(--dsh-scope-dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .usageRun[data-on] { color: var(--dsh-scope-run); font-weight: 600; }
-.usageRun[data-on]::before { content: '▮ ' / ''; animation: eventBlink 1s steps(2, jump-none) 2; }
+.usageRun[data-on]::before { content: '▮ ' / ''; animation: var(--motion-pulse); }
 .usageQuota { --usage-fill: var(--dsh-scope-ink); display: grid; grid-template-columns: minmax(40px, max-content) minmax(0, 1fr) minmax(30px, max-content); column-gap: 6px; align-items: center; margin-top: 3px; line-height: 14px; }
 .usageQuota[data-level='warn'] { --usage-fill: var(--dsh-scope-run); }
 .usageQuota[data-level='danger'] { --usage-fill: var(--dsh-scope-err); }
@@ -2525,8 +2515,8 @@
 .usageQuotaGroup { grid-column: 1 / -1; margin: 4px 0 1px; color: var(--dsh-scope-ink); }
 .usageQuotaLabel { color: var(--dsh-scope-dim); }
 .usageGauge { position: relative; height: 9px; background: repeating-linear-gradient(90deg, var(--dsh-scope-rule) 0 1px, transparent 1px 3px); }
-.usageGauge i { display: block; height: 100%; background: repeating-linear-gradient(90deg, var(--usage-fill) 0 2px, transparent 2px 3px); }
-.usageGauge b { position: absolute; top: -3px; bottom: -3px; width: 1px; background: var(--dsh-scope-ink); box-shadow: 0 0 0 2px var(--dsh-scope-bg); }
+.usageGauge i { display: block; height: 100%; transition: width var(--motion-move) var(--motion-out); background: repeating-linear-gradient(90deg, var(--usage-fill) 0 2px, transparent 2px 3px); }
+.usageGauge b { transition: left var(--motion-move) var(--motion-out); position: absolute; top: -3px; bottom: -3px; width: 1px; background: var(--dsh-scope-ink); box-shadow: 0 0 0 2px var(--dsh-scope-bg); }
 .usageGauge b::after { content: ''; position: absolute; left: -2px; top: -1px; border: 2.5px solid transparent; border-top-color: var(--dsh-scope-ink); }
 .usageQuotaValue { grid-column: 3; font-size: 12px; line-height: 14px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
 /* 点数行是纯文字行，行高与重置/预警行一致，到下面小柱状图的距离才与别的卡片相同。 */
@@ -2591,9 +2581,6 @@
   .navItem:not([aria-current]):hover { background: color-mix(in srgb, var(--dsh-scope-ink) 7%, transparent); color: var(--dsh-scope-ink); }
   button.usageCard:not([aria-pressed='true']):hover { background: color-mix(in srgb, var(--dsh-scope-ink) 5%, transparent); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .usageRun[data-on]::before { animation: none; }
-}
 /* Compact windows: a narrow rail with each provider's tightest share; the cards open beside it on demand. */
 @media (max-width: 760px) {
   .shell[data-monitor], :global(html[data-platform='darwin']:not([data-fullscreen])) .shell[data-monitor] { grid-template-columns: 58px minmax(0, 1fr); }
@@ -2619,7 +2606,9 @@
     padding: 12px 12px 18px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--dsh-scope-rule); border-radius: var(--dsw-radius-lg);
     background: var(--dsh-scope-bg); box-shadow: 0 10px 25px rgb(0 0 0 / 25%);
   }
-  .usagePanel[data-open] { display: flex; }
+  .usagePanel { opacity: 0; translate: 0 -6px; transition: opacity var(--motion-react) var(--motion-ease), translate var(--motion-appear) var(--motion-out), display var(--motion-react) allow-discrete; }
+  .usagePanel[data-open] { display: flex; opacity: 1; translate: none; }
+  @starting-style { .usagePanel[data-open] { opacity: 0; translate: 0 -6px; } }
   /* Below the native draggable title band, where a click would otherwise move the window. */
   :global(html[data-platform='darwin']:not([data-fullscreen])) .usagePanel {
     top: calc(var(--dsh-frame-top-clearance, 48px) + 68px); max-height: calc(100vh - var(--dsh-frame-top-clearance, 48px) - 90px);
@@ -2638,12 +2627,6 @@
   content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none;
   background: repeating-linear-gradient(0deg, transparent 0 2px, var(--dsh-scope-scan) 2px 3px);
 }
-.eventCard > .eventBand {
-  position: absolute; inset: 0; z-index: 2; pointer-events: none;
-  background: linear-gradient(transparent, var(--dsh-scope-scan) 40%, var(--dsh-scope-scan) 60%, transparent) top / 100% 70px no-repeat;
-  animation: eventBand 2.4s linear both;
-}
-@keyframes eventBand { from { transform: translateY(-70px); } to { transform: translateY(100%); } }
 .shell[data-monitor] .eventCard > .cardHead {
   position: static; flex: none; align-items: center; gap: 12px; height: 50px; box-sizing: border-box; margin: 0 20px; padding: 0;
   border-bottom: 1px solid var(--dsh-scope-ink);
@@ -2652,7 +2635,7 @@
 .shell[data-monitor] .eventCard .cardHeading { flex: none; color: inherit; font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: .08em; white-space: nowrap; }
 .sideTabs { flex: none; display: flex; gap: 14px; }
 .sideTabs button { white-space: nowrap; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--dsh-scope-dim); font: inherit; font-size: 15px; line-height: 22px; letter-spacing: .08em; cursor: pointer; }
-.sideTabs button[aria-pressed='true'] { color: var(--dsh-scope-ink); font-weight: 600; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px; }
+.sideTabs button[aria-pressed='true'] { color: var(--dsh-scope-ink); font-weight: 600; }
 .sideTabs button:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 2px; }
 .shell[data-monitor] .eventCard .cardHint { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsh-scope-dim); font-size: 12px; white-space: nowrap; }
 .shell[data-monitor] .eventCard .cardHint b { color: var(--dsh-scope-err); font-weight: 600; }
@@ -2770,22 +2753,15 @@
    同一个会话连着几条时，色块换成一条竖线接下来。宽度按整栏算，虚线右端和标题下的刻度线对齐，滚动条落在右边留白里。 */
 .eventRow { --event-state: var(--dsh-scope-dim); position: relative; box-sizing: border-box; width: calc(100cqw - 2 * var(--event-pad)); display: grid; grid-template-columns: 8px var(--event-time, 62px) 14px [description] minmax(0, max-content) [command] auto [more] auto minmax(0, 1fr); column-gap: var(--event-gap); border-bottom: 1px dashed var(--dsh-scope-rule); }
 .eventRow:not([data-lead]) { border-bottom-color: color-mix(in srgb, var(--dsh-scope-rule) 60%, transparent); }
-.eventRow[data-status='running'] { --event-state: var(--dsh-scope-run); overflow: clip; overflow-clip-margin: 1px; }
+.eventRow[data-status='running'] { --event-state: var(--dsh-scope-run); }
 .eventRow[data-status='error'] { --event-state: var(--dsh-scope-err); }
-.eventRow[data-status='running']::after {
-  content: ''; position: absolute; left: 0; bottom: 0; width: 30%; height: 1px;
-  background: linear-gradient(90deg, transparent, var(--dsh-scope-run), transparent); animation: eventSweep 3.2s linear 1;
-}
-/* 运行标记只在状态出现时动一下：扫过一次，再从左侧滑回原位停住；闪两下后常亮。 */
-@keyframes eventSweep { from { transform: translateX(-100%); } 75% { transform: translateX(340%); } 75.01% { transform: translateX(-100%); } to { transform: translateX(0); } }
 .eventOpen { display: grid; grid-area: 1 / 1 / auto / -1; grid-template-columns: subgrid; padding-block: 5px; cursor: pointer; }
 .eventOpen[aria-current='true'] { background: color-mix(in srgb, var(--dsh-scope-ink) 10%, transparent); }
 .eventOpen:focus-visible, .eventMore:focus-visible, .eventRecords button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .eventTime { grid-area: 1 / 2; color: var(--dsh-scope-dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .eventDot { grid-area: 1 / 3; width: 14px; height: 14px; margin-top: 3px; color: var(--event-state); }
 .eventDot svg { display: block; }
-.eventRow[data-status='running'] .eventDot { animation: eventBlink 1s steps(2, jump-none) 2; }
-@keyframes eventBlink { 50% { opacity: .15; } }
+.eventRow[data-status='running'] .eventDot { animation: var(--motion-pulse); }
 /* 名字太长就折行写全，项目名先让地方。 */
 .eventTitle { grid-area: 1 / 1 / auto / -1; display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .eventTitle .agentMark { align-self: flex-start; margin: 6px calc(var(--event-gap) - 8px) 0 0; }
@@ -2800,7 +2776,7 @@
 .eventDetail { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsh-scope-ink); }
 .eventPlace { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dsh-scope-dim); font-size: 12px; }
 .eventState { flex: none; color: var(--event-state); font-weight: 500; }
-.eventRow[data-status='running'] .eventState::after { content: '▮' / ''; margin-left: 3px; animation: eventBlink 1s steps(2, jump-none) 2; }
+.eventRow[data-status='running'] .eventState::after { content: '▮' / ''; margin-left: 3px; animation: var(--motion-pulse); }
 .eventRow[data-status='error'] .eventState { padding: 0 5px; background: var(--dsh-scope-err); color: var(--dsh-scope-bg); line-height: 18px; }
 /* 同一件事连做几次并成一行：次数紧跟在步骤文字或「看原命令」后面，点开看每一次。 */
 .eventMore { grid-area: 1 / more; align-self: start; justify-self: start; margin-top: 5px; padding: 0 6px; border: 1px solid var(--dsh-scope-rule); background: none; color: inherit; font: 600 12px/18px var(--chat-mono); cursor: pointer; }
@@ -2823,33 +2799,6 @@
   .eventOpen:hover, .eventRecords button:hover { background: color-mix(in srgb, var(--dsh-scope-ink) 6%, transparent); }
   .eventMore:hover { border-color: var(--dsh-scope-ink); }
 }
-/*
- * 列表在屏幕上时到来的新记录从左往右印出。三段都只动 transform 和 opacity，交给合成层播，页面不用逐帧重排重画：
- * 先让位（[data-drop]）：后面各行从旧位置滑到新位置，距离由组件按各行更新前后的实际位置差写进各行的 --event-drop，时长写进列表的 --event-drop-ms（速度和原先撑开时一样）；
- * 再印出（::before）：一块底色幕布盖住整行连同下边线，等让位结束后分 22 格向右收走；
- * 同时主行底色亮一下再分格淡出（.eventOpen::before）。记录到位后组件摘掉 data-enter，两个伪元素随之消失。
- */
-.eventRow[data-enter] { isolation: isolate; }
-.eventRow[data-enter]::before {
-  content: ''; position: absolute; inset: 0 0 -1px; z-index: 1; pointer-events: none; background: var(--dsh-scope-bg);
-  transform: scaleX(0); transform-origin: right; animation: eventPrint .52s steps(22) .28s backwards;
-}
-.eventRow[data-enter] .eventOpen { position: relative; isolation: isolate; }
-.eventRow[data-enter] .eventOpen::before {
-  content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: 0;
-  background: color-mix(in srgb, var(--dsh-scope-ink) 16%, transparent); animation: eventFlash .9s step-end;
-}
-.eventRow[data-drop] { animation: eventDrop calc(var(--event-drop-ms) * 1ms) linear; }
-/* 上一轮让位没走完又来一批时，组件把 data-drop 换个值：动画名跟着换，才会带着新的距离从头再来。 */
-.eventRow[data-drop='again'] { animation-name: eventDropAgain; }
-@keyframes eventPrint { from { transform: scaleX(1); } to { transform: scaleX(0); } }
-/* 淡出沿用原先的缓出曲线，分成 10 格，每格落在幕布的偶数格上，最后一格和幕布收完是同一刻（0.8 秒），幕布收完后不再有变化：两者在同一帧里变，其余的屏幕刷新没有变化、不用重新合成画面。 */
-@keyframes eventFlash {
-  from { opacity: 1; } 41.62% { opacity: .885; } 46.87% { opacity: .752; } 52.12% { opacity: .628; } 57.37% { opacity: .512; } 62.63% { opacity: .404; }
-  67.88% { opacity: .306; } 73.13% { opacity: .219; } 78.38% { opacity: .142; } 83.64% { opacity: .08; } 88.89%, to { opacity: 0; }
-}
-@keyframes eventDrop { from { transform: translateY(calc(var(--event-drop) * -1px)); } to { transform: none; } }
-@keyframes eventDropAgain { from { transform: translateY(calc(var(--event-drop) * -1px)); } to { transform: none; } }
 /* 够宽时「看原命令」平时紧跟步骤文字，鼠标移上去或展开再显出下划线，不盖住任何字，行高也不跳动。 */
 @container (min-width: 461px) {
   .eventRow > .eventCommand > .stuckLink:not(:hover, :focus-visible, [aria-expanded='true']) { text-decoration: none; }
@@ -2876,10 +2825,6 @@
   .eventRow[data-lead] .eventTime { grid-area: 2 / 2 / auto / -1; }
   .eventRow[data-lead] .eventDot { grid-area: 3 / 2; }
   .eventRow[data-lead] .eventBody { grid-area: 3 / description; }
-}
-/* Reduced motion stops the band, cursor and sweep. RecentEvents then also skips the print-in and the scope trace. */
-@media (prefers-reduced-motion: reduce) {
-  .eventCard::before, .eventCard *, .eventCard *::before, .eventCard *::after { animation: none !important; }
 }
 
 /* Waiting on the owner: the rail's count shares the mark's row; the live output names what waits. */
@@ -2910,8 +2855,8 @@
 .shell[data-monitor] :is(.conversation :is(.quietButton, .attentionMore summary, .focusNote button), .eventCard .attentionMore summary) { padding-inline: 8px; background: transparent; }
 .shell[data-monitor] .attentionMore summary { list-style: none; }
 .shell[data-monitor] .attentionMore summary::-webkit-details-marker { display: none; }
-.shell[data-monitor] .attentionMore summary::before { content: '▸ ' / ''; }
-.shell[data-monitor] .attentionMore[open] summary::before { content: '▾ ' / ''; }
+.shell[data-monitor] .attentionMore summary::before { content: '▸' / ''; display: inline-block; margin-right: 5px; transition: rotate var(--motion-appear) var(--motion-out); }
+.shell[data-monitor] .attentionMore[open] summary::before { rotate: 90deg; }
 .shell[data-monitor] .conversation :is(.quietButton, .attentionMore summary, .focusNote button, .chatLatest, .chatViewport, .toolGroup summary, .toolItem summary):focus-visible {
   outline: 2px solid var(--dsh-scope-run); outline-offset: 2px;
 }
@@ -3012,7 +2957,7 @@
 .shell { --chat-mono: 'SF Mono', ui-monospace, Menlo, 'PingFang SC', monospace; --agent-codex: var(--dsh-agent-codex); --agent-claude: var(--dsh-agent-claude); --agent-ag: var(--dsh-agent-ag); }
 .feedFilters, .feedFilters button, .sourceLabel, .stuckCard header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .feedFilters button { padding: 2px 7px; min-height: 24px; border: 1px solid var(--dsh-scope-rule); background: transparent; color: inherit; font: 12px/16px var(--chat-mono); cursor: pointer; }
-.feedFilters button[aria-pressed='true'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); }
+.feedFilters button[aria-pressed='true'] { color: var(--dsh-scope-bg); }
 .feedFilters [data-state='running'] .statusDot { background: var(--dsh-mon-green); }
 .feedFilters .statusDot { width: 7px; height: 7px; }
 .feedFilters [data-state=idle] .statusDot { background: var(--dsh-scope-dim); opacity: .55; }
@@ -3178,6 +3123,11 @@
     grid-template-columns: var(--mon-chat, minmax(0, 1.07fr)) minmax(0, 1fr);
     grid-template-rows: var(--mon-ops, minmax(0, 11fr)) minmax(0, 9fr);
   }
+  /* 对话栏和事件栏铺满自己那一格，不参与格子算大小：网格会拿几种高度各试量一遍，栏里又按宽度排版，每试一遍上万个元素就全部重排，
+     长对话里来一条新消息每帧要二十多毫秒；这样写只排一次，不到一毫秒。 */
+  .shell[data-monitor] :is(.conversation, .eventCard) { position: absolute; inset: 0; min-height: 0; }
+  .shell[data-monitor] .conversation { grid-column: 1 / 2; }
+  .shell[data-monitor] .eventCard { grid-column: 2 / 3; }
   .shell[data-monitor] .paneSplit {
     display: block; position: absolute; z-index: 3; touch-action: none; outline: none;
     color: var(--dsh-scope-ink);
@@ -3204,7 +3154,7 @@
   .paneSplit:hover::after { opacity: .32; }
   .paneSplit:active::after { opacity: .7; }
 }
-@media (prefers-reduced-motion: no-preference) { .paneSplit::after { transition: opacity 120ms ease-out; } }
+.paneSplit::after { transition: opacity var(--motion-react) var(--motion-ease); }
 
 /* 离开后的汇总：和卡点同一套字，线更淡、不铺底色，不抢待答卡。 */
 .away { flex: none; margin: 12px 20px 0; border: 1px solid var(--dsh-scope-rule); }
@@ -3256,7 +3206,7 @@
 .dayBars .projectTokens { flex: none; font-size: 12px; line-height: 20px; }
 .dayBars small { display: block; padding-top: 4px; overflow: hidden; color: var(--dsh-scope-dim); font: 12px/18px var(--chat-mono); text-align: center; white-space: nowrap; }
 /* 数字占掉 20 像素，柱子在余下的高度里按比例长，最高那天才不会被压得和别的一样高。 */
-.dayBar { flex: none; display: flex; flex-direction: column; gap: 1px; width: min(72px, 62%); height: calc((100% - 20px) * var(--day-part)); }
+.dayBar { flex: none; display: flex; flex-direction: column; gap: 1px; width: min(72px, 62%); height: calc((100% - 20px) * var(--day-part)); transition: height var(--motion-move) var(--motion-out); }
 .dayBar i { flex: 1 1 0; min-height: 2px; }
 /* 柱子正下方：颜色和名字一列、数字一列。一天的宽度放不下名字时只留颜色，名字看下面那一行。 */
 .dayParts { display: grid; grid-template-columns: repeat(2, max-content); justify-content: center; column-gap: 10px; padding-top: 4px; color: var(--dsh-scope-dim); font: 12px/18px var(--chat-mono); }
@@ -3281,7 +3231,7 @@
 .projectHead [role='group'] { display: flex; border: 1px solid var(--dsh-scope-ink); }
 .projectHead [role='group'] button { min-width: 64px; padding: 3px 12px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .projectHead [role='group'] button + button { border-left: 1px solid var(--dsh-scope-ink); }
-.projectHead [role='group'] button[aria-pressed='true'] { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); font-weight: 600; }
+.projectHead [role='group'] button[aria-pressed='true'] { color: var(--dsh-scope-bg); font-weight: 600; }
 .projectLegend { display: flex; flex-wrap: wrap; gap: 2px 16px; padding-bottom: 4px; }
 .projectLegend .projectTokens { color: var(--dsh-monitor-ink); }
 .projectTotal { display: flex; align-items: baseline; gap: 8px; margin: 0; color: var(--dsh-scope-dim); white-space: nowrap; }
@@ -3315,9 +3265,9 @@
 .projectShare { color: var(--dsh-scope-dim); font: 12px/20px var(--chat-mono); font-variant-numeric: tabular-nums; text-align: end; }
 /* 底下一排淡刻度是满格，上面按用量点亮；刻度用同一张遮罩，换助手颜色时间隔不乱。 */
 .projectBar { display: block; height: 10px; overflow: hidden; background: repeating-linear-gradient(90deg, var(--dsh-scope-rule) 0 1px, transparent 1px 3px); }
-.projectBar > span { display: flex; min-width: max-content; height: 100%; -webkit-mask-image: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 3px); mask-image: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 3px); }
+.projectBar > span { transition: width var(--motion-move) var(--motion-out); display: flex; min-width: max-content; height: 100%; -webkit-mask-image: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 3px); mask-image: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 3px); }
 /* 再小的用量也留三格，看得出是哪家助手。 */
-.projectBar i { flex: 0 1 0; min-width: 9px; }
+.projectBar i { flex: 0 1 0; min-width: 9px; transition: flex-grow var(--motion-move) var(--motion-out); }
 :is(.projectBar, .dayBar) i[data-agent='codex'] { background: var(--agent-codex); }
 :is(.projectBar, .dayBar) i[data-agent='claude'] { background: var(--agent-claude); }
 :is(.projectBar, .dayBar) i[data-agent='antigravity'] { background: var(--agent-ag); }
@@ -3343,7 +3293,7 @@
   .projectRow:is(button):hover, .away li button:hover { background: color-mix(in srgb, var(--dsh-scope-ink) 6%, transparent); }
   .projectRow:hover > svg, .projectSessions .projectMore:hover { color: var(--dsh-scope-ink); }
 }
-@media (prefers-reduced-motion: no-preference) { .projectRow > svg { transition: transform 120ms ease-out; } }
+.projectRow > svg { transition: transform var(--motion-appear) var(--motion-out); }
 /* 够宽就左右两栏，再宽右边的榜一行放两条、三条。 */
 @container usage-body (min-width: 860px) {
   .projectPanes:has(> :nth-child(2)) { grid-template-columns: clamp(400px, calc(190px + 22%), 600px) minmax(0, 1fr); }
@@ -3366,3 +3316,14 @@
   .projectRow > svg ~ .projectBar { grid-column: 2 / -1; }
   .projectOthers { grid-column: 1; }
 }
+
+/* 选中的底色单独画一层，换选中时由 useSlide 让它从上一个滑过来；平时跟着自己那一格的大小走。 */
+.navItem, .feedFilters button, .shell[data-monitor] .themeButton, .projectHead [role='group'] button, .sideTabs button { position: relative; isolation: isolate; }
+:where(.navItem[aria-current='page'], .feedFilters button[aria-pressed='true'], .shell[data-monitor] .themeButton[aria-pressed='true'], .projectHead [role='group'] button[aria-pressed='true'], .sideTabs button[aria-pressed='true'])::before {
+  content: ''; position: absolute; z-index: -1; inset: 0; background: var(--dsh-scope-ink); transform-origin: 0 0; pointer-events: none;
+}
+.feedFilters button[aria-pressed='true']::before { inset: -1px; }
+.sideTabs button[aria-pressed='true']::before { inset: auto 0 -4px; height: 2px; }
+/* 换页：新的一页很快淡入，不移动，看惯了的页面来回切也不晃眼。 */
+.board, .monitorSettings, .projectUsage, .detailPage { transition: opacity var(--motion-react) var(--motion-ease); }
+@starting-style { .board, .monitorSettings, .projectUsage, .detailPage { opacity: 0; } }

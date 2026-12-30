@@ -13,6 +13,7 @@ import { agentKeys, clockText, dispatchAgents, firstSentence, keepEffort, spanTe
 import { isComposing, isEscape } from './monitor/keys.ts'
 import { noteGone, joinOld, keepNotes, noteChanged, noteFailed, noteMoved, useNotes, wordOf, wordsOf } from './monitor/notes.ts'
 import css from './DispatchPage.module.css'
+import { stretch, useAppear } from '../motion.ts'
 import own from './DispatchCommittee.module.css'
 
 type Waiting = { local: string; name: string; file?: GroupFile }
@@ -248,7 +249,7 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
 
 /** 做好了打勾，正在做是实心块，还没做是空框，断了是叉；旁边都另有文字。 */
 function Mark({ state }: { state: 'done' | 'doing' | 'todo' | 'broken' }) {
-  return <i className={own.mark} data-state={state} aria-hidden="true">{state === 'done' ? <IconCheckOutlineMedium size={10} /> : state === 'broken' ? <IconCloseOutlineMedium size={10} /> : null}</i>
+  return <i key={state} className={own.mark} data-appear="" data-state={state} aria-hidden="true">{state === 'done' ? <IconCheckOutlineMedium size={10} /> : state === 'broken' ? <IconCloseOutlineMedium size={10} /> : null}</i>
 }
 const stageTags = { preparing: 'live', asking: 'ask', scoping: 'live', confirming: 'ask', researching: 'live', short: 'ask', waiting: 'live', meeting: 'live', ready: 'ask', shelved: 'stopped', building: 'live' } as const
 const handoffTags = { ready: ['ask', 'toHand'], sent: ['ask', 'sent'], taken: ['report', 'taken'] } as const
@@ -414,7 +415,7 @@ function useFold<T extends HTMLElement>(text: string, t: WorkbenchText) {
     observer.observe(node)
     return () => observer.disconnect()
   }, [text, open])
-  return { open, setOpen, cut, box, id, more: cut && <button type="button" className={css.more} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>{t(open ? 'dispatch.decisions.fold' : 'dispatch.decisions.unfold')}</button> }
+  return { open, setOpen, cut, box, id, more: cut && <button type="button" className={css.more} aria-expanded={open} aria-controls={id} onClick={() => stretch(box.current, () => setOpen(!open))}>{t(open ? 'dispatch.decisions.fold' : 'dispatch.decisions.unfold')}</button> }
 }
 /** 字多的先收着，点开看全文。 */
 function Long({ text, t }: { text: string; t: WorkbenchText }) {
@@ -703,10 +704,10 @@ function DropBar({ t, saved, onDrop, children }: { t: WorkbenchText; saved?: boo
 
 /** 删之前再问一遍。saved 是已搁置的，说法和正在立项的不同。 */
 function DropAsk({ t, saved, onDrop, onClose }: { t: WorkbenchText; saved: boolean | undefined; onDrop: () => void; onClose: () => void }) {
-  const box = useRef<HTMLDivElement>(null), key = saved ? 'dispatch.committee.delete' as const : 'dispatch.committee.drop' as const
+  const box = useRef<HTMLDivElement>(null), shown = useAppear<HTMLDivElement>('fold', { ref: box, mount: true }), key = saved ? 'dispatch.committee.delete' as const : 'dispatch.committee.drop' as const
   // 焦点先落在不删的那个上，免得一下回车就丢了；收起后放回原来的按钮。
   useEffect(() => { box.current?.querySelector<HTMLElement>('button')?.focus() }, [])
-  return <div><div ref={box} className={css.confirm} role="alertdialog" aria-label={t(key)} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); onClose() } }}>
+  return <div><div ref={shown} className={css.confirm} role="alertdialog" aria-label={t(key)} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); onClose() } }}>
     <p><b>{t(`${key}.title`)}</b>{t(`${key}.body`)}</p>
     {/* 「留着」排在前面，双击入口落到的也是它；连着点出来的不算确认。 */}
     <div><button type="button" className={css.btn} onClick={onClose}>{t(`${key}.no`)}</button><button type="button" className={css.btn} data-danger="" onClick={event => { if (event.detail < 2) onDrop() }}>{t(key)}</button></div>

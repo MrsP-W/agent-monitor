@@ -8,6 +8,7 @@ import { roleIds, type DispatchBridge, type RolesSnapshot } from '../../shared/d
 import { modelName } from './monitor/dispatch-view.ts'
 import { effortText } from './DispatchRoles.tsx'
 import { sourcesNow, watchSources } from './monitor/sources.ts'
+import { crossfade, useSlide } from '../motion.ts'
 import css from './WorkbenchShell.module.css'
 
 /** 三家助手的顺序。筛选、用量、调度中心、项目用量和设置都按它排，同一屏里不出现两种次序。 */
@@ -87,7 +88,7 @@ export function useMonitorSettings(bridge?: MonitorSettingsBridge) {
   const isNight = () => media?.matches ?? theme === 'night'
   const night = useSyncExternalStore(subscribe, isNight, isNight)
   const chooseTheme = (value: Theme) => {
-    setTheme(value)
+    crossfade(() => setTheme(value))
     try { localStorage.setItem('dsh-monitor-theme', value) }
     catch (_error) { /* Storage can be unavailable in an embedded document. */ }
   }
@@ -227,7 +228,8 @@ export function allowedProjectLabels(paths: readonly string[]): ReadonlyMap<stri
  * @returns Day, night and follow-system choices, in that order.
  */
 export function ThemeSwitch({ t, preferences }: { t: WorkbenchText; preferences: Pick<Preferences, 'theme' | 'chooseTheme'> }) {
-  return <div className={css.themeSeg} role="group" aria-label={t('monitor.theme')}>
+  const group = useSlide<HTMLDivElement>('[aria-pressed="true"]')
+  return <div ref={group} className={css.themeSeg} role="group" aria-label={t('monitor.theme')}>
     {(['day', 'night', 'system'] as const).map(value => <button key={value} type="button" className={css.themeButton}
       aria-pressed={preferences.theme === value} onClick={() => preferences.chooseTheme(value)}>{t(`monitor.${value}`)}</button>)}
   </div>

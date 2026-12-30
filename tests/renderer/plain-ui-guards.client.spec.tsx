@@ -801,8 +801,8 @@ describe('第 3 条与审查 #11：设置页使用真实字段的 10 个开关�
 
   it('样式守卫：滑块关在左开在右、日夜底色不同、有键盘焦点与禁用样式', () => {
     expect(shellCss).toMatch(/\.settingSwitch\s*\{[^}]*display:\s*flex[^}]*align-items:\s*center/u)
-    expect(shellCss).toMatch(/\.settingSwitch::before\s*\{[^}]*margin-inline-start:\s*0/u)
-    expect(shellCss).toMatch(/\.settingSwitch:checked::before\s*\{[^}]*margin-inline-start:\s*auto/u)
+    expect(shellCss).toMatch(/\.settingSwitch::before\s*\{[^}]*transition:\s*translate/u)
+    expect(shellCss).toMatch(/\.settingSwitch:checked::before\s*\{[^}]*translate:\s*18px/u)
     expect(shellCss).toMatch(/\.settingSwitch:checked\s*\{[^}]*background:/u)
     expect(shellCss).toMatch(/\.shell\[data-theme='night'\]\s+\.settingSwitch\s*\{[^}]*background:/u)
     expect(shellCss).toMatch(/\.shell\[data-theme='night'\]\s+\.settingSwitch:checked\s*\{[^}]*background:/u)

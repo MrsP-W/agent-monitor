@@ -95,7 +95,7 @@ let floatBar: FloatBar | undefined
 function showFloat(on: boolean) {
   if (!floatBar) return
   if (on) try { floatBar.show() } catch (error) { dropFloat(error) }
-  else floatBar.close()
+  else floatBar.close(true)
   tray?.refreshFloat()
 }
 /** 浮标用不了：收掉它，菜单栏接着写等着处理的数，设置里也不再给开关。 */

@@ -6,10 +6,11 @@ import { writeClipboard } from './clipboard.ts'
 import { usePointerGrace } from './pointer-grace.ts'
 import { overlayTopMargin } from './overlay-top-margin.ts'
 import { HoverCardGroupContext } from './HoverCardGroup.tsx'
+import { motion } from '../motion.ts'
 import css from './HoverCard.module.css'
 
 /** Preview opacity transition and retained lifetime during dismissal. */
-const PREVIEW_FADE_MS = 100
+const PREVIEW_FADE_MS = motion.react
 const PREVIEW_MAX_HEIGHT = 420
 const PREVIEW_INSET = 24
 const INLINE_PREVIEW_WIDTH = 300

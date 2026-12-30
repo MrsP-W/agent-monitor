@@ -176,7 +176,7 @@ function RoleRow({ role, models, shared, limitId, explain, pending, t, onSave }:
 
   return <li className={css.role} data-role={role.id} aria-busy={busy}>
     <div className={css.rText}>
-      <h4>{name}<span role="status">{note === 'saved' && <span className={css.tag} data-s="done">{t('dispatch.roleSaved')}</span>}</span></h4>
+      <h4>{name}<span role="status">{note === 'saved' && <span className={css.tag} data-appear="" data-s="done">{t('dispatch.roleSaved')}</span>}</span></h4>
       <p>{t(`dispatch.role.${role.id}.desc`)}</p>
     </div>
     <div ref={picks} className={css.rPick}>

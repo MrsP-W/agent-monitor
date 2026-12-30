@@ -110,6 +110,8 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
     readonly webContents = floatPage
     constructor() { super(); float.open = true }
     setPosition() {}
+    /** 这里从没显示过，收起时当场关；淡入淡出在 tests/main/float.spec.ts。 */
+    isVisible() { return false }
     getPosition() { return [0, 0] }
     setVisibleOnAllWorkspaces() {}
     setIgnoreMouseEvents() {}

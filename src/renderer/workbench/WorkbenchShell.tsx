@@ -42,6 +42,7 @@ import {
 import { InstallLink } from './InstallLink.tsx'
 import { UsageRail } from './UsageRail.tsx'
 import { PaneSplit } from './PaneSplit.tsx'
+import { Appear, enter, Glide, leave, stretch, useAppear, useSlide } from '../motion.ts'
 import { DEFAULT_LAYOUT, fitLayout, readLayout, resizePane, writeLayout, type PaneKey, type PaneLayout } from './monitor/layout.ts'
 import type { ChatBridge } from '../../shared/chat.ts'
 import { isWaiting, OriginalText, StuckDeck, useResume } from './StuckDeck.tsx'
@@ -480,7 +481,7 @@ function SessionPicker({ sessions, catalog, conversations, tasks, running, curre
     <button ref={button} type="button" className={css.sessionPicker} aria-expanded={open} disabled={main.length === 0} onClick={() => { if (!open) { setLimit(PICKER_STEP); onExpand() } setOpen(!open) }}>
       {t('monitor.sessionCount', { count: main.length })}<IconChevronRightOutlineMedium size={12} />
     </button>
-    {open && <div className={css.searchResults} role="region" aria-label={t('monitor.sessionList')}>
+    <Appear on={open} look="menu" className={css.searchResults} role="region" aria-label={t('monitor.sessionList')}>
       {rows.map(({ session, at }) => {
         const folder = pathTail(session.cwd)
         const state = issues.get(session.id) ?? (running.has(session.id) ? 'running' : undefined)
@@ -491,7 +492,7 @@ function SessionPicker({ sessions, catalog, conversations, tasks, running, curre
         </button>
       })}
       {main.length > rows.length && <button type="button" onClick={() => setLimit(limit + PICKER_STEP)}>{t('monitor.sessionListMore', { count: main.length - rows.length })}</button>}
-    </div>}
+    </Appear>
   </span>
 }
 
@@ -574,13 +575,14 @@ function IoTable({
 function SourceStatusBar({ runningState, agents, filter, onSelect, t, waiting }: Pick<MonitorBoardProps, 'runningState' | 'agents' | 'filter' | 't'> & {
   onSelect: MonitorBoardProps['onFilter']; waiting: readonly StuckPoint[]
 }) {
-  return <div className={css.feedFilters} role="group" aria-label={t('monitor.filter')} data-monitor-region="source-status">
+  const group = useSlide<HTMLDivElement>('[aria-pressed="true"]')
+  return <div ref={group} className={css.feedFilters} role="group" aria-label={t('monitor.filter')} data-monitor-region="source-status">
     {(['all', ...agents] as const).map(agent => {
       const running = agent === 'all' ? runningState.items.length > 0 : runningState.counts[agent] > 0
       const count = waiting.filter(point => agent === 'all' || point.session?.agent === agent).length
       return <button key={agent} type="button" data-state={running ? 'running' : 'idle'} aria-pressed={filter === agent} onClick={() => onSelect(agent)}>
         {agent !== 'all' && <i className={css.statusDot} aria-hidden="true" />}{agent === 'all' ? t('monitor.all') : t(agentKey(agent))}
-        {count > 0 && <> <b aria-label={`${count} 件等你处理`}>{count}</b></>}</button>
+        {count > 0 && <> <b key={count} data-tick="" aria-label={`${count} 件等你处理`}>{count}</b></>}</button>
     })}
   </div>
 }
@@ -728,6 +730,7 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
   const restingListRef = useRef<HTMLElement>(null)
   const wasExpanded = useRef(false)
   const [expanded, setExpanded] = useState(false)
+  const collapse = useCallback(() => { if (frameRef.current?.role === 'dialog') leave(frameRef.current, 'sheet'); setExpanded(false) }, [])
   const [layoutMetrics, setLayoutMetrics] = useState({ width: 0, height: 0, chrome: '0:0:0' })
   const [mutationTick, setMutationTick] = useState(0)
   const [fit, setFit] = useState<{ key: string; limit: number; hideCanvas: boolean } | null>(null)
@@ -735,12 +738,12 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
   const visible = useVisible()
   const foreground = useForeground()
   useLayoutEffect(() => {
-    if (expanded) { wasExpanded.current = true; closeButton.current?.focus({ preventScroll: true }) }
+    if (expanded) { wasExpanded.current = true; if (frameRef.current) enter(frameRef.current, 'sheet'); closeButton.current?.focus({ preventScroll: true }) }
     else if (wasExpanded.current) { wasExpanded.current = false; expandButton.current?.focus({ preventScroll: true }) }
   }, [expanded])
   useEffect(() => {
     if (!expanded) return
-    const escape = (event: globalThis.KeyboardEvent) => { if (isEscape(event)) setExpanded(false) }
+    const escape = (event: globalThis.KeyboardEvent) => { if (isEscape(event)) collapse() }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
   }, [expanded])
@@ -961,23 +964,23 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
       <button ref={expandButton} type="button" className={css.opsExpand} aria-label="放大查看" title="放大查看" onClick={() => setExpanded(true)}><span aria-hidden="true">↗</span></button>
     </div>
     <div className={css.opsPreview}>
-      <div ref={frameRef} className={expanded ? css.opsOverlay : css.opsFrame} data-window-drag-exclude={expanded ? '' : undefined} role={expanded ? 'dialog' : undefined} aria-label={expanded ? '调度中心放大视图' : undefined}>
-        {expanded && <button ref={closeButton} type="button" className={css.opsClose} onClick={() => setExpanded(false)}>返回监控</button>}
+      <Glide within={frameRef} view={`${scope}\n${expanded}`} order={[...shownRunning.map(item => item.session?.id ?? String(item.pid)), '', ...shownResting.map(({ session }) => session.id)].join('\n')}><div ref={frameRef} className={expanded ? css.opsOverlay : css.opsFrame} data-window-drag-exclude={expanded ? '' : undefined} role={expanded ? 'dialog' : undefined} aria-label={expanded ? '调度中心放大视图' : undefined}>
+        {expanded && <button ref={closeButton} type="button" className={css.opsClose} onClick={collapse}>返回监控</button>}
         <DispatchWave model={model} activity={activity} detailed={expanded} hideCanvas={hideCanvas} night={night} visible={visible} foreground={foreground} ready={ready} onSelectNotice={selectNotice}
           onDismissError={notice => { const hit = findError(notice); if (hit) dismiss(failurePoint(hit.session, hit.issue)) }}>
           {running.length > 0 && <ol ref={runningListRef} className={css.eventLives} data-capped={capped ? '' : undefined} data-only-more={capped && shownRunning.length === 0 && hiddenRunning > 0 ? '' : undefined} aria-label={t('monitor.runningNow')}>{shownRunning.map(item => <RunningRow key={item.session?.id ?? item.pid} item={item}
-            name={item.session && titles.get(item.session.id)} now={now} t={t} onFocus={(session, at) => { setExpanded(false); onFocus(session, undefined, undefined, at) }} />)}
+            name={item.session && titles.get(item.session.id)} now={now} t={t} onFocus={(session, at) => { collapse(); onFocus(session, undefined, undefined, at) }} />)}
             {hiddenRunning > 0 && <li className={css.eventMoreRow} data-list-more=""><button type="button" className={css.listMoreButton} onClick={() => setExpanded(true)}>{t(shownRunning.length === 0 ? 'monitor.viewSessions' : 'monitor.moreItems', { n: hiddenRunning })}</button></li>}
           </ol>}
           {resting.length > 0 && <section ref={restingListRef} className={css.resting} data-capped={capped ? '' : undefined} data-only-more={capped && shownResting.length === 0 && hiddenResting > 0 ? '' : undefined} aria-label={t('monitor.recentSessions')}><h4>{t('monitor.recentSessions')}</h4>
             <ol>{shownResting.map(({ session, at, done }) => <RestingRow key={session.id} session={session} name={titles.get(session.id)!} at={at} now={now} t={t}
               done={done}
               issue={waiting.some(point => point.session?.id === session.id) ? 'waiting' : errored.some(item => item.session.id === session.id) ? 'error' : undefined}
-              onOpen={() => { setExpanded(false); onOpenSession(session) }} />)}
+              onOpen={() => { collapse(); onOpenSession(session) }} />)}
               {hiddenResting > 0 && <li className={css.eventMoreRow} data-list-more=""><button type="button" className={css.listMoreButton} onClick={() => setExpanded(true)}>{t(shownResting.length === 0 ? 'monitor.viewSessions' : 'monitor.moreItems', { n: hiddenResting })}</button></li>}
             </ol></section>}
         </DispatchWave>
-      </div>
+      </div></Glide>
     </div>
   </article>
 }
@@ -1277,7 +1280,7 @@ const ChatMessage = memo(function ChatMessage({ message, session, rowId, waiting
     {note && isLead(note) && <InjectedNote note={note} t={t} />}
     {note?.additional?.filter(isLead).map((part, index) => <InjectedNote key={'h' + index} note={part} t={t} />)}
     {text !== '' && <StreamBody text={text} t={t} human={user} limit={folded ? cut : Infinity} folded={folded} />}
-    {cut !== undefined && <button type="button" className={css.stuckLink} aria-expanded={!folded} onClick={() => setExpanded(folded)}>
+    {cut !== undefined && <button type="button" className={css.stuckLink} aria-expanded={!folded} onClick={event => stretch(event.currentTarget.previousElementSibling, () => setExpanded(folded))}>
       {t(folded ? 'monitor.expandQuestion' : 'monitor.collapseQuestion')}
     </button>}
     {note?.injected && !isLead(note) && <InjectedNote note={note} t={t} />}
@@ -1633,6 +1636,7 @@ function ConversationPanel({ available, onHold, runningState, catalog, shown, un
     record(el, selectedId)
   }
   const empty = !entries.length && !silent.length
+  const openingNote = useAppear<HTMLDivElement>('fold'), focusNote = useAppear<HTMLDivElement>('fold'), latestButton = useAppear<HTMLButtonElement>('menu')
   const latestSession = useMemo(() => {
     if (!empty || focus || filter !== 'all') return undefined
     return catalog.filter(isMainSession)
@@ -1645,11 +1649,11 @@ function ConversationPanel({ available, onHold, runningState, catalog, shown, un
     </div>
     {notice}
     <StuckDeck nativeFocus={focus} openSession={openSession} processes={processes} points={focus ? points.filter(point => point.session?.id === focus.sessionId) : points} resume={resume} chat={chat} hub={autoloop} filter={filter} t={t} now={now} showAll={() => onFilter('all')} />
-    {opening && <div className={css.focusNote}><span role="status">{t(opening.missing ? 'monitor.openingMissing' : 'monitor.opening')}</span>
+    {opening && <div ref={openingNote} className={css.focusNote}><span role="status">{t(opening.missing ? 'monitor.openingMissing' : 'monitor.opening')}</span>
       <button type="button" onClick={opening.onStop}>{t(opening.missing ? 'monitor.returnToOrigin' : 'monitor.openingStop')}</button></div>}
-    {focus && <div className={css.focusNote}><span title={focus.whole && current ? longName(current, catalog) : undefined}>{!activeConversation ? t(selectedReadError ? 'monitor.chatError' : 'monitor.chatLoading') : focus.whole ? t('monitor.focusSession', { title: displayName(current!, catalog) }) : focus.messageId && !exact ? t('monitor.focusOutside') : exact ? t('monitor.focused') : outside ? t('monitor.focusOutside') : t(noTime || timed.length === 0 ? 'monitor.focusNoTime' : 'monitor.focused')}</span>{focus.whole && current && <button type="button" onClick={() => onOpenDetail(current)}>{t('monitor.sessionDetail')}</button>}<button type="button" onClick={onClearFocus}>{t(focus.trayOrigin ? 'monitor.returnToOrigin' : 'monitor.returnAll')}</button></div>}
+    {focus && <div ref={focusNote} className={css.focusNote}><span title={focus.whole && current ? longName(current, catalog) : undefined}>{!activeConversation ? t(selectedReadError ? 'monitor.chatError' : 'monitor.chatLoading') : focus.whole ? t('monitor.focusSession', { title: displayName(current!, catalog) }) : focus.messageId && !exact ? t('monitor.focusOutside') : exact ? t('monitor.focused') : outside ? t('monitor.focusOutside') : t(noTime || timed.length === 0 ? 'monitor.focusNoTime' : 'monitor.focused')}</span>{focus.whole && current && <button type="button" onClick={() => onOpenDetail(current)}>{t('monitor.sessionDetail')}</button>}<button type="button" onClick={onClearFocus}>{t(focus.trayOrigin ? 'monitor.returnToOrigin' : 'monitor.returnAll')}</button></div>}
     {selectedReadError && entries.length > 0 && <p className={css.chatNote} role="status">{t('monitor.chatStale')}</p>}
-    {!following && <button type="button" className={css.chatLatest} onClick={() => {
+    {!following && <button ref={latestButton} type="button" className={css.chatLatest} onClick={() => {
       const el = viewport.current
       if (!el || !selectedId) return
       glide(el)
@@ -1699,7 +1703,7 @@ function ConversationPanel({ available, onHold, runningState, catalog, shown, un
           focused={!!focus && (message.id === exact?.id || message.id === user?.id || message.id === assistant?.id
             || (focusedNotification !== undefined && message.notificationOffset === focusedNotification))} />
       })}
-      {empty && <div className={css.chatEmpty} data-chat-empty="">
+      {empty && <div className={css.chatEmpty} data-appear="" data-chat-empty="">
         {noAssistants ? <>
           <strong>{t('monitor.onboardingTitle')}</strong>
           <p>{t('monitor.onboardingBody')}</p>
@@ -1797,7 +1801,7 @@ function RunningRow({ item, name, now, t, onFocus }: { item: RunningItem; name: 
     const title = item.title ? safeToolText(item.title) : ''
     const heading = [title || project || t(agentKey(item.agent)), title && project && project !== title ? project : ''].filter(Boolean).join(' · ')
     const source = [t(agentKey(item.agent)), project && project !== heading ? project : ''].filter(Boolean).join(' · ')
-    return <li className={css.eventLive} data-list-row="" data-agent={item.agent} data-event-state="running" data-unlinked="" title={unlinkedLabel(item, t)}>
+    return <li className={css.eventLive} data-glide={item.pid} data-list-row="" data-agent={item.agent} data-event-state="running" data-unlinked="" title={unlinkedLabel(item, t)}>
       <div className={css.eventLiveLine}>
         <i className={css.agentMark} aria-hidden="true" />
         <div className={css.eventLiveUnlinked}>
@@ -1830,7 +1834,7 @@ function LinkedRunningRow({ item, session, name, now, t, onFocus }: { item: Runn
     return { request: { kind: 'activity', cwd, parts }, lastActivityAt }
   }, t)
   const unverifiedHint = !explain && hasExplain && explainState.reason === 'unverifiedCwd' ? t('explain.activityUnavailableHelp') : undefined
-  return <li className={css.eventLive} data-list-row="" data-agent={item.agent} data-event-state="running" title={unverifiedHint}>
+  return <li className={css.eventLive} data-glide={item.session?.id ?? String(item.pid)} data-list-row="" data-agent={item.agent} data-event-state="running" title={unverifiedHint}>
     <div className={css.eventLiveLine}>
       <i className={css.agentMark} aria-hidden="true" />
       <button type="button" className={css.eventLiveOpen} data-running-session={session.id} title={unverifiedHint} onClick={() => onFocus(session, last)}>
@@ -1852,7 +1856,7 @@ function LinkedRunningRow({ item, session, name, now, t, onFocus }: { item: Runn
 function RestingRow({ session, name, at, now, done, issue, t, onOpen }: { session: MonitorSession; name: SessionTitle; at: number; now: number; done: boolean
   issue: 'waiting' | 'error' | undefined; t: WorkbenchText; onOpen: () => void }) {
   const project = pathTail(projectPath(session.cwd))
-  return <li className={css.restingRow} data-list-row="" data-agent={session.agent}><button type="button" data-resting-session={session.id} onClick={onOpen}>
+  return <li className={css.restingRow} data-glide={session.id} data-list-row="" data-agent={session.agent}><button type="button" data-resting-session={session.id} onClick={onOpen}>
     <i className={css.agentMark} aria-hidden="true" />
     <b title={name.long}>{name.title}</b>
     {name.started && <span className={css.startedAt}>{name.started}</span>}
@@ -1929,52 +1933,8 @@ type MonitorBoardProps = {
 }
 
 const SCOPE_SAMPLES = 90
-const EVENT_ENTER_MS = 1300
-/** 事件面板的扫光和示波线两次之间至少隔这么久；间隔内到的新记录只逐行印出。 */
+/** 示波线两次之间至少隔这么久；间隔内到的新记录只让位、淡入。 */
 const EVENT_PULSE_GAP_MS = 30_000
-const NO_ENTERING: ReadonlyMap<string, number> = new Map()
-/**
- * 一批新行落位时的让位：整批用多久（毫秒）、从哪一刻开始、后面各行各让出多少像素（按行的 key 记）。
- * turn 每来一批翻一次：样式按它换动画名，上一轮没走完时动画才会从新的起点重来。
- */
-type EventDrops = { ms: number; at: number; turn: boolean; px: ReadonlyMap<string, number> }
-const NO_DROPS: EventDrops = { ms: 0, at: 0, turn: false, px: new Map() }
-/** 让位的速度和原先新行撑开时一样：0.28 秒走 220 像素，更高的行按 220 算。 */
-const EVENT_DROP_MS_PER_PX = 280 / 220
-const EVENT_DROP_MAX_PX = 220
-
-const eventItems = (list: HTMLElement) => [...list.children].filter(item => item.classList.contains(css.eventRow!)) as HTMLElement[]
-
-/** 事件行现在各自排在哪（相对列表）。下一批新记录到的时候，拿它和新位置比，就知道每一行实际挪了多少。 */
-function eventTops(list: HTMLElement | null, keys: readonly string[]): ReadonlyMap<string, number> | undefined {
-  if (!list) return undefined
-  const items = eventItems(list)
-  return new Map(keys.flatMap((key, index): [string, number][] => items[index] ? [[key, items[index].offsetTop]] : []))
-}
-
-/**
- * 一批新行落位后，留下来的每一行要从旧位置滑下来多少：按它更新前后实际的位置差算，
- * 所以同一轮里有别的行换了位置（一组又做了一步，挪到最上面）也算得准。之后的滑动只动 transform，不再重排。
- * 上一轮让位还没走完时，把没走完的那一段加进来，从行现在看得见的位置接着滑，不跳。
- * 列表滚动过时不让位：浏览器会稳住正在看的内容。
- */
-function eventDrops(list: HTMLElement | null, keys: readonly string[], fresh: ReadonlySet<string>,
-  was: ReadonlyMap<string, number> | undefined, here: ReadonlyMap<string, number> | undefined, running: EventDrops, now: number): EventDrops {
-  if (!list || !was || !here || list.scrollTop > 0) return NO_DROPS
-  const items = eventItems(list)
-  // 同一批的几行原先是一起撑开的，所以时长按最高的一行算。
-  const tallest = keys.reduce((height, key, index) => fresh.has(key) ? Math.max(height, items[index]?.clientHeight ?? 0) : height, 0)
-  const left = running.px.size && running.ms > 0 ? Math.max(0, 1 - (now - running.at) / running.ms) : 0
-  const px = new Map<string, number>()
-  for (const key of keys) {
-    const before = was.get(key), after = here.get(key)
-    if (fresh.has(key) || before === undefined || after === undefined) continue
-    const total = Math.max(0, after - before) + (running.px.get(key) ?? 0) * left
-    if (total >= 0.5) px.set(key, Math.round(total * 10) / 10)
-  }
-  const ms = Math.max(Math.round(Math.min(tallest, EVENT_DROP_MAX_PX) * EVENT_DROP_MS_PER_PX), Math.ceil(running.ms * left))
-  return px.size === 0 || ms < 1 ? NO_DROPS : { ms, at: now, turn: !running.turn, px }
-}
 
 /** Whether motion should stay off: the system asks for reduced motion, or the host cannot say. */
 function useReducedMotion(): boolean {
@@ -2038,10 +1998,10 @@ function EventRecords({ items, selected, onSelect, t }: {
   return <>
     <button type="button" className={css.eventMore} aria-expanded={open} aria-label={t(open ? 'monitor.eventCollapse' : 'monitor.eventExpand', { n: items.length })}
       onClick={() => setOpen(!open)}>×{items.length}</button>
-    {open && <ol className={css.eventRecords}>{items.map(item => <li key={item.id}>
+    <Appear on={open} look="fold" tag="ol" className={css.eventRecords}>{items.map(item => <li key={item.id}>
       <button type="button" data-workbench-trace={item.id} aria-current={selected === item.id ? 'true' : undefined}
         onClick={() => onSelect(item.id)}><span>{item.time}</span> <span>{item.label}</span></button>
-    </li>)}</ol>}
+    </li>)}</Appear>
   </>
 }
 
@@ -2083,58 +2043,25 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
   }), [groups, titles, t, today])
   // 有不是今天的，时间那一列要多写日期，整列一起放宽，各行才对得齐。
   const dated = rows.some(row => row.time !== undefined && new Date(row.at).toDateString() !== today)
-  // Only steps that arrive while the list is on screen move it. The first list after the monitor is ready, and a change of
-  // source filter or search (`scope`), swap in quietly and restart the comparison.
   const reduced = useReducedMotion()
-  const known = useRef<{ scope: string; keys: Set<string>; ids: Set<string>; latest: number; reduced: boolean }>()
-  const [entering, setEntering] = useState(NO_ENTERING)
-  const [drops, setDrops] = useState(NO_DROPS)
+  const known = useRef<{ scope: string; ids: Set<string>; latest: number; reduced: boolean }>()
   const list = useRef<HTMLOListElement>(null)
-  const tops = useRef<ReadonlyMap<string, number>>()
-  /** 正在播的那一轮让位，和 drops 同步；算下一轮时要读它，不等重新渲染。 */
-  const dropping = useRef(NO_DROPS)
+  /** 上一次画出来的是哪份清单。换了筛选、刚读进来、或者一下子来了很多条，都是整份换，不逐条动；窗口在后面时来的，回到前面也不补播。 */
+  const drawn = useRef<{ scope: string; keys: Set<string>; ready: boolean | undefined; reduced: boolean }>()
+  const quiet = !ready || !drawn.current?.ready || drawn.current.reduced || drawn.current.scope !== scope || rows.filter(row => !drawn.current!.keys.has(row.key)).length > 3
+  useLayoutEffect(() => { drawn.current = { scope, ready, reduced, keys: new Set(rows.map(row => row.key)) } })
   const [pulse, setPulse] = useState(0)
   const pulsedAt = useRef(-Infinity)
   useLayoutEffect(() => {
     const before = known.current
-    known.current = ready ? {
-      scope, reduced, keys: new Set(rows.map(row => row.key)), ids: new Set(rows.map(row => row.id)),
-      latest: rows.reduce((at, row) => Math.max(at, row.at), 0),
-    } : undefined
+    known.current = ready ? { scope, reduced, ids: new Set(rows.map(row => row.id)), latest: rows.reduce((at, row) => Math.max(at, row.at), 0) } : undefined
     if (reduced || !rows.length) setPulse(0)
-    if (!before || !ready || before.scope !== scope || before.reduced || reduced) { setEntering(NO_ENTERING); dropping.current = NO_DROPS; setDrops(NO_DROPS); return }
+    if (!before || !ready || before.scope !== scope || before.reduced || reduced) return
     const arrived = rows.filter(row => !before.ids.has(row.id) && row.at >= before.latest)
     if (arrived.length === 0 || arrived.length > 3) return
     const at = performance.now()
     if (at - pulsedAt.current >= EVENT_PULSE_GAP_MS) { pulsedAt.current = at; setPulse(count => count + 1) }
-    // A step joining a group already listed refreshes that row in place; only a new row prints in.
-    const fresh = arrived.filter(row => !before.keys.has(row.key))
-    if (fresh.length === 0) return
-    // Each row keeps its own deadline, so a second arrival leaves the first one's print-in running.
-    // 同一批到的几条一起开始、一起结束：后面的行只让位一次，让出的是这一批的总高度。
-    const until = performance.now() + EVENT_ENTER_MS
-    setEntering(current => new Map([...current, ...fresh.map((row): [string, number] => [row.key, until])]))
-    const keys = rows.map(row => row.key)
-    const moved = eventDrops(list.current, keys, new Set(fresh.map(row => row.key)), tops.current, eventTops(list.current, keys), dropping.current, at)
-    // 算不出让位（列表翻过、量不到）时不打断上一轮。
-    if (moved !== NO_DROPS) { dropping.current = moved; setDrops(moved) }
   }, [rows, scope, reduced, ready])
-  // 允许动效时，每次渲染完记下各行的位置（上面的运行行增减也会挪动它们），留给下一批新记录算让位；不允许时不量。
-  // 写在上面那段之后：那一段读到的还是这次更新之前的位置。
-  useLayoutEffect(() => { tops.current = ready && !reduced ? eventTops(list.current, rows.map(row => row.key)) : undefined })
-  useEffect(() => {
-    if (drops.px.size === 0) return
-    const timer = window.setTimeout(() => { dropping.current = NO_DROPS; setDrops(NO_DROPS) }, drops.ms)
-    return () => window.clearTimeout(timer)
-  }, [drops])
-  useEffect(() => {
-    if (entering.size === 0) return
-    const timer = window.setTimeout(() => setEntering((current) => {
-      const left = [...current].filter(([, until]) => until > performance.now())
-      return left.length === 0 ? NO_ENTERING : new Map(left)
-    }), Math.max(0, Math.min(...entering.values()) - performance.now()))
-    return () => window.clearTimeout(timer)
-  }, [entering])
   const liveRows = new Map<string, string>()
   for (const row of rows) {
     if (row.currentStep && row.status === 'running' && runningState.ids.has(row.sessionId) && !liveRows.has(row.sessionId)) liveRows.set(row.sessionId, row.id)
@@ -2159,16 +2086,13 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
   }
   return (
     <section className={css.eventCard} data-monitor-region="events">
-      {pulse > 0 && rows.length > 0 && !reduced && <i key={pulse} className={css.eventBand} aria-hidden="true" />}
       <div className={css.cardHead}>{tabs}<ScopeLine pulse={pulse} still={reduced || !rows.length} />
         {totals.steps > 0 && <p className={css.cardHint}>{totals.errors > 0 && <><b title={t('monitor.eventErrorsHelp')}>{t('monitor.eventErrors', { n: totals.errors })}</b> · </>}{t('monitor.eventSteps', { n: totals.steps })}{totals.files > 0 && <span> · {t('monitor.eventFiles', { n: totals.files })}</span>}</p>}{attentionMenu}</div>
       {failed && focus?.error && <p className={css.eventErrorNote} role="status" data-event-error-missing="">{t('monitor.eventErrorMissing', { reason: focus.error })}</p>}
-      {rows.length === 0 ? <p className={css.empty}>{t(searching ? 'monitor.noEventMatches' : 'monitor.noEvents')}</p> : <ol ref={list} className={css.eventList} data-dated={dated ? '' : undefined} aria-label={t('monitor.events')} style={drops.px.size ? { '--event-drop-ms': drops.ms } as CSSProperties : undefined}>
+      {rows.length === 0 ? <p className={css.empty}>{t(searching ? 'monitor.noEventMatches' : 'monitor.noEvents')}</p> : <Glide within={list} still={quiet} order={rows.map(row => row.key).join('\n')}><ol ref={list} className={css.eventList} data-dated={dated ? '' : undefined} aria-label={t('monitor.events')}>
         {rows.map(row => {
           const status = row.status === 'running' && liveRows.get(row.sessionId) !== row.id ? 'done' : row.status
-          const drop = drops.px.get(row.key)
-          return <li key={row.key} className={css.eventRow} data-status={status} data-agent={row.agent} data-lead={row.lead ? '' : undefined} data-enter={entering.has(row.key) ? '' : undefined}
-            data-drop={drop ? drops.turn ? '' : 'again' : undefined} style={drop ? { '--event-drop': drop } as CSSProperties : undefined}>
+          return <li key={row.key} className={css.eventRow} data-status={status} data-agent={row.agent} data-lead={row.lead ? '' : undefined} data-glide={row.key}>
           <div className={css.eventOpen} data-workbench-trace={row.id} aria-current={selected === row.id ? 'true' : undefined} tabIndex={0} role="button" title={row.lead ? undefined : fullTitle(row.name, t)}
             onClick={() => select(row.id)}
             onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(row.id) } }}>
@@ -2192,7 +2116,7 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
           {row.records && <EventRecords items={row.records} selected={selected} onSelect={select} t={t} />}
           {row.command && <div className={css.eventCommand}><OriginalText text={row.command} command /></div>}
         </li>})}
-      </ol>}
+      </ol></Glide>}
     </section>
   )
 }
@@ -2205,7 +2129,7 @@ function openPoint(point: StuckPoint & { session: MonitorSession }, issue: Monit
 }
 
 /** 只在看进度时才算，数据没变就不重算。 */
-function ProgressPane({ input, catalog, ready, searching, t, onFocus, onOpenSession, onOpenCard }: Pick<MonitorBoardProps, 'catalog' | 'ready' | 'searching' | 't' | 'onFocus' | 'onOpenSession'> & { onOpenCard: (id: number) => void
+function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onOpenSession, onOpenCard }: Pick<MonitorBoardProps, 'catalog' | 'ready' | 'searching' | 't' | 'onFocus' | 'onOpenSession'> & { onOpenCard: (id: number) => void; scope: string
   input: Pick<Parameters<typeof progressRows>[0], 'sessions' | 'running' | 'waitingMessages' | 'tasks' | 'now' | 'failedSessionIds'> & { points: readonly StuckPoint[]; all: boolean } }) {
   const { sessions, running, points, all, waitingMessages, tasks, now, failedSessionIds } = input
   const today = useMinuteValue(now, at => new Date(at).setHours(0, 0, 0, 0))
@@ -2223,7 +2147,7 @@ function ProgressPane({ input, catalog, ready, searching, t, onFocus, onOpenSess
     }
     return { rows, nameOf }
   }, [sessions, running, points, all, searching, waitingMessages, tasks, today, now, catalog, t, failedSessionIds])
-  return <ProgressList rows={rows} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
+  return <ProgressList rows={rows} view={scope} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
     onPoint={point => { if (point.card) onOpenCard(point.card.id); else openPoint({ ...point, session: point.session! }, point.approval, undefined, onFocus) }}
     onFailed={({ session, issue }) => onFocus({ ...session, attention: issue }, session.steps.find(step => step.id === issue.stepId) ?? issue.step, undefined, undefined, undefined, true)}
     onSession={onOpenSession} />
@@ -2236,7 +2160,8 @@ function SideCard({ focus, left, setLeft, t, progress, events }: Pick<MonitorBoa
   const [saved, setSaved] = useState(() => { try { return localStorage.getItem(SIDE_VIEW) === 'events' ? 'events' : 'progress' } catch { return 'progress' } })
   const asked = focus && (focus.stepId || focus.error) ? focus.sequence : undefined
   const view = asked !== undefined && asked !== left ? 'events' : saved
-  const tabs = <div className={css.sideTabs} role="group" aria-label={t('progress.views')}>{(['progress', 'events'] as const).map(name =>
+  const group = useSlide<HTMLDivElement>('[aria-pressed="true"]')
+  const tabs = <div ref={group} className={css.sideTabs} role="group" aria-label={t('progress.views')}>{(['progress', 'events'] as const).map(name =>
     <button key={name} type="button" aria-pressed={view === name} onClick={() => { setLeft(asked); setSaved(name); try { localStorage.setItem(SIDE_VIEW, name) } catch { /* 记不住时下次仍先看进度。 */ } }}>{t(name === 'events' ? 'monitor.events' : 'progress.title')}</button>)}</div>
   return view === 'events' ? events(tabs) : <section className={css.eventCard} data-monitor-region="progress"><div className={css.cardHead}>{tabs}</div>{progress}</section>
 }
@@ -2429,7 +2354,7 @@ function MonitorBoard({
               {outputRows.length === 0 ? <p className={css.detailEmpty}>{t('monitor.outputEmpty')}</p> : table(outputRows, 'monitor.col.file', 'monitor.outputEmpty')}
             </article>
           </div>
-          {file !== null && <section key={file.path} ref={showPreview} className={`${css.detailCard} ${css.monitorPreview} ${css.detailPreview}`} aria-label={t('monitor.preview')}>
+          {file !== null && <section key={file.path} ref={showPreview} data-appear="" className={`${css.detailCard} ${css.monitorPreview} ${css.detailPreview}`} aria-label={t('monitor.preview')}>
             <header><p className={css.previewName}>{file.crumbs.slice(-2).join(' / ')}</p>
               <button type="button" className={css.quietButton} aria-label={t('monitor.previewClose')} onClick={event => {
                 // 收起以后焦点回到清单里那个文件，用键盘的人不会丢了位置。
@@ -2482,7 +2407,7 @@ function MonitorBoard({
         </>} noAssistants={noAssistants} onHold={onHold} runningState={runningState} catalog={catalog} shown={shown} unlisted={unlisted} opening={opening} filter={filter} conversations={conversations} focus={focus} restore={restore} onRestored={onRestored}
           onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
           reading={reading.current} points={points} resume={resume} />
-        <SideCard focus={focus} left={sideLeft} setLeft={setSideLeft} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now, failedSessionIds }}
+        <SideCard focus={focus} left={sideLeft} setLeft={setSideLeft} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now, failedSessionIds }} scope={eventScope ?? ''}
           catalog={catalog} ready={ready} searching={searching} t={t} onFocus={onFocus} onOpenSession={onOpenSession} onOpenCard={id => autoloop?.reveal(id)} />} events={tabs => <RecentEvents tabs={tabs} runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
           waiting={visibleWaiting}
           attentionItems={attentionItems}
@@ -2521,6 +2446,7 @@ export function WorkbenchShell({
 }: WorkbenchShellProps) {
   type SessionFocus = import('../../shared/native-decision.ts').SessionFocus
   const focusSequence = useRef(0)
+  const railGroup = useSlide<HTMLDivElement>('[aria-current="page"]')
   // 左上角的计数也跟着「不用处理」更新。
   const dismissed = useSyncExternalStore(subscribeDismissed, dismissedSnapshot)
   /** 点通知或菜单条目要去的地方。会话的记录还没读到时先等着：origin 是来之前在看哪里，missing 表示清单里没有它。 */
@@ -2874,7 +2800,7 @@ export function WorkbenchShell({
       {useMonitor && <MonitorStreams useMonitor={useMonitor} agents={agents} focusId={monitorId ?? focus?.sessionId} shown={shown} />}
       {monitor !== undefined && <div className={css.monitorDragStrip} data-window-drag aria-hidden="true" />}
       <nav className={css.rail} aria-label={t('rail.label')}>
-        <div className={css.railGroup}>
+        <div ref={railGroup} className={css.railGroup}>
           {monitor !== undefined && (
             <>
               <div className={css.railTop}>
@@ -2892,7 +2818,7 @@ export function WorkbenchShell({
                 <span>{t('monitor.overview')}</span>
               </button>
               {canDispatch && <button type="button" className={css.navItem} aria-label={t(dispatchNavLabel)} aria-current={page === 'dispatch' ? 'page' : undefined} onClick={openDispatch}>
-                <IconBranchOutlineMedium size={16} /><span>{t('dispatch.title')}</span>{dispatchWaiting && <i className={css.navMark} data-nav-mark="" aria-hidden="true" />}
+                <IconBranchOutlineMedium size={16} /><span>{t('dispatch.title')}</span>{dispatchWaiting && <i className={css.navMark} data-appear="" data-nav-mark="" aria-hidden="true" />}
               </button>}
               {projectUsage && <button type="button" className={css.navItem} aria-label={t('usage.title')} aria-current={page === 'usage' ? 'page' : undefined} onClick={() => goTo('usage')}>
                 <IconGaugeOutlineMedium size={16} /><span>{t('usage.title')}</span>
@@ -2964,7 +2890,7 @@ export function WorkbenchShell({
                   onChange={event => { stopOpening(); setFocus(now => { if (!now?.error) return now; const { error, ...rest } = now; return rest }); setQuery(event.target.value) }}
                 />
               </label>
-              {needle !== '' && <div className={css.searchResults} role="region" aria-label={t('monitor.searchResults')} data-window-drag-exclude>
+              <Appear on={needle !== ''} look="menu" className={css.searchResults} role="region" aria-label={t('monitor.searchResults')} data-window-drag-exclude="">
                 <p>{t('monitor.searchCoverage')}</p>
                 {searchHits.length === 0 ? <p>{t('monitor.noMatches')}</p> : shownHits(searchHits).map(hit => {
                   const [before, match, after] = searchSnippet(hit.text, query)
@@ -2977,7 +2903,7 @@ export function WorkbenchShell({
                 }}><strong>{displayName(hit.session, catalog)}</strong><span>{t(hit.kind === 'message' ? hit.tool ? 'monitor.searchTool' : 'monitor.searchReply' : hit.kind === 'file' ? 'monitor.searchFile' : hit.kind === 'step' ? 'monitor.searchStep' : 'monitor.searchSession')} · {before}{match && <mark>{match}</mark>}{after}</span>
                   {hit.at !== undefined && <em>{activityTime(hit.at, timeNow, t)}</em>}</button>
                 })}
-              </div>}
+              </Appear>
               <ThemeSwitch t={t} preferences={preferences} />
             </>
           )}

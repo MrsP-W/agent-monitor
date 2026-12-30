@@ -8,6 +8,7 @@ import { isEscape } from './monitor/keys.ts'
 import { fitPane } from './monitor/layout.ts'
 import { PaneSplit } from './PaneSplit.tsx'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
+import { Glide, useAppear, useSlide } from '../motion.ts'
 import page from './DispatchPage.module.css'
 import css from './DispatchShell.module.css'
 
@@ -72,6 +73,7 @@ export function DispatchPage({
     tabRefs.current[next]?.focus()
   }
 
+  const tabs = useSlide<HTMLDivElement>('[aria-selected="true"]'), rows = useRef<HTMLDivElement>(null), shade = useAppear<HTMLButtonElement>('veil')
   const open = useOpenCase(snapshot), [now, setNow] = useState(Date.now)
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(timer) }, [])
   const box = useRef<HTMLDivElement>(null), [width, setWidth] = useState(0), [wanted, setWanted] = useState(() => Number(stored(WIDTH)) || undefined)
@@ -92,9 +94,9 @@ export function DispatchPage({
   const pick = (id: string | null) => { openCase(id); setDrawer(false) }
   return <div ref={box} className={`${page.dispatch} ${css.shell}`} data-cases="" onKeyDown={event => { if (isEscape(event) && drawer) { event.preventDefault(); setDrawer(false) } }}>
     {showTabs && <header className={css.tabsBar}>
-      <div className={css.tabs} role="tablist" aria-label={t('dispatch.tabs')}>
+      <div ref={tabs} className={css.tabs} role="tablist" aria-label={t('dispatch.tabs')}>
         <button ref={node => { tabRefs.current.cases = node }} type="button" role="tab" className={css.tab} aria-selected={activeTab === 'cases'} tabIndex={activeTab === 'cases' ? 0 : -1} onClick={() => switchTab('cases')} onKeyDown={onTabKeyDown}>{t('dispatch.tab.cases')}</button>
-        <button ref={node => { tabRefs.current.daily = node }} type="button" role="tab" className={css.tab} aria-selected={activeTab === 'daily'} tabIndex={activeTab === 'daily' ? 0 : -1} onClick={() => switchTab('daily')} onKeyDown={onTabKeyDown}>{t('dispatch.tab.daily')}{dailyNeed && <i className={css.tabMark} aria-hidden="true" />}</button>
+        <button ref={node => { tabRefs.current.daily = node }} type="button" role="tab" className={css.tab} aria-selected={activeTab === 'daily'} tabIndex={activeTab === 'daily' ? 0 : -1} onClick={() => switchTab('daily')} onKeyDown={onTabKeyDown}>{t('dispatch.tab.daily')}{dailyNeed && <i className={css.tabMark} data-appear="" aria-hidden="true" />}</button>
       </div>
     </header>}
     {activeTab === 'daily' && voice.daily ? (
@@ -105,14 +107,14 @@ export function DispatchPage({
           <header><h2>{t('dispatch.list')}</h2><button type="button" className={css.icon} aria-label={t('dispatch.list.hide')} title={t('dispatch.list.hide')} onClick={hide}><IconPanelLeftOutlineMedium size={16} /></button></header>
           <button type="button" className={css.new} aria-current={open === null ? 'true' : undefined} onClick={() => pick(null)}><IconPlusOutlineMedium size={16} />{t('dispatch.list.new')}</button>
           {!!snapshot?.lost && <p className={css.lost} role="note">{t('dispatch.committee.lost', { n: snapshot.lost })}</p>}
-          <div className={css.rows}>{snapshot && groups.map(({ kind, items }) => <section key={kind} aria-label={t(`dispatch.list.${kind}`)}>
+          <Glide within={rows} order={groups.map(({ kind, items }) => kind + items.map(item => item.id).join('\n')).join('\n')}><div ref={rows} className={css.rows}>{snapshot && groups.map(({ kind, items }) => <section key={kind} aria-label={t(`dispatch.list.${kind}`)}>
             <h3>{t(`dispatch.list.${kind}`)}</h3>
-            <ul>{items.map(item => <li key={item.id}><button type="button" className={css.row} aria-current={item.id === open ? 'true' : undefined} onClick={() => pick(item.id)}>
+            <ul>{items.map(item => <li key={item.id} data-glide={item.id}><button type="button" className={css.row} aria-current={item.id === open ? 'true' : undefined} onClick={() => pick(item.id)}>
               <b>{titleOf(item)}</b><small data-need={kind === 'waiting' ? '' : undefined}>{caseLine(item, snapshot, t, now)}</small></button></li>)}</ul>
-          </section>)}</div>
+          </section>)}</div></Glide>
         </nav>}
         {!empty && width > 0 && <div className={css.split}><PaneSplit pane="cases" axis="x" label={t('dispatch.list.resize')} fit={fit} onResize={resize} onReset={() => resize()} /></div>}
-        {drawer && <button type="button" className={css.shade} data-window-drag-exclude="" aria-label={t('dispatch.list.close')} onClick={() => setDrawer(false)} />}
+        {drawer && <button ref={shade} type="button" className={css.shade} data-window-drag-exclude="" aria-label={t('dispatch.list.close')} onClick={() => setDrawer(false)} />}
         <div className={css.case}><DispatchCommittee bridge={bridge} voice={voice} snapshot={snapshot} t={t} now={now} open={open}
           list={!empty && <button type="button" className={css.icon} data-list="" aria-label={label} title={label} onClick={show}><IconPanelLeftOutlineMedium size={16} />{others > 0 && <em aria-hidden="true">{others}</em>}</button>} /></div>
       </div>

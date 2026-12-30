@@ -3,6 +3,7 @@ import type { BackupsView, ProjectAnswer, ProjectBridge } from '../../shared/pro
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import { stampText } from './monitor/dispatch-view.ts'
 import { isEscape } from './monitor/keys.ts'
+import { Appear } from '../motion.ts'
 import css from './WorkbenchShell.module.css'
 import own from './MonitorBackups.module.css'
 
@@ -55,15 +56,15 @@ export function MonitorBackups({ bridge, t, now }: { bridge: Pick<ProjectBridge,
     {!shown && items.length > 0 && <ul className={css.settingsFacts} aria-label={t('project.backup.recent')}>{items.slice(0, RECENT).map(item =>
       <li key={item.id}><span>{stampText(item.at, now, t)}</span><span>{t(`project.backup.kind.${item.kind}`)}</span><span>{item.bad ? t('project.backup.bad', { why: item.bad }) : t('project.backup.ready')}</span></li>)}</ul>}
     {shown && view.busy.length > 0 && <p className={own.note} role="status">{t('project.backup.busy', { names: view.busy.map(name => `「${name}」`).join('') })}</p>}
-    {shown && <div className={css.backupList}>{items.map(item => { const time = stampText(item.at, now, t), title = t('project.backup.askTitle', { time: near(time) }); return <Fragment key={item.id}>
+    <Appear on={shown} look="fold" className={css.backupList}>{items.map(item => { const time = stampText(item.at, now, t), title = t('project.backup.askTitle', { time: near(time) }); return <Fragment key={item.id}>
       <div className={css.settingRow} data-backup={item.id}>
         <span className={css.backupTime}>{time}</span>
         <span className={css.backupState} data-bad={item.bad !== undefined || undefined}>{item.bad ? t('project.backup.bad', { why: item.bad }) : t(`project.backup.kind.${item.kind}`)}</span>
         <div className={css.settingActions}><button type="button" className={css.settingsButton} disabled={busy || item.bad !== undefined || view.busy.length > 0} aria-label={`${t('project.backup.pick')}：${time}`} onClick={() => { clear(); setAsking(item.id) }}>{t('project.backup.pick')}</button></div>
       </div>
-      {asking === item.id && <div className={own.ask} role="alertdialog" aria-label={title} onKeyDown={event => { if (isEscape(event) && !busy) { event.preventDefault(); event.stopPropagation(); no() } }}><p><b>{title}</b>{t('project.backup.askBody')}</p>
+      <Appear on={asking === item.id} look="fold" className={own.ask} role="alertdialog" aria-label={title} onKeyDown={event => { if (isEscape(event) && !busy) { event.preventDefault(); event.stopPropagation(); no() } }}><p><b>{title}</b>{t('project.backup.askBody')}</p>
         {error && <p role="alert">{error}</p>}
-        <div><button type="button" className={css.settingsButton} disabled={busy} onClick={() => act(() => bridge.restore(item.id))}>{t(busy ? 'project.backup.restoring' : 'project.backup.yes')}</button><button ref={keep} type="button" className={css.settingsButton} disabled={busy} onClick={no}>{t('project.no')}</button></div></div>}
-    </Fragment> })}</div>}
+        <div><button type="button" className={css.settingsButton} disabled={busy} onClick={() => act(() => bridge.restore(item.id))}>{t(busy ? 'project.backup.restoring' : 'project.backup.yes')}</button><button ref={keep} type="button" className={css.settingsButton} disabled={busy} onClick={no}>{t('project.no')}</button></div></Appear>
+    </Fragment> })}</Appear>
   </section>
 }

@@ -107,7 +107,7 @@ function mount(snapshot: MonitorSnapshot, text = t, autoloopBridge?: AutoloopBri
     /** Rows still unrolling: `wait` before their turn, then the height shown so far. */
     entering: () => Array.from(log.querySelectorAll<HTMLElement>('[data-stream-enter]'), node => [node.dataset.streamId?.split('#').at(-1), node.dataset.streamEnter || node.style.height]),
     /** The return button, a direct child of the panel. A role query over thousands of rows is slow in jsdom. */
-    latest: () => view.container.querySelector('[data-monitor-region="conversation"] > button')?.textContent,
+    latest: () => view.container.querySelector('[data-monitor-region="conversation"] > button:not([aria-hidden])')?.textContent,
     /** Stream ids from the top of the log down. */
     order: () => Array.from(log.children, row => row.getAttribute('data-stream-id')?.split('#').at(-1)),
     /** The first row the reader can see, and where it sits in the view. */
@@ -120,7 +120,9 @@ function mount(snapshot: MonitorSnapshot, text = t, autoloopBridge?: AutoloopBri
 
 /** The system motion setting. Without it the shell assumes reduced motion. */
 function motion(reduced: boolean) {
-  vi.stubGlobal('matchMedia', () => ({ matches: reduced, addEventListener() {}, removeEventListener() {} }))
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('no-preference') !== reduced, addEventListener() {}, removeEventListener() {} }))
+  // jsdom 没有 animate；播的内容由 scripts/motion-probe 在真浏览器里量。
+  Element.prototype.animate = () => ({ finished: Promise.resolve(), cancel() {} }) as unknown as Animation
 }
 
 afterEach(() => {

@@ -36,7 +36,7 @@
   height: calc(24px + var(--dsh-content-font-delta, 0px));
   min-width: 0;
   color: var(--dsw-alias-label-tertiary);
-  transition: color 100ms ease;
+  transition: color var(--motion-react) var(--motion-ease);
 }
 
 .row[data-expandable] {
@@ -80,7 +80,7 @@ button.leading {
 .iconIdle {
   display: inline-flex;
   opacity: 1;
-  transition: opacity 100ms ease;
+  transition: opacity var(--motion-react) var(--motion-ease);
 }
 
 .chevronHover {
@@ -88,7 +88,7 @@ button.leading {
   inset: 0;
   margin: auto;
   opacity: 0;
-  transition: opacity 100ms ease;
+  transition: opacity var(--motion-react) var(--motion-ease);
 }
 
 @media (hover: hover) {
@@ -106,10 +106,4 @@ button.leading {
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
   color: inherit;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .row {
-    transition: none;
-  }
 }

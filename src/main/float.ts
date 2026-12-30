@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
-import { BrowserWindow, dialog, ipcMain, Menu, screen } from 'electron'
+import { BrowserWindow, dialog, ipcMain, Menu, screen, systemPreferences } from 'electron'
 import type { FloatApp, FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
 import { type FloatJob, floatRuns, FloatWorkReader, readHead } from './float-work.ts'
 
@@ -12,6 +12,19 @@ const PAD = { x: 64, y: 28 }
 const SIZE = { width: BAR.width + PAD.x * 2, height: BAR.height + PAD.y * 2 }
 const EDGE = 16
 const POLL_MS = 1000
+/** 出现、收起、挪动各用多久；和界面的 theme/motion.css 同一套，tests/styles/motion.client.spec.ts 核对。 */
+const MOTION = { react: 140, appear: 220, move: 320 }
+/** 窗口本身不能用样式过渡，一步步给：先快后慢，和界面的曲线相近。返回的函数用来中途停下；系统要求减少动态效果时一步到位。 */
+function ease(ms: number, step: (part: number) => void) {
+  if (systemPreferences.getAnimationSettings().prefersReducedMotion) { step(1); return () => {} }
+  const from = performance.now()
+  const timer = setInterval(() => {
+    const part = Math.min(1, (performance.now() - from) / ms)
+    if (part === 1) clearInterval(timer)
+    step(1 - (1 - part) ** 4)
+  }, 8)
+  return () => clearInterval(timer)
+}
 const apps: Record<FloatApp, { name: string; id: string }> = {
   codex: { name: 'ChatGPT（Codex）', id: 'com.openai.codex' }, claude: { name: 'Claude', id: 'com.anthropic.claudefordesktop' }, antigravity: { name: 'Antigravity', id: 'com.google.antigravity' },
 }
@@ -77,7 +90,20 @@ export class FloatBar {
   private work: FloatWork = { codex: [], antigravity: [] }
   private jobs: FloatJob[] = []
   private readonly reader: FloatWorkReader
-  private readonly place = () => { if (this.window) this.moveTo(this.position()) }
+  /** 正在滑回屏幕里，或者正在淡入；拖动和收起时停下。 */
+  private stopSlide = () => {}
+  private stopFade = () => {}
+  /** 换了屏幕或分辨率：从现在的地方滑回屏幕里，不跳过去。 */
+  private readonly place = () => {
+    this.stopSlide()
+    if (!this.window || this.grabbed) return
+    const from = this.position(), to = clampFloat(from, this.areaAt(from))
+    if (!this.host.awake() || (from.x === to.x && from.y === to.y)) { this.moveTo(from); return }
+    this.stopSlide = ease(MOTION.move, part => {
+      if (part === 1) this.moveTo(to)
+      else this.window?.setPosition(Math.round(from.x + (to.x - from.x) * part), Math.round(from.y + (to.y - from.y) * part))
+    })
+  }
   constructor(private readonly host: FloatHost) { this.reader = new FloatWorkReader(floatRuns(host.home)) }
 
   get shown() { return this.window !== undefined }
@@ -114,9 +140,11 @@ export class FloatBar {
         const { attach } = createRequire(join(__dirname, 'main.cjs'))('./float-glass.node') as { attach(handle: Buffer, ...frame: number[]): boolean }
         if (!attach(window.getNativeWindowHandle(), PAD.x, PAD.y, BAR.width, BAR.height, BAR.radius)) throw new Error('没有垫上')
       } catch (error) { this.host.trouble('浮标的玻璃没做成', error) }
+      window.setOpacity(0)
       window.showInactive()
       // 第一次显示时系统会把整个窗口挤进屏幕；外圈是透明的，允许伸出去，浮标才能贴边。
       this.moveTo(area)
+      this.stopFade = ease(MOTION.appear, part => { if (!window.isDestroyed()) window.setOpacity(part) })
     })
     const on = (channel: string, listener: (...args: unknown[]) => void) => ipcMain.on(channel, (event, ...args: unknown[]) => {
       if (event.sender === window.webContents && this.window === window) listener(...args)
@@ -141,14 +169,25 @@ export class FloatBar {
     this.timer = setInterval(() => void this.poll(), POLL_MS)
   }
 
-  close() {
+  /** fade：用户自己收起的淡出；出错、退出时立刻关。 */
+  close(fade = false) {
     const window = this.window
+    this.stopSlide()
+    this.stopFade()
     this.window = undefined
     this.grabbed = undefined
     clearInterval(this.timer)
     screen.off('display-metrics-changed', this.place)
     screen.off('display-removed', this.place)
-    if (window && !window.isDestroyed()) window.destroy()
+    if (!window || window.isDestroyed()) return
+    if (!fade || !window.isVisible()) { window.destroy(); return }
+    window.setIgnoreMouseEvents(true)
+    const from = window.getOpacity()
+    ease(MOTION.react, part => {
+      if (window.isDestroyed()) return
+      if (part === 1) window.destroy()
+      else window.setOpacity(from * (1 - part))
+    })
   }
 
   setWaiting(count: number) {
@@ -215,6 +254,7 @@ export class FloatBar {
   private drag(phase: unknown) {
     const cursor = screen.getCursorScreenPoint()
     if (phase === 'start') {
+      this.stopSlide()
       const at = this.position()
       this.grabbed = { x: cursor.x - at.x, y: cursor.y - at.y }
     } else if (this.grabbed && (phase === 'move' || phase === 'end')) {

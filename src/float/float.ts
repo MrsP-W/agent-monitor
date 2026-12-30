@@ -9,6 +9,9 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)')
 /** 前后两封信隔开这么久，看得出是两封。 */
 const GAP_MS = 260
 const FLY_MS = 1250
+/** 其余的时长和曲线与 src/renderer/motion.ts 同一套。 */
+const motion = { appear: 220, move: 320, out: 'cubic-bezier(.2, .8, .2, 1)' }
+const play = (node: Element, frames: Keyframe[], duration: number, more?: KeyframeAnimationOptions) => node.animate(frames, { duration, easing: motion.out, ...more })
 
 let view: FloatView | undefined
 /** 正在飞出去的：图标先不呼吸，等信到了再开始；同一件的回信也等它到了再飞。 */
@@ -17,15 +20,25 @@ let round = 0
 
 function badge(element: HTMLElement, count: number) {
   const mark = element.querySelector<HTMLElement>('b')!
-  if (count) mark.textContent = count > 99 ? '99+' : String(count)
+  const text = count > 99 ? '99+' : String(count)
+  // 数变了轻轻顶一下；从没有到有是自己长出来的，不再顶。
+  if (count && mark.classList.contains('on') && mark.textContent !== text && !calm.matches && !view?.stop) play(mark, [{ transform: 'scale(1.15)' }, {}], motion.appear)
+  if (count) mark.textContent = text
   mark.classList.toggle('on', count > 0)
+}
+/** 有活就呼吸；活交回时从呼吸到的样子慢慢落回去，不一下子弹回原样。 */
+function breathe(element: HTMLElement, busy: boolean) {
+  const tile = element.firstElementChild!, rest = element.classList.contains('busy') && !busy && !calm.matches && !view!.stop
+  const { transform } = getComputedStyle(tile)
+  element.classList.toggle('busy', busy)
+  if (rest) play(tile, [{ transform }, {}], motion.move)
 }
 function paint() {
   if (!view) return
   for (const name of helpers) {
     // 数字和点开的清单对得上，派出去就算；图标等信到了再呼吸。
     const jobs = view.work[name], count = jobs.length, element = icon(name)
-    element.classList.toggle('busy', jobs.some(id => !outgoing.has(id)))
+    breathe(element, jobs.some(id => !outgoing.has(id)))
     badge(element, count)
     element.title = `打开 ${names[name]}`
     element.querySelector('b')!.title = `正在做 ${count} 件，点开看是哪些`
@@ -34,8 +47,7 @@ function paint() {
   icon('claude').title = '打开 Claude'
   icon('claude').querySelector('b')!.title = `${view.waiting} 件事等你处理`
 }
-const bounce = (element: HTMLElement) => element.firstElementChild!.animate(
-  [{ transform: 'none' }, { transform: 'scale(1.13)' }, { transform: 'scale(.97)' }, { transform: 'none' }], { duration: 420, easing: 'ease-out' })
+const bounce = (element: HTMLElement) => play(element.firstElementChild!, [{ transform: 'none' }, { transform: 'scale(1.1)' }, { transform: 'none' }], motion.move)
 
 async function fly({ to, back }: FloatLetter) {
   const start = icon(back ? to : 'claude'), end = icon(back ? 'claude' : to)
@@ -49,12 +61,12 @@ async function fly({ to, back }: FloatLetter) {
   bar.append(letter)
   bounce(start)
   const lean = till > from ? 9 : -9
-  await letter.animate([
+  await play(letter, [
     { offsetDistance: '0%', opacity: 0, transform: 'scale(.35)' },
     { offsetDistance: '14%', opacity: 1, transform: `scale(1) rotate(${-lean}deg)`, offset: .2 },
     { offsetDistance: '86%', opacity: 1, transform: `scale(1) rotate(${lean}deg)`, offset: .8 },
     { offsetDistance: '100%', opacity: 0, transform: 'scale(.35)' },
-  ], { duration: FLY_MS, easing: 'cubic-bezier(.45,.05,.3,1)' }).finished
+  ], FLY_MS, { easing: 'cubic-bezier(.45,.05,.3,1)' }).finished
   if (!letter.isConnected) return
   letter.remove()
   bounce(end)
@@ -115,16 +127,18 @@ bar.addEventListener('pointermove', event => {
   if (!held) return
   if (!held.moved && Math.hypot(event.screenX - held.x, event.screenY - held.y) < 4) return
   held.moved = true
+  bar.classList.add('dragging')
   bridge.drag('move')
 })
 bar.addEventListener('pointerup', event => {
   const was = held
   held = undefined
+  bar.classList.remove('dragging')
   if (was?.moved) bridge.drag('end')
   else if (was?.item && !was.mark) bridge.press(was.item)
   else if (was?.item === 'claude') bridge.press('waiting')
   else if (was?.item) bridge.menu(was.item)
   setInside(onBar(event))
 })
-bar.addEventListener('pointercancel', () => { if (held?.moved) bridge.drag('end'); held = undefined })
+bar.addEventListener('pointercancel', () => { if (held?.moved) bridge.drag('end'); held = undefined; bar.classList.remove('dragging') })
 addEventListener('contextmenu', event => { event.preventDefault(); if (onBar(event)) bridge.menu(itemOf(event)) })

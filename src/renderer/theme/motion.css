@@ -1,0 +1,48 @@
+/* 全应用的动效只有这一套：时长和曲线都在这里定，别处只引用（tests/styles/motion.client.spec.ts 守着）。
+   反应：按下、悬停、换颜色、收起。出现：弹层、展开、换页、选中滑动。挪动：一件东西换了位置、长短变了。
+   src/renderer/motion.ts 和 src/float/ 里各有一份同样的数，改了要一起改。 */
+:root {
+  --motion-react: 140ms;
+  --motion-appear: 220ms;
+  --motion-move: 320ms;
+  --motion-ease: cubic-bezier(.25, .1, .25, 1);
+  --motion-out: cubic-bezier(.2, .8, .2, 1);
+  /* 状态刚出现时轻轻暗两下，然后停在常亮。 */
+  --motion-pulse: motion-pulse 1.2s ease-in-out 2;
+  interpolate-size: allow-keywords;
+}
+@keyframes motion-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-react: 0s; --motion-appear: 0s; --motion-move: 0s; --motion-pulse: none; }
+}
+
+/* 能点的东西：颜色缓缓变，按下立刻变淡，松手再回来。 */
+:where(button, summary, a[href], input, select, textarea, [role='button'], [role='tab'], [role='radio'], label) {
+  transition: background-color var(--motion-react) var(--motion-ease), color var(--motion-react) var(--motion-ease),
+    border-color var(--motion-react) var(--motion-ease), box-shadow var(--motion-react) var(--motion-ease), opacity var(--motion-react) var(--motion-ease);
+}
+:where(button:not(:disabled), summary, [role='button'], [role='tab']):where(:active):where(:not(:has(:is(button, summary, a, input):active))) { opacity: .6; transition-duration: 0s; }
+
+/* 展开和收起：高度从零长出来，下面的东西跟着让开。自己是弹层的菜单另写。 */
+:where(details:not([data-attention-menu]))::details-content {
+  height: 0; overflow: clip; overflow-clip-margin: 4px; opacity: 0;
+  transition: height var(--motion-appear) var(--motion-out), opacity var(--motion-react) var(--motion-ease), content-visibility var(--motion-appear) allow-discrete;
+}
+:where(details[open]:not([data-attention-menu]))::details-content { height: auto; opacity: 1; }
+:where(details[data-attention-menu])::details-content {
+  opacity: 0; translate: 0 -6px;
+  transition: opacity var(--motion-react) var(--motion-ease), translate var(--motion-appear) var(--motion-out), content-visibility var(--motion-react) allow-discrete;
+}
+:where(details[data-attention-menu][open])::details-content { opacity: 1; translate: none; }
+
+/* 新冒出来的提示和出错说明淡入，不硬跳出来。 */
+:where([role='status'], [role='alert'], [data-appear]) { transition: opacity var(--motion-appear) var(--motion-ease); }
+@starting-style { :where([role='status'], [role='alert'], [data-appear]) { opacity: 0; } }
+/* 数变了：新的数从下面一点浮上来。用法是给它一个跟着数走的 key。 */
+:where([data-tick]) { display: inline-block; transition: opacity var(--motion-appear) var(--motion-ease), translate var(--motion-appear) var(--motion-out); }
+@starting-style { :where([data-tick]) { opacity: 0; translate: 0 .35em; } }
+
+/* 日间夜间整页交叠着换，换的时候各处自己的颜色过渡先停，免得一块一块地变。 */
+html[data-crossfade] *, html[data-crossfade] *::before, html[data-crossfade] *::after { transition: none !important; }
+::view-transition { pointer-events: none; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: var(--motion-appear); animation-timing-function: var(--motion-ease); }
