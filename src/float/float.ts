@@ -23,8 +23,9 @@ function badge(element: HTMLElement, count: number) {
 function paint() {
   if (!view) return
   for (const name of helpers) {
-    const count = view.work[name].filter(id => !outgoing.has(id)).length, element = icon(name)
-    element.classList.toggle('busy', count > 0)
+    // 数字和点开的清单对得上，派出去就算；图标等信到了再呼吸。
+    const jobs = view.work[name], count = jobs.length, element = icon(name)
+    element.classList.toggle('busy', jobs.some(id => !outgoing.has(id)))
     badge(element, count)
     element.title = `打开 ${names[name]}`
     element.querySelector('b')!.title = `正在做 ${count} 件，点开看是哪些`

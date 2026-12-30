@@ -15,7 +15,7 @@ const kinds: Record<string, string> = {
 export const floatRuns = (home: string) => join(home, 'agent-tools', 'runs')
 export const floatSupported = (home: string) => existsSync(floatRuns(home))
 
-export interface FloatJob { helper: FloatHelper; title: string; project: string; startedAt: number }
+export interface FloatJob { helper: FloatHelper; title: string; project: string; tree: string; startedAt: number }
 type Running = FloatJob & { id: number; pid: number }
 
 const alive = (pid: number) => {
@@ -32,8 +32,13 @@ async function titleOf(dir: string, script: string) {
   return chars.length > 24 ? chars.slice(0, 23).join('') + '…' : chars.join('')
 }
 
-/** 活在哪个项目里做：工作树算它所属的项目。 */
-export const projectOf = (dir: unknown) => typeof dir === 'string' ? basename(dir.split(/\/(?:\.burn-wt|\.claude\/worktrees)(?:\/|$)/u, 1)[0]!).replace(/\p{Cc}/gu, '') : ''
+/** 活在哪个项目里做：工作树算它所属的项目，另记下工作树的名字；立项评估的目录只有编号，写明是立项评估。 */
+export function whereOf(dir: unknown) {
+  if (typeof dir !== 'string') return { project: '', tree: '' }
+  if (/\/committee\/[^/]+\/work\/?$/u.test(dir)) return { project: '立项评估', tree: '' }
+  const [root = '', tree = ''] = dir.replace(/\p{Cc}/gu, '').split(/\/(?:\.burn-wt|\.claude\/worktrees)\//u)
+  return { project: basename(root), tree: tree.split('/', 1)[0]! }
+}
 
 /** 从派活脚本的运行记录看谁手上有活：建了目录是派出去，写了 exit 是交回来。 */
 export class FloatWorkReader {
@@ -110,7 +115,7 @@ export class FloatWorkReader {
     try {
       const { pid, startedAt, dir: at } = JSON.parse(await readFile(join(dir, 'dispatch.json'), 'utf8')) as Record<string, unknown>
       if (!Number.isSafeInteger(pid) || (pid as number) <= 1 || typeof startedAt !== 'number') return
-      return { id: ++this.count, helper: script.startsWith('codex-') ? 'codex' : 'antigravity', title: await titleOf(dir, script), project: projectOf(at), pid: pid as number, startedAt: startedAt * 1000 }
+      return { id: ++this.count, helper: script.startsWith('codex-') ? 'codex' : 'antigravity', title: await titleOf(dir, script), ...whereOf(at), pid: pid as number, startedAt: startedAt * 1000 }
     } catch { return }
   }
 }

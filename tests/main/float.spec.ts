@@ -3,8 +3,8 @@ import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { FloatWorkReader, floatSupported, projectOf } from '../../src/main/float-work.ts'
-import { clampFloat, jobLabel, jobMinutes, roomBeside, startOfFloat } from '../../src/main/float.ts'
+import { FloatWorkReader, floatSupported, whereOf } from '../../src/main/float-work.ts'
+import { clampFloat, jobLabels, jobMinutes, roomBeside, startOfFloat } from '../../src/main/float.ts'
 
 vi.mock('electron', () => ({ BrowserWindow: class {}, ipcMain: {}, Menu: {}, screen: {} }))
 
@@ -167,10 +167,11 @@ it('活的名字取任务卡第一行，没有任务卡按哪种活写', async (
 })
 
 it('活写明在哪个项目，工作树算所属的项目；老记录没写就不写', () => {
-  expect(['/a/小铺', '/a/小铺/.burn-wt/x', '/a/小铺/.claude/worktrees/x/src', undefined].map(projectOf)).toEqual(['小铺', '小铺', '小铺', ''])
-  const job = { helper: 'codex' as const, title: '代码审查', project: 'A&B', startedAt: 0 }
-  expect(jobLabel(job, 180_000)).toBe('代码审查 · A&&B · 3 分钟')
-  expect(jobLabel({ ...job, project: '' }, 0)).toBe('代码审查 · 刚开始')
+  expect(['/a/小铺', '/a/小铺/.burn-wt/x', '/a/小铺/.claude/worktrees/x/src', '/u/committee/1f/work', undefined].map(whereOf)).toEqual(
+    [{ project: '小铺', tree: '' }, { project: '小铺', tree: 'x' }, { project: '小铺', tree: 'x' }, { project: '立项评估', tree: '' }, { project: '', tree: '' }])
+  const job = { helper: 'codex' as const, title: '代码审查', project: 'A&B', tree: 'x', startedAt: 0 }
+  expect(jobLabels([job], 180_000)).toEqual(['代码审查 · A&&B · 3 分钟'])
+  expect(jobLabels([job, { ...job, tree: 'y' }, { ...job, project: '' }], 0)).toEqual(['代码审查 · A&&B · x · 刚开始', '代码审查 · A&&B · y · 刚开始', '代码审查 · 刚开始'])
 })
 
 it('浮标整条留在屏幕里，贴边时信封只走里侧', () => {

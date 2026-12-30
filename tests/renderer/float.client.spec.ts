@@ -72,19 +72,19 @@ it('拖动以后松手不打开应用；右键带上是哪一家', () => {
   expect(menu).toHaveBeenLastCalledWith('codex')
 })
 
-it('开着时打开「减少动态效果」：排队的信不再飞，数字马上写对', async () => {
+it('开着时打开「减少动态效果」：排队的信不再飞，图标不用等信', async () => {
   vi.useFakeTimers()
   try {
     const letters = [1, 2].map(id => ({ id, to: 'codex' as const, back: false }))
     show({ ...idle, work: { codex: [1], antigravity: [2] }, letters })
     await vi.advanceTimersByTimeAsync(10)
     expect(flown).toBe(1)
+    // 信还在飞，数字已经和点开的清单一样；图标等信到了再呼吸。
     const mark = icon('codex').querySelector('b')!
-    expect(mark.classList.contains('on')).toBe(false)
+    expect([mark.textContent, mark.classList.contains('on'), icon('codex').classList.contains('busy')]).toEqual(['1', true, false])
     calm.matches = true
     calm.change()
-    expect(mark.textContent).toBe('1')
-    expect(mark.classList.contains('on')).toBe(true)
+    expect(icon('codex').classList.contains('busy')).toBe(true)
     expect(document.querySelector('.bar .letter')).toBeNull()
     await vi.advanceTimersByTimeAsync(5000)
     expect(flown).toBe(1)

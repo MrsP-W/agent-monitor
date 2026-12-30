@@ -41,8 +41,12 @@ export const jobMinutes = (startedAt: number, now: number) => {
 }
 
 /** 菜单里一件活写成一行；& 在系统菜单里要写两个才显示。 */
-export const jobLabel = ({ title, project, startedAt }: FloatJob, now: number) =>
-  [title, project, jobMinutes(startedAt, now)].filter(Boolean).join(' · ').replaceAll('&', '&&')
+export const jobLabels = (jobs: FloatJob[], now: number) => jobs.map(job => {
+  const { title, project, tree, startedAt } = job
+  const twin = jobs.some(other => other !== job && other.title === title && other.project === project)
+  // 同一个项目里两件同名的，再写上工作树才分得清。
+  return [title, project, twin && tree, jobMinutes(startedAt, now)].filter(Boolean).join(' · ').replaceAll('&', '&&')
+})
 
 export interface FloatHost {
   home: string
@@ -69,6 +73,7 @@ export class FloatBar {
   private polling = false
   /** 整轮看完才换，免得把看到一半的数送出去。 */
   private work: FloatWork = { codex: [], antigravity: [] }
+  private jobs: FloatJob[] = []
   private readonly reader: FloatWorkReader
   private readonly place = () => { if (this.window) this.moveTo(this.position()) }
   constructor(private readonly host: FloatHost) { this.reader = new FloatWorkReader(floatRuns(host.home)) }
@@ -164,6 +169,7 @@ export class FloatBar {
     try {
       const letters = await this.reader.poll(), before = JSON.stringify(this.work)
       this.work = this.reader.work
+      this.jobs = this.reader.jobs
       if (letters.length || JSON.stringify(this.work) !== before) this.send(this.host.awake() ? letters : [])
     } catch (error) { this.host.trouble('浮标读派活记录失败', error) }
     finally { this.polling = false }
@@ -224,11 +230,11 @@ export class FloatBar {
   }
 
   private menu(item: FloatApp | undefined) {
-    const jobs = this.reader.jobs.filter(job => job.helper === item), rows: Electron.MenuItemConstructorOptions[] = []
+    const jobs = this.jobs.filter(job => job.helper === item), rows: Electron.MenuItemConstructorOptions[] = []
     if (item === 'claude') {
       if (this.waiting) rows.push({ label: `处理等你的 ${this.waiting} 件事`, click: () => { if (this.window) this.host.openWaiting(this.window) } })
     } else if (item) rows.push({ label: jobs.length ? `${helperNames[item]} 正在做 ${jobs.length} 件` : `${helperNames[item]} 手上没有活`, enabled: false },
-      ...jobs.map(job => ({ label: jobLabel(job, Date.now()), enabled: false })))
+      ...jobLabels(jobs, Date.now()).map(label => ({ label, enabled: false })))
     if (rows.length) rows.push({ type: 'separator' })
     this.popup(Menu.buildFromTemplate([...rows, { label: '打开监控台', click: this.host.openMonitor }, { label: '隐藏浮标', click: this.host.hide }]))
   }
