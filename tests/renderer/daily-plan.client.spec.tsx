@@ -353,19 +353,32 @@ it('need 为 null 时没有页签；仅今日分工可用时仍显示调度入�
   expect(document.querySelector('[data-daily-plan]')).not.toBeNull()
 })
 
-it('左栏的标记只为今日分工亮着时，点进来直接停在今日分工；立项也在等时照旧', () => {
-  const committee = { onChange: () => () => {}, read: async () => null } as unknown as CommitteeBridge
-  const voice = { onHearing: () => () => {}, daily: { need: async () => null, read: async () => null, agree: async () => null } } as unknown as DispatchBridge
-  const shown = (need: boolean, waiting: string[], openCasesOnce = false) => {
+it('左栏的标记只为今日分工亮着时，点「调度」就到今日分工，正停在立项也一样；立项也在等时照旧', async () => {
+  const open = async (waiting: string[]) => {
     cleanup()
     localStorage.setItem('dsh-dispatch-tab', 'cases')
-    render(<DispatchPage bridge={committee} voice={voice} snapshot={{ ...snapshot, waiting }} t={t} dailyNeed={need} openCasesOnce={openCasesOnce} onCasesOpened={() => {}} />)
-    return document.querySelector('[data-daily-plan]') ? 'daily' : 'cases'
+    const bridge = {
+      onHearing: () => () => {}, roles: async () => null,
+      committee: { onChange: () => () => {}, read: async () => ({ ...snapshot, cases: [makeCase('问', '小区拼车', 'asking')], waiting }) },
+      daily: { need: async () => true, read: async () => makePlan(), agree: async () => null },
+    } as unknown as DispatchBridge
+    await act(async () => {
+      render(<WorkbenchShell t={t} useActivity={pick => pick({} as never)} useMonitor={pick => pick({ sessions: [], running: 0 } as never)} dispatch={bridge}
+        sessionOf={() => undefined} SessionProvider={({ children }: { children?: ReactNode }) => <>{children}</>} renderSlot={() => null} />)
+    })
+    const enter = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: t(waiting.length ? 'dispatch.navBoth' : 'dispatch.navDaily') })) })
+    await enter()
+    return enter
   }
-  expect(shown(true, [])).toBe('daily')
-  expect(shown(true, ['问'])).toBe('cases')
-  expect(shown(false, [])).toBe('cases')
-  expect(shown(true, [], true), '点系统提醒打开某份立项时不换').toBe('cases')
+  const daily = () => document.querySelector('[data-daily-plan]') !== null
+  const enter = await open([])
+  expect(daily()).toBe(true)
+  await act(async () => { fireEvent.click(within(screen.getByRole('tablist')).getByRole('tab', { name: t('dispatch.tab.cases') })) })
+  expect(daily()).toBe(false)
+  await enter()
+  expect(daily()).toBe(true)
+  await open(['问'])
+  expect(daily()).toBe(false)
 })
 
 it('切走页签、偶尔没问到都不丢正在调的数；过期的计划不能再点', async () => {

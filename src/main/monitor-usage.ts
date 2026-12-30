@@ -326,7 +326,7 @@ export class MonitorUsageReader {
 
   /** 后台仍刷新额度，本地用量沿用上次扫描结果。 */
   async read(now?: number, scanLocal = true): Promise<LocalUsageSnapshot & { widgetReadAt?: number }> {
-    const at = now ?? Date.now()
+    const at = now ?? Date.now(), revision = this.projectRevision
     const localSample = scanLocal ? this.scan(at).then(value => this.lastLocal = value) : this.lastLocal
     const [file, local, agy, apiCredits, dispatch] = await Promise.all([
       this.sampleWidget(now),
@@ -338,7 +338,8 @@ export class MonitorUsageReader {
     const result: LocalUsageSnapshot & { widgetReadAt?: number } = file === 'error'
       ? { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
       : file === 'pending' ? { widgetState: 'pending' } : { ...file.snapshot, widgetReadAt: file.readAt }
-    if (this.dispatch && result.codex) result.codex = addDispatchUsage(result.codex, dispatch, at)
+    // 等别的读数时目录授权变了，先读到的派活那份也不能用。
+    if (this.dispatch && result.codex) result.codex = addDispatchUsage(result.codex, revision === this.projectRevision ? dispatch : undefined, at)
     // 只替换额度，保留快照里的用量、费用和每日记录。断更检查仍使用原始快照。
     const widget = agy ? { ...result.antigravity, ...agy } : result.antigravity
     const state = local.state === 'error' || widget?.state === 'error' ? 'error' : widget?.state ?? local.state

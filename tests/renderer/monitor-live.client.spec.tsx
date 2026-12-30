@@ -284,6 +284,34 @@ it.each(['observed', 'last30days'] as const)('keeps widget readings and updates 
   } finally { stop(); vi.useRealTimers() }
 })
 
+it('移除记录目录后，在途的旧用量不用，马上重读，等待时也不留旧合计', async () => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-02T08:00:00Z') })
+  const codex = { tokens: 16, tokenScope: 'last30days' as const, cost: { currency: 'USD', amount: 16, kind: 'estimate', scope: 'last30days' } as const }
+  let changed = (_revoked?: readonly string[]) => {}, late = (_value: object) => {}
+  const usage = vi.fn()
+    .mockResolvedValueOnce({ codex })
+    .mockReturnValueOnce(new Promise(done => { late = done }))
+    .mockResolvedValueOnce({ widgetState: 'pending' })
+    .mockResolvedValue({ codex: { ...codex, tokens: 10 } })
+  vi.stubGlobal('dshDesktop', { generationMonitor: { usage, files: async () => [], subscribe: (listener: typeof changed) => { changed = listener; return () => {} } } })
+  const store = createSnapshotStore(EMPTY_MONITOR), stop = startMonitor(store.set)
+  const now = () => store.getSnapshot().usage?.codex
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(now()?.tokens).toBe(16)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(usage).toHaveBeenCalledTimes(2)
+    changed(['/移除的目录'])
+    late({ codex })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(usage).toHaveBeenCalledTimes(3)
+    expect(now()?.tokens).toBeUndefined()
+    expect(now()?.cost).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(now()?.tokens).toBe(10)
+  } finally { stop(); vi.useRealTimers() }
+})
+
 it('等待 CodexBar 时，保留旧用量但使用本次 agy 额度', async () => {
   const now = Date.parse('2020-01-01T12:00:00Z')
   vi.useFakeTimers({ now })

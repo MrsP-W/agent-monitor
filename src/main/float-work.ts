@@ -62,14 +62,16 @@ export class FloatWorkReader {
       if (state === 'back') letters.push({ id: job.id, to: job.helper, back: true })
       this.running.delete(dir)
     }
-    const scripts = (await readdir(this.root).catch(() => [])).filter(name => /^(?:codex|agy)-/u.test(name))
+    // 有目录这轮没读到，恢复后的第一轮就还没对完。
+    let failed = false
+    const scripts = (await readdir(this.root).catch((error: NodeJS.ErrnoException) => { failed = error.code !== 'ENOENT'; return [] })).filter(name => /^(?:codex|agy)-/u.test(name))
     for (const script of scripts) {
       const parent = join(this.root, script)
       const changed = await stat(parent).then(info => info.mtimeMs, () => undefined)
       if (changed === undefined || this.stamps.get(parent) === changed) continue
       // 有没读到的就不记这次的时间，下一轮再看。
       let retry = false
-      const names = await readdir(parent).catch(() => undefined)
+      const names = await readdir(parent).catch(() => { failed = true; return undefined })
       for (const name of names ?? []) {
         const dir = join(parent, name)
         if (this.seen.has(dir)) continue
@@ -89,7 +91,7 @@ export class FloatWorkReader {
       if (names && !retry) this.stamps.set(parent, changed)
     }
     const quiet = this.first
-    if (pauses === this.pauses) this.first = false
+    if (!failed && pauses === this.pauses) this.first = false
     return quiet ? [] : letters
   }
 

@@ -88,8 +88,11 @@ export class FloatBar {
       if (this.window !== window) return
       this.close()
       this.host.trouble('浮标的画面停了，已重开')
-      setTimeout(() => { if (this.host.wanted()) this.show() }, 2000)
+      setTimeout(() => {
+        if (this.host.wanted()) try { this.show() } catch (error) { this.host.failed(error) }
+      }, 2000)
     })
+    window.webContents.on('preload-error', (_event, _path, error) => { if (this.window === window) this.host.failed(error) })
     window.once('ready-to-show', () => {
       if (this.window !== window) return
       try {
@@ -112,6 +115,13 @@ export class FloatBar {
     screen.on('display-removed', this.place)
     void window.loadFile(join(__dirname, 'float.html')).catch(error => { if (this.window === window) this.host.failed(error) })
     this.reader.pause()
+    this.watch()
+  }
+
+  /** 锁屏、休眠时不看记录，解锁后再接着。 */
+  private watch() {
+    clearInterval(this.timer)
+    if (!this.window || !this.host.awake()) return
     void this.poll()
     this.timer = setInterval(() => void this.poll(), POLL_MS)
   }
@@ -135,14 +145,17 @@ export class FloatBar {
   /** 锁屏、休眠：没飞完的收掉、图标停住，回来时只对上现在的数。 */
   sleep() {
     this.reader.pause()
+    clearInterval(this.timer)
     this.send([])
   }
   /** 解锁、唤醒：图标接着呼吸。 */
-  wake() { this.send([]) }
+  wake() {
+    this.send([])
+    this.watch()
+  }
 
   private async poll() {
     if (this.polling) return
-    if (!this.host.awake()) { this.reader.pause(); return }
     this.polling = true
     try {
       const letters = await this.reader.poll(), before = JSON.stringify(this.work)

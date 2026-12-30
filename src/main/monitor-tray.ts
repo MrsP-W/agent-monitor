@@ -1166,7 +1166,7 @@ export class MonitorTray {
       ...(waiting ? [{ label: waiting, enabled: false }] : []), ...waitEntries, ...(waitEntries.length ? [{ type: 'separator' as const }] : []),
       ...errEntries, ...(more ? [{ label: more, click: this.open }] : []), ...(errEntries.length || more ? [{ type: 'separator' as const }] : []),
       { label: '打开监控台', click: this.open },
-      ...(this.float ? [{ label: '显示桌面浮标', type: 'checkbox' as const, checked: this.float.shown(), click: () => this.float!.toggle(!this.float!.shown()) }] : []),
+      ...(this.float ? [{ label: '显示桌面浮标', type: 'checkbox' as const, checked: this.float.shown(), click: () => this.float?.toggle(!this.float.shown()) }] : []),
       { type: 'separator' }, { label: '退出', click: this.quit },
     ])
   }

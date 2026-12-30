@@ -26,7 +26,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
 .bar.still .tile, .bar.still .tile::before { animation: none; }
 @keyframes breathe { 50% { transform: scale(1.1); } }
 @keyframes glow { 50% { opacity: .35; } }
-b { position: absolute; right: -7px; top: -7px; box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; font: 600 12px/20px -apple-system, sans-serif; text-align: center; color: #fff; background: #248a3d; box-shadow: 0 1px 4px var(--drop); transform: scale(0); transition: transform .3s cubic-bezier(.3, 1.6, .5, 1); }
+/* 往上让开图案，点图案时不会点到红点。 */
+b { position: absolute; right: -7px; top: -10px; box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; font: 600 12px/20px -apple-system, sans-serif; text-align: center; color: #fff; background: #248a3d; box-shadow: 0 1px 4px var(--drop); transform: scale(0); transition: transform .3s cubic-bezier(.3, 1.6, .5, 1); }
 b.on { transform: none; }
 [data-item="claude"] b { background: #e0281e; }
 /* 红点能单独点，点的范围往外大一圈；不往图案那边扩，免得点图标时点到它。 */

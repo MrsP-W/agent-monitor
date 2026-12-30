@@ -225,6 +225,31 @@ it('派活目录是链接时，按登记的真实位置认出来', async () => {
   expect(await calls()).toEqual([expect.stringContaining(join(home, '搬走的') + ' cost ')])
 })
 
+it('登记过的目录换成指向别处的链接时不读，标明不完整', async () => {
+  const { home, root, install, calls, sample } = await setup()
+  await install()
+  await rename(root, join(home, '原来的'))
+  await mkdir(join(home, '别处/sessions'), { recursive: true })
+  await symlink(join(home, '别处'), root)
+  expect((await sample()).codex).toMatchObject({ tokens: 1000, incomplete: true })
+  expect(await calls()).toEqual([])
+})
+
+it('派活那份先读到、别的读数还没回来时移除授权，也不算进去', async () => {
+  const { grants, install, reader } = await setup()
+  await install()
+  let finish = (_value: object) => {}
+  vi.spyOn(reader as unknown as { scan(): Promise<object> }, 'scan').mockReturnValueOnce(new Promise(done => { finish = done }))
+  const dispatch = (reader as unknown as { dispatch: DispatchUsageReader }).dispatch, read = vi.spyOn(dispatch, 'read')
+  const value = reader.read(now, true)
+  expect(await read.mock.results[0]!.value).toMatchObject({ tokens: 600 })
+  grants.length = 0
+  reader.resetProjects()
+  finish({ state: 'ok' })
+  expect((await value).codex).toMatchObject({ tokens: 1000, incomplete: true })
+  expect((await reader.read(now, true)).codex?.incomplete).toBeUndefined()
+})
+
 it('默认目录反过来链到派活目录时只算一次', async () => {
   const { home, install, calls, sample, plain } = await setup()
   await install()

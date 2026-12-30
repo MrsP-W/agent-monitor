@@ -63,7 +63,8 @@ export class DispatchUsageReader {
       if (error.code === 'ENOENT') return place
       throw error
     })
-    const grant = this.grants().find(item => item.path === root)
+    // 登记过的目录后来换成了链接，也要认出是它，下面核对时不放行。
+    const grants = this.grants(), grant = grants.find(item => item.path === root) ?? grants.find(item => item.path === place)
     if (!grant) return null
     // 换成了别的目录时不读，也不沿用旧数；设置页会请用户重新选。
     if (!await matchesCodexHome(grant)) return undefined

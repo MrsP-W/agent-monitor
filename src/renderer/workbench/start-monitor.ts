@@ -90,6 +90,8 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
   const quotaByHome = new Map<string, number>()
   let usagePending = false; let nextUsage = 0
   let rescan = false
+  /** 移除过几回记录目录；移除前问的用量，回来了也不用。 */
+  let removals = 0
   let usageVisible = typeof document !== 'undefined' && document.documentElement.dataset.visible === 'true'
   let runningTimer: ReturnType<typeof setTimeout> | undefined
   let nextRunningChange = Infinity
@@ -134,7 +136,9 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
     if (!bridge.usage || usagePending || (!rescan && Date.now() < nextUsage)) return
     rescan = false
     usagePending = true; nextUsage = Date.now() + 30_000
+    const asked = removals
     void bridge.usage().catch(() => null).then((value) => {
+      if (asked !== removals) return
       const next: MonitorUsageSnapshot = value?.widgetState === 'pending' ? usageWhileRefreshing(hostUsage, value) : value ?? { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
       if (deepEqual(usageData(next), usageData(hostUsage), true)) {
         if (!stopped && typeof window !== 'undefined') window.dispatchEvent(new Event('monitor-usage-sampled'))
@@ -438,8 +442,14 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
   const unsubscribe = bridge.subscribe(revoked => {
     if (revoked) {
       for (const home of revoked) quotaByHome.delete(home)
-      // 目录增减后左栏用量马上重读，不等下一轮。
+      // 目录增减后左栏用量马上重读，不等下一轮；移除了的，旧合计里可能有它那份，先不显示。
+      if (revoked.length) removals++
+      if (revoked.length && hostUsage.codex) {
+        const { tokens: _tokens, tokenScope: _scope, tokenObservedAt: _at, cost: _cost, daily: _daily, incomplete: _incomplete, ...rest } = hostUsage.codex
+        hostUsage = { ...hostUsage, codex: rest }
+      }
       rescan = true
+      sampleUsage()
       const removed = (id: string) => revokedCodexSession(id, revoked)
       // 目录清单已更换，在途扫描只可修改旧的游标表。
       cache = {}

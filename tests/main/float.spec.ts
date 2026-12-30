@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -140,6 +140,21 @@ it('看到一半时锁屏或隐藏，恢复后也不补放这中间的信', asyn
   expect(doing().codex).toBe(0)
   await send('agy-worker', 'b')
   expect(await poll()).toEqual([{ to: 'antigravity', back: false }])
+})
+
+it('恢复后第一轮没读成，等读到了也不补放停看时的信', async () => {
+  const { root, poll, doing, reader, send } = await setup()
+  await poll()
+  reader.pause()
+  const job = await send('codex-worker', 'a')
+  await job.reply()
+  await rename(root, root + '-挪开')
+  await writeFile(root, '')
+  expect(await poll()).toEqual([])
+  await rm(root)
+  await rename(root + '-挪开', root)
+  expect(await poll()).toEqual([])
+  expect(doing().codex).toBe(0)
 })
 
 it('活的名字取任务卡第一行，没有任务卡按哪种活写', async () => {
