@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { BrowserWindow, dialog, ipcMain, Menu, screen } from 'electron'
 import type { FloatApp, FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
-import { type FloatJob, floatRuns, FloatWorkReader } from './float-work.ts'
+import { type FloatJob, floatRuns, FloatWorkReader, readHead } from './float-work.ts'
 
 /** 玻璃条的大小；窗口比它大一圈，信封和影子画在外圈。 */
 const BAR = { width: 76, height: 236, radius: 27 }
@@ -197,7 +197,7 @@ export class FloatBar {
   }
   private savedArea(): Point {
     try {
-      const { x, y } = JSON.parse(readFileSync(this.host.place, 'utf8')) as Record<string, unknown>
+      const { x, y } = JSON.parse(readHead(join(realpathSync(dirname(this.host.place)), basename(this.host.place)))) as Record<string, unknown>
       if (Number.isFinite(x) && Number.isFinite(y)) {
         const at = { x: x as number, y: y as number }
         return clampFloat(at, this.areaAt(at))

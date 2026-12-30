@@ -1,15 +1,16 @@
-import { mkdir, mkdtemp, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { FloatWorkReader, floatSupported, whereOf } from '../../src/main/float-work.ts'
+import { FloatWorkReader, floatSupported, readHead, whereOf } from '../../src/main/float-work.ts'
 import { clampFloat, jobMinutes, jobRows, roomBeside, startOfFloat } from '../../src/main/float.ts'
 
 vi.mock('electron', () => ({ BrowserWindow: class {}, ipcMain: {}, Menu: {}, screen: {} }))
 
 async function setup() {
-  const home = await mkdtemp(join(tmpdir(), 'monitor-float-'))
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'monitor-float-')))
   onTestFinished(() => rm(home, { recursive: true, force: true }))
   const root = join(home, 'agent-tools/runs')
   const dead = new Set<number>()
@@ -178,6 +179,17 @@ it('不跟着链接读到记录目录外面；名字像的普通文件不影响�
   await symlink(join(root, 'codex-worker'), join(root, 'agy-worker'))
   expect(await poll()).toEqual([{ to: 'codex', back: false }])
   expect(reader.jobs.map(item => item.title)).toEqual(['写代码或排查'])
+})
+
+it('打开文件时路径上任何一级是链接都不读，管道也不会卡住', async () => {
+  const { home } = await setup()
+  await mkdir(join(home, '真的'))
+  await writeFile(join(home, '真的/task.md'), '私人笔记')
+  await symlink(join(home, '真的'), join(home, '换掉的'))
+  await symlink(join(home, '真的/task.md'), join(home, 'task.md'))
+  execFileSync('mkfifo', [join(home, '管道')])
+  expect(readHead(join(home, '真的/task.md'))).toBe('私人笔记')
+  for (const path of ['task.md', '管道', '真的', ...(process.platform === 'darwin' ? ['换掉的/task.md'] : [])]) expect(() => readHead(join(home, path)), path).toThrow()
 })
 
 it('记录总目录或它的上级是链接时不看，也没有浮标', async () => {

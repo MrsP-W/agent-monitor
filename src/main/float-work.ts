@@ -1,5 +1,5 @@
-import { lstatSync } from 'node:fs'
-import { constants, lstat, open, readdir, stat } from 'node:fs/promises'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
+import { lstat, readdir } from 'node:fs/promises'
 import { uptime } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type { FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
@@ -12,7 +12,11 @@ const kinds: Record<string, string> = {
 }
 
 /** 派活脚本的运行记录。没装派活脚本就没有这个目录，也就没有浮标可看。 */
-export const floatRuns = (home: string) => join(home, 'agent-tools', 'runs')
+export function floatRuns(home: string) {
+  let real = home
+  try { real = realpathSync(home) } catch { /* 主目录读不到时照原样，后面自然当成没有。 */ }
+  return join(real, 'agent-tools', 'runs')
+}
 /** 总目录和它的上级都要是真的目录，是链接的不跟过去。 */
 const realRuns = (root: string) => [dirname(root), root].every(path => lstatSync(path, { throwIfNoEntry: false })?.isDirectory())
 export const floatSupported = (home: string) => { try { return realRuns(floatRuns(home)) } catch { return false } }
@@ -24,21 +28,24 @@ const alive = (pid: number) => {
   try { process.kill(pid, 0); return true }
   catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
 }
-const exists = (path: string) => stat(path).then(() => true, () => false)
 
-/** 任务目录里的文件只认普通文件，不跟着链接读到别处；只读开头，标题和派活记录都在里面。 */
-async function head(path: string) {
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+/** macOS 的 O_NOFOLLOW_ANY：路径上任何一级是链接都打不开，检查完再换成链接也没用。Node 没有列出它；不能和 O_NOFOLLOW 一起用。 */
+const NO_LINKS = process.platform === 'darwin' ? 0x20000000 : constants.O_NOFOLLOW
+/** 只认普通文件，遇到管道也不等；只读开头，标题、派活记录和位置都在里面。 */
+export function readHead(path: string) {
+  const file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | NO_LINKS)
   try {
-    if (!(await file.stat()).isFile()) throw new Error('不是普通文件')
-    const { buffer, bytesRead } = await file.read(Buffer.alloc(65_536), 0, 65_536, 0)
-    return buffer.toString('utf8', 0, bytesRead)
-  } finally { await file.close() }
+    if (!fstatSync(file).isFile()) throw new Error('不是普通文件')
+    const buffer = Buffer.alloc(65_536)
+    return buffer.toString('utf8', 0, readSync(file, buffer))
+  } finally { closeSync(file) }
 }
+const readable = (path: string) => { try { readHead(path); return true } catch { return false } }
 
 /** 任务卡第一行是短标题；【】开头的是脚本加的说明。 */
-async function titleOf(dir: string, script: string) {
-  const card = await head(join(dir, 'task.md')).catch(() => '')
+function titleOf(dir: string, script: string) {
+  let card = ''
+  try { card = readHead(join(dir, 'task.md')) } catch { /* 没有任务卡，按哪种活写。 */ }
   const line = card.split('\n', 20).map(text => text.replace(/^#+\s*/u, '').trim()).find(text => text && !text.startsWith('【'))
   const chars = Array.from((line ?? kinds[script] ?? '一件活').replace(/\p{Cc}/gu, ''))
   return chars.length > 24 ? chars.slice(0, 23).join('') + '…' : chars.join('')
@@ -85,7 +92,7 @@ export class FloatWorkReader {
     // 有目录这轮没读到，恢复后的第一轮就还没对完。
     let failed = false
     const real = realRuns(this.root)
-    if (!real && await exists(this.root)) failed = true
+    if (!real && await lstat(this.root).then(() => true, () => false)) failed = true
     const scripts = (!real ? [] : await readdir(this.root).catch((error: NodeJS.ErrnoException) => { failed = error.code !== 'ENOENT'; return [] })).filter(name => /^(?:codex|agy)-/u.test(name))
     for (const script of scripts) {
       const parent = join(this.root, script)
@@ -120,17 +127,17 @@ export class FloatWorkReader {
 
   /** 被强行停掉的不写 exit，没有回信。先看进程再看一次 exit，免得刚写完就退出的被当成没回。 */
   private async stateOf(dir: string, job: Running): Promise<'busy' | 'back' | 'gone'> {
-    if (await exists(join(dir, 'exit'))) return 'back'
+    if (readable(join(dir, 'exit'))) return 'back'
     // 开机以前的活不会还在做，进程号可能已经给了别的程序。
     if (job.startedAt >= this.bootedAt && this.isAlive(job.pid)) return 'busy'
-    return await exists(join(dir, 'exit')) ? 'back' : 'gone'
+    return readable(join(dir, 'exit')) ? 'back' : 'gone'
   }
 
   private async read(dir: string, script: string): Promise<Running | undefined> {
     try {
-      const { pid, startedAt, dir: at } = JSON.parse(await head(join(dir, 'dispatch.json'))) as Record<string, unknown>
+      const { pid, startedAt, dir: at } = JSON.parse(readHead(join(dir, 'dispatch.json'))) as Record<string, unknown>
       if (!Number.isSafeInteger(pid) || (pid as number) <= 1 || typeof startedAt !== 'number') return
-      return { id: ++this.count, helper: script.startsWith('codex-') ? 'codex' : 'antigravity', title: await titleOf(dir, script), ...whereOf(at), pid: pid as number, startedAt: startedAt * 1000 }
+      return { id: ++this.count, helper: script.startsWith('codex-') ? 'codex' : 'antigravity', title: titleOf(dir, script), ...whereOf(at), pid: pid as number, startedAt: startedAt * 1000 }
     } catch { return }
   }
 }
