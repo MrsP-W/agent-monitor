@@ -56,8 +56,8 @@
 /* 放不下两栏：清单收成抽屉。 */
 @container cases (max-width: 699px) {
   .page { grid-template-columns: minmax(0, 1fr); }
-  .list { position: absolute; z-index: 12; inset: 4px auto 6px 6px; visibility: hidden; translate: calc(-100% - 8px); transition: translate var(--motion-appear) var(--motion-out), visibility var(--motion-appear); width: min(320px, calc(100% - 44px)); padding: 0 6px 6px; border: 1px solid var(--s-ink); background: var(--s-bg); }
-  .page[data-drawer] .list { visibility: visible; translate: none; }
+  .list { position: absolute; z-index: 12; inset: 4px auto 6px 6px; visibility: hidden; pointer-events: none; translate: calc(-100% - 8px); transition: translate var(--motion-appear) var(--motion-out), visibility var(--motion-appear); width: min(320px, calc(100% - 44px)); padding: 0 6px 6px; border: 1px solid var(--s-ink); background: var(--s-bg); }
+  .page[data-drawer] .list { visibility: visible; pointer-events: auto; translate: none; }
   .page > .shade { position: absolute; z-index: 11; inset: 0; display: block; border: 0; background: rgb(0 0 0 / 35%); }
   .split { display: none; }
   .icon[data-list] { display: grid; }

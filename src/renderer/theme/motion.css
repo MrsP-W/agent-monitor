@@ -30,10 +30,10 @@
 }
 :where(details[open]:not([data-attention-menu]))::details-content { height: auto; opacity: 1; }
 :where(details[data-attention-menu])::details-content {
-  opacity: 0; translate: 0 -6px;
-  transition: opacity var(--motion-react) var(--motion-ease), translate var(--motion-appear) var(--motion-out), content-visibility var(--motion-react) allow-discrete;
+  opacity: 0; transition: opacity var(--motion-react) var(--motion-ease), content-visibility var(--motion-react) allow-discrete;
 }
-:where(details[data-attention-menu][open])::details-content { opacity: 1; translate: none; }
+:where(details[data-attention-menu][open])::details-content { opacity: 1; }
+/* 菜单只淡入淡出：外面这层一有位移，清单就改成按这层定位，位置和高度都不对。 */
 
 /* 新冒出来的提示和出错说明淡入，不硬跳出来。 */
 :where([role='status'], [role='alert'], [data-appear]) { transition: opacity var(--motion-appear) var(--motion-ease); }

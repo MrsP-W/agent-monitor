@@ -82,3 +82,12 @@ it('选中的底色画在 ::before 上，useSlide 才滑得动', () => {
   const used = packageFiles(name => name.endsWith('.tsx')).reduce((count, path) => count + [...read(path).matchAll(/\buseSlide</gu)].length, 0)
   expect(used, '新加一组可切换的按钮并用了 useSlide，把它的类名也加进上面的名单').toBe(7)
 })
+
+it('会话详情里的对话留在自己的格子里：脱离格子只许写给总览那两栏', () => {
+  const css = read('src/renderer/workbench/WorkbenchShell.module.css').replace(/\/\*[\s\S]*?\*\//gu, '')
+  const loose = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
+    .filter(([, selector, body]) => /\.conversation\)?$|\.conversation[,)]/u.test(selector!.trim()) && /position:\s*absolute/u.test(body!))
+    .map(([, selector]) => selector!.trim()).filter(selector => !selector.includes('.board > '))
+  expect(loose, '.conversation 在会话详情里也用；写成绝对定位要限定在 `.board >` 下面，不然会盖住返回按钮和文件清单').toEqual([])
+  expect(css).toContain('.board > :is(.conversation, .eventCard) { position: absolute;')
+})

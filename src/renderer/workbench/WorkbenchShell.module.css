@@ -2606,8 +2606,8 @@
     padding: 12px 12px 18px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--dsh-scope-rule); border-radius: var(--dsw-radius-lg);
     background: var(--dsh-scope-bg); box-shadow: 0 10px 25px rgb(0 0 0 / 25%);
   }
-  .usagePanel { opacity: 0; translate: 0 -6px; transition: opacity var(--motion-react) var(--motion-ease), translate var(--motion-appear) var(--motion-out), display var(--motion-react) allow-discrete; }
-  .usagePanel[data-open] { display: flex; opacity: 1; translate: none; }
+  .usagePanel { opacity: 0; pointer-events: none; translate: 0 -6px; transition: opacity var(--motion-react) var(--motion-ease), translate var(--motion-appear) var(--motion-out), display var(--motion-react) allow-discrete; }
+  .usagePanel[data-open] { display: flex; opacity: 1; pointer-events: auto; translate: none; }
   @starting-style { .usagePanel[data-open] { opacity: 0; translate: 0 -6px; } }
   /* Below the native draggable title band, where a click would otherwise move the window. */
   :global(html[data-platform='darwin']:not([data-fullscreen])) .usagePanel {
@@ -3125,7 +3125,8 @@
   }
   /* 对话栏和事件栏铺满自己那一格，不参与格子算大小：网格会拿几种高度各试量一遍，栏里又按宽度排版，每试一遍上万个元素就全部重排，
      长对话里来一条新消息每帧要二十多毫秒；这样写只排一次，不到一毫秒。 */
-  .shell[data-monitor] :is(.conversation, .eventCard) { position: absolute; inset: 0; min-height: 0; }
+  /* 只管总览这两栏：会话详情里的对话也用 .conversation，它要留在自己的格子里，不然会盖住返回按钮和文件清单。 */
+  .shell[data-monitor] .board > :is(.conversation, .eventCard) { position: absolute; inset: 0; min-height: 0; }
   .shell[data-monitor] .conversation { grid-column: 1 / 2; }
   .shell[data-monitor] .eventCard { grid-column: 2 / 3; }
   .shell[data-monitor] .paneSplit {

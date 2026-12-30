@@ -56,6 +56,24 @@ for (const [width, height] of [[320, 640], [390, 800], [700, 860], [900, 700], [
     }
   }
 }
+// 会话详情：对话不能盖住返回按钮、文件清单和别的栏。总览的布局改动误伤过这一页。
+for (const [width, height] of [[390, 800], [800, 700], [1100, 800], [1440, 900], [1920, 1080]]) {
+  await p.size(width, height)
+  const covered = await p.run(`${tools} page('总览'); await wait(250)
+    must([...document.querySelectorAll('button[aria-expanded]')].find(one => /个会话/.test(one.textContent)), '会话清单').click(); await wait(300)
+    must(document.querySelector('[role=region][aria-label*=会话] button'), '清单里的会话').click(); await wait(350)
+    button('查看会话详情').click(); await wait(350)
+    const talk = must(document.querySelector('[data-monitor-region=detail-talk]'), '详情里的对话')
+    const found = [...document.querySelectorAll('[data-monitor-region=detail] button')].filter(one => {
+      const at = one.getBoundingClientRect(), x = at.left + at.width / 2, y = at.top + at.height / 2
+      return at.width && !talk.contains(one) && talk.contains(document.elementFromPoint(x, y))
+    }).map(one => one.textContent.slice(0, 12))
+    button('← 返回').click(); await wait(250)
+    if (document.querySelector('[data-monitor-region=detail]')) found.push('返回按钮点了没用')
+    return found`)
+  await p.wait(100)
+  if (covered.length) wrong.push(`${width}×${height} 会话详情：对话盖住了「${covered.join('、')}」`)
+}
 await p.size(1440, 900)
 await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
 // 跟着滚动条走的遮罩也算在 getAnimations 里，它没有时长，不算在播。
@@ -66,6 +84,6 @@ const moving = await p.run(`${tools} page('总览'); await wait(200); let most =
 if (moving[0] || moving[1]) wrong.push(`减少动态效果时还有 ${moving[0]} 段在播，影子 ${moving[1]}`)
 wrong.push(...p.errors)
 await p.close()
-console.log(wrong.length ? '没过：\n' + wrong.join('\n') : '6 种窗口大小、日间夜间、4 个页面都没有溢出和残影；减少动态效果时什么都不播；没有报错')
+console.log(wrong.length ? '没过：\n' + wrong.join('\n') : '6 种窗口大小、日间夜间、4 个页面都没有溢出和残影；会话详情没有盖住别的栏；减少动态效果时什么都不播；没有报错')
 writeFileSync(join(out, '帧率.json'), JSON.stringify({ ...report, 没过: wrong }, null, 1))
 if (wrong.length) process.exitCode = 1

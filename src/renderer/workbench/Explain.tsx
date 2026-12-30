@@ -121,8 +121,9 @@ export function useExplain(key: string | undefined, build: (conversations: Monit
   const open = !!current && current.request.cwd === entry?.request.cwd && (!changed || current.request.kind === 'activity')
   const resultState = entry?.state === 'done' && !entry.ok ? entry.reason : entry?.state
   return { open, toggle: (event: MouseEvent<HTMLElement>) => {
+    // 上一次的影子还没播完又点，先拿走，不叠两份。
+    for (const result of event.currentTarget.parentElement!.querySelectorAll<HTMLElement>(`:scope > .${css.explainResult}`)) { if (result.inert) result.remove(); else if (open) leave(result, 'fold') }
     if (!open) { ask(); return }
-    for (const result of event.currentTarget.parentElement!.querySelectorAll<HTMLElement>(`:scope > .${css.explainResult}`)) leave(result, 'fold')
     setOpened(undefined)
   }, panel: open && entry ? <>
     <Result key={resultState === 'project' ? entry.signature : resultState} entry={entry} retry={ask} retryAllowed={() => explainer.ask(key, entry.request, entry.signature)} explainer={explainer} t={t} />

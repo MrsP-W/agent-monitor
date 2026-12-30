@@ -485,7 +485,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
           aria-pressed={filter === card.agent} label={card.label} now={now} onClick={() => onFilter(filter === card.agent ? 'all' : card.agent)}>
           <span className={css.usageCardHead}>
             <span className={css.usageTag}><i className={css.agentMark} aria-hidden="true" />{card.name}</span>
-            <span key={running[card.agent]} data-tick="" className={css.usageRun} data-on={running[card.agent] > 0 ? '' : undefined}>{t('monitor.summary.running', { n: running[card.agent] })}</span>
+            <span className={css.usageRun} data-on={running[card.agent] > 0 ? '' : undefined}><span key={running[card.agent]} data-tick="">{t('monitor.summary.running', { n: running[card.agent] })}</span></span>
           </span>
           {card.rows.map(({ slot, window, note, warning, remaining }) => <Fragment key={slot.key}>
             <span className={css.usageQuota} data-window={slot.key} data-level={slot.state === 'live' ? slot.level : undefined}>

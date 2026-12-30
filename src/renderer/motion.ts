@@ -35,7 +35,7 @@ let queued: (() => void)[] | undefined
 function later(act: () => void) {
   if (queued) { queued.push(act); return }
   const all = queued = [act]
-  queueMicrotask(() => { queued = undefined; for (const one of all) one() })
+  queueMicrotask(() => { queued = undefined; if (canMove()) for (const one of all) one() })
 }
 
 type Look = 'menu' | 'sheet' | 'veil' | 'fold'
@@ -126,11 +126,11 @@ export function useLinger(open: boolean) {
   const [linger, setLinger] = useState(open)
   if (open && !linger) setLinger(true)
   useLayoutEffect(() => {
-    if (open) return
+    if (open || !linger) return
     if (!canMove()) { setLinger(false); return }
     const timer = setTimeout(() => setLinger(false), motion.appear)
     return () => clearTimeout(timer)
-  }, [open])
+  }, [open, linger])
   return open || linger
 }
 
