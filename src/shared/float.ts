@@ -21,6 +21,6 @@ export interface FloatBridge {
   drag(phase: 'start' | 'move' | 'end'): void
   /** 点图标打开那一家；waiting 是点 Claude 角上的红点。 */
   press(item: FloatApp | 'waiting'): void
-  /** 右键，在图标上就带上是哪一家。 */
+  /** 右键，或点 Codex、Antigravity 角上的数字：列出手上的活。在图标上就带上是哪一家。 */
   menu(item?: FloatApp): void
 }

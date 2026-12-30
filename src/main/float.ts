@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { BrowserWindow, dialog, ipcMain, Menu, screen } from 'electron'
 import type { FloatApp, FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
-import { floatRuns, FloatWorkReader } from './float-work.ts'
+import { type FloatJob, floatRuns, FloatWorkReader } from './float-work.ts'
 
 /** 玻璃条的大小；窗口比它大一圈，信封和影子画在外圈。 */
 const BAR = { width: 76, height: 236, radius: 27 }
@@ -39,6 +39,10 @@ export const jobMinutes = (startedAt: number, now: number) => {
   const minutes = Math.floor(Math.max(0, now - startedAt) / 60_000)
   return minutes < 1 ? '刚开始' : minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`
 }
+
+/** 菜单里一件活写成一行；& 在系统菜单里要写两个才显示。 */
+export const jobLabel = ({ title, project, startedAt }: FloatJob, now: number) =>
+  [title, project, jobMinutes(startedAt, now)].filter(Boolean).join(' · ').replaceAll('&', '&&')
 
 export interface FloatHost {
   home: string
@@ -224,7 +228,7 @@ export class FloatBar {
     if (item === 'claude') {
       if (this.waiting) rows.push({ label: `处理等你的 ${this.waiting} 件事`, click: () => { if (this.window) this.host.openWaiting(this.window) } })
     } else if (item) rows.push({ label: jobs.length ? `${helperNames[item]} 正在做 ${jobs.length} 件` : `${helperNames[item]} 手上没有活`, enabled: false },
-      ...jobs.map(job => ({ label: `${job.title.replaceAll('&', '&&')} · ${jobMinutes(job.startedAt, Date.now())}`, enabled: false })))
+      ...jobs.map(job => ({ label: jobLabel(job, Date.now()), enabled: false })))
     if (rows.length) rows.push({ type: 'separator' })
     this.popup(Menu.buildFromTemplate([...rows, { label: '打开监控台', click: this.host.openMonitor }, { label: '隐藏浮标', click: this.host.hide }]))
   }

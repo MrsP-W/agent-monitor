@@ -15,21 +15,21 @@ let view: FloatView | undefined
 const outgoing = new Map<number, Promise<void>>()
 let round = 0
 
-function badge(element: HTMLElement, count: number, least: number) {
+function badge(element: HTMLElement, count: number) {
   const mark = element.querySelector<HTMLElement>('b')!
   if (count) mark.textContent = count > 99 ? '99+' : String(count)
-  mark.classList.toggle('on', count >= least)
+  mark.classList.toggle('on', count > 0)
 }
 function paint() {
   if (!view) return
   for (const name of helpers) {
     const count = view.work[name].filter(id => !outgoing.has(id)).length, element = icon(name)
     element.classList.toggle('busy', count > 0)
-    // 系统设成减少动态效果时图标不呼吸，一件也写上数。
-    badge(element, count, calm.matches ? 1 : 2)
-    element.title = count ? `打开 ${names[name]}（正在做 ${count} 件，右键看是哪些）` : `打开 ${names[name]}`
+    badge(element, count)
+    element.title = `打开 ${names[name]}`
+    element.querySelector('b')!.title = `正在做 ${count} 件，点开看是哪些`
   }
-  badge(icon('claude'), view.waiting, 1)
+  badge(icon('claude'), view.waiting)
   icon('claude').title = '打开 Claude'
   icon('claude').querySelector('b')!.title = `${view.waiting} 件事等你处理`
 }
@@ -93,7 +93,7 @@ bridge.onView(value => {
 })
 
 // 整个窗口平时让点击穿过去，鼠标到了玻璃条上才接住。
-let inside = false, held: { x: number; y: number; moved: boolean; item: FloatApp | 'waiting' | undefined } | undefined
+let inside = false, held: { x: number; y: number; moved: boolean; item: FloatApp | undefined; mark: boolean } | undefined
 const setInside = (value: boolean) => { if (value !== inside) bridge.over(inside = value) }
 const itemOf = (event: MouseEvent) => (event.target as Element).closest<HTMLElement>('[data-item]')?.dataset.item as FloatApp | undefined
 const onBar = (event: MouseEvent) => {
@@ -104,9 +104,9 @@ addEventListener('mousemove', event => { if (!held) setInside(onBar(event)) })
 document.addEventListener('mouseleave', () => { if (!held) setInside(false) })
 bar.addEventListener('pointerdown', event => {
   if (event.button !== 0 || event.ctrlKey) return
-  // 红点正在收起时点到它，不当成点 Claude。
-  const red = (event.target as Element).closest('[data-item="claude"] b')
-  held = { x: event.screenX, y: event.screenY, moved: false, item: red ? red.classList.contains('on') ? 'waiting' : undefined : itemOf(event) }
+  // 数字正在收起时点到它，不当成点图标。
+  const mark = (event.target as Element).closest('b')
+  held = { x: event.screenX, y: event.screenY, moved: false, item: mark && !mark.classList.contains('on') ? undefined : itemOf(event), mark: mark !== null }
   bar.setPointerCapture(event.pointerId)
   bridge.drag('start')
 })
@@ -120,7 +120,9 @@ bar.addEventListener('pointerup', event => {
   const was = held
   held = undefined
   if (was?.moved) bridge.drag('end')
-  else if (was?.item) bridge.press(was.item)
+  else if (was?.item && !was.mark) bridge.press(was.item)
+  else if (was?.item === 'claude') bridge.press('waiting')
+  else if (was?.item) bridge.menu(was.item)
   setInside(onBar(event))
 })
 bar.addEventListener('pointercancel', () => { if (held?.moved) bridge.drag('end'); held = undefined })

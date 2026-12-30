@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { uptime } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
 
 const DAY_MS = 86_400_000
@@ -15,7 +15,7 @@ const kinds: Record<string, string> = {
 export const floatRuns = (home: string) => join(home, 'agent-tools', 'runs')
 export const floatSupported = (home: string) => existsSync(floatRuns(home))
 
-export interface FloatJob { helper: FloatHelper; title: string; startedAt: number }
+export interface FloatJob { helper: FloatHelper; title: string; project: string; startedAt: number }
 type Running = FloatJob & { id: number; pid: number }
 
 const alive = (pid: number) => {
@@ -31,6 +31,9 @@ async function titleOf(dir: string, script: string) {
   const chars = Array.from((line ?? kinds[script] ?? '一件活').replace(/\p{Cc}/gu, ''))
   return chars.length > 24 ? chars.slice(0, 23).join('') + '…' : chars.join('')
 }
+
+/** 活在哪个项目里做：工作树算它所属的项目。 */
+export const projectOf = (dir: unknown) => typeof dir === 'string' ? basename(dir.split(/\/(?:\.burn-wt|\.claude\/worktrees)(?:\/|$)/u, 1)[0]!).replace(/\p{Cc}/gu, '') : ''
 
 /** 从派活脚本的运行记录看谁手上有活：建了目录是派出去，写了 exit 是交回来。 */
 export class FloatWorkReader {
@@ -105,9 +108,9 @@ export class FloatWorkReader {
 
   private async read(dir: string, script: string): Promise<Running | undefined> {
     try {
-      const { pid, startedAt } = JSON.parse(await readFile(join(dir, 'dispatch.json'), 'utf8')) as Record<string, unknown>
+      const { pid, startedAt, dir: at } = JSON.parse(await readFile(join(dir, 'dispatch.json'), 'utf8')) as Record<string, unknown>
       if (!Number.isSafeInteger(pid) || (pid as number) <= 1 || typeof startedAt !== 'number') return
-      return { id: ++this.count, helper: script.startsWith('codex-') ? 'codex' : 'antigravity', title: await titleOf(dir, script), pid: pid as number, startedAt: startedAt * 1000 }
+      return { id: ++this.count, helper: script.startsWith('codex-') ? 'codex' : 'antigravity', title: await titleOf(dir, script), project: projectOf(at), pid: pid as number, startedAt: startedAt * 1000 }
     } catch { return }
   }
 }

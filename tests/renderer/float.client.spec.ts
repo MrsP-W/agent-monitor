@@ -46,6 +46,23 @@ it('点图标打开那一家，点红点去处理；红点正在收起时点到�
   expect(press).toHaveBeenCalledTimes(3)
 })
 
+it('做一件也写数；点数字列出手上的活，点图标还是打开应用；数字正在收起时点到它没反应', () => {
+  for (const name of ['codex', 'antigravity'] as const) {
+    vi.clearAllMocks()
+    const mark = icon(name).querySelector('b')!
+    show({ ...idle, work: { ...idle.work, [name]: [1] } })
+    expect([mark.textContent, mark.classList.contains('on')]).toEqual(['1', true])
+    click(mark)
+    expect(menu.mock.calls).toEqual([[name]])
+    expect(press).not.toHaveBeenCalled()
+    click(icon(name).firstElementChild!)
+    expect(press.mock.calls).toEqual([[name]])
+    show(idle)
+    click(mark)
+    expect([menu.mock.calls.length, press.mock.calls.length]).toEqual([1, 1])
+  }
+})
+
 it('拖动以后松手不打开应用；右键带上是哪一家', () => {
   const tile = icon('codex').firstElementChild!
   point(tile, 'pointerdown'); point(tile, 'pointermove', 40); point(tile, 'pointerup', 40)
@@ -55,7 +72,7 @@ it('拖动以后松手不打开应用；右键带上是哪一家', () => {
   expect(menu).toHaveBeenLastCalledWith('codex')
 })
 
-it('开着时打开「减少动态效果」：排队的信不再飞，一件活也马上写上数', async () => {
+it('开着时打开「减少动态效果」：排队的信不再飞，数字马上写对', async () => {
   vi.useFakeTimers()
   try {
     const letters = [1, 2].map(id => ({ id, to: 'codex' as const, back: false }))
