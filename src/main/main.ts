@@ -66,6 +66,8 @@ let quitting = false
 let leaving = false
 /** 恢复备份以后自己重开，不再问要不要退出。 */
 let restarting = false
+/** 正在核对要恢复的那份备份。这时到点的回复先不发，卡片还在。 */
+let checking = false
 /** 立项、草稿这些记录能不能读：每次打开先做完备份和恢复。恢复到一半停住时是 false，这次打开就都不碰。 */
 const records = Promise.withResolvers<boolean>()
 let readable = false, halted = false
@@ -147,7 +149,7 @@ ipcMain.handle('monitor:autoloop', (event, refresh: unknown, subscribed: unknown
   return refresh === true ? autoloop.refresh() : autoloop.current()
 })
 ipcMain.handle('monitor:autoloop-answer', (event, id: unknown, choice: unknown, text: unknown, serviceId: unknown, version: unknown, digest: unknown) =>
-  allowed(event) ? autoloop.answer(id, choice, text, serviceId, version, digest) : { ok: false, reason: 'unavailable' } as const)
+  allowed(event) && !checking && !restarting ? autoloop.answer(id, choice, text, serviceId, version, digest) : { ok: false, reason: 'unavailable' } as const)
 
 const roles = new Roles(homedir(), () => settings.disabled, controller => quitting ? Promise.resolve(undefined) : runAgy(chatCli, ['models'], controller))
 const dailyPlans = new DailyPlans(homedir(), chatCli, () => settings.disabled.includes('antigravity'))
@@ -298,7 +300,8 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
     if (action !== 'project-restore' || args.length !== 2 || typeof id !== 'string' || id.length > 100) return { state: 'failed' }
     const names = busy()
     if (names.length) return { state: 'blocked', why: names.join('、') + '还有活在干，先去停下再恢复。' }
-    const result = await backup.request(id)
+    checking = true
+    const result = await backup.request(id).finally(() => { checking = false })
     if (result.state === 'ok') {
       restarting = true
       setImmediate(() => { app.relaunch(); app.quit() })
@@ -375,7 +378,7 @@ ipcMain.handle('monitor:chat-state', (event, ...args: unknown[]) => {
 })
 ipcMain.handle('monitor:chat-send', (event, ...args: unknown[]) => {
   if (!allowed(event) || args.length !== 1) return { ok: false, error: 'invalid' }
-  return quitting ? { ok: false, error: 'quitting' } : chat.send(args[0])
+  return quitting || checking || restarting ? { ok: false, error: 'quitting' } : chat.send(args[0])
 })
 const listingHealth = () => {
   const listing = monitor?.windowListing

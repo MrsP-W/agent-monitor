@@ -56,7 +56,7 @@ interface Saved extends Omit<CommitteeCase, 'merger' | 'views'> {
   lastAttempt?: number
   /** 上次是读数说还有额度才试的。仍用完就半小时后再试：读数不含单个模型的上限。 */
   trusted?: true
-  /** 因为退出停下的，下次打开自己接着做。从备份取回的、没做成的没有这个标记，等他点继续。 */
+  /** 在这台电脑上开的工，因为退出停下时下次打开自己接着做。从备份取回的、没做成的、旧版留下的没有这个标记，等他点继续。 */
   auto?: true
   /** 当前等待轮次标记与进入等待的时间，用于各入口统一按等得最久排序。 */
   waitingRound?: string
@@ -367,7 +367,7 @@ export class Committee {
         const item: Saved = JSON.parse(await readFile(join(this.options.store, entry.name, 'case.json'), 'utf8'))
         if (!restored(item, entry.name)) { this.unread.add(entry.name); continue }
         // 存不下时先用着，原来那份还在，下次打开再改。
-        if (interrupted(item, true)) { syncWaiting(item, this.now()); await this.save(item).catch(() => {}) }
+        if (interrupted(item, item.auto === true)) { syncWaiting(item, this.now()); await this.save(item).catch(() => {}) }
         this.items.set(item.id, item)
       } catch (error) {
         // 一份损坏的记录应留在原处，其他立项仍可继续。只有文件夹、没有记录的，是新建时没建完，不算坏。
@@ -617,7 +617,9 @@ export class Committee {
   /** again 是换一轮重新做，不等正在跑的那一轮。 */
   private async publish(item: Saved, before?: Saved, again = false) {
     if (!running(item) && item.stage !== 'waiting' && !item.revising) { delete item.lastAttempt; delete item.trusted }
-    if (!halted(item)) delete item.auto
+    // 开工时就写下来，停在哪一刻都分得清是不是自己的。
+    if (running(item) || item.revising || item.stage === 'building' && !item.build!.broken) item.auto = true
+    else if (!halted(item)) delete item.auto
     const working = running(item) || item.revising === true && !item.reviseWaiting, starting = working && !this.closed && (again || before?.stage !== item.stage || !this.jobs.has(item.id))
     // 页面上写「已用几分钟」，从这一步开始算起，停着的不算。
     if (starting && item.stage === 'scoping') await this.describe(item)

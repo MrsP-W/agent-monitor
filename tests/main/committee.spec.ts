@@ -892,6 +892,28 @@ it('改完了却存不下：不再写着正在修改，原来那版和意见都�
   await wait(id, item => item.proposal, start())
 })
 
+it.each(['meeting', 'revising', 'building'])('旧版恢复完刚换上去就断电，升级后重开：认不出是不是自己开的工，停住等他点（%s）', async kind => {
+  const { c, wait, store, home, start, calls } = await fixture()
+  const id = (await c.begin('测试', []))!
+  await wait(id, 'ready')
+  await c.shutdown()
+  const path = join(store, id, 'case.json'), item = JSON.parse(await readFile(path, 'utf8')), dir = join(home, '项目')
+  const before = (await readFile(join(home, '调用'), 'utf8')).length
+  const { proposal, ...rest } = item
+  await writeFile(path, JSON.stringify(kind === 'meeting' ? { ...rest, stage: 'meeting', seats: item.seats.map((seat: object) => ({ ...seat, state: 'reading' })), reports: {} }
+    : kind === 'revising' ? { ...item, revising: true, revision: '改一' }
+    : { ...item, stage: 'building', approved: { at: 1, name: '项目', dir, release: 'ask' }, build: { done: 0 } }))
+  const next = start()
+  const shown = await wait(id, x => x.paused || x.reviseFailed || x.build?.broken, next)
+  await next.tick()
+  expect(next.waiting()).toHaveLength(1)
+  expect(next.working()).toEqual([])
+  expect((await readFile(join(home, '调用'), 'utf8')).length).toBe(before)
+  await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(shown.reviseKept).toBe(kind === 'revising' ? '改一' : undefined)
+  expect(await calls('整理问题')).toHaveLength(1)
+})
+
 it('备份里写着认不得的步骤，也停住等他点', async () => {
   const { c, wait, store, home, start } = await fixture({ 整理问题: '额度报错' })
   const id = (await c.begin('测试', []))!
@@ -1074,7 +1096,7 @@ it('批准落盘后目录被抢占，继续也不接管；移走冲突后完成�
   })
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
   expect((await broken()).build).toEqual({ done: 0, broken: 'occupied' })
-  expect(initial).toMatchObject({ stage: 'building', approved: { dir, name }, build: { done: 0 } })
+  expect(initial).toMatchObject({ auto: true, stage: 'building', approved: { dir, name }, build: { done: 0 } })
   expect(await c.resume(id)).toBe(true)
   expect((await broken()).build).toEqual({ done: 0, broken: 'occupied' })
   expect(await readdir(dir)).toEqual([])
@@ -1170,6 +1192,8 @@ it('创建中退出，重启后不用他点，自己从断点接着建，重做�
   const previous = await readFile(list, 'utf8')
   expect(previous).toBe(table + '| 资料册 | 整理 \\| 资料 按 \\*类型\\* 查找 |\n')
   saved.build = { done: 1 }
+  // 开工时就会写下的。
+  saved.auto = true
   await writeFile(path, JSON.stringify(saved))
   const next = start()
   await wait(id, 'started', next)
