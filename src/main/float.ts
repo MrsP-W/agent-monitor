@@ -40,12 +40,12 @@ export const jobMinutes = (startedAt: number, now: number) => {
   return minutes < 1 ? '刚开始' : minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`
 }
 
-/** 菜单里一件活写成一行；& 在系统菜单里要写两个才显示。 */
-export const jobLabels = (jobs: FloatJob[], now: number) => jobs.map(job => {
+/** 菜单里一件活写成一行，点了打开监控台；不能点的行系统会画成灰字，看不清。& 在系统菜单里要写两个才显示。 */
+export const jobRows = (jobs: FloatJob[], now: number, click: () => void) => jobs.map(job => {
   const { title, project, tree, startedAt } = job
   const twin = jobs.some(other => other !== job && other.title === title && other.project === project)
   // 同一个项目里两件同名的，再写上工作树才分得清。
-  return [title, project, twin && tree, jobMinutes(startedAt, now)].filter(Boolean).join(' · ').replaceAll('&', '&&')
+  return { label: [title, project, twin && tree, jobMinutes(startedAt, now)].filter(Boolean).join(' · ').replaceAll('&', '&&'), click }
 })
 
 export interface FloatHost {
@@ -234,7 +234,7 @@ export class FloatBar {
     if (item === 'claude') {
       if (this.waiting) rows.push({ label: `处理等你的 ${this.waiting} 件事`, click: () => { if (this.window) this.host.openWaiting(this.window) } })
     } else if (item) rows.push({ label: jobs.length ? `${helperNames[item]} 正在做 ${jobs.length} 件` : `${helperNames[item]} 手上没有活`, enabled: false },
-      ...jobLabels(jobs, Date.now()).map(label => ({ label, enabled: false })))
+      ...jobRows(jobs, Date.now(), this.host.openMonitor))
     if (rows.length) rows.push({ type: 'separator' })
     this.popup(Menu.buildFromTemplate([...rows, { label: '打开监控台', click: this.host.openMonitor }, { label: '隐藏浮标', click: this.host.hide }]))
   }

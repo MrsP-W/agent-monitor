@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { FloatWorkReader, floatSupported, whereOf } from '../../src/main/float-work.ts'
-import { clampFloat, jobLabels, jobMinutes, roomBeside, startOfFloat } from '../../src/main/float.ts'
+import { clampFloat, jobMinutes, jobRows, roomBeside, startOfFloat } from '../../src/main/float.ts'
 
 vi.mock('electron', () => ({ BrowserWindow: class {}, ipcMain: {}, Menu: {}, screen: {} }))
 
@@ -170,8 +170,10 @@ it('活写明在哪个项目，工作树算所属的项目；老记录没写就�
   expect(['/a/小铺', '/a/小铺/.burn-wt/x', '/a/小铺/.claude/worktrees/x/src', '/u/committee/1f/work', undefined].map(whereOf)).toEqual(
     [{ project: '小铺', tree: '' }, { project: '小铺', tree: 'x' }, { project: '小铺', tree: 'x' }, { project: '立项评估', tree: '' }, { project: '', tree: '' }])
   const job = { helper: 'codex' as const, title: '代码审查', project: 'A&B', tree: 'x', startedAt: 0 }
-  expect(jobLabels([job], 180_000)).toEqual(['代码审查 · A&&B · 3 分钟'])
-  expect(jobLabels([job, { ...job, tree: 'y' }, { ...job, project: '' }], 0)).toEqual(['代码审查 · A&&B · x · 刚开始', '代码审查 · A&&B · y · 刚开始', '代码审查 · 刚开始'])
+  const open = () => {}, labels = (jobs: typeof job[]) => jobRows(jobs, 0, open).map(row => row.label)
+  // 没有 enabled: false，系统才画成深色字。
+  expect(jobRows([job], 180_000, open)).toEqual([{ label: '代码审查 · A&&B · 3 分钟', click: open }])
+  expect(labels([job, { ...job, tree: 'y' }, { ...job, project: '' }])).toEqual(['代码审查 · A&&B · x · 刚开始', '代码审查 · A&&B · y · 刚开始', '代码审查 · 刚开始'])
 })
 
 it('浮标整条留在屏幕里，贴边时信封只走里侧', () => {
