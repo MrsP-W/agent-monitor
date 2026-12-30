@@ -7,7 +7,7 @@ export const HOLD_MS = 5_000
 export interface Held { label: string; at: number }
 
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
-/** 换页、收起卡片都不影响，所以记在组件外面。窗口真的关掉了就不发，那件事还在等他。 */
+/** 换页、收起卡片都不影响，所以记在组件外面。窗口收进菜单栏也照发，退出监控台才不发，那件事还在等他。 */
 let held: ReadonlyMap<string, Held> = new Map()
 const listeners = new Set<() => void>()
 function change(key: string, value?: Held) {

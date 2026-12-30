@@ -1,4 +1,5 @@
-import { lstat, open, readdir, readFile, realpath } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, lstat, open, readdir, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Criterion, Proof } from '../shared/acceptance.ts'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
@@ -162,7 +163,7 @@ function quietStandards(book: Record<string, Task>, log: GroupMessage[]) {
   }
 }
 
-interface Case { stage: string; research?: unknown; lookup?: unknown; lastAttempt?: number; trusted?: true; seats?: unknown; paused?: boolean; trouble?: boolean; revising?: boolean; revision?: string; reviseKept?: string; reviseFailed?: boolean; build?: { broken?: string; done?: number } }
+interface Case { stage: string; auto?: true; resume?: 'scoping'; reviseWaiting?: unknown; questions?: unknown; research?: unknown; lookup?: unknown; lastAttempt?: number; trusted?: true; seats?: unknown; paused?: boolean; trouble?: boolean; revising?: boolean; revision?: string; reviseKept?: string; reviseFailed?: boolean; build?: { broken?: string; done?: number } }
 function quietCase(item: Case) {
   // 取回的对话不能自己去读。让它和中断的评估一样，等他点继续。
   if (item.stage === 'researching') {
@@ -173,15 +174,20 @@ function quietCase(item: Case) {
       item.research.why = 'stopped'
     }
   }
+  // 旧版没有问题要答时也停在 asking，载入后会自己往下走，先换成现在的写法再停。
+  if (item.stage === 'asking' && Array.isArray(item.questions) && !item.questions.length) item.stage = record(item.research) && item.research.state === 'draft' ? 'confirming' : 'scoping'
+  delete item.auto
   // 等额度的、做到一半的，载入后都会自己接着做。取回来的是旧进度，都停住，等他点继续。
   if (item.stage === 'waiting' || item.stage === 'short') {
-    item.stage = Array.isArray(item.seats) && item.seats.length ? 'meeting' : 'preparing'
+    item.stage = Array.isArray(item.seats) && item.seats.length ? 'meeting' : item.resume ?? 'preparing'
+    delete item.resume
     delete item.lastAttempt
     delete item.trusted
   }
   if (item.stage === 'preparing' || item.stage === 'scoping' || item.stage === 'meeting') item.paused = item.trouble = true
   if (item.revising) {
     delete item.revising
+    delete item.reviseWaiting
     if (item.revision !== undefined) item.reviseKept = item.revision
     delete item.revision
     item.reviseFailed = true
@@ -235,7 +241,12 @@ export async function quietDown(root: string, live: string) {
     const log = await messages([root, live], name.replace(/\.acceptance\.json$/u, '.jsonl'))
     await change<Record<string, Task>>(join(dir, name), value => record(value) && Object.values(value).every(task => record(task) && Array.isArray(task.items) && task.items.every(record)), book => quietStandards(book, log))
   }
-  for (const name of await readdir(join(root, 'committee')).catch(() => [])) await change<Case>(join(root, 'committee', name, 'case.json'), record, quietCase)
+  for (const name of await readdir(join(root, 'committee')).catch(() => [])) {
+    const path = join(root, 'committee', name, 'case.json')
+    // 一时读不到的不能当没有：换上去以后又读得到，就会自己开工。
+    await access(path, constants.R_OK).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error })
+    await change<Case>(path, record, quietCase)
+  }
   // 整份恢复不换上线记录，走到这里的都是单独取回的。
   for (const name of await readdir(join(root, 'projects')).catch(() => [])) {
     const path = join(root, 'projects', name, 'releases.json')

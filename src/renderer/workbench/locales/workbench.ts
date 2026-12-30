@@ -559,6 +559,8 @@ export const zh = {
   'dispatch.committee.handoff.goneNote': '想重做，点「改立项书」重新批准，会新建一个文件夹。不要了，点「改立项书」后搁置，再点「删除」。',
   'dispatch.committee.reopened': '项目文档还在。改好后重新批准，就会更新文档。',
   'dispatch.committee.revising': '正在按你的意见修改立项书',
+  'dispatch.committee.reviseWaiting': '等 {agent} 的额度恢复后，自动按你的意见接着改',
+  'dispatch.committee.reviseStay': '不等了，先用这一版',
   'dispatch.committee.reviseFailed': '本次修改未完成，立项书仍为上一版。修改意见已保留，可点「提出修改」重新提交。',
   'dispatch.committee.shelve': '搁置',
   'dispatch.committee.needReviewModel': '请选择支持审查的模型',

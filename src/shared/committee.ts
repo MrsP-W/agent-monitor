@@ -230,7 +230,7 @@ export interface CommitteeCase {
   idea: string
   at: number
   /**
-   * preparing 正在想要问什么；asking 等他答追问；scoping 按回答起草要查的问题；confirming 等他确认查什么、怎么查；researching 调研或等空位开评；short 有一家额度用完，等他选；waiting 等那家恢复；meeting 开会中；
+   * preparing 正在想要问什么；asking 等他答追问；scoping 按回答起草要查的问题；confirming 等他确认查什么、怎么查；researching 调研或等空位开评；waiting 有额度用完的，等它恢复；meeting 开会中；
    * ready 立项书好了；shelved 先放着；building 正在建文件夹、写文档；started 文档写好了，交给 Claude 的情况看 approved.handoff。
    */
   stage: 'preparing' | 'asking' | 'scoping' | 'confirming' | 'researching' | 'waiting' | 'meeting' | 'ready' | 'shelved' | 'building' | 'started'
@@ -270,6 +270,8 @@ export interface CommitteeCase {
   proposal?: Proposal
   /** 正在按他说的改。 */
   revising?: true
+  /** 改到一半，能改的几家额度都用完了：等哪几家，恢复了自己接着改。 */
+  reviseWaiting?: CommitteeAgent[]
   /** 上一次没改成：原来那一版还在。 */
   reviseFailed?: true
   /** 修改失败时保留原话，方便再次提交。 */
@@ -342,14 +344,15 @@ export function schedule(proposal: Proposal, picks: CommitteeCase['picks']) {
 
 /** 没额度的那几家意见都交了，只差汇总：不是少一家评估，是换一家汇总。 */
 export const onlyMerge = ({ seats }: Pick<CommitteeCase, 'seats'>, missing: readonly CommitteeAgent[]): boolean => missing.every(agent => seats.find(seat => seat.agent === agent)?.state === 'done')
-export function canGoWithout(item: Pick<CommitteeCase, 'stage' | 'missing' | 'merger' | 'seats'>): boolean {
+export function canGoWithout(item: Pick<CommitteeCase, 'stage' | 'missing' | 'merger' | 'seats'>, off: readonly string[] = []): boolean {
   const { stage, missing, seats, merger } = item
   if (stage !== 'waiting' || !missing?.length) return false
   // 已交回的意见仍然有效，但还要有一家能汇总。
   if (missing.includes('codex') && (merger === 'codex' || missing.includes('claude'))) return false
+  if (off.includes(missing.includes('claude') ? 'codex' : merger)) return false
   return committeeAgents.filter(agent => {
     const seat = seats.find(s => s.agent === agent)
-    return seat?.state === 'done' || (seat?.state !== 'absent' && !missing.includes(agent))
+    return seat?.state === 'done' || (seat?.state !== 'absent' && !missing.includes(agent) && !off.includes(agent))
   }).length >= 2
 }
 

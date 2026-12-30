@@ -200,7 +200,8 @@ function showCases() {
 let dailyWaits = false
 async function dailyNeed() {
   const need = await dailyPlans.need()
-  if (dailyWaits !== (need === true)) { dailyWaits = need === true; showCases() }
+  // 偶尔一次没问到不算没有，和左上角一样。
+  if (need !== null && dailyWaits !== need) { dailyWaits = need; showCases() }
   return need
 }
 const reminders = new Reminders({

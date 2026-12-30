@@ -13,6 +13,8 @@ export function HeldLine({ held, id, t, onBack }: { held: Held; id: string; t: W
     const timer = setInterval(() => setSeconds(left()), 250)
     return () => clearInterval(timer)
   }, [held])
+  // 选项多、补充长时，撤回可能在看不见的地方。
+  useEffect(() => { button.current?.scrollIntoView?.({ block: 'nearest' }) }, [])
   // 刚按过的按钮收走了，焦点接到「撤回」上；他已经在别处操作的不抢。
   useEffect(() => {
     const now = document.activeElement

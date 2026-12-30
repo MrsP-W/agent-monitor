@@ -77,3 +77,15 @@ it('标错「不用处理」能撤销，连着点的几件一起回来；过了�
   expect(view.queryByRole('button', { name: '撤销' })).toBeNull()
   expect(view.container.querySelector('[data-autoloop-count="1"]')).toBeTruthy()
 })
+
+it('中台请求点错了撤回，写好的说明还在', async () => {
+  const { answer, deck } = await mount([ask])
+  const box = () => deck().getByRole<HTMLInputElement>('textbox')
+  fireEvent.change(box(), { target: { value: '先等等' } })
+  fireEvent.click(deck().getByRole('button', { name: /现在发/u }))
+  expect(deck().getByText(/即将发出/u).textContent).toContain('先等等')
+  fireEvent.click(deck().getByRole('button', { name: '撤回' }))
+  expect(box().value).toBe('先等等')
+  await pass(HOLD_MS * 2)
+  expect(answer).not.toHaveBeenCalled()
+})

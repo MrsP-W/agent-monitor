@@ -53,12 +53,14 @@ export function DispatchPage({
   })
   useEffect(() => {
     if (!openOnce) return
-    if (openOnce === 'cases' ? hasCases : hasDaily) setTab(openOnce)
+    // 要去的那一边还没查到时先记着，查到了再过去。
+    if (!(openOnce === 'cases' ? hasCases : hasDaily)) return
+    setTab(openOnce)
     onOpened?.()
   }, [openOnce, hasCases, hasDaily, onOpened])
   const activeTab: DispatchTab = showTabs ? tab : hasDaily ? 'daily' : 'cases'
   const tabRefs = useRef<Record<DispatchTab, HTMLButtonElement | null>>({ cases: null, daily: null })
-  const switchTab = (next: DispatchTab) => { setTab(next); store(TAB, next) }
+  const switchTab = (next: DispatchTab) => { onOpened?.(); setTab(next); store(TAB, next) }
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     const order: readonly DispatchTab[] = ['cases', 'daily']
     const index = order.indexOf(activeTab)

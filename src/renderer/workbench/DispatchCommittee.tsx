@@ -127,6 +127,7 @@ const trialState = ({ until, enough }: NonNullable<CommitteeCase['trying']>, now
 
 /** 清单里每一份下面那句：现在到哪了。 */
 export function caseLine(item: CommitteeCase, snapshot: CommitteeSnapshot, t: WorkbenchText, now = Date.now()): string {
+  if (item.reviseWaiting) return t('dispatch.committee.reviseWaiting', { agent: names(item.reviseWaiting, t) })
   if (item.revising) return t('dispatch.committee.revising')
   if (item.paused) {
     if (item.stage === 'scoping') return t('dispatch.committee.research.paused')
@@ -227,7 +228,7 @@ export function DispatchCommittee({ bridge, voice, snapshot, t, now, open, list 
     return <ProposalView key={item.id} item={item} proposal={item.proposal} models={snapshot.models} off={off} t={t} now={now}
       onPick={(dispute, option) => void act(bridge.pick(item.id, dispute, option))} onBot={(kind, change) => act(bridge.setBot(item.id, kind, change)).then(ok => ok ? 'ok' : 'failed')}
       foot={focusProblem => <div><Actions key={item.id} item={item} returned={returned} proposal={item.proposal!} off={off} blocked={blocked} now={now} t={t} onProblem={focusProblem} onApprove={() => setConfirming(true)} onTry={how => void act(bridge.tryFirst(item.id, how))}
-        onRevise={text => act(bridge.revise(item.id, text))} onShelve={item.stage === 'ready' ? shelve : undefined} onDrop={item.stage === 'shelved' ? () => drop(true) : undefined} /></div>} />
+        onRevise={text => act(bridge.revise(item.id, text))} onStay={() => void act(bridge.settle(item.id, 'without'))} onShelve={item.stage === 'ready' ? shelve : undefined} onDrop={item.stage === 'shelved' ? () => drop(true) : undefined} /></div>} />
   }
   return <section className={css.chat} data-committee={screen} aria-label={item ? titleOf(item) : t('dispatch.list.new')}>
     <header className={`${css.cHead} ${own.head}`}>
@@ -254,7 +255,7 @@ function Mark({ state }: { state: 'done' | 'doing' | 'todo' | 'broken' }) {
 const stageTags = { preparing: 'live', asking: 'ask', scoping: 'live', confirming: 'ask', researching: 'live', waiting: 'live', meeting: 'live', ready: 'ask', shelved: 'stopped', building: 'live' } as const
 const handoffTags = { ready: ['ask', 'toHand'], sent: ['ask', 'sent'], taken: ['report', 'taken'] } as const
 function CaseTag({ item, now, t }: { item: CommitteeCase; now: number; t: WorkbenchText }) {
-  if (item.revising) return <Tag s="live">{t('dispatch.committee.stage.revising')}</Tag>
+  if (item.revising) return <Tag s="live">{t(item.reviseWaiting ? 'dispatch.committee.stage.waiting' : 'dispatch.committee.stage.revising')}</Tag>
   if (item.paused) return <Tag s="ask">{t('dispatch.committee.stage.paused')}</Tag>
   if (queued(item)) return <Tag s="live">{t('dispatch.committee.stage.queued')}</Tag>
   if (item.trying) { const state = trialState(item.trying, now); return <Tag s={({ on: 'stopped', due: 'ask', enough: 'report' } as const)[state]}>{t(`dispatch.committee.trial.tag.${state}`)}</Tag> }
@@ -592,7 +593,7 @@ function Researching({ item, snapshot, blocked, now, t, onCarryOn }: { item: Com
 /** 从开始评估到立项书写好，通常要几分钟；和 meet.note 里写的一致。 */
 const MEET_MS = [5 * 60_000, 20 * 60_000] as const
 function Quota({ item, snapshot, stop, now, t, onSettle }: { item: CommitteeCase; snapshot: CommitteeSnapshot; stop: string | undefined; now: number; t: WorkbenchText; onSettle: (how: 'without') => void }) {
-  const out = outOf(item, snapshot), without = canGoWithout(item)
+  const out = outOf(item, snapshot), without = canGoWithout(item, snapshot.members.filter(member => member.off).map(member => member.agent))
   const missing = item.missing ?? out.map(member => member.agent), agent = names(missing, t)
   // 已经交回意见的不算缺席，只是要换一家汇总。
   const lack = missing.filter(one => !onlyMerge(item, [one])), swap = onlyMerge(item, missing)
@@ -959,9 +960,9 @@ function TryFirst({ trial, item, now, t }: { trial: Trial | undefined; item: Com
 }
 
 /** 立项书底部：批准、提出修改、搁置。还有没定的时，点批准带他过去。 */
-function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, onApprove, onTry, onRevise, onShelve, onDrop }: {
+function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, onApprove, onTry, onRevise, onStay, onShelve, onDrop }: {
   /** 搁置了的才能删。 */ onDrop: (() => void) | undefined;
-  item: CommitteeCase; /** 放回过几次：变了就重新取一次写着的。 */ returned: number; proposal: Proposal; off: readonly CommitteeAgent[]; blocked: string | undefined; now: number; t: WorkbenchText; onProblem: () => void; onApprove: () => void; onTry: (how: Parameters<CommitteeBridge['tryFirst']>[1]) => void; onRevise: (text: string) => Promise<boolean>; onShelve: (() => void) | undefined
+  item: CommitteeCase; /** 放回过几次：变了就重新取一次写着的。 */ returned: number; proposal: Proposal; off: readonly CommitteeAgent[]; blocked: string | undefined; now: number; t: WorkbenchText; onProblem: () => void; onApprove: () => void; onTry: (how: Parameters<CommitteeBridge['tryFirst']>[1]) => void; onRevise: (text: string) => Promise<boolean>; onStay: () => void; onShelve: (() => void) | undefined
 }) {
   const [{ revising: editing, revise: text = item.reviseKept ?? '' }, setDraft] = useState(() => unsentOf(item.id)), back = useRef(editing), [sending, setSending] = useState(false), whyId = useId(), longId = useId(), entry = useRef<HTMLButtonElement>(null)
   // 放回来的那一框不抢焦点。
@@ -981,6 +982,7 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
     // 交的时候换过页又接着写的，留着。
     if (ok && (unsentOf(item.id).revise ?? said).trim() === said) write({ revise: undefined, revising: false }, true)
   }
+  if (item.reviseWaiting) return <div className={own.foot}><p className={own.dim} role="status">{t('dispatch.committee.reviseWaiting', { agent: names(item.reviseWaiting, t) })}</p><button type="button" className={css.btn} onClick={onStay}>{t('dispatch.committee.reviseStay')}</button></div>
   if (item.revising) return <div className={own.foot}><p className={own.dim} role="status">{t('dispatch.committee.revising')}</p>{item.since !== undefined && <span className={own.dim}>{t('dispatch.committee.spent', { span: spanText(now - item.since, t) })}</span>}</div>
   if (dropping && onDrop) return <DropAsk box={dropBox} shown={dropShown} saved t={t} onDrop={onDrop} onClose={keep} />
   if (editing) return <form className={own.foot} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); close() } }}

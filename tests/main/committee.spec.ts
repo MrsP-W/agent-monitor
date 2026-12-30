@@ -822,30 +822,93 @@ it('事件开头的额度字样不会掩盖后面的普通失败', async () => {
   expect((await calls('独立评估')).filter(row => row.agent === 'codex-worker')).toHaveLength(2)
 })
 
-it('修改途中 Claude 额度用完自动交给 Codex。两家都用完时保留原话，重启后重新提交清掉', async () => {
-  const { c, wait, config, calls, start } = await fixture({ 修改立项书claude: '额度报错' })
+it('修改途中 Claude 额度用完自动交给 Codex。两家都用完就等，恢复了按原话接着改，重启也一样；不等了就用现在这一版', async () => {
+  const { c, wait, config, calls, start, state, notify } = await fixture({ 修改立项书claude: '额度报错' })
   const id = (await c.begin('测试', []))!
   await wait(id, 'ready')
   expect(await c.revise(id, '先修改范围')).toBe(true)
   const second = await wait(id, item => item.proposal?.version === 2)
   expect((await calls('修改立项书')).map(row => row.agent)).toEqual(['claude', 'codex-worker'])
   expect((await calls('修改立项书'))[1].task).toContain('先修改范围')
-  await config({ 修改立项书claude: '额度报错', '修改立项书codex-worker': '用完' })
+  const none = { 修改立项书claude: '额度报错', '修改立项书codex-worker': '用完' }
+  await config(none)
   const text = '  再修改花费。\n保留范围。'
+  notify.mockClear()
   expect(await c.revise(id, text)).toBe(true)
-  const failed = await wait(id, item => item.reviseFailed)
-  expect(failed.reviseKept).toBe(text)
-  expect(failed.proposal).toEqual(second.proposal)
+  const held = await wait(id, item => item.reviseWaiting)
+  expect(held.reviseWaiting).toEqual(['claude', 'codex'])
+  expect(held.proposal).toEqual(second.proposal)
+  expect([c.waiting(), c.working()]).toEqual([[], []])
+  expect(notify).toHaveBeenCalledTimes(1)
+  // 读不到额度时隔半小时再试；都写着用完就一直等。
+  await c.tick()
+  state.now += 40 * 60_000
+  state.quotas = [{ ...out, agent: 'claude' }, { ...out, agent: 'codex' }]
+  await c.tick()
   expect(await calls('修改立项书')).toHaveLength(4)
   await c.shutdown()
   const next = start()
-  expect((await wait(id, 'ready', next)).reviseKept).toBe(text)
+  expect((await wait(id, 'ready', next)).reviseWaiting).toEqual(['claude', 'codex'])
   await config()
+  state.quotas = [{ ...out, agent: 'claude' }, { ...out, agent: 'codex', state: 'low', left: 40 }]
+  await next.tick()
+  expect(await wait(id, item => item.proposal?.version === 3, next)).not.toHaveProperty('reviseWaiting')
+  expect((await calls('修改立项书')).at(-1)!.task).toContain('再修改花费')
+  await config(none)
   expect(await next.revise(id, text)).toBe(true)
-  const submitted = (await next.read())!.cases[0]!
-  expect(submitted.reviseKept).toBeUndefined()
-  expect(submitted.reviseFailed).toBeUndefined()
-  expect((await wait(id, item => item.proposal?.version === 3, next)).reviseKept).toBeUndefined()
+  await wait(id, item => item.reviseWaiting, next)
+  expect(await next.settle(id, 'without')).toBe(true)
+  const stayed = await wait(id, item => !item.revising, next)
+  expect([stayed.reviseKept, stayed.reviseFailed, stayed.proposal!.version]).toEqual([text, undefined, 3])
+})
+
+it('他亲手选过的分歧，推荐来回变也不动；没选过的跟着新推荐走', async () => {
+  const { c, wait, config } = await fixture()
+  const swap = (local: boolean) => ({ ...book, changes: ['换了推荐'], disputes: [{ ...book.disputes[0]!, options: [{ ...option, recommended: local }, { ...option, title: '在线', days: 3, recommended: !local }] }] })
+  const chosen = (await c.begin('甲', []))!, left = (await c.begin('乙', []))!
+  const d = (await wait(chosen, 'ready')).proposal!.disputes[0]!
+  await wait(left, 'ready')
+  expect(await c.pick(chosen, d.id, d.options[1]!.id)).toBe(true)
+  const name = async (id: string, version: number) => {
+    const item = await wait(id, x => x.proposal?.version === version), dispute = item.proposal!.disputes[0]!
+    return dispute.options.find(o => o.id === item.picks[dispute.id])!.title
+  }
+  await config({ 修改立项书: swap(false) })
+  for (const id of [chosen, left]) await c.revise(id, '改推荐')
+  expect([await name(chosen, 2), await name(left, 2)]).toEqual(['在线', '在线'])
+  await config({ 修改立项书: swap(true) })
+  for (const id of [chosen, left]) await c.revise(id, '改回来')
+  expect([await name(chosen, 3), await name(left, 3)]).toEqual(['在线', '本地'])
+})
+
+it('退出后接着做，却写不进记录：不再写着正在评估，计入等他处理，修好点继续', async () => {
+  const { c, wait, config, store, start } = await fixture({ 独立评估: '挂起' })
+  const id = (await c.begin('测试', []))!
+  await wait(id, 'meeting')
+  await c.shutdown()
+  await config()
+  const folders = (await readdir(join(store, id), { recursive: true })).filter(path => path.endsWith('说明.md')), path = join(store, id, folders[0]!)
+  await rm(path)
+  await mkdir(join(path, '占着'), { recursive: true })
+  const next = start()
+  expect((await wait(id, item => item.trouble, next)).paused).toBe(true)
+  expect(next.waiting()).toHaveLength(1)
+  await rm(path, { recursive: true })
+  expect(await next.carryOn(id)).toBe(true)
+  await wait(id, 'ready', next)
+})
+
+it('旧版停着等他选等不等的，换新版后不自己开工，点继续才接着做', async () => {
+  const { c, wait, store, start, calls } = await fixture({ '独立评估agy-ask': '用完' })
+  const id = (await c.begin('测试', []))!
+  await wait(id, 'waiting')
+  await c.shutdown()
+  const path = join(store, id, 'case.json'), before = (await calls('独立评估')).length
+  await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), stage: 'short' }))
+  const next = start()
+  expect(await wait(id, 'meeting', next)).toMatchObject({ paused: true, trouble: true })
+  await next.tick()
+  expect(await calls('独立评估')).toHaveLength(before)
 })
 
 it('连续修改不同岗位只更新各自字段，审查只能选 Codex，重启后保留改动，增删以最新名单为准', async () => {
@@ -988,6 +1051,23 @@ it('批准落盘后目录被抢占，继续也不接管；移走冲突后完成�
   expect(await Promise.all([c.resume(id), c.resume(id)])).toEqual([true, false])
   await wait(id, 'started')
   await expect(stat(list)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('退出途中查出文件夹是别人的，重开也不接管；断在建文件夹、里面是空的，认不出是谁的也不接管', async () => {
+  const { c, id, name, dir, path, changed, start, wait } = await building()
+  changed.mockImplementationOnce(() => { mkdirSync(dir) })
+  expect(await c.approve(id, name, dirname(dir))).toBe(true)
+  await c.shutdown()
+  const saved = JSON.parse(await readFile(path, 'utf8'))
+  expect(saved.build).toEqual({ done: 0, broken: 'occupied' })
+  const next = start()
+  await next.tick()
+  expect((await next.read())!.cases[0]!.build).toEqual({ done: 0, broken: 'occupied' })
+  await next.shutdown()
+  await writeFile(path, JSON.stringify({ ...saved, auto: true, build: { done: 0, broken: 'quit' } }))
+  const last = start()
+  await wait(id, item => item.build?.broken === 'occupied', last)
+  expect(await readdir(dir)).toEqual([])
 })
 
 it('缺少提交身份断在规则，重开只提交生成的文件并保留手改内容；一列表头不多写列', async () => {
@@ -1632,6 +1712,38 @@ it('普通调研答复未完，隔两分钟再取，重启也总共只取两次'
   sockets[2]!.push(done(5))
   expect((await wait(id, 'ready', next)).research?.why).toBe('timeout')
   expect(requests.slice(1)).toEqual(Array(2).fill({ action: 'read', chat: 'c_abc', minutes: 1 }))
+})
+
+it('起草调研问题时额度用完也等，恢复了接着起草，不重新整理问题', async () => {
+  const { c, wait, config, state, calls } = await researchFixture([])
+  await config({ 起草调研问题: '额度报错' })
+  const id = (await c.begin('想法', []))!
+  expect((await wait(id, 'waiting')).missing).toEqual(['claude'])
+  await config()
+  state.quotas = [{ ...out, agent: 'claude', state: 'low', left: 50 }]
+  await c.tick()
+  await wait(id, item => item.stage !== 'waiting' && item.stage !== 'scoping')
+  expect(await calls('起草调研问题')).toHaveLength(2)
+  expect(await calls('整理问题')).toHaveLength(1)
+})
+
+it('备份取回的旧版记录还停在起草那一步，也等他点继续', async () => {
+  const { c, wait, store, home, start, calls } = await fixture({ 独立评估: '挂起' })
+  const id = (await c.begin('测试', []))!
+  await wait(id, 'meeting')
+  await c.shutdown()
+  const path = join(store, id, 'case.json'), before = (await calls('独立评估')).length
+  const { paused, auto, ...old } = JSON.parse(await readFile(path, 'utf8'))
+  expect([paused, auto]).toEqual([true, true])
+  await writeFile(path, JSON.stringify({ ...old, stage: 'asking', questions: [], seats: [] }))
+  await quietDown(home, home)
+  const next = start()
+  expect(await wait(id, 'scoping', next)).toMatchObject({ paused: true, trouble: true })
+  await next.tick()
+  expect(await calls('独立评估')).toHaveLength(before)
+  await chmod(path, 0)
+  await expect(quietDown(home, home)).rejects.toMatchObject({ code: 'EACCES' })
+  await chmod(path, 0o600)
 })
 
 it('备份取回的调研停住，手动继续也不连接助手', async () => {
