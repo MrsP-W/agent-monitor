@@ -602,13 +602,12 @@ it('多项派活回执按每张卡汇总所有候选，重复来源只在全部�
   const filter = (name: RegExp) => within(view.getByRole('group', { name: zh['monitor.filter'] })).getByRole('button', { name })
   expect(view.getByRole('region', { name: '等你处理' }).textContent).toContain('自动化中台')
   expect(view.getByRole('log').textContent).not.toContain('等你处理')
-  // 还没关联到会话的中台请求，调度中心在“全部”里也算进“等你”。平时不另写一条，读屏软件听得到。
+  // 还没关联到会话的中台请求，调度中心在“全部”里也算进“等你”。平时不另写一条，读屏软件也只听左上角那个总数。
   const wave = () => view.container.querySelector('[data-dispatch-wave] canvas')!.getAttribute('aria-label')
   expect(view.container.querySelector('[data-dispatch-wave] [data-kind="wait"]')).toBeNull()
-  expect(wave()).toContain('等你处理 1')
+  expect(wave()).not.toContain('等你处理')
   fireEvent.click(filter(/^Claude Code/u))
   expect(view.queryByText('▲ 等你处理')).toBeNull()
-  expect(wave()).toContain('等你处理 0')
   hub.push({ running: true, serviceId: 'hub', cards: [ask, y] })
   fireEvent.click(filter(/^Codex/u))
   expect(view.getByRole('region', { name: '等你处理' }).textContent).toContain(y.title)

@@ -162,19 +162,24 @@ export function changeBot({ bots, spares }: Proposal, kind: unknown, change: unk
 }
 
 function disputes(value: unknown, reports: Reports, cost: number, milestones: Proposal['milestones'], old?: Proposal): Proposal['disputes'] {
-  const seen = new Set<string>(), left = milestones.map(step => step.wait?.days ?? 0)
+  const seen = new Set<string>(), kept = new Set<string>(), left = milestones.map(step => step.wait?.days ?? 0)
   const found = list(value, 'disputes', 0, 3).map(item => {
     const row = object(item, '分歧'), question = line(row.question, '分歧问题')
     check(!seen.has(question), '分歧问题不能重复')
     seen.add(question)
-    const previous = old?.disputes.find(d => d.question === question)
+    // 改版时问法会变，先按带回来的编号认，再按原话认。同一处只认一次。
+    const previous = old?.disputes.find(d => d.id === row.id && !kept.has(d.id)) ?? old?.disputes.find(d => d.question === question && !kept.has(d.id))
+    if (previous) kept.add(previous.id)
+    const taken = new Set<string>()
     const options = list(row.options, '分歧选法', 2, 3).map(entry => {
       const option = object(entry, '选法'), title = line(option.title, '选法标题', 80)
       const by = list(option.by, '主张者', 1, 3).map(agentOf)
       check(new Set(by).size === by.length && by.every(a => reports[a]), '主张者必须参会且不能重复')
       check(option.recommended === undefined || typeof option.recommended === 'boolean', 'recommended 应为布尔值')
       const wait = amount(option.wait, '选法的 wait', 90)
-      return { id: previous?.options.find(o => o.title === title)?.id ?? randomUUID(), title, by,
+      const before = previous?.options.find(o => o.id === option.id && !taken.has(o.id)) ?? previous?.options.find(o => o.title === title && !taken.has(o.id))
+      if (before) taken.add(before.id)
+      return { id: before?.id ?? randomUUID(), title, by,
         effect: line(option.effect, '选法影响'), days: amount(option.days, '选法的 days', 30, 1), cost: amount(option.cost, '选法的 cost', 10000),
         wait, ...(wait && { waitFor: line(option.waitFor, '选法的 waitFor', 40) }),
         ...(option.recommended && { recommended: true as const }) }

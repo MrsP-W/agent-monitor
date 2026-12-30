@@ -2516,8 +2516,9 @@ export function WorkbenchShell({
     const { recheck } = dailyStore(dispatch.daily)
     void recheck()
     const timer = setInterval(() => { void recheck() }, 60_000)
-    return () => clearInterval(timer)
-  }, [visible, dispatch?.daily])
+    const off = dispatch.committee?.onChange(() => { void recheck() })
+    return () => { clearInterval(timer); off?.() }
+  }, [visible, dispatch?.daily, dispatch?.committee])
   const [openOnce, setOpenOnce] = useState<'cases' | 'daily'>()
   const opened = useCallback(() => setOpenOnce(undefined), [])
   // 点了系统提醒：是立项的就直接打开那一份，一次性切到立项页签。

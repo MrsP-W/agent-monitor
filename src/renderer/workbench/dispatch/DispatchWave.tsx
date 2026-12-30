@@ -230,7 +230,7 @@ export function DispatchWave({ model, night, visible, foreground, ready, activit
   const showWaits = detailed && waitCount > 0, hasUrgent = showWaits || failCount > 0
   const loose = model.sources.reduce((n, source) => n + source.loose, 0)
   const looseHint = loose > 0 ? `其中 ${loose} 个没对上对话记录` : undefined
-  const summary = `运行中 ${model.active}${looseHint ? `（${looseHint}）` : ''}，等你处理 ${waitCount}，出错停下 ${failCount}`
+  const summary = `运行中 ${model.active}${looseHint ? `（${looseHint}）` : ''}${detailed ? `，等你处理 ${waitCount}` : ''}，出错停下 ${failCount}`
   return <div ref={box} className={css.wave} data-dispatch-wave="" data-theme={night ? 'night' : 'day'} data-moving="false" data-detailed={detailed ? '' : undefined} data-hide-canvas={!detailed && hideCanvas ? '' : undefined}
     data-dispatch={JSON.stringify({ sessions: model.sessions, active: model.active, sources: model.sources.map(s => ({ count: s.count, active: s.active, waiting: s.waiting?.count ?? 0, errors: s.error?.count ?? 0 })) })}>
     {hasUrgent && <div className={css.urgent} data-dispatch-urgent="">

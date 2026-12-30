@@ -202,7 +202,12 @@ function showCases() {
 let dailyWaits = false
 async function dailyNeed() {
   const need = await dailyPlans.need()
-  if (need !== null && dailyWaits !== need) { dailyWaits = need; showCases() }
+  if (need !== null && dailyWaits !== need) {
+    dailyWaits = need
+    showCases()
+    // 开着的窗口马上跟着变，不等它下一次自己查。
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:committee-changed')
+  }
   return need
 }
 const reminders = new Reminders({

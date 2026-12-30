@@ -825,6 +825,8 @@ function ProposalView({ item, proposal, models, off = [], t, now, lead, onPick, 
   // 第一句是结论，单独突出；理由按正文排。
   const [, verdict, why] = /^([^。！？]*[。！？]?)(.*)$/su.exec(proposal.reason)!
   const focusProblem = () => {
+    const open = proposal.disputes.find(dispute => !item.picks[dispute.id])
+    if (open) { goTo(desk.current?.querySelector<HTMLElement>(`[data-dispute="${open.id}"] input`)); return }
     const kind = proposal.bots.find(bot => off.includes(bot.agent))?.kind ?? proposal.bots.find(bot => bot.kind === 'review' || bot.kind === 'backend' || bot.kind === 'routine')?.kind
     goTo(desk.current?.querySelector<HTMLElement>(`[data-bot="${kind}"] select`))
   }
@@ -844,7 +846,7 @@ function ProposalView({ item, proposal, models, off = [], t, now, lead, onPick, 
       {proposal.disputes.map(dispute => readOnly ? <p key={dispute.id} className={own.settled}><b>{t('dispatch.committee.decided')}</b><span>{dispute.question}</span><strong>{dispute.options.find(option => option.id === item.picks[dispute.id])?.title}</strong>
           <small>{t('dispatch.committee.unpicked', { titles: dispute.options.filter(option => option.id !== item.picks[dispute.id]).map(option => option.title).join('、') })}</small></p>
         : <fieldset key={dispute.id} className={own.dispute} data-dispute={dispute.id}>
-          <legend><b>{t(dispute.options.some(option => option.recommended && option.id === item.picks[dispute.id]) && !item.chosen?.includes(dispute.id) ? 'dispatch.committee.byDefault' : 'dispatch.committee.chosen')}</b>{dispute.question}</legend>
+          <legend><b>{t(!item.picks[dispute.id] ? 'dispatch.committee.decide' : dispute.options.some(option => option.recommended && option.id === item.picks[dispute.id]) && !item.chosen?.includes(dispute.id) ? 'dispatch.committee.byDefault' : 'dispatch.committee.chosen')}</b>{dispute.question}</legend>
           <div className={own.options} data-n={dispute.options.length}>{dispute.options.map(option => { const then = schedule(proposal, { ...item.picks, [dispute.id]: option.id })
             return <label key={option.id} className={own.option}>
               <input type="radio" name={`${item.id}:${dispute.id}`} checked={item.picks[dispute.id] === option.id} disabled={item.revising} onChange={() => onPick?.(dispute.id, option.id)}
@@ -970,7 +972,8 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
   // 放回来的那一框不抢焦点。
   const shown = useRef(returned)
   useEffect(() => { if (shown.current === returned) return; shown.current = returned; back.current = true; setDraft(unsentOf(item.id)) }, [item.id, returned])
-  const why = proposal.bots.some(bot => off.includes(bot.agent)) ? t('dispatch.committee.needAgent') : clashes(proposal.bots) ? t('dispatch.committee.needSwap') : proposal.bots.some(invalidReview) ? t('dispatch.committee.needReviewModel') : undefined
+  const open = proposal.disputes.filter(dispute => !item.picks[dispute.id]).length
+  const why = open ? t('dispatch.committee.needPick', { n: open }) : proposal.bots.some(bot => off.includes(bot.agent)) ? t('dispatch.committee.needAgent') : clashes(proposal.bots) ? t('dispatch.committee.needSwap') : proposal.bots.some(invalidReview) ? t('dispatch.committee.needReviewModel') : undefined
   const write = (change: Partial<Unsent>, done = false) => { keepUnsent(item.id, change, done); setDraft(unsentOf(item.id)) }
   const close = useReturn(entry, () => write({ revising: false }))
   const [dropping, setDropping] = useState(false), dropEntry = useRef<HTMLButtonElement>(null), keep = useReturn(dropEntry, () => setDropping(false)), dropBox = useRef<HTMLDivElement>(null), dropShown = useAppear<HTMLDivElement>('fold', { ref: dropBox })

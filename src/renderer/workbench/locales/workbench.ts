@@ -513,6 +513,8 @@ export const zh = {
   'dispatch.committee.steady': '最晚完成',
   'dispatch.committee.cost': '每月费用',
   'dispatch.committee.risk': '主要风险',
+  'dispatch.committee.decide': '改版后变了，请你再选一次',
+  'dispatch.committee.needPick': '还有 {n} 处要你再选一次',
   'dispatch.committee.decided': '已定',
   'dispatch.committee.byDefault': '已按推荐选好，可以改',
   'dispatch.committee.chosen': '你选的',

@@ -6,6 +6,7 @@ import { HOLD_MS, takeBack } from '../../src/renderer/workbench/monitor/held.ts'
 import { RESTORE_MS } from '../../src/renderer/workbench/monitor/dismissed.ts'
 import { WorkbenchShell, type WorkbenchShellProps, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 import type { WorkbenchView } from '../../src/renderer/workbench/activity.ts'
+import type { ChatBridge } from '../../src/shared/chat.ts'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { AutoloopBridge, AutoloopCard, MonitorSession, MonitorSnapshot } from '../../src/renderer/workbench/monitor/model.ts'
 
@@ -21,11 +22,11 @@ const question = (id: string, text: string): MonitorSession => ({ id, agent: 'cl
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now) })
 afterEach(() => { cleanup(); takeBack(key); vi.useRealTimers(); vi.restoreAllMocks(); sessionStorage.clear(); localStorage.clear() })
 
-async function mount(cards: AutoloopCard[], sessions: MonitorSession[] = []) {
+async function mount(cards: AutoloopCard[], sessions: MonitorSession[] = [], chatBridge?: ChatBridge) {
   const answer = vi.fn<AutoloopBridge['answer']>(async () => ({ ok: true }))
   const autoloopBridge: AutoloopBridge = { get: async () => ({ serviceId: 'local', running: true, cards }), answer, subscribe: () => () => {}, onFocus: () => () => {} }
   const monitor: MonitorSnapshot = { running: 0, sessions, conversations: Object.fromEntries(sessions.map(s => [s.id, { sessionId: s.id, limited: false, messages: [s.decisionMessage!] }])) }
-  const view = render(<WorkbenchShell t={t} useActivity={select => select(idle)} useMonitor={select => select(monitor)} autoloopBridge={autoloopBridge}
+  const view = render(<WorkbenchShell t={t} useActivity={select => select(idle)} useMonitor={select => select(monitor)} autoloopBridge={autoloopBridge} {...(chatBridge && { chatBridge })}
     sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={() => null} />)
   await act(async () => {})
   const fold = view.container.querySelector<HTMLElement>('[data-monitor-region="stuck"] > button[aria-expanded="false"]')
@@ -88,4 +89,24 @@ it('中台请求点错了撤回，写好的说明还在', async () => {
   expect(box().value).toBe('先等等')
   await pass(HOLD_MS * 2)
   expect(answer).not.toHaveBeenCalled()
+})
+
+it('普通提问也等几秒：撤回就不发，窗口收进菜单栏照发一次', async () => {
+  const send = vi.fn<ChatBridge['send']>(async () => ({ ok: true }) as never)
+  const chat: ChatBridge = { send, subscribe: () => () => {}, state: async id => ({ agents: [], tasks: [], targets: (Array.isArray(id) ? id : []).map(key => ({ sessionId: key, agent: 'claude' as const, canResume: true })) }) }
+  const { deck } = await mount([], [question('甲', '选「保留草稿」还是「直接发布」？')], chat)
+  await pass(1000)
+  const choose = () => fireEvent.click(deck().getByRole('button', { name: '直接发布' }))
+  choose()
+  expect(deck().getByText(/即将发出/u).textContent).toContain('直接发布')
+  await pass(HOLD_MS - 100)
+  fireEvent.click(deck().getByRole('button', { name: '撤回' }))
+  await pass(HOLD_MS * 2)
+  expect(send).not.toHaveBeenCalled()
+  choose()
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await pass(HOLD_MS)
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(send.mock.lastCall![0]).toMatchObject({ sessionId: '甲' })
 })

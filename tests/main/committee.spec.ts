@@ -862,6 +862,37 @@ it('修改途中 Claude 额度用完自动交给 Codex。两家都用完就等�
   expect([stayed.reviseKept, stayed.reviseFailed, stayed.proposal!.version]).toEqual([text, undefined, 3])
 })
 
+it('改版换了问法也认得他选过的那一处；认不出来就空着请他再选，不悄悄换成推荐', async () => {
+  const { c, wait, config, store, start } = await fixture()
+  const id = (await c.begin('测试', []))!
+  const d = (await wait(id, 'ready')).proposal!.disputes[0]!, mine = d.options[1]!
+  expect(await c.pick(id, d.id, mine.id)).toBe(true)
+  const revised = (more: object, second: object = {}) => ({ ...book, changes: ['换了问法'], disputes: [{ ...book.disputes[0]!, ...more, options: [{ ...option, recommended: true }, { ...option, title: '放在网上', days: 3, ...second }] }] })
+  await config({ 修改立项书: revised({ id: d.id, question: '存在哪里' }, { id: mine.id }) })
+  await c.revise(id, '换个问法')
+  const second = await wait(id, item => item.proposal?.version === 2)
+  expect(second.proposal!.disputes[0]).toMatchObject({ id: d.id, question: '存在哪里' })
+  expect(second.picks).toEqual({ [d.id]: mine.id })
+  await config({ 修改立项书: revised({ question: '资料怎么保管' }) })
+  await c.revise(id, '再换')
+  const third = await wait(id, item => item.proposal?.version === 3), next = third.proposal!.disputes[0]!
+  expect(third.picks).toEqual({})
+  const { home } = (await c.read())!
+  expect(await c.approve(id, '资料册', home)).toBe(false)
+  // 重开、再改一版，没选的还是空着。
+  await c.shutdown()
+  const again = start()
+  expect((await wait(id, 'ready', again)).picks).toEqual({})
+  await again.revise(id, '只改工期')
+  expect((await wait(id, item => item.proposal?.version === 4, again)).picks).toEqual({})
+  expect(await again.pick(id, next.id, next.options[1]!.id)).toBe(true)
+  await again.shutdown()
+  // 退回旧版选过再升级：旧版不记谁选的，不是推荐的就是他选的。
+  const path = join(store, id, 'case.json')
+  await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), chosen: [] }))
+  expect((await wait(id, 'ready', start())).picks).toEqual({ [next.id]: next.options[1]!.id })
+})
+
 it('修改时谁有额度谁来改，已知用完的不叫', async () => {
   const { c, wait, calls, state } = await fixture()
   const id = (await c.begin('测试', []))!

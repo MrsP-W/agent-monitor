@@ -128,14 +128,21 @@ function shortage(item: Saved, missing: Agent[], now: number) {
   item.missing = missing
 }
 
-/** 分歧先按推荐选好，他亲手选过的留着，除非那个选法没了。没记过谁选的是旧记录，那时都是他选的。 */
-function fillPicks(item: Saved) {
+/**
+ * 分歧先按推荐选好，他亲手选过的留着。没记过谁选的是旧记录，那时都是他选的。
+ * 改版后他选过的那一处对不上了，不能悄悄换成推荐：没了的选法、说不清是不是同一处的新分歧都空着，请他再选。
+ */
+function fillPicks(item: Saved, old?: Saved['proposal']) {
   const disputes = item.proposal?.disputes ?? [], own = item.chosen ?? Object.keys(item.picks)
-  item.chosen = own.filter(id => disputes.some(d => d.id === id && d.options.some(option => option.id === item.picks[id])))
+  const chosen = own.filter(id => disputes.some(d => d.id === id && d.options.some(option => option.id === item.picks[id])))
+  const lost = own.some(id => !disputes.some(d => d.id === id))
   item.picks = Object.fromEntries(disputes.flatMap(({ id, options }) => {
-    const pick = item.chosen!.includes(id) ? item.picks[id] : options.find(option => option.recommended)?.id
+    const known = old?.disputes.some(d => d.id === id)
+    if (!chosen.includes(id) && (own.includes(id) || (known ? !item.picks[id] : old && lost))) return []
+    const pick = chosen.includes(id) ? item.picks[id] : options.find(option => option.recommended)?.id
     return pick ? [[id, pick]] : []
   }))
+  item.chosen = chosen
 }
 
 /** 因为退出停在半路的，重新打开后不用他点，自己接着做。没做成的不算，要他看过再说。 */
@@ -170,7 +177,11 @@ function upgrade(item: Saved) {
   // 8.6.0 和更早的版本额度不够时停下来问要不要等，分歧也要他逐项选。停着的分不清是不是从备份取回的，等他点一次继续。
   if (item.stage as string === 'short') Object.assign(item, { stage: item.seats.length ? 'meeting' : 'preparing', paused: true, trouble: true })
   if (item.chosen !== undefined && !Array.isArray(item.chosen)) delete item.chosen
-  if (item.proposal && (item.stage === 'ready' || item.stage === 'shelved') && Array.isArray(item.proposal.disputes) && record(item.picks)) fillPicks(item)
+  if (item.proposal && (item.stage === 'ready' || item.stage === 'shelved') && Array.isArray(item.proposal.disputes) && record(item.picks)) {
+    if (!item.chosen) fillPicks(item)
+    // 选的不是推荐的，只能是他选的：退回旧版选过再升级时没有记下来。
+    else for (const { id, options } of item.proposal.disputes) if (!item.chosen.includes(id) && options.some(option => option.id === item.picks[id] && !option.recommended)) item.chosen.push(id)
+  }
   const a = item.approved as (NonNullable<Saved['approved']> & { step?: unknown; key?: unknown }) | undefined, b = item.build
   if (!record(a) || a.step === undefined) return
   item.formerApproval ??= structuredClone(a) as Record<string, unknown>
@@ -797,6 +808,10 @@ export class Committee {
         return true
       }
       if (item.stage !== 'waiting' || how !== 'without' || this.full() || !canGoWithout({ ...item, merger: merger(item) }, this.options.disabled()) || !await this.supported()) return false
+      // 等的这会儿，别家也可能用完了。
+      const out = (await this.quotas()).filter(q => q.state === 'out' && !this.off(q.agent) && item.seats.find(s => s.agent === q.agent)?.state !== 'done').map(q => q.agent)
+      item.missing = [...new Set([...item.missing, ...out])]
+      if (!canGoWithout({ ...item, merger: merger(item) }, this.options.disabled())) return true
       delete item.lastAttempt
       delete item.trusted
       const settings = await this.options.roles.read()
@@ -1106,7 +1121,7 @@ export class Committee {
         await this.record(current, 'build-error', detail).catch(() => {})
         // 退出时强行停掉 Git，查身份会跟着失败，那不算查明；文件夹是别人的一直算数。
         const known = error instanceof BuildError && (error.problem === 'occupied' || !this.stopBuilds.signal.aborted)
-        const broken = known ? error.problem : this.closed ? 'quit' : 'other'
+        const broken = known ? error.problem : this.stopBuilds.signal.aborted ? 'quit' : 'other'
         const stopped: Saved = { ...current, build: { done, broken }, ...(broken === 'quit' && { auto: true as const }) }
         if (broken === 'claude' && error instanceof BuildError) stopped.build!.detail = error.message
         try { await this.publish(stopped, current) } catch {
@@ -1275,13 +1290,14 @@ export class Committee {
           if (before && draft.pinned?.includes(bot.kind)) Object.assign(bot, { agent: before.agent, model: before.model, effort: before.effort })
         }
         if (draft.pinned) draft.pinned = draft.pinned.filter(kind => next.bots.some(b => b.kind === kind))
+        const old = draft.proposal
         draft.proposal = next
         draft.stage = 'ready'
         delete draft.reviseKept
         delete draft.revision
         delete draft.revising
         delete draft.merging
-        fillPicks(draft)
+        fillPicks(draft, old)
         await this.archive(draft)
       })) throw new Error('未能保存立项书')
     } catch (error) {
