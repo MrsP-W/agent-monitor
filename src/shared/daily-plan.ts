@@ -38,7 +38,7 @@ export type DailyFamily = typeof dailyFamilies[number]
 export const dailyModes = ['main', 'normal', 'less', 'off'] as const
 export type DailyMode = typeof dailyModes[number]
 
-/** until 是恢复照常的时间（秒）；reset 表示等它重置后恢复，提前重置也算。 */
+/** until 是恢复照常的时间（秒）；reset 表示 until 取自当时显示的重置时间；提前重置不会自动恢复。 */
 export interface DailyChoice {
   mode: DailyMode
   until: number | null
