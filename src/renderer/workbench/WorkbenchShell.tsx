@@ -479,7 +479,7 @@ function SessionPicker({ sessions, catalog, conversations, tasks, running, curre
   }, [open])
   return <span ref={root} data-window-drag-exclude>
     <button ref={button} type="button" className={css.sessionPicker} aria-expanded={open} disabled={main.length === 0} onClick={() => { if (!open) { setLimit(PICKER_STEP); onExpand() } setOpen(!open) }}>
-      {t('monitor.sessionCount', { count: main.length })}<IconChevronRightOutlineMedium size={12} />
+      <span key={main.length} data-tick="">{t('monitor.sessionCount', { count: main.length })}</span><IconChevronRightOutlineMedium size={12} />
     </button>
     <Appear on={open} look="menu" className={css.searchResults} role="region" aria-label={t('monitor.sessionList')}>
       {rows.map(({ session, at }) => {
@@ -965,7 +965,7 @@ function ActivityFlow({ sessions, catalog, agents, ready, now, night, focusedAge
       <button ref={expandButton} type="button" className={css.opsExpand} aria-label="放大查看" title="放大查看" onClick={() => setExpanded(true)}><span aria-hidden="true">↗</span></button>
     </div>
     <div className={css.opsPreview}>
-      <Glide within={frameRef} view={`${scope}\n${expanded}`} order={[...shownRunning.map(item => item.session?.id ?? String(item.pid)), '', ...shownResting.map(({ session }) => session.id)].join('\n')}><div ref={frameRef} className={expanded ? css.opsOverlay : css.opsFrame} data-window-drag-exclude={expanded ? '' : undefined} role={expanded ? 'dialog' : undefined} aria-label={expanded ? '调度中心放大视图' : undefined}>
+      <Glide within={frameRef} ready={ready} view={`${scope}\n${expanded}`} order={[...shownRunning.map(item => item.session?.id ?? String(item.pid)), '', ...shownResting.map(({ session }) => session.id)].join('\n')}><div ref={frameRef} className={expanded ? css.opsOverlay : css.opsFrame} data-window-drag-exclude={expanded ? '' : undefined} role={expanded ? 'dialog' : undefined} aria-label={expanded ? '调度中心放大视图' : undefined}>
         {expanded && <button ref={closeButton} type="button" className={css.opsClose} onClick={collapse}>返回监控</button>}
         <DispatchWave model={model} activity={activity} detailed={expanded} hideCanvas={hideCanvas} night={night} visible={visible} foreground={foreground} ready={ready} onSelectNotice={selectNotice}
           onDismissError={notice => { const hit = findError(notice); if (hit) dismiss(failurePoint(hit.session, hit.issue)) }}>
@@ -1965,7 +1965,8 @@ function ScopeLine({ pulse, still }: { pulse: number; still: boolean }) {
     const stop = () => { window.clearInterval(scope.timer); scope.timer = undefined }
     const jumped = scope.pulse !== pulse
     scope.pulse = pulse
-    if (still) stop()
+    // 停下就归零，回来时等下一条新的才跳。
+    if (still) { stop(); scope.spike = 0; scope.samples.fill(0) }
     else if (jumped || scope.spike > 0) {
       if (jumped) scope.spike = 1
       scope.timer ??= window.setInterval(() => {
@@ -2030,7 +2031,8 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
       // 连着几条是同一个会话时，名字只在最上面写一次。
       lead: groups[index - 1]?.records[0].session.id !== session.id,
       project: pathTail(projectPath(session.cwd)), place: stepPlace(step, session.cwd),
-      key, sessionId: session.id, currentStep: session.openTurnStart === undefined || session.steps.indexOf(step) >= session.openTurnStart, id: `${session.id}:${step.id}`, agent: session.agent, at: step.at, action: step.command ? 'command' : step.action,
+      // 换位认的是这一组最早那一步：key 里带着命令原文，不能写到页面上。
+      glide: `${session.id}:${records.at(-1)!.step.id}`, key, sessionId: session.id, currentStep: session.openTurnStart === undefined || session.steps.indexOf(step) >= session.openTurnStart, id: `${session.id}:${step.id}`, agent: session.agent, at: step.at, action: step.command ? 'command' : step.action,
       status: step.status === 'error' ? 'error' : step.status === 'running' ? 'running' : 'done',
       time: step.atRecorded === false ? undefined : new Date(step.at).toISOString(),
       name: titles.get(session.id)!,
@@ -2089,12 +2091,12 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
   return (
     <section className={css.eventCard} data-monitor-region="events">
       <div className={css.cardHead}>{tabs}<ScopeLine pulse={pulse} still={reduced || !rows.length} />
-        {totals.steps > 0 && <p className={css.cardHint}>{totals.errors > 0 && <><b title={t('monitor.eventErrorsHelp')}>{t('monitor.eventErrors', { n: totals.errors })}</b> · </>}{t('monitor.eventSteps', { n: totals.steps })}{totals.files > 0 && <span> · {t('monitor.eventFiles', { n: totals.files })}</span>}</p>}{attentionMenu}</div>
+        {totals.steps > 0 && <p className={css.cardHint}>{totals.errors > 0 && <><b key={totals.errors} data-tick="" title={t('monitor.eventErrorsHelp')}>{t('monitor.eventErrors', { n: totals.errors })}</b> · </>}{t('monitor.eventSteps', { n: totals.steps })}{totals.files > 0 && <span> · {t('monitor.eventFiles', { n: totals.files })}</span>}</p>}{attentionMenu}</div>
       {failed && focus?.error && <p className={css.eventErrorNote} role="status" data-event-error-missing="">{t('monitor.eventErrorMissing', { reason: focus.error })}</p>}
-      <Glide within={list} still={quiet} order={rows.map(row => row.key).join('\n')}>{rows.length === 0 ? <p className={css.empty} data-appear="">{t(searching ? 'monitor.noEventMatches' : 'monitor.noEvents')}</p> : <ol ref={list} className={css.eventList} data-dated={dated ? '' : undefined} aria-label={t('monitor.events')}>
+      <Glide within={list} still={quiet} view={scope} order={rows.map(row => row.key).join('\n')}>{rows.length === 0 ? <p className={css.empty} data-appear="">{t(searching ? 'monitor.noEventMatches' : 'monitor.noEvents')}</p> : <ol ref={list} className={css.eventList} data-dated={dated ? '' : undefined} aria-label={t('monitor.events')}>
         {rows.map(row => {
           const status = row.status === 'running' && liveRows.get(row.sessionId) !== row.id ? 'done' : row.status
-          return <li key={row.key} className={css.eventRow} data-status={status} data-agent={row.agent} data-lead={row.lead ? '' : undefined} data-glide={row.key}>
+          return <li key={row.key} className={css.eventRow} data-status={status} data-agent={row.agent} data-lead={row.lead ? '' : undefined} data-glide={row.glide}>
           <div className={css.eventOpen} data-workbench-trace={row.id} aria-current={selected === row.id ? 'true' : undefined} tabIndex={0} role="button" title={row.lead ? undefined : fullTitle(row.name, t)}
             onClick={() => select(row.id)}
             onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(row.id) } }}>
@@ -2239,7 +2241,7 @@ function AttentionMenu({ waiting, attentionItems, openCard, catalog, t, onFocus 
     ? `${t('monitor.attention')} · ${waitCount} · ${t('monitor.sessionState.error')} ${errorCount}`
     : waitCount > 0 ? `${t('monitor.attention')} · ${waitCount}` : `${t('monitor.sessionState.error')} · ${errorCount}`
   return <details className={css.attentionMore} data-attention-menu="" onKeyDown={(event) => { if (isEscape(event)) { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus() } }}>
-    <summary>{summaryLabel}</summary>
+    <summary><span key={summaryLabel} data-tick="">{summaryLabel}</span></summary>
     <div className={css.attentionMoreList}>{waitNodes}{errorNodes}</div>
   </details>
 }
@@ -2365,6 +2367,7 @@ function MonitorBoard({
               <button type="button" className={css.quietButton} aria-label={t('monitor.previewClose')} onClick={event => {
                 // 收起以后焦点回到清单里那个文件，用键盘的人不会丢了位置。
                 event.currentTarget.closest('[data-monitor-region="detail"]')?.querySelector<HTMLElement>('[data-workbench-open-file][aria-pressed="true"]')?.focus()
+                leave(event.currentTarget.closest('section')!, 'fold')
                 onOpenFile(undefined)
               }}>{t('deck.collapse')}</button></header>
             <div className={css.previewViewport} role="region" aria-label={t('monitor.preview')}>

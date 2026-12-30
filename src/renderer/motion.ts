@@ -55,7 +55,7 @@ const unfolded = (node: HTMLElement): Keyframe => {
   return { height: node.getBoundingClientRect().height + 'px', minHeight: '0px', marginTop, marginBottom, paddingTop, paddingBottom, borderTopWidth, borderBottomWidth, opacity, boxSizing: 'border-box', overflow: 'clip' }
 }
 
-const leaving = new WeakSet<Node>()
+const leaving = new WeakSet<Node>(), entering = new WeakMap<Node, Animation>()
 /** 照原样留一个影子：不能点、读屏不读、不占编号，画布上的图也带着。 */
 function shadow(node: HTMLElement) {
   const ghost = node.cloneNode(true) as HTMLElement, drawn = node.querySelectorAll('canvas')
@@ -78,7 +78,10 @@ export function leave(node: HTMLElement, look: Look) {
   for (let up = node.parentElement; up; up = up.parentElement) if (leaving.has(up)) return
   if (!node.isConnected || !canMove()) return
   leaving.add(node)
-  const from = seen(node, look), ghost = shadow(node)
+  const from = seen(node, look)
+  // 有的是同一个节点换个样子接着用，它自己的进场不能接着播。
+  entering.get(node)?.cancel()
+  const ghost = shadow(node)
   // 里面滚到哪儿，影子也停在哪儿。
   const scrolled = [node, ...node.querySelectorAll('*')].flatMap((one, index) => one.scrollTop || one.scrollLeft ? [{ index, top: one.scrollTop, left: one.scrollLeft }] : [])
   node.after(ghost)
@@ -93,7 +96,8 @@ export function leave(node: HTMLElement, look: Look) {
 export function enter(node: HTMLElement, look: Look, ghost?: HTMLElement) {
   const from = ghost?.isConnected && canMove() ? seen(ghost, look) : undefined
   ghost?.remove()
-  if (canMove()) play(node, look === 'fold' ? [from ?? folded(node), unfolded(node)] : [from ?? hidden[look], {}], motion.appear)
+  if (canMove()) entering.set(node, play(node, look === 'fold' ? [from ?? folded(node), unfolded(node)] : [from ?? hidden[look], {}], motion.appear))
+  leaving.delete(node)
 }
 
 /**
@@ -208,13 +212,17 @@ type Spot = { node: HTMLElement; top: number; left: number; width: number; seen:
  * 要挪的写上 data-glide，值在清单里不重复；within 是装它们的那一层，它和里面能滚动的那层都要写 position: relative。
  * 只在 order 变了时量位置。直接换、不逐条动的有三种：still 为真的这一次；上一次还没读进来（ready 为假）；view 变了，也就是换了一份看
  * （筛选、搜索、放大），随后按新高度重排的那几次也算。
+ * 往下翻着看的时候也不挪：浏览器会稳住眼前那一行，再滑就是从正在读的字上划过去。
  */
 export class Glide extends Component<{ order: string; view?: string; still?: boolean; ready?: boolean; within: RefObject<HTMLElement>; children: ReactNode }> {
   /** 自己记着哪些在动，不问 getAnimations：每问一次，浏览器都要先把整页样式算完。 */
   private moving = new Map<string, Animation>()
   private ghosts = new Map<string, { node: HTMLElement; animation: Animation }>()
   private turned = -Infinity
+  /** 排着队还没开播的那一批属于哪一次更新；停下、又更新了、拆掉了，旧的就作废。 */
+  private round = 0
   private halt() {
+    this.round++
     for (const animation of this.moving.values()) animation.cancel()
     this.moving.clear()
     for (const key of [...this.ghosts.keys()]) this.drop(key)
@@ -251,7 +259,7 @@ export class Glide extends Component<{ order: string; view?: string; still?: boo
   }
   override getSnapshotBeforeUpdate(before: Glide['props']) {
     if (before.view !== this.props.view) this.turned = performance.now()
-    if (before.view === this.props.view && before.order === this.props.order) return null
+    if (before.view === this.props.view && before.order === this.props.order && !this.props.still) return null
     if (this.props.still || before.ready === false || performance.now() - this.turned <= motion.react || !canMove()) { this.halt(); return null }
     return this.spots()
   }
@@ -262,7 +270,9 @@ export class Glide extends Component<{ order: string; view?: string; still?: boo
     this.moving.clear()
     const now = new Map([...this.spots()].filter(([, { node }]) => node.dataset.glide !== undefined))
     const scrolls = new Map([...before.values()].map(({ host }) => [host, { top: host.scrollTop - host.clientTop, left: host.scrollLeft - host.clientLeft }]))
+    const round = ++this.round
     later(() => {
+      if (round !== this.round) return
       for (const [key, { node, seen, width, opacity, host, inHost }] of before) {
         if (now.has(key)) { this.drop(key); continue }
         if (this.ghosts.has(key) || !seen || !host.isConnected) continue
@@ -276,11 +286,12 @@ export class Glide extends Component<{ order: string; view?: string; still?: boo
         const animation: Animation = play(node, frames, duration, more, () => { if (this.moving.get(key) === animation) this.moving.delete(key) })
         this.moving.set(key, animation)
       }
-      for (const [key, { node, top, left, seen }] of now) {
+      for (const [key, { node, top, left, seen, host }] of now) {
         const old = before.get(key)
         // 前后都不在眼前的不动，长清单里只有看得见的几条在播。
         if (!seen && !old?.seen) continue
         if (!old) move(key, node, [{ opacity: 0 }, {}], motion.appear, { easing: motion.ease })
+        else if (host.scrollTop > 0) { if (old.opacity < 1) move(key, node, [{ opacity: old.opacity }, {}], motion.appear, { easing: motion.ease }) }
         else if (old.opacity < 1 || Math.abs(old.top - top) > .5 || Math.abs(old.left - left) > .5) {
           move(key, node, [{ transform: `translate(${old.left - left}px, ${old.top - top}px)`, ...(old.opacity < 1 && { opacity: old.opacity }) }, { transform: 'none' }], motion.move)
         }

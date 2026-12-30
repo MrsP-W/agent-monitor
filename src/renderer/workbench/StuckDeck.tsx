@@ -314,7 +314,7 @@ export function StuckDeck({ points, filter, showAll, ...props }: DeckProps & {
     {latest && <button type="button" className={css.stackFold} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {!expanded && <><SourceLabel session={latest.session} t={props.t} nameOnly />
       <span className={css.stackConclusion} title={summary}>{summary}</span></>}
-      {!expanded && visible.length > 1 && <span className={css.stackMore}>{props.t(visible.slice(1).every(point => isWaiting(point, resume, hub)
+      {!expanded && visible.length > 1 && <span key={visible.length} data-tick="" className={css.stackMore}>{props.t(visible.slice(1).every(point => isWaiting(point, resume, hub)
         && !resume.delivery(point) && !hub?.records[point.key]?.outcome) ? 'deck.morePending' : 'deck.more', { n: visible.length - 1 })}</span>}{' '}
       <span className={css.stackToggle}>{props.t(expanded ? 'deck.collapse' : 'deck.expand')}</span>
     </button>}

@@ -33,7 +33,7 @@ const scenes = {
   筛选来回点: `const all = [...must(document.querySelector('[role=group][aria-label="来源筛选"]') ?? document.querySelector('main [role=group]'), '来源筛选').querySelectorAll('button')]; for (let i = 0; i < 12; i++) { all[i % all.length].click(); await wait(110) }`,
   同一项展开到一半又收: `const one = must(document.querySelector('[data-monitor-region=conversation] details > summary'), '能展开的'); for (let i = 0; i < 14; i++) { one.click(); await wait(90) }`,
   会话清单开到一半又关: `for (let i = 0; i < 14; i++) { must([...document.querySelectorAll('button[aria-expanded]')].find(one => /个会话/.test(one.textContent)), '会话清单').click(); await wait(80) }`,
-  一件做完: `probe.finish(0); await wait(400); probe.finish(1)`,
+  一件做完: `button('全部').click(); button('进度').click(); await wait(200); const rows = () => [...document.querySelectorAll('[data-monitor-region=progress] section')].map(one => one.querySelectorAll('li').length).join(); const before = rows(); probe.finish(0); await wait(500); if (rows() === before) throw new Error('做完以后清单没有变'); probe.finish(1)`,
   长对话滚动: `const log = must(document.querySelector('[role=log]'), '对话'); for (let i = 0; i < 80; i++) { log.scrollTop += 60; await new Promise(requestAnimationFrame) }`,
 }
 const report = {}, wrong = []
@@ -61,7 +61,8 @@ await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced
 // 跟着滚动条走的遮罩也算在 getAnimations 里，它没有时长，不算在播。
 const moving = await p.run(`${tools} page('总览'); await wait(200); let most = 0
   const watch = setInterval(() => { most = Math.max(most, document.getAnimations().filter(one => one.timeline === document.timeline && one.effect.getComputedTiming().duration > 0).length) }, 4)
-  probe.grow(0); button('事件').click(); button('进度').click(); page('设置'); await wait(150); page('总览'); await wait(150); clearInterval(watch); return [most, ghosts()]`)
+  for (const act of [() => probe.grow(2), () => button('事件').click(), () => probe.grow(2), () => button('进度').click(), () => probe.finish(2), ...['设置', '调度', '项目用量', '总览'].map(name => () => page(name))]) { act(); await wait(90) }
+  clearInterval(watch); return [most, ghosts()]`)
 if (moving[0] || moving[1]) wrong.push(`减少动态效果时还有 ${moving[0]} 段在播，影子 ${moving[1]}`)
 wrong.push(...p.errors)
 await p.close()

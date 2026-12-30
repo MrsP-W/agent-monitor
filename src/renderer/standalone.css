@@ -5,7 +5,8 @@ html[data-foreground='false']::before,
 html[data-foreground='false']::after,
 html[data-foreground='false'] *,
 html[data-foreground='false'] *::before,
-html[data-foreground='false'] *::after {
+html[data-foreground='false'] *::after,
+html[data-foreground='false'] *::details-content {
   transition: none !important;
   animation-play-state: paused !important;
 }

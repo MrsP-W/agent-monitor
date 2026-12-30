@@ -255,11 +255,11 @@ it('做了多久写成人话', () => {
   expect([20_000, 12 * 60_000, 75 * 60_000].map(ms => jobMinutes(0, ms))).toEqual(['刚开始', '12 分钟', '1 小时 15 分钟'])
 })
 
-function floating() {
+function floating(awake = true) {
   vi.stubGlobal('__dirname', tmpdir())
   vi.useFakeTimers()
   desk.windows.length = 0; desk.calm = false; desk.area = { x: 0, y: 25, width: 1500, height: 900 }
-  const bar = new FloatBar({ home: '/没有', place: '/没有/位置', savePlace() {}, awake: () => true, openWaiting() {}, openMonitor() {}, wanted: () => true, hide() {}, failed(error) { throw error }, trouble() {} })
+  const bar = new FloatBar({ home: '/没有', place: '/没有/位置', savePlace() {}, awake: () => awake, openWaiting() {}, openMonitor() {}, wanted: () => true, hide() {}, failed(error) { throw error }, trouble() {} })
   onTestFinished(() => { bar.close(); vi.useRealTimers(); vi.unstubAllGlobals() })
   bar.show()
   const window = desk.windows[0]!
@@ -311,6 +311,18 @@ it('屏幕变小时滑回屏幕里，抓住就跟手；减少动态效果时一�
   expect(window.at[0]).toBe(700 - 76 - 64)
   bar.close(true)
   expect(window.gone).toBe(true)
+})
+
+it('淡到一半打开「减少动态效果」当场到位；锁着屏显示出来的不淡', () => {
+  const { bar, window } = floating()
+  vi.advanceTimersByTime(40)
+  expect(window.opacity).toBeLessThan(1)
+  desk.calm = true
+  vi.advanceTimersByTime(8)
+  expect(window.opacity).toBe(1)
+  bar.close()
+  const asleep = floating(false)
+  expect(asleep.window.opacity).toBe(1)
 })
 
 it('点一下没拖动就松手，之后换屏幕照样滑回来；锁屏时滑到一半当场到位', () => {

@@ -1,5 +1,5 @@
 import { posts } from '../../shared/room-posts.ts'
-import { forwardRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
+import { forwardRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { botModels, invalidReview, projectRole, botAccess, botBlocks, buildSteps, modelText, canAddNote, canGoWithout, clashes, committeeAgents, docsNewer, releaseLine, costText, handoffFiles, maxBots, maxName, maxNote, maxNotes, maxResearch, milestoneDate, onlyMerge, nameProblem, openingText, projectBots, releases, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type Proposal, type Release, type Trial } from '../../shared/committee.ts'
 import { openingSentence } from '../../shared/sentence.ts'
@@ -697,14 +697,14 @@ function useReturn(entry: { current: HTMLButtonElement | null }, shut: () => voi
 
 /** 底部那一条：左边是补充说明，右边是「取消立项」；点了先确认，确认占整条。 */
 function DropBar({ t, saved, onDrop, children }: { t: WorkbenchText; saved?: boolean; onDrop: () => void; children?: ReactNode }) {
-  const [ask, setAsk] = useState(false), entry = useRef<HTMLButtonElement>(null), close = useReturn(entry, () => setAsk(false))
+  const [ask, setAsk] = useState(false), entry = useRef<HTMLButtonElement>(null), close = useReturn(entry, () => setAsk(false)), box = useRef<HTMLDivElement>(null), shown = useAppear<HTMLDivElement>('fold', { ref: box })
   // 外面这一层一直在，确认框收起时才有地方播完。
-  return <div>{ask ? <DropAsk t={t} saved={saved} onDrop={onDrop} onClose={close} /> : <div className={own.foot}>{children}<button ref={entry} type="button" className={css.btn} data-quiet="" onClick={() => setAsk(true)}>{t(saved ? 'dispatch.committee.delete' : 'dispatch.committee.drop')}</button></div>}</div>
+  return <div>{ask ? <DropAsk box={box} shown={shown} t={t} saved={saved} onDrop={onDrop} onClose={close} /> : <div className={own.foot}>{children}<button ref={entry} type="button" className={css.btn} data-quiet="" onClick={() => setAsk(true)}>{t(saved ? 'dispatch.committee.delete' : 'dispatch.committee.drop')}</button></div>}</div>
 }
 
 /** 删之前再问一遍。saved 是已搁置的，说法和正在立项的不同。 */
-function DropAsk({ t, saved, onDrop, onClose }: { t: WorkbenchText; saved: boolean | undefined; onDrop: () => void; onClose: () => void }) {
-  const box = useRef<HTMLDivElement>(null), shown = useAppear<HTMLDivElement>('fold', { ref: box, mount: true }), key = saved ? 'dispatch.committee.delete' as const : 'dispatch.committee.drop' as const
+function DropAsk({ box, shown, t, saved, onDrop, onClose }: { /** 收起后又马上打开要接着原来的影子，所以由一直在的外层拿着。 */ box: RefObject<HTMLDivElement>; shown: (node: HTMLDivElement | null) => void; t: WorkbenchText; saved: boolean | undefined; onDrop: () => void; onClose: () => void }) {
+  const key = saved ? 'dispatch.committee.delete' as const : 'dispatch.committee.drop' as const
   // 焦点先落在不删的那个上，免得一下回车就丢了；收起后放回原来的按钮。
   useEffect(() => { box.current?.querySelector<HTMLElement>('button')?.focus() }, [])
   return <div ref={shown} className={css.confirm} role="alertdialog" aria-label={t(key)} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); onClose() } }}>
@@ -988,7 +988,7 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
   const why = left > 0 ? t('dispatch.committee.needPick', { n: left }) : proposal.bots.some(bot => off.includes(bot.agent)) ? t('dispatch.committee.needAgent') : clashes(proposal.bots) ? t('dispatch.committee.needSwap') : proposal.bots.some(invalidReview) ? t('dispatch.committee.needReviewModel') : undefined
   const write = (change: Partial<Unsent>, done = false) => { keepUnsent(item.id, change, done); setDraft(unsentOf(item.id)) }
   const close = useReturn(entry, () => write({ revising: false }))
-  const [dropping, setDropping] = useState(false), dropEntry = useRef<HTMLButtonElement>(null), keep = useReturn(dropEntry, () => setDropping(false))
+  const [dropping, setDropping] = useState(false), dropEntry = useRef<HTMLButtonElement>(null), keep = useReturn(dropEntry, () => setDropping(false)), dropBox = useRef<HTMLDivElement>(null), dropShown = useAppear<HTMLDivElement>('fold', { ref: dropBox })
   const remove = onDrop && <button ref={dropEntry} type="button" className={css.btn} data-quiet="" onClick={() => setDropping(true)}>{t('dispatch.committee.delete')}</button>
   const said = text.trim(), sayable = said !== '' && said.length <= maxNote && blocked === undefined && !sending
   const revise = async () => {
@@ -1000,7 +1000,7 @@ function Actions({ item, returned, proposal, off, blocked, now, t, onProblem, on
     if (ok && (unsentOf(item.id).revise ?? said).trim() === said) write({ revise: undefined, revising: false }, true)
   }
   if (item.revising) return <div className={own.foot}><p className={own.dim} role="status">{t('dispatch.committee.revising')}</p>{item.since !== undefined && <span className={own.dim}>{t('dispatch.committee.spent', { span: spanText(now - item.since, t) })}</span>}</div>
-  if (dropping && onDrop) return <DropAsk saved t={t} onDrop={onDrop} onClose={keep} />
+  if (dropping && onDrop) return <DropAsk box={dropBox} shown={dropShown} saved t={t} onDrop={onDrop} onClose={keep} />
   if (editing) return <form className={own.foot} onKeyDown={event => { if (isEscape(event)) { event.preventDefault(); close() } }}
     onSubmit={event => { event.preventDefault(); void revise() }}>
     <SayLine focus={!back.current} value={text} label={t('dispatch.committee.revise.label')} placeholder={t('dispatch.committee.revise.placeholder')} note={longId} disabled={sending} onChange={value => write({ revise: value })} onSend={() => void revise()} />

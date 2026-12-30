@@ -40,7 +40,7 @@ const long = new URLSearchParams(location.search).get('long') !== null
 function session(n: number): MonitorSession {
   const agent = agents[n % 3]!, live = n < 3, ago = n * 2 * minute + 5_000
   const steps = Array.from({ length: long ? 120 : 14 }, (_, i) => step(i, start - ago - (120 - i) * 20_000))
-  return { id: 'demo' + n, agent, surface: 'cli', title: names[n % names.length]! + (n >= names.length ? ` ${n}` : ''), cwd: '/示例/' + ['小店', '博客', '账本'][n % 3], startedAt: start - 3 * hour, lastRecordedAt: start - ago, activityAt: start - ago,
+  return { id: agent === 'antigravity' ? `antigravity:/示例/brain/demo${n}/记录` : 'demo' + n, agent, surface: 'cli', title: names[n % names.length]! + (n >= names.length ? ` ${n}` : ''), cwd: '/示例/' + ['小店', '博客', '账本'][n % 3], startedAt: start - 3 * hour, lastRecordedAt: start - ago, activityAt: start - ago,
     status: live ? 'running' : 'done', prompt: names[n % names.length]!, userStarted: true, files: [{ path: '/示例/小店/页面/第1页.tsx', name: '第1页.tsx', content: Array.from({ length: 60 }, (_, i) => `export const 第${i} = ${i}`).join('\n'), fresh: false, action: 'edit', at: start - ago }], steps,
     ...(live ? { openTurnStart: 0, plan: { steps: ['看现在的写法', '合成一份', '改两处页面', '跑检查'].map((text, i) => ({ text, done: i < 1 })), current: 1, at: start - 4 * minute } } : { completion: { at: start - ago }, recap: '合成了一份，两处页面都读它，检查全过。' }) }
 }
@@ -67,9 +67,9 @@ const on = (name: string) => (listener: () => void) => { changes.addEventListene
 const publish = (next: Partial<MonitorSnapshot>) => { snapshot = { ...snapshot, ...next }; emit('monitor') }
 const useMonitor: NonNullable<WorkbenchShellProps['useMonitor']> = select => useSyncExternalStore(on('monitor'), () => select(snapshot))
 
-const base = { at: start, answers: [], seats: agents.map(agent => ({ agent, model: '示例模型' })), merger: 'claude' as const, replies: {}, files: [], picks: {}, questions: [] }
+const base = { at: start, answers: [], seats: agents.map(agent => ({ agent, model: '示例模型', state: 'done' as const })), merger: 'claude' as const, replies: {}, files: [], picks: {}, questions: [] }
 const view = { verdict: 'do', opinion: '值得做，先做能找到资料的那一步。第二步再加上传。'.repeat(6), scope: words, answers: words, cost: 0, milestones: ['看样稿', '交付'], risks: ['资料太散'], bots: ['总负责', '审查'] }
-const cases = [
+const cases: CommitteeCase[] = [
   { ...base, id: '甲', idea: '把散在各处的说明书收到一起，能搜能看。'.repeat(8), stage: 'ready', views: Object.fromEntries(agents.map(agent => [agent, view])), proposal: {
     version: 1, title: '资料整理', verdict: 'do', reason: '现在找一份说明书要翻三个地方。', days: { smooth: 3, steady: 5 }, cost: 0, goal: '一处能搜到', done: [{ text: '能找到资料' }], deliver: ['说明书'], skip: [], risk: '延期',
     disputes: [{ id: '存', question: '资料放在哪？', step: 1, options: [{ by: ['codex'], days: 1, wait: 0, cost: 0, id: 'a', title: '本机', effect: '不花钱', recommended: true }, { by: ['claude'], days: 2, wait: 0, cost: 0, id: 'b', title: '网盘', effect: '手机也能看' }] }], risks: [{ text: '资料太散', plan: '先收最常用的' }],
@@ -77,7 +77,7 @@ const cases = [
     milestones: [{ id: '一', title: '查看样稿', day: 1, see: '页面', pass: ['页面显示示例资料'] }, { id: '二', title: '交付', day: 3, see: '成品', pass: ['能看到已保存的资料'] }], spares: [], changes: [], absent: [], opinions: [] } },
   { ...base, id: '乙', idea: '给小店做一个记账本', stage: 'asking', views: {}, questions: [{ id: '问', text: '给谁用？', options: ['自己', '团队'] }] },
   { ...base, id: '丙', idea: '把照片按年份排好', stage: 'shelved', views: {} },
-] as unknown as CommitteeCase[]
+]
 let committee: CommitteeSnapshot = { home: '/示例', cases, waiting: ['甲', '乙'], members: agents.map(agent => ({ agent, model: '示例模型' })), busy: false, models: { claude: [], codex: [], antigravity: [] } }
 const second = Math.floor(start / 1000), part = (left: number) => ({ left, reset: second + 90_000, short: { left: 80, reset: second + 7200 }, hit: false, plan: { start: left, line: 20, advice: 20, renewed: false } })
 let plan: DailyPlan = { version: 1, at: second, id: '示例', agreed: false, end: second + 40_000, agents: { claude: part(67), codex: part(90), gemini: part(80), opus: part(95) },
@@ -101,7 +101,7 @@ const settingsBridge: SettingsBridge = { get: async () => settings,
   set: async (name, enabled) => settings = { ...settings, disabled: enabled ? settings.disabled.filter(one => one !== name) : [...settings.disabled, name] },
   setOption: async (name, enabled) => settings = { ...settings, options: { ...settings.options!, [name]: enabled } },
 }
-const usage = { at: start, partial: false, sessions: sessions.map((item, n) => ({ id: `${item.agent}:${item.id}`, agent: item.agent, cwd: item.cwd, today: (10 - n % 10) * 900_000, week: (n % 7 + 1) * 8_000_000 })), days: daily.map((_, i) => ({ at: new Date(start - (6 - i) * 24 * hour).setHours(0, 0, 0, 0), codex: (i + 1) * 9_000_000, claude: (7 - i) * 7_000_000 })) }
+const usage = { at: start, partial: false, sessions: sessions.map((item, n) => ({ id: item.agent === 'antigravity' ? 'antigravity:demo' + n : item.id, agent: item.agent, cwd: item.cwd, today: (10 - n % 10) * 900_000, week: (n % 7 + 1) * 8_000_000 })), days: daily.map((_, i) => ({ at: new Date(start - (6 - i) * 24 * hour).setHours(0, 0, 0, 0), codex: (i + 1) * 9_000_000, claude: (7 - i) * 7_000_000 })) }
 
 let serial = 0
 /** 一个会话往前走一步：多一条步骤、多一条回复。 */
@@ -112,7 +112,7 @@ const grow = (n: number, text = words) => {
   publish({ sessions: snapshot.sessions.map(one => one === old ? next : one), conversations: { ...snapshot.conversations, [old.id]: { ...said, messages: [...said.messages, { id: 'n' + id, role: 'assistant', text, at }] } } })
 }
 const change = (n: number, more: Partial<MonitorSession>) => publish({ sessions: snapshot.sessions.map((one, i) => i === n ? { ...one, ...more } : one) })
-const ask = (n: number) => { const at = Date.now(); change(n, { attentions: [{ id: 'a' + ++serial, kind: 'approval', at, native: { kind: 'choice', questions: [{ question: '图片存哪一份？', options: [{ label: '原图' }, { label: '压小的' }] }] } as never }] }) }
+const ask = (n: number) => { const at = Date.now(); change(n, { attentions: [{ id: 'a' + ++serial, kind: 'approval', at, native: { kind: 'question', questions: [{ question: '图片存哪一份？', header: '图片', multiSelect: false, options: [{ label: '原图', description: '清楚，占地方' }, { label: '压小的', description: '快一些' }] }] } }] }) }
 declare global { interface Window { probe: object } }
 window.probe = {
   grow, change, ask, step,

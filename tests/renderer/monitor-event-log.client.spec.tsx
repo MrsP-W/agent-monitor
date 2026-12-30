@@ -348,7 +348,7 @@ it('hides secrets in the main row and in its expanded records', () => {
   expect(card.querySelectorAll('.' + css.eventRecords + ' button')).toHaveLength(2)
   fireEvent.click(within(card).getByRole('button', { name: '看原命令' }))
   for (const leaked of ['hunter2hunter2', 'sk-abcdefghijklmnop1234', 'sessionsecret99']) {
-    expect(card.textContent, `事件区露出了应遮掉的「${leaked}」：会话名、主行明细和展开记录都要经过 safeToolText`).not.toContain(leaked)
+    expect(card.outerHTML, `事件区露出了应遮掉的「${leaked}」：会话名、主行明细和展开记录都要经过 safeToolText，元素属性里也不能带原文`).not.toContain(leaked)
   }
   expect(card.querySelector('pre')!.textContent).toContain('[redacted:credential]')
   expect(card.querySelector('pre')!.textContent).toContain('[redacted:token]')

@@ -22,6 +22,8 @@ process.on('exit', () => { for (const stop of opened) stop() })
 for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => process.exit(code))
 
 export async function open(options = {}) {
+  // 忘了关、或者页面卡住不回话，最多留五分钟。
+  setTimeout(() => { console.error('浏览器开了五分钟还没关，停下'); process.exit(1) }, 300_000).unref()
   const home = mkdtempSync(join(tmpdir(), 'motion-probe-'))
   let child
   const stop = () => {
@@ -45,6 +47,7 @@ async function connect(home, started, stop, { width = 1440, height = 900, dark =
   const target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(item => item.type === 'page')
   const socket = new WebSocket(target.webSocketDebuggerUrl)
   await new Promise((ok, fail) => { socket.onopen = ok; socket.onerror = fail })
+  socket.onclose = () => { for (const one of waiting.values()) one.fail(new Error('浏览器断开了')); waiting.clear() }
   let id = 0
   const waiting = new Map(), errors = [], events = new Map()
   socket.onmessage = ({ data }) => {

@@ -1,7 +1,8 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import type { WorkbenchText } from './WorkbenchShell.tsx'
 import type { MonitorSnapshot } from './monitor/model.ts'
 import { useMinuteValue } from './monitor/minute.ts'
+import { leave } from '../motion.ts'
 import css from './WorkbenchShell.module.css'
 
 import type { ExplainRequest, ExplainResult } from '../../main/ipc.ts'
@@ -119,7 +120,11 @@ export function useExplain(key: string | undefined, build: (conversations: Monit
   const changed = current !== undefined && current.signature !== opened
   const open = !!current && current.request.cwd === entry?.request.cwd && (!changed || current.request.kind === 'activity')
   const resultState = entry?.state === 'done' && !entry.ok ? entry.reason : entry?.state
-  return { open, toggle: () => open ? setOpened(undefined) : ask(), panel: open && entry ? <>
+  return { open, toggle: (event: MouseEvent<HTMLElement>) => {
+    if (!open) { ask(); return }
+    for (const result of event.currentTarget.parentElement!.querySelectorAll<HTMLElement>(`:scope > .${css.explainResult}`)) leave(result, 'fold')
+    setOpened(undefined)
+  }, panel: open && entry ? <>
     <Result key={resultState === 'project' ? entry.signature : resultState} entry={entry} retry={ask} retryAllowed={() => explainer.ask(key, entry.request, entry.signature)} explainer={explainer} t={t} />
     {current.request.kind === 'activity' && current.lastActivityAt !== undefined && entry.state === 'done' && entry.ok && <ActivityProgress lastActivityAt={current.lastActivityAt} idleMinutes={current.request.parts.idleMinutes} changed={changed} refresh={ask} t={t} />}
   </> : null }

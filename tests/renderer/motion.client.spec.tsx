@@ -76,6 +76,19 @@ it('清单里走了的淡出，淡到一半又回来只剩一份；换一份看�
   expect([live().length, ghosts()]).toEqual([0, []])
 })
 
+it('还没开播就换了一份看：排着队的作废，走了的不会又冒出来；往下翻着看时不挪', async () => {
+  const { rerender, container } = render(<Rows rows={['甲', '乙']} />)
+  rerender(<Rows rows={['乙']} />)
+  rerender(<Rows rows={['乙']} view="别的" />); await settle()
+  expect([played.length, ghosts()]).toEqual([0, []])
+  cleanup()
+  const list = render(<Rows rows={['甲', '乙', '丙']} />)
+  list.container.querySelector('ul')!.scrollTop = 30
+  list.rerender(<Rows rows={['丙', '甲', '乙', '丁']} />); await settle()
+  expect(live().map(one => one.node.textContent)).toEqual(['丁'])
+  expect(container.isConnected).toBe(false)
+})
+
 it('空清单来了第一条会淡入；刚读进来的整份直接出现', async () => {
   const { rerender } = render(<Rows rows={[]} ready={false} />)
   rerender(<Rows rows={['甲']} />); await settle()

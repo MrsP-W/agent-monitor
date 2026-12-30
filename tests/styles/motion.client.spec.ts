@@ -39,9 +39,14 @@ it('状态刚出现时的闪动播完即停，不超过 4 秒', () => {
 
 it('实测页打包只清 build/ 里自己那一层，写成别处就停下', async () => {
   const { outputOf } = await import('../../scripts/motion-probe/vite.config.mts')
-  expect(outputOf()).toMatch(/\/build\/motion-probe$/u)
+  expect(outputOf('build/motion-probe')).toMatch(/\/build\/motion-probe$/u)
   expect(outputOf('build/motion-before')).toMatch(/\/build\/motion-before$/u)
-  for (const wrong of ['', '.', '..', '../..', 'build', 'build/', 'src', 'build/motion-a/../..', 'build/motion-a/b', '/tmp/motion-x']) expect(() => outputOf(wrong), wrong).toThrow('MOTION_OUT')
+  for (const wrong of ['', '.', '..', '../..', 'build', 'build/', 'src', 'build/motion-a/../..', 'build/motion-a/b', '/tmp/motion-x']) expect(() => outputOf(wrong), wrong).toThrow('输出目录')
+  const { resolveConfig } = await import('vite'), resolved = (build: object) => resolveConfig({ configFile: 'scripts/motion-probe/vite.config.mts', configLoader: 'native', build }, 'build')
+  expect((await resolved({})).build.emptyOutDir).toBe(false)
+  // 命令行的 --outDir 和 --emptyOutDir 就是这样传进来的。
+  for (const wrong of ['../../src', '.', '../..', '../../build']) await expect(resolved({ outDir: wrong }), wrong).rejects.toThrow('输出目录')
+  await expect(resolved({ emptyOutDir: true })).rejects.toThrow('emptyOutDir')
 })
 
 it('过渡写明动哪些属性，不写 all', () => {

@@ -19,7 +19,8 @@ function ease(ms: number, step: (part: number) => void) {
   if (systemPreferences.getAnimationSettings().prefersReducedMotion) { step(1); return () => {} }
   const from = performance.now()
   const timer = setInterval(() => {
-    const part = Math.min(1, (performance.now() - from) / ms)
+    // 播到一半才打开「减少动态效果」的，也当场到位。
+    const part = systemPreferences.getAnimationSettings().prefersReducedMotion ? 1 : Math.min(1, (performance.now() - from) / ms)
     if (part === 1) clearInterval(timer)
     step(1 - (1 - part) ** 4)
   }, 8)
@@ -117,7 +118,8 @@ export class FloatBar {
       stop()
       this.closing = undefined
       this.window = window
-      window.setIgnoreMouseEvents(true, { forward: true })
+      // 画面还是原来那个，它记着鼠标在不在条上，这里照实际位置定，不然鼠标没动过就点不到。
+      window.setIgnoreMouseEvents(!this.under(), { forward: true })
       this.fadeIn(window)
       this.begin()
       this.place()
@@ -157,7 +159,8 @@ export class FloatBar {
       window.showInactive()
       // 第一次显示时系统会把整个窗口挤进屏幕；外圈是透明的，允许伸出去，浮标才能贴边。
       this.moveTo(area)
-      this.fadeIn(window)
+      if (this.host.awake()) this.fadeIn(window)
+      else window.setOpacity(1)
     })
     const on = (channel: string, listener: (...args: unknown[]) => void) => ipcMain.on(channel, (event, ...args: unknown[]) => {
       if (event.sender === window.webContents && this.window === window) listener(...args)
@@ -259,6 +262,11 @@ export class FloatBar {
     window.webContents.send('float:view', { work: this.work, waiting: this.waiting, letters, room: roomBeside(at, this.areaAt(at)), ...(!this.host.awake() && { stop: true }) })
   }
 
+  /** 鼠标现在是不是在玻璃条上。 */
+  private under() {
+    const cursor = screen.getCursorScreenPoint(), at = this.position(), x = cursor.x - at.x - PAD.x, y = cursor.y - at.y - PAD.y
+    return x >= 0 && x < BAR.width && y >= 0 && y < BAR.height
+  }
   private position(): Point {
     const [x = 0, y = 0] = this.window!.getPosition()
     return { x, y }
