@@ -3193,8 +3193,9 @@
 .away li button:focus-visible, .projectList button:focus-visible { outline-offset: -2px; }
 @media (hover: hover) { .away header button:hover { background: var(--dsh-scope-ink); color: var(--dsh-scope-bg); } }
 
-/* 项目用量：和左栏用量面板同一套刻度。上面是近 7 天每天多少，下面左边一行一个项目，右边是用得最多的会话。框收到内容高，放不下时里面滚。 */
-.projectUsage { flex: 0 1 auto; min-width: 0; min-height: 0; overflow: auto; border: 1px solid var(--dsh-scope-rule); border-radius: var(--dsw-radius-xl); background: var(--dsh-monitor-raised); color: var(--dsh-monitor-ink); }
+/* 项目用量：和左栏用量面板同一套刻度。上面是近 7 天每天多少，下面左边一行一个项目，右边是用得最多的会话。框收到内容高，放不下时里面滚。
+   滚动条的位置一直留着：不留的话，它一出现右边就变窄、榜的列数和条数跟着变，内容变短它又消失，整页来回抖。 */
+.projectUsage { flex: 0 1 auto; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable; border: 1px solid var(--dsh-scope-rule); border-radius: var(--dsw-radius-xl); background: var(--dsh-monitor-raised); color: var(--dsh-monitor-ink); }
 .projectBody { container-type: inline-size; container-name: usage-body; }
 .projectUsage h3 { margin: 0; font: 600 13px/20px var(--chat-mono); }
 .projectUsage .sourceLabel { align-items: center; flex-wrap: nowrap; gap: 6px; white-space: nowrap; }
