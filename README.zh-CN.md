@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Codex、Claude Code 和 Antigravity 放在一个窗口里：各家在干什么、还剩多少额度、哪些会话在等你，一眼就能看到。有新项目的想法，也可以先在这里评估立项，再交给 Claude 去做。当前版本为 8.7.2。
+Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Codex、Claude Code 和 Antigravity 放在一个窗口里：各家在干什么、还剩多少额度、哪些会话在等你，一眼就能看到。有新项目的想法，也可以先在这里评估立项，再交给 Claude 去做。当前版本为 8.7.3。
 
 ![总览：左边额度，中间对话，右边动态](docs/images/overview.png)
 
@@ -55,7 +55,7 @@ Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Code
 - 立项时提交的想法和附件，会交给参加评估的 Claude Code、Codex 和 Antigravity，也会在监控台的设置目录里保存；取消立项，或删除已搁置的立项时一起删掉。已批准的立项记录会一直保留，退回并搁置后也可以删除，项目文件夹不动。
 - 群聊已经停用。以前的聊天记录和附件仍留在监控台的设置目录里，每天照常备份，现在的界面里看不到。
 - 本机装了「Gemini 提问助手」时，评估前可以先上网查一次资料。只会把你确认过的那段问题发给 Gemini，想法、附件和回答都不会发出去；也可以跳过不查。没装时不会出现这一步。
-- 监控台会通过 `agy` 查询 Antigravity 额度，调用助手命令检查登录和会话状态，额度长期没更新时还可能重新打开 CodexBar。窗口可见时，还会用 CodexBar 自带的 `cost` 命令统计 `~/agent-tools/codex-home` 里近 30 天的 Codex 用量和费用，一般最多每 5 分钟一次；只在这个文件夹列在设置里时才统计，它可能在第一次启动时就已自动加入。装了 `~/bin/agent-quota` 时，开着监控台时每分钟运行它一次，窗口重新可见时马上查一次，检查今天的分工要不要你处理；打开「今日分工」时用它读取额度和计划，停在那一页、窗口可见时每 5 分钟再读一次，你确认计划或换主力时用它保存。这些工具可能自行联网。快捷回复通过 Codex 或 Claude Code 执行。配置过 agent-autoloop 时，只轮询本机上的服务。
+- 监控台会通过 `agy` 查询 Antigravity 额度，调用助手命令检查登录和会话状态，额度长期没更新时还可能重新打开 CodexBar。窗口可见时，还会用 CodexBar 自带的 `cost` 命令统计 `~/agent-tools/codex-home` 和 `~/.codex` 里近 30 天的 Codex 用量和费用，并比对两边的会话文件名，免得同一个会话算两次，一般最多每 5 分钟一次；只在前一个文件夹列在设置里时才统计，它可能在第一次启动时就已自动加入。装了 `~/bin/agent-quota` 时，开着监控台时每分钟运行它一次，窗口重新可见时马上查一次，检查今天的分工要不要你处理；打开「今日分工」时用它读取额度和计划，停在那一页、窗口可见时每 5 分钟再读一次，你确认计划或换主力时用它保存。这些工具可能自行联网。快捷回复通过 Codex 或 Claude Code 执行。配置过 agent-autoloop 时，只轮询本机上的服务。
 - 「帮我解读」只有在你开启、允许这个项目并点按钮后才发给 OpenAI。解读问题时，发送过滤后的题干、选项名称和说明以及多选标记，其中本身写着的命令、路径在隐藏敏感信息后仍可能一起发出。解读「在干什么」时，按最后一步所在的已核实文件夹筛选最近 12 步，发送各类操作次数与失败次数、操作顺序、距最后一次动静多少分钟、最后一步是否失败、是否连续失败、有没有同类重试，不附带文件内容、命令、路径或会话标题。检测到密钥、个人资料、内网地址或你设置的敏感词时不发送。
 - 可以用自己的 OpenAI 密钥，也可以沿用 DeepSeek Harness 桌面应用已存的密钥。自己填的密钥不加密，保存在 `~/Library/Application Support/Agent 监控台 v5/openai-key`，只有你的电脑账户能读（权限 `0600`）。
 
@@ -77,9 +77,9 @@ pnpm build
 pnpm install-app
 ```
 
-成品在 `out/8.7.2/Agent 监控台.app`。`pnpm install-app` 安装并打开应用，在 `/Applications/.agent-monitor-backups/` 保留最近 3 份旧版；无法确认新版启动成功时，会恢复安装前的状态。`pnpm install-app --rollback` 装回最近一份旧版。走代理时运行 `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`，否则可能一直挂着。
+成品在 `out/8.7.3/Agent 监控台.app`。`pnpm install-app` 安装并打开应用，在 `/Applications/.agent-monitor-backups/` 保留最近 3 份旧版；无法确认新版启动成功时，会恢复安装前的状态。`pnpm install-app --rollback` 装回最近一份旧版。走代理时运行 `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`，否则可能一直挂着。
 
-比对同一版本的两个成品可运行 `pnpm check "out/8.7.2/Agent 监控台.app" "<另一个 8.7.2 成品>"`。第一个路径为待检包，第二个为参考包，两者版本必须相同。
+比对同一版本的两个成品可运行 `pnpm check "out/8.7.3/Agent 监控台.app" "<另一个 8.7.3 成品>"`。第一个路径为待检包，第二个为参考包，两者版本必须相同。
 
 ## 接入别的助手
 

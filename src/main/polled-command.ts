@@ -2,10 +2,11 @@ import { spawn } from 'node:child_process'
 import { kill } from 'node:process'
 import { outputLimit } from './chat-cli.ts'
 
-/** 跑一条只读命令并取回标准输出；失败、输出过大、超过 60 秒或被取消时为空。 */
+/** 跑一条只读命令并取回标准输出；失败、输出过大、超过 60 秒或被取消时为空。已经取消的不再起。 */
 export function runCommand(path: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, controller: AbortController): Promise<string | undefined> {
+  const { signal } = controller
+  if (signal.aborted) return Promise.resolve(undefined)
   return new Promise((resolve, reject) => {
-    const { signal } = controller
     const child = spawn(path, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const output: Buffer[] = []
     let bytes = 0

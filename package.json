@@ -1,6 +1,6 @@
 {
   "name": "agent-monitor-local",
-  "version": "8.7.2",
+  "version": "8.7.3",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.28.5",
