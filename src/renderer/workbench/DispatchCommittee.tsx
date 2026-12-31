@@ -1166,19 +1166,21 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
   // 项目进度读得出来的，页面顶上换成项目自己的阶段。老格式的文档请 Claude 补上那两栏。
   const progress = progressOf(item), begun = progress && progress.stages.length > 0
   const missing = progress && Object.entries(progressSections).flatMap(([key, title]) => progress[key as keyof typeof progressSections] ? [] : [`「${title}」`]).join('和')
-  const [sent, setSent] = useState<boolean>(), [reply, setReply] = useState<string>()
+  const [sent, setSent] = useState<boolean>(), [reply, setReply] = useState<string>(), [replying, setReplying] = useState(false)
   // 在等他的事变了，说明 Claude 已经改过文档，「已经复制好」那句就过时了。
   const waits = JSON.stringify(item.progress?.waits)
   useEffect(() => setReply(undefined), [waits])
-  const open = async (item?: string) => {
-    setOpening(true); setFailed(undefined); setCopied(undefined); setReply(undefined)
-    const name = approved.name
-    // 没复制成就不打开：剪贴板里还是别的内容，过去了容易粘错。
-    if (item !== undefined && !await writeClipboard(doneText(name, item))) { if (alive.current) { setOpening(false); setReply(t('dispatch.committee.go.okFailed')) } return }
+  /** 只复制，不替他打开会话：自动跳过去认不准是哪个窗口，容易粘到别的项目。 */
+  const done = async (item: string) => {
+    setReplying(true); setReply(undefined); setCopied(undefined); setSent(undefined)
+    const ok = await writeClipboard(doneText(approved, item))
     if (!alive.current) return
-    const result = await (item === undefined ? bridge.handoff(id) : bridge.handoff(id, item)).catch(() => 'failed' as const)
+    setReplying(false); setReply(t(ok ? 'dispatch.committee.go.okCopied' : 'dispatch.committee.go.okFailed', { name: approved.name, text: item.replace(/[。.]$/u, '') }))
+  }
+  const open = async () => {
+    setOpening(true); setFailed(undefined); setCopied(undefined)
+    const result = await bridge.handoff(id).catch(() => 'failed' as const)
     if (!alive.current) return
-    if (item !== undefined && result !== 'failed') setReply(t(({ opened: 'dispatch.committee.go.okOpened', existing: 'dispatch.committee.go.okCopied', tab: 'dispatch.committee.go.okTab' } as const)[result], { name }))
     setOpening(false)
     if (result === 'failed') setFailed('open')
   }
@@ -1200,7 +1202,7 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
     {begun ? <Lead item={item} at="handoff" title={stageText(progress, currentStage(progress), t)} steps={<Stages progress={progress} t={t} />}
       now={now} t={t} />
       : <Lead item={item} at="handoff" title={t(`dispatch.committee.handoff.${state}`)} note={t(`dispatch.committee.handoff.${state}Note`)} now={now} t={t} />}
-    {progress && <Await progress={progress} now={now} busy={opening} reply={reply} onDone={text => void open(text)} t={t} />}
+    {progress && <Await progress={progress} now={now} busy={replying} reply={reply} onDone={text => void done(text)} t={t} />}
     <div className={own.actions}>
       <button type="button" className={css.btn} data-solid="" disabled={opening} onClick={() => void open()}>{t(({ ready: 'dispatch.committee.handoff.go', sent: 'dispatch.committee.handoff.again', taken: 'dispatch.committee.handoff.open' } as const)[state])}</button>
       <button type="button" className={css.btn} onClick={() => void folder()}>{t('dispatch.committee.handoff.folder')}</button>
@@ -1211,14 +1213,14 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
       <div role={failed === 'open' ? 'alert' : 'status'}><b>{t(failed === 'open' ? 'dispatch.committee.handoff.failed' : 'dispatch.committee.handoff.updated')}</b>
         <p>{t(stuck ? 'dispatch.committee.handoff.failedNote' : failed === 'open' ? 'dispatch.committee.handoff.failedTaken' : 'dispatch.committee.handoff.updatedNote')}</p></div>
       {(stuck || tell) && <><blockquote>{text}</blockquote>
-        <div className={own.actions}><button type="button" className={css.btn} onClick={() => void copy()}>{t(stuck ? 'dispatch.committee.handoff.copy' : 'dispatch.committee.handoff.copyUpdated')}</button>
+        <div className={own.actions}><button type="button" className={css.btn} disabled={replying} onClick={() => void copy()}>{t(stuck ? 'dispatch.committee.handoff.copy' : 'dispatch.committee.handoff.copyUpdated')}</button>
           <span role="status" className={own.dim}>{copied !== undefined && t(copied ? 'dispatch.committee.handoff.copied' : 'dispatch.committee.handoff.copyFailed')}</span></div></>}
     </section>}
     {progress?.left && progress.left.length > 0 && <Left left={progress.left} t={t} />}
     {progress && (!begun || missing) && !updated && failed !== 'open' && <><section className={own.pass}>
       <div><b>{begun ? t('dispatch.committee.go.old', { names: missing! }) : t(progress.raw === undefined ? 'dispatch.committee.go.none' : 'dispatch.committee.go.unread')}</b><p>{t('dispatch.committee.go.oldNote')}</p></div>
       <blockquote className={own.formatText}>{formatText}</blockquote>
-      <div className={own.actions}><button type="button" className={css.btn} onClick={() => { setReply(undefined); void writeClipboard(formatText).then(ok => { if (alive.current) setSent(ok) }) }}>{t('dispatch.committee.handoff.copyUpdated')}</button>
+      <div className={own.actions}><button type="button" className={css.btn} disabled={replying} onClick={() => { setReply(undefined); void writeClipboard(formatText).then(ok => { if (alive.current) setSent(ok) }) }}>{t('dispatch.committee.handoff.copyUpdated')}</button>
         <span role="status" className={own.dim}>{sent !== undefined && t(sent ? 'dispatch.committee.handoff.copied' : 'dispatch.committee.handoff.copyFailed')}</span></div>
     </section>
     {progress.raw && <section className={css.bSec}><h3>{t('dispatch.committee.go.raw')}</h3><p className={own.raw}>{progress.raw}</p></section>}</>}

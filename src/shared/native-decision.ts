@@ -17,7 +17,7 @@ export const nativeLabels = {
 } as const
 
 export type OpenSession = (sessionId: string, decisionId?: string) => Promise<
-  { ok: true } | { ok: false; reason: 'invalid' | 'missing-session' | 'missing-window' | 'open-failed' | 'non-desktop-home' | 'duplicate-session' | 'unverified-catalog' | 'decision-resolved' | 'terminal-tab' }
+  { ok: true } | { ok: false; reason: 'invalid' | 'missing-session' | 'missing-window' | 'open-failed' | 'non-desktop-home' | 'duplicate-session' | 'unverified-catalog' | 'decision-resolved' }
 >
 
 export const attentionLimit = 4096

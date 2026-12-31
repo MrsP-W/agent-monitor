@@ -904,38 +904,37 @@ describe('交给 Claude', () => {
 
   const okButton = (text: string) => screen.getByRole<HTMLButtonElement>('button', { name: t('dispatch.committee.go.okLabel', { text }) })
   const press = (text: string) => settling(async () => { fireEvent.click(okButton(text)) })
-  it('「办好了」：复制好要回的话才打开 Claude 的会话，中间不能再点；写明是哪个项目', async () => {
-    const two = going({ waits: [{ text: '登录后台' }, { text: '选颜色', since: '2026-01-31' }] }), name = two.approved!.name, item = '2026-01-31 起：选颜色'
+  it('「办好了」只复制要回的话，不打开会话；写明哪件事、哪个项目；复制时不能再点', async () => {
+    const two = going({ waits: [{ text: '登录后台' }, { text: '选颜色。', since: '2026-01-31' }] }), name = two.approved!.name, item = '2026-01-31 起：选颜色。'
     put(two)
     const copying = Promise.withResolvers<void>()
     writeText.mockImplementationOnce((() => copying.promise) as never)
-    bridge.handoff.mockResolvedValueOnce('existing')
     await press(item)
-    expect(writeText).toHaveBeenLastCalledWith(doneText(name, item))
-    expect(doneText(name, item)).toContain(`「${name}」`)
-    expect(bridge.handoff).not.toHaveBeenCalled()
+    expect(writeText).toHaveBeenLastCalledWith(doneText(two.approved!, item))
     expect(okButton('登录后台').disabled).toBe(true)
     await settling(async () => copying.resolve())
-    expect(bridge.handoff).toHaveBeenCalledExactlyOnceWith(two.id, item)
-    expect(waitBox().textContent).toContain(t('dispatch.committee.go.okCopied', { name }))
-    bridge.handoff.mockResolvedValueOnce('opened')
+    expect(waitBox().textContent).toContain(t('dispatch.committee.go.okCopied', { name, text: '2026-01-31 起：选颜色' }))
+    writeText.mockRejectedValueOnce(new Error('不让复制'))
     await press('登录后台')
-    expect(waitBox().textContent).toContain(t('dispatch.committee.go.okOpened', { name }))
-    bridge.handoff.mockResolvedValueOnce('tab')
-    await press('登录后台')
-    expect(waitBox().textContent).toContain(t('dispatch.committee.go.okTab', { name }))
-    bridge.handoff.mockResolvedValueOnce('failed')
-    await press('登录后台')
-    expect(waitBox().textContent).toContain(t('dispatch.committee.go.awaitNote'))
-    expect(screen.getByRole('alert').textContent).toContain(t('dispatch.committee.handoff.failed'))
+    expect(waitBox().textContent).toContain(t('dispatch.committee.go.okFailed', { name }))
+    expect(waitBox().textContent).not.toContain('已经复制好')
+    expect(bridge.handoff).not.toHaveBeenCalled()
   })
 
-  it('「办好了」没复制成就不打开 Claude；等验收的要先看结果，不给这个按钮', async () => {
-    writeText.mockRejectedValueOnce(new Error('不让复制'))
-    put(going({ waits: [{ text: '登录后台' }] }))
+  it('要回的话写上项目名；AGENTS.md 他改过、监控台没动的，带上现在的上线办法', () => {
+    expect(doneText({ name: '资料册' }, '登录后台')).toMatch(/^「资料册」.+：\n登录后台$/u)
+    expect(doneText({ name: '资料册', release: 'ask', kept: ['AGENTS.md'] }, '登录后台')).toContain(releaseLine('ask'))
+  })
+
+  it('复制了别的话，「已经复制好」那句就收起来', async () => {
+    put(going({ waits: [{ text: '登录后台' }] }, { docsAt: at + 10 }))
     await press('登录后台')
-    expect(waitBox().textContent).toContain(t('dispatch.committee.go.okFailed'))
-    expect(bridge.handoff).not.toHaveBeenCalled()
+    expect(waitBox().textContent).toContain('已经复制好')
+    await settling(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.committee.handoff.copyUpdated') })) })
+    expect(waitBox().textContent).toContain(t('dispatch.committee.go.awaitNote'))
+  })
+
+  it('等验收的要先看结果，不给「办好了」；一起等着的那几件照样有', () => {
     put(going({ stages: steps('等验收', '等验收'), waits: [{ text: '选颜色' }] }))
     expect(within(waitBox()).getAllByRole('button').map(one => one.getAttribute('aria-label'))).toEqual([t('dispatch.committee.go.okLabel', { text: '选颜色' })])
   })

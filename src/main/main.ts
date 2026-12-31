@@ -181,10 +181,7 @@ const committee = new Committee({
     const match = await sessions.projectSession(dir, refresh, since)
     if (!match) return
     const { id, file } = match
-    return { id, open: async exact => {
-      const result = await sessionOpener({ ...sessionHost, lookup: key => key === id ? file : undefined, exact })(id)
-      return result.ok || result.reason === 'terminal-tab' && 'tab'
-    } }
+    return { id, open: async () => (await sessionOpener({ ...sessionHost, lookup: key => key === id ? file : undefined })(id)).ok }
   },
   openExternal: url => shell.openExternal(url),
   openPath: dir => shell.openPath(dir),
@@ -280,7 +277,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
       case 'committee-begin': return args.length === 3 ? committee.begin(id, text) : null
       case 'committee-meet': return args.length === 3 && committee.meet(id, text)
       case 'committee-lookup': return args.length === 3 && committee.lookup(id, text)
-      case 'committee-handoff': return args.length === 2 || args.length === 3 ? committee.handoff(id, text) : 'failed'
+      case 'committee-handoff': return args.length === 2 ? committee.handoff(id) : 'failed'
       case 'committee-told': return args.length === 2 && committee.told(id)
       case 'committee-open-folder': return args.length === 2 && committee.openFolder(id)
       case 'committee-settle': return args.length === 3 && committee.settle(id, text)

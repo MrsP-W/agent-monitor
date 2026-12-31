@@ -47,8 +47,8 @@ async function host(product: GrantedGenerationLog['product'], name = cli, thread
     for (const [path, log] of files) files.set(path, { ...log, ...await scanFile(path) })
     return files
   })
-  const sessionHost = { home, run, codexCatalog, processes: async () => groups, openExternal: external, lookup: (key: string) => key === id ? files.get(path) : undefined }
-  return { id, sessionHost, open: sessionOpener(sessionHost), run, groups, external, path, files, codexCatalog }
+  const openSession = sessionOpener({ home, run, codexCatalog, processes: async () => groups, openExternal: external, lookup: key => key === id ? files.get(path) : undefined })
+  return { id, open: openSession, run, groups, external, path, files, codexCatalog }
 }
 
 it.each(['desktop', 'pid'])('validates Claude desktop mapping from %s', async source => {
@@ -140,12 +140,6 @@ it.each(['Terminal', 'iTerm'])('prefers a verified live tty in %s to a desktop l
   expect(await h.open(h.id)).toEqual({ ok: true })
   if (app === 'Terminal') expect(h.run).toHaveBeenLastCalledWith('/usr/bin/osascript', ['-e', expect.stringContaining('set selected tab of w to t'), '/dev/ttys003'])
   else expect(h.run).toHaveBeenLastCalledWith('/usr/bin/open', ['-a', '/Applications/iTerm.app'])
-  expect(h.external).not.toHaveBeenCalled()
-  // 他过去就要粘贴的：认得准标签页才打开，认不准就不动。
-  h.run.mockClear()
-  const exact = sessionOpener({ ...h.sessionHost, exact: true })
-  expect(await exact(h.id)).toEqual(app === 'Terminal' ? { ok: true } : { ok: false, reason: 'terminal-tab' })
-  expect(h.run.mock.calls.filter(([cmd]) => cmd !== '/bin/ps')).toHaveLength(app === 'Terminal' ? 1 : 0)
   expect(h.external).not.toHaveBeenCalled()
 })
 

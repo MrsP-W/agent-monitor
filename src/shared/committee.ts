@@ -461,8 +461,7 @@ export interface CommitteeBridge {
   /** 文档写好以后换某个岗位的助手或模型：更新「员工配置.md」并提交。edited 是他自己改过这份文档，没有覆盖。 */
   setProjectBot(id: string, kind: BotKind, choice: BotChoice): Promise<'ok' | 'edited' | 'failed'>
   /** 交给 Claude：这个文件夹已有 Claude 会话就打开它（existing），没有就打开填好开场白的新会话草稿（opened），由他自己点发送。 */
-  /** done 是他办好的那件在等他的事（waitText 的写法）：要新开会话时，把回话一起填好；会话开在终端里、认不准是哪个标签页时不打开，回 'tab'。 */
-  handoff(id: string, done?: string): Promise<'opened' | 'existing' | 'tab' | 'failed'>
+  handoff(id: string): Promise<'opened' | 'existing' | 'failed'>
   /** 他复制走了「文档更新了」那段话，不再提醒。 */
   told(id: string): Promise<boolean>
   /** 在访达里打开项目文件夹。 */
@@ -499,15 +498,16 @@ export const docsNewer = ({ docsAt, handoff }: NonNullable<CommitteeCase['approv
 export const resumeText = (name: string) => `接着做「${name}」。请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.progress}，告诉我做到哪里、还有什么没了结、有什么在等我，等我确认再继续。`
 /** 在等他的一件事，带上从哪天起：两件事写得一样时靠它分清。 */
 export const waitText = ({ text, since }: { text: string; since?: string }) => (since ? since + ' 起：' : '') + text
-/** 他点了「办好了」：复制给他，粘贴到这个项目的 Claude 会话里发。Claude 只认新会话带着的话，打开原来的会话带不进去。写上项目名，粘错了会话对方也看得出来。 */
-export const doneText = (name: string, item: string) => `「${name}」在等我办的这一件办好了，请接着做，并更新「${handoffFiles.progress}」里的「${waits}」：\n${item}`
-/** 点「办好了」时找不到原来的会话，新开一个用这段。 */
-export const resumeDoneText = (name: string, item: string) => `请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.progress}。\n${doneText(name, item)}`
+type Approved = Pick<NonNullable<CommitteeCase['approved']>, 'name' | 'release' | 'kept'>
+/** AGENTS.md 他自己改过、监控台没动，里面的上线办法可能还是旧的：发给 Claude 的话都带上这一段。 */
+const releaseNote = ({ release, kept }: Approved) => release && kept?.includes('AGENTS.md') ? `\n\nAGENTS.md 写好以后又改过，里面的上线办法没有跟着换。先把它改成这一句，写得更严的要求照旧：\n${releaseLine(release)}` : ''
+/** 他点了「办好了」：复制给他，由他到这个项目的 Claude 会话里粘贴、发送。写上项目名，粘错了会话对方也看得出来。 */
+export const doneText = (approved: Approved, item: string) => `「${approved.name}」在等我办的这一件办好了，请接着做，并更新「${handoffFiles.progress}」里的「${waits}」：\n${item}${releaseNote(approved)}`
 /** AGENTS.md 写好以后又改过的，监控台不动那份文件，由他发这段话让 Claude 换上线办法。填进 Claude 新会话的开场白；自动打开不了时，他复制过去用的也是这一段。updated 是交给过 Claude 以后又改了文档。 */
-export const openingText = ({ name, release, kept }: Pick<NonNullable<CommitteeCase['approved']>, 'name' | 'release' | 'kept'>, updated = false) => (updated
-  ? `「${name}」的项目文档更新了。请重新读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，先告诉我有哪些变化、会影响哪些已经做的事，等我确认再继续。`
-  : `这是刚立项的「${name}」。请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，用几句话复述目标、第一阶段要交什么、每个岗位由谁做，然后只做第一阶段，做完停下来给我看。`)
-  + (release && kept?.includes('AGENTS.md') ? `\n\nAGENTS.md 写好以后又改过，里面的上线办法没有跟着换。先把它改成这一句，写得更严的要求照旧：\n${releaseLine(release)}` : '')
+export const openingText = (approved: Approved, updated = false) => (updated
+  ? `「${approved.name}」的项目文档更新了。请重新读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，先告诉我有哪些变化、会影响哪些已经做的事，等我确认再继续。`
+  : `这是刚立项的「${approved.name}」。请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，用几句话复述目标、第一阶段要交什么、每个岗位由谁做，然后只做第一阶段，做完停下来给我看。`)
+  + releaseNote(approved)
 export const maxName = 20
 export type NameProblem = 'empty' | 'space' | 'date' | 'symbol' | 'long'
 /** 项目名就是文件夹名：不带空格、日期和特殊符号。 */
