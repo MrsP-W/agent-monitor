@@ -90,6 +90,7 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
 }, (key, on) => {
   if (!on && key === 'antigravity') { void agy.cancel(); void roles.cancel() }
+  if (!on && key === 'codex') dispatchUsage.reset()
   // 开关一家助手会影响立项能不能用、谁能上岗，调度页要跟着变。
   if (attentionSources.some(agent => agent === key)) mainWindow?.webContents.send('monitor:committee-changed')
 }, showFloat)
@@ -132,7 +133,8 @@ const codexBar = new CodexBarRecovery((problem, observedAt) => tray?.notifyCodex
   () => attentionSources.some(agent => !settings.disabled.includes(agent)))
 const chatCli = new ChatCli()
 const agy = new AgyUsageReader(chatCli, () => !settings.disabled.includes('antigravity'))
-const usage = new MonitorUsageReader(join(__dirname, 'monitor-usage-worker.cjs'), homedir(), undefined, codexBar.observe.bind(codexBar), agy, reportBackgroundTrouble, new DispatchUsageReader(homedir(), () => settings.extraCodexHomes, () => !settings.disabled.includes('codex')))
+const dispatchUsage = new DispatchUsageReader(homedir(), () => settings.extraCodexHomes, () => !settings.disabled.includes('codex'))
+const usage = new MonitorUsageReader(join(__dirname, 'monitor-usage-worker.cjs'), homedir(), undefined, codexBar.observe.bind(codexBar), agy, reportBackgroundTrouble, dispatchUsage)
 // Tests point the app at a throwaway hub. The override only works beside an explicit test profile, never in a normal launch.
 const autoloopOverride = process.argv.some(arg => arg.startsWith('--user-data-dir=')) ? process.env.AGENT_MONITOR_AUTOLOOP_CONFIG : undefined
 const autoloop = new AutoloopMonitor({

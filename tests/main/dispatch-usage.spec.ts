@@ -26,6 +26,7 @@ const cost = report(600, [['2026-12-23', 100, 1], ['2026-12-24', 200, 2], ['2026
 const answer = 'case "$CODEX_HOME" in */.codex) cat "$HOME/usual.json";; *) cat "$HOME/cost.json";; esac'
 
 async function setup(text = snapshot(), sessions = true, enabled = true) {
+  const codex = { enabled }
   const home = await realpath(await mkdtemp(join(tmpdir(), 'monitor-dispatch-')))
   const system = join(home, '系统')
   const command = join(system, 'CodexBar.app/Contents/Helpers/CodexBarCLI')
@@ -48,8 +49,8 @@ async function setup(text = snapshot(), sessions = true, enabled = true) {
   const calls = () => readFile(join(home, 'calls'), 'utf8').then(value => value.trim().split('\n'), () => [])
   const root = join(home, 'agent-tools/codex-home')
   const grants: CodexHomeGrant[] = sessions ? [pinCodexHome(root)] : []
-  const reader = open(new DispatchUsageReader(home, () => grants, () => enabled, system))
-  return { home, root, grants, reader, install, calls, observe, sample: (at = now, visible = true) => reader.read(at, visible), plain: () => open().read(now, true) }
+  const reader = open(new DispatchUsageReader(home, () => grants, () => codex.enabled, system))
+  return { codex, home, root, grants, reader, install, calls, observe, sample: (at = now, visible = true) => reader.read(at, visible), plain: () => open().read(now, true) }
 }
 
 it('把派活那份加进今日、每日、30 天和费用，额度、其他助手和断更检查不变', async () => {
@@ -153,7 +154,8 @@ it('后来失败时沿用上一批，超过十分钟标明不完整，隔天就�
   await install('exit 1')
   expect((await sample(now + 300_000)).codex).toEqual(first)
   expect((await sample(now + 600_001)).codex).toEqual({ ...first, incomplete: true })
-  expect((await sample(now + 86_400_000)).codex).toMatchObject({ tokens: 1000, incomplete: true })
+  // 快照也停在昨天，合计改用还在 30 天内的每日记录加总。
+  expect((await sample(now + 86_400_000)).codex).toMatchObject({ tokens: 307, cost: { amount: 4 }, incomplete: true })
 })
 
 it('五分钟内不重跑，窗口看不见时一次也不跑', async () => {
@@ -321,7 +323,6 @@ it.each<[string, (homes: Homes) => Promise<unknown>]>([
   ['默认那份后来被 Codex 压缩', ({ usualDay }) => writeFile(join(usualDay, session(1) + '.zst'), '')],
   ['派活那份后来被 Codex 压缩', async ({ extraDay, usualDay }) => { await rename(join(extraDay, session(1)), join(extraDay, session(1) + '.zst')); await writeFile(join(usualDay, session(1)), '') }],
   ['拷进归档', ({ archived }) => writeFile(join(archived, session(1)), '')],
-  ['派活那份归档了', async ({ root, extraDay, usualDay }) => { await mkdir(join(root, 'archived_sessions')); await rename(join(extraDay, session(1)), join(root, 'archived_sessions', session(1))); await writeFile(join(usualDay, session(1)), '') }],
   ['硬链接', ({ extraDay, usualDay }) => link(join(extraDay, session(1)), join(usualDay, session(1)))],
   ['整个文件夹拷进里层', async ({ usualHome }) => {
     await mkdir(join(usualHome, 'sessions/旧的/2026'), { recursive: true })
@@ -341,6 +342,35 @@ it.each<[string, (homes: Homes) => Promise<unknown>]>([
   expect(codex!.incomplete).toBeUndefined()
 })
 
+it('派活目录有归档时不看里面，只显示默认那份并标明不完整', async () => {
+  for (const make of [(archive: string) => mkdir(archive), (archive: string) => symlink('/别处', archive)]) {
+    const { root, calls, sample } = await twoHomes()
+    await make(join(root, 'archived_sessions'))
+    expect((await sample()).codex).toMatchObject(one)
+    expect(await calls()).toEqual([])
+  }
+})
+
+it('已经看到重复时，命令出错也不再用上一批', async () => {
+  const { root, usualHome, install, sample } = await twoHomes()
+  expect((await sample()).codex).toMatchObject(both)
+  await rm(usualHome, { recursive: true })
+  await symlink(root, usualHome)
+  await install('exit 1')
+  for (const at of [now + 300_000, now + 900_000]) expect((await sample(at)).codex).toMatchObject(one)
+})
+
+it.each(['撤掉授权', '关掉 Codex'])('数到一半%s，后面的命令不再起，这批也不用', async how => {
+  const homes = await twoHomes()
+  await homes.install('sleep 0.3; ' + answer)
+  const running = homes.sample()
+  await vi.waitFor(async () => expect(await homes.calls()).toHaveLength(1))
+  if (how === '撤掉授权') homes.grants.length = 0
+  else homes.codex.enabled = false
+  expect((await running).codex).toMatchObject(one)
+  expect(await homes.calls()).toHaveLength(1)
+})
+
 it('有一层列不出来时，这批不用', async () => {
   const { usualDay, sample } = await twoHomes()
   onTestFinished(() => chmod(usualDay, 0o700))
@@ -349,17 +379,37 @@ it('有一层列不出来时，这批不用', async () => {
 })
 
 it.each([
-  ['从派活搬到默认', '"$X/1.jsonl"', '"$U/1.jsonl"'],
-  ['从默认搬到派活', '"$U/2.jsonl"', '"$X/2.jsonl"'],
-])('正在数的时候%s：这批不用，下一批接着加', async (_, from, to) => {
+  ['从派活搬到默认', '', `mv "$X/1.jsonl" "$U/1.jsonl"`],
+  ['从默认搬到派活', '', `mv "$U/2.jsonl" "$X/2.jsonl"`],
+  ['派活新开一个又搬到默认', 'touch "$X/3.jsonl"', 'mv "$X/3.jsonl" "$U/3.jsonl"'],
+  ['拷到默认又删掉', 'cp "$X/1.jsonl" "$U/1.jsonl"', 'rm "$U/1.jsonl"'],
+  ['换掉一层文件夹', '', 'mv "$X" "$X-旧" && mkdir "$X" && cp "$X-旧/"* "$X" && rm -r "$X-旧"'],
+])('正在数的时候%s：这批不用，下一批接着加', async (_, first, then) => {
   const homes = await twoHomes()
   const move = `X="$HOME/agent-tools/codex-home/sessions/2026/12/24"; U="$HOME/.codex/sessions/2026/12/24"
-case "$CODEX_HOME" in */.codex) mv ${from} ${to} 2>/dev/null;; esac`.replaceAll('1.jsonl', session(1)).replaceAll('2.jsonl', session(2))
-  await homes.install(move + '\n' + answer)
+case "$CODEX_HOME" in */.codex) ${then || ':'};; *) ${first || ':'};; esac`
+  await homes.install([1, 2, 3].reduce((text, n) => text.replaceAll(`${n}.jsonl`, session(n)), move) + '\n' + answer)
   expect((await homes.sample()).codex).toMatchObject(one)
+  await homes.install()
   const { codex } = await homes.sample(now + 300_000)
   expect(codex).toMatchObject(both)
   expect(codex!.incomplete).toBeUndefined()
+})
+
+it('数到一半默认目录改指到派活目录：上一批也不再用', async () => {
+  const { root, usualHome, install, sample } = await twoHomes()
+  expect((await sample()).codex).toMatchObject(both)
+  await install(`[ -L "${usualHome}" ] || { rm -r "${usualHome}"; ln -s "${root}" "${usualHome}"; }; ` + answer)
+  expect((await sample(now + 300_000)).codex).toMatchObject(one)
+})
+
+it('正在数的时候新开了对话：沿用上一批，不标不完整', async () => {
+  const { extraDay, install, sample } = await twoHomes()
+  const { codex } = await sample()
+  await install(`touch "${extraDay}/${session(4)}"; ` + answer)
+  await writeFile(join(extraDay, session(5)), '')
+  expect((await sample(now + 300_000)).codex).toEqual(codex)
+  expect((await sample(now + 600_000)).codex).toMatchObject({ ...both, tokenObservedAt: now + 600_000 })
 })
 
 it('数完以后再搬动、拷贝，或快照更新了，都沿用这一批，不和快照混着加', async () => {
@@ -370,4 +420,21 @@ it('数完以后再搬动、拷贝，或快照更新了，都沿用这一批，�
   expect((await sample(now + 1000)).codex).toEqual(codex)
   expect((await sample(now + 2000, false)).codex).toEqual(codex)
   expect((await sample(now + 300_000)).codex).toMatchObject(one)
+})
+
+it('同一天几条记录的金额对不上：能确定的照样加，标明不完整', async () => {
+  const { home, install, sample } = await setup()
+  await install()
+  await writeFile(join(home, 'usual.json'), report(1000, [['2026-12-24', 300, 3], ['2026-12-25', 7, 1], ['2026-12-25', 7, 2]]))
+  const { codex } = await sample()
+  expect(usageToday(codex, now)).toEqual({ tokens: 307, partial: false, incomplete: true, costUSD: 3 })
+})
+
+it('跨过午夜后快照还停在昨天：移出 30 天的用量和金额不再算进「至少」', async () => {
+  const at = new Date(2026, 11, 25, 23, 50), updatedAt = at.toISOString()
+  const day = (dayKey: string, totalTokens: number, costUSD: number) => ({ dayKey, totalTokens, costUSD })
+  const { sample } = await setup(JSON.stringify({ generatedAt: updatedAt, entries: [{ provider: 'codex', updatedAt, ...quota,
+    tokenUsage: { updatedAt, last30DaysTokens: 1000, last30DaysCostUSD: 10 }, dailyUsage: [day('2026-11-26', 900, 9), day('2026-12-25', 100, 1)] }] }))
+  expect((await sample(at.getTime() + 60_000)).codex).toMatchObject({ tokens: 1000, cost: { amount: 10 }, incomplete: true })
+  expect((await sample(at.getTime() + 900_000)).codex).toMatchObject({ tokens: 100, cost: { amount: 1 }, incomplete: true })
 })

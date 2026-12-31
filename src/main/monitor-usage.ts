@@ -340,7 +340,7 @@ export class MonitorUsageReader {
       ? { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
       : file === 'pending' ? { widgetState: 'pending' } : { ...file.snapshot, widgetReadAt: file.readAt }
     // 等别的读数时目录授权变了，先读到的派活那份也不能用。
-    if (this.dispatch && result.codex) result.codex = withDispatchUsage(result.codex, revision === this.projectRevision ? dispatch : undefined)
+    if (this.dispatch && result.codex) result.codex = withDispatchUsage(result.codex, revision === this.projectRevision ? dispatch : undefined, at)
     // 只替换额度，保留快照里的用量、费用和每日记录。断更检查仍使用原始快照。
     const widget = agy ? { ...result.antigravity, ...agy } : result.antigravity
     const state = local.state === 'error' || widget?.state === 'error' ? 'error' : widget?.state ?? local.state

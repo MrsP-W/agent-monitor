@@ -1,6 +1,8 @@
-import { access, constants, readdir, realpath, stat } from 'node:fs/promises'
+import type { BigIntStats } from 'node:fs'
+import { access, constants, lstat, readdir, realpath, stat } from 'node:fs/promises'
+import { join, relative } from 'node:path'
 import { matchesCodexHome, type CodexHomeGrant } from './codex-home-grant.ts'
-import { join } from 'node:path'
+import { listCodexDirectory } from './codex-session-tree.ts'
 import type { LocalDailyUsage, LocalUsage } from './ipc.ts'
 import { dayKeyOf, parseDailyUsage } from './monitor-usage.ts'
 import { PolledCommand, runCommand } from './polled-command.ts'
@@ -19,10 +21,11 @@ function parse(text: string, now: number): Usage | undefined {
   const row = Array.isArray(root) ? root.find(item => item?.provider === 'codex') : undefined
   if (!row || !Array.isArray(row.daily) || row.currencyCode !== 'USD') throw new Error('CodexBar 的用量格式不认识')
   if (row.historyCoverageIsEstablished === false || !Number.isSafeInteger(row.last30DaysTokens) || row.last30DaysTokens < 0) return
-  const unpriced = !amount(row.last30DaysCostUSD) || row.daily.some((day: Record<string, unknown> | null) => !amount(day?.totalCost) || !amount(day?.totalTokens))
-  return { ...(unpriced && { incomplete: true }), tokens: row.last30DaysTokens, ...(amount(row.last30DaysCostUSD) && { costUSD: row.last30DaysCostUSD }),
-    daily: parseDailyUsage(row.daily.map((day: Record<string, unknown> | null) =>
-      ({ dayKey: day?.date, totalTokens: day?.totalTokens, costUSD: day?.totalCost })), now) }
+  const daily = parseDailyUsage(row.daily.map((day: Record<string, unknown> | null) => ({ dayKey: day?.date, totalTokens: day?.totalTokens, costUSD: day?.totalCost })), now)
+  // 有哪天缺用量或金额（同一天几条对不上的也算），合计就少了一块。
+  const partial = !amount(row.last30DaysCostUSD) || row.daily.some((day: Record<string, unknown> | null) => !amount(day?.totalCost) || !amount(day?.totalTokens))
+    || daily.some(day => day.tokens === undefined || day.costUSD === undefined)
+  return { ...(partial && { incomplete: true }), tokens: row.last30DaysTokens, ...(amount(row.last30DaysCostUSD) && { costUSD: row.last30DaysCostUSD }), daily }
 }
 
 function add(one: Usage, other: Usage): Usage {
@@ -37,27 +40,39 @@ function add(one: Usage, other: Usage): Usage {
 }
 
 /**
- * 目录里有哪些对话，按文件名里的编号认：拷贝、搬动、归档和 Codex 压缩旧记录都不改它。只列文件名，不打开。
- * 三十天没动过的不在统计范围里，不列。有认不出编号的，交回空。
+ * 会话目录当时的样子：有哪些对话，和每层目录什么时候改过。只列文件名，不打开文件。
+ * 对话按文件名里的编号认：拷贝、搬动、归档和 Codex 压缩旧记录都不改它。有认不出编号的，`known` 为假。三十天没动过的不在统计范围里，不列。
+ * 目录里多了、少了、换了文件，改动时间都会变，数完再看一次就知道中途有没有搬动。
+ * @param grant - 有授权的目录从核对过的位置逐级列，不跟随链接。
  */
-async function sessionIds(home: string, now: number): Promise<string[] | undefined> {
-  const ids: string[] = []
-  for (const root of ['sessions', 'archived_sessions']) {
-    const files = await readdir(join(home, root), { recursive: true, withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return []
-      throw error
-    })
-    for (const file of files) {
-      if (!file.isFile() || !/^[^.].*\.jsonl(?:\.zst)?$/u.test(file.name)) continue
-      // 刚好被压缩或搬走的查不到时间，照样算上。
-      const at = await stat(join(file.parentPath, file.name)).then(info => info.mtimeMs, () => now)
-      if (now - at > 31 * 86_400_000) continue
-      const found = file.name.toLowerCase().match(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/gu)
-      if (!found) return
-      ids.push(...found)
+async function survey(roots: readonly string[], now: number, check: () => void, grant?: CodexHomeGrant) {
+  const ids = new Set<string>()
+  let known = true, places = ''
+  const visit = async (path: string, info: BigIntStats) => {
+    places += [path, info.dev, info.ino, info.mtimeNs].join(':') + '\n'
+    check()
+    const names = await (grant ? listCodexDirectory(grant, relative(grant.sessions, path), check) : readdir(path))
+    check()
+    for (const name of names) {
+      const at = join(path, name), item = await lstat(at, { bigint: true })
+      if (item.isDirectory()) await visit(at, item)
+      else if (item.isFile() && /^[^.].*\.jsonl(?:\.zst)?$/u.test(name) && now - Number(item.mtimeMs) <= 31 * 86_400_000) {
+        const found = name.toLowerCase().match(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/gu)
+        if (!found) known = false
+        found?.forEach(id => ids.add(id))
+      }
     }
   }
-  return ids
+  for (const root of roots) {
+    const info = await stat(root, { bigint: true }).catch(missing)
+    if (info) await visit(root, info)
+  }
+  return { ids, known, places }
+}
+
+/** 没有这个目录时当作空的，其他错误照常抛出。 */
+function missing(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== 'ENOENT') throw error
 }
 
 /**
@@ -99,16 +114,29 @@ export class DispatchUsageReader {
   }
 
   private async query(now: number, controller: AbortController): Promise<CodexTotal | null | undefined> {
-    const started = performance.now(), day = dayKeyOf(new Date(now))
+    const started = Date.now(), day = dayKeyOf(new Date(now))
     const home = await realpath(this.home), usualHome = join(home, '.codex'), extraHome = join(home, 'agent-tools/codex-home')
     const grant = this.grants().find(item => item.path === extraHome)
     if (!grant) return null
     // 换成了别的目录时不读，也不沿用旧数；设置页会请用户重新选。
     if (!await matchesCodexHome(grant)) return
+    // 中途撤掉授权或关掉 Codex，后面的目录和命令都不再碰。
+    const check = () => { if (controller.signal.aborted || !this.enabled() || !this.grants().some(item => item.path === extraHome)) throw new Error('这一批已经作废') }
+    const look = async () => {
+      const extra = await survey([grant.sessions], now, check, grant)
+      const usual = await survey(['sessions', 'archived_sessions'].map(name => join(usualHome, name)), now, check)
+      // 派活目录只授权了 sessions。有归档时不看里面，也就不知道有没有重复。
+      const archived = await lstat(join(extraHome, 'archived_sessions')).catch(missing)
+      return { apart: !archived && extra.known && usual.known && ![...extra.ids].some(id => usual.ids.has(id)), places: extra.places + usual.places }
+    }
+    const before = await look()
+    // 已经看到重复：命令成不成都不能再用上一批。
+    if (!before.apart) return
     const command = await this.command(home)
     // 不加 --refresh 时，隔一阵没跑过的第一次会交回旧的合计，少掉中间几天。没数完就接着数，通常再跑一次就好。
     const count = async (codexHome: string, args: string[]) => {
       for (let times = 0; times < 3; times++) {
+        check()
         const text = await runCommand(command, ['cost', '--provider', 'codex', '--json', '--json-only', ...args, '--days', '30', '--refresh'],
           home, { HOME: home, PATH: '/usr/bin:/bin', CODEX_HOME: codexHome }, controller)
         if (!text) break
@@ -117,18 +145,14 @@ export class DispatchUsageReader {
       }
       throw new Error('没读到 Codex 用量')
     }
-    // 数之前和数之后各看一次两边有哪些对话，正在数时搬动的也认得出。
-    const before = [await sessionIds(extraHome, now), await sessionIds(usualHome, now)]
     // 两条命令共用 CodexBar 的缓存，要一先一后。别的工具的用量 CodexBar 算在默认那份里，这里不再数一遍。
     const extra = await count(extraHome, ['--provider-native-only'])
     const usual = await count(usualHome, [])
-    const after = [await sessionIds(extraHome, now), await sessionIds(usualHome, now)]
-    if (!await matchesCodexHome(grant)) return
-    if (dayKeyOf(new Date(now + performance.now() - started)) !== day) throw new Error('数的时候跨了一天')
-    const [extraIds, usualIds] = [0, 1].map(side => before[side] && after[side] && [...before[side], ...after[side]])
-    if (!extraIds || !usualIds) return
-    const known = new Set(usualIds)
-    if (extraIds.some(id => known.has(id))) return
+    const after = await look()
+    if (!after.apart || !await matchesCodexHome(grant)) return
+    // 正好新开、搬动或压缩了对话，说不清数进去没有：沿用上一批，下次再数。
+    if (after.places !== before.places) throw new Error('数的时候会话目录有变动')
+    if (dayKeyOf(new Date(now + Date.now() - started)) !== day) throw new Error('数的时候跨了一天')
     return { ...add(usual, extra), at: now, day }
   }
 
@@ -143,11 +167,19 @@ export class DispatchUsageReader {
   cancel() { return this.polled.cancel() }
 }
 
-/** 把快照里 Codex 的用量换成两边的合计；没有合计时只标明不完整。额度仍用快照的。 */
-export function withDispatchUsage(codex: LocalUsage, total: CodexTotal | null | undefined): LocalUsage {
+/** 把快照里 Codex 的用量换成两边的合计；没有合计时用快照的，标明不完整。额度仍用快照的。 */
+export function withDispatchUsage(codex: LocalUsage, total: CodexTotal | null | undefined, now: number): LocalUsage {
   if (total === null || codex.observedAt === undefined) return codex
-  if (!total) return { ...codex, incomplete: true }
-  const { cost: _cost, ...rest } = codex
-  return { ...rest, tokens: total.tokens, tokenScope: 'last30days', tokenObservedAt: total.at, daily: total.daily, ...(total.incomplete && { incomplete: true }),
-    ...(total.costUSD !== undefined && { cost: { amount: total.costUSD, currency: 'USD', kind: 'estimate', scope: 'last30days' } }) }
+  const { cost, daily } = codex
+  if (total) {
+    const { cost: _cost, ...rest } = codex
+    return { ...rest, tokens: total.tokens, tokenScope: 'last30days', tokenObservedAt: total.at, daily: total.daily, ...(total.incomplete && { incomplete: true }),
+      ...(total.costUSD !== undefined && { cost: { amount: total.costUSD, currency: 'USD', kind: 'estimate', scope: 'last30days' } }) }
+  }
+  // 快照还停在昨天时，合计里有一天已经不在 30 天内：改用还在的每日记录加总，免得「至少」写多了。
+  const sameDay = dayKeyOf(new Date(codex.tokenObservedAt ?? codex.observedAt)) === dayKeyOf(new Date(now))
+  if (sameDay || !daily) return { ...codex, incomplete: true }
+  const sum = (key: 'tokens' | 'costUSD') => daily.reduce((all, day) => all + (day[key] ?? 0), 0)
+  return { ...codex, incomplete: true, ...(codex.tokens !== undefined && { tokens: sum('tokens') }),
+    ...(cost?.scope === 'last30days' && { cost: { ...cost, amount: sum('costUSD') } }) }
 }
