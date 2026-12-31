@@ -1,8 +1,7 @@
 import { constants } from 'node:fs'
-import { lstat, open } from 'node:fs/promises'
-import { join } from 'node:path'
+import { open } from 'node:fs/promises'
 import { handoffFiles, progressSections, stageStates, type ProjectProgress, type ProjectStage } from '../shared/committee.ts'
-import { ownsFolder } from './committee-build.ts'
+import { openFrom } from './codex-session-tree.ts'
 import { hideSecrets } from './doing.ts'
 
 const maxDoc = 256 * 1024
@@ -156,21 +155,23 @@ export function parseProgress(source: string): ProjectProgress {
   }
 }
 
-/** 只读这个项目自己文件夹里的那一份，快捷方式、和别处共用内容的、太大的都不读。没读到的交回空的，由页面说明。 */
-export async function readProgress(dir: string, id: string): Promise<{ at?: number; progress: ProjectProgress } | undefined> {
-  const before = await lstat(dir).catch(() => undefined)
-  if (!before || !await ownsFolder(dir, id)) return
-  const unread = { progress: { stages: [] } }
-  const file = await open(join(dir, handoffFiles.progress), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined)
-  if (!file) return unread
+/** 最多读 max 个字节；和别处共用内容的、更大的都不读。 */
+async function readFrom(root: number, name: string, max: number) {
+  const file = await openFrom(root, name)
   try {
     const info = await file.stat()
-    if (!info.isFile() || info.nlink > 1) return unread
-    const { buffer, bytesRead } = await file.read(Buffer.alloc(maxDoc + 1), 0, maxDoc + 1, 0)
-    if (bytesRead > maxDoc) return unread
-    // 核对和打开之间文件夹可能被换掉，读完再认一遍，还是同一个才算。
-    const after = await lstat(dir).catch(() => undefined)
-    if (after?.dev !== before.dev || after.ino !== before.ino || !await ownsFolder(dir, id)) return
-    return { at: info.mtimeMs, progress: parseProgress(buffer.toString('utf8', 0, bytesRead)) }
+    if (info.nlink > 1n) return
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(max + 1), 0, max + 1, 0)
+    return bytesRead > max ? undefined : { at: Number(info.mtimeMs), text: buffer.toString('utf8', 0, bytesRead) }
   } finally { await file.close() }
+}
+/** 只读这个项目自己文件夹里的那一份。先打开文件夹，归属和内容都从它里面读，中途换了文件夹也读不到别处。没读到的交回空的，由页面说明。 */
+export async function readProgress(dir: string, id: string): Promise<{ at?: number; progress: ProjectProgress } | undefined> {
+  const root = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(() => undefined)
+  if (!root) return
+  try {
+    if ((await readFrom(root.fd, '.git/monitor-case', 256).catch(() => undefined))?.text !== id) return
+    const doc = await readFrom(root.fd, handoffFiles.progress, maxDoc).catch(() => undefined)
+    return doc ? { at: doc.at, progress: parseProgress(doc.text) } : { progress: { stages: [] } }
+  } finally { await root.close() }
 }

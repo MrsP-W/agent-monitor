@@ -1803,6 +1803,9 @@ it.each(['drop', 'carryOn', 'shutdown'] as const)('调研期间 %s 断开，迟�
   await c.lookup(id, choice)
   if (action === 'shutdown') await c.shutdown()
   else expect(await c[action](id)).toBe(true)
+  // 点「不等了」以后马上退出，也要等记录写完。
+  if (action === 'carryOn') { expect(c['researching'].size).toBe(1); await Promise.all(c['researching']) }
+  if (action !== 'drop') expect((await steps(join(store, id)))!.map(line => line.split('：')[0])).toEqual(['开始提问', '提问时停下'])
   expect(sockets[0]!.destroyed).toBe(true)
   sockets[0]!.emit('data', Buffer.from(chat + done(0, '迟到')))
   if (action === 'shutdown' || action === 'carryOn') {
@@ -1810,8 +1813,6 @@ it.each(['drop', 'carryOn', 'shutdown'] as const)('调研期间 %s 断开，迟�
     expect((await wait(id, 'ready', next)).research).toMatchObject({ state: 'failed', why: action === 'shutdown' ? 'other' : 'stopped' })
     expect(requests).toHaveLength(1)
     expect(await readdir(join(store, id, 'work'))).not.toContain('调研.md')
-    // 点「不等了」、中途关掉应用，已经走过的几步也留着。
-    await until(async () => expect((await steps(join(store, id)))?.[0]).toBe('开始提问'))
   } else expect(await readdir(store)).not.toContain(id)
 })
 
@@ -2017,6 +2018,8 @@ it('深度调研读取中重启，隔够五分钟再读，不重发问题', asyn
   await until(() => expect(requests).toHaveLength(2))
   await c.shutdown()
   expect(sockets[1]!.destroyed).toBe(true)
+  // 退出流程走完时，最后那句报错已经写好了。
+  expect((await steps(join(c['options'].store, id)))!.at(-1)).toMatch(/^第 1 次取报告时停下：/u)
   const next = start()
   await next.initialize()
   await advance(4)

@@ -3,6 +3,7 @@ import { link, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
+import { codexSessionBinding } from '../../src/main/codex-session-binding.ts'
 import { parseProgress, readProgress } from '../../src/main/committee-progress.ts'
 import { currentStage, daysSince, formatText, projectWait, underway } from '../../src/shared/committee.ts'
 
@@ -166,6 +167,19 @@ it('只读这个项目自己文件夹里的那份，快捷方式、和别处共�
   await writeFile(join(dir, '.git', 'monitor-case'), '编号')
   expect(await readProgress(dir, '编号')).toMatchObject({ at: expect.any(Number), progress: { stages: [{}, {}, {}] } })
   expect(await readProgress(dir, '别的')).toBeUndefined()
+  // 核对过归属以后整个文件夹被换掉，读到的仍是原来那个里面的。
+  const binding = codexSessionBinding(), lookup = binding.lookup
+  await mkdir(join(home, '换上来的'))
+  await writeFile(join(home, '换上来的', '项目进度.md'), '别处的内容')
+  binding.lookup = (async (root: number, name: string, list: false) => {
+    const fd = await lookup(root, name, list)
+    if (name.endsWith('monitor-case')) { await rename(dir, join(home, '原来的')); await rename(join(home, '换上来的'), dir) }
+    return fd
+  }) as typeof lookup
+  try { expect(await readProgress(dir, '编号')).toMatchObject({ progress: { stages: [{}, {}, {}] } }) } finally { binding.lookup = lookup }
+  expect(await readProgress(dir, '编号')).toBeUndefined()
+  await rename(dir, join(home, '换下去的'))
+  await rename(join(home, '原来的'), dir)
   await rename(file, join(home, '别处.md'))
   expect(await readProgress(dir, '编号')).toEqual({ progress: { stages: [] } })
   for (const make of [symlink, link]) {

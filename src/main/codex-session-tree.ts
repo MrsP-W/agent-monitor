@@ -24,13 +24,21 @@ async function withSessions<T>(grant: CodexHomeGrant, visit: (lookup: CodexSessi
 }
 
 export async function openCodexLog(grant: CodexHomeGrant, subpath: string, checkAccess?: () => void) {
-  const fd = await withSessions(grant, (lookup, root) => lookup(root, subpath, false), checkAccess)
+  return opened(await withSessions(grant, (lookup, root) => lookup(root, subpath, false), checkAccess))
+}
+
+function opened(fd: number) {
   return {
     fd,
     stat: () => statFd(fd, { bigint: true }),
     read: (buffer: Buffer, offset: number, length: number, position: number) => readFd(fd, buffer, offset, length, position),
     close: () => closeFd(fd),
   }
+}
+
+/** 从打开的目录逐级打开一个文件。链接和文件夹打不开；目录后来被换掉，读到的仍是原来那个里面的。 */
+export async function openFrom(root: number, subpath: string) {
+  return opened(await codexSessionBinding().lookup(root, subpath, false))
 }
 
 /** 从打开的目录逐级找到一个文件，只看属性。链接和文件夹打不开。 */

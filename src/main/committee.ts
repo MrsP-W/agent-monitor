@@ -331,6 +331,8 @@ export class Committee {
   private readonly opening = new Map<string, Promise<'opened' | 'existing' | 'failed'>>()
   private readonly jobs = new Map<string, MeetingProcess>()
   private readonly researchJobs = new Map<string, ResearchJob>()
+  /** 还没收尾的调研，停下以后记录也要写完才算。 */
+  private readonly researching = new Set<Promise<void>>()
   private readonly entering = new Set<string>()
   private readonly builds = new Set<Promise<void>>()
   private readonly stopBuilds = new AbortController()
@@ -349,7 +351,7 @@ export class Committee {
     this.drafts = new DraftFiles(options.store)
   }
 
-  get count() { return this.pending + this.jobs.size + this.builds.size + this.researchJobs.size }
+  get count() { return this.pending + this.jobs.size + this.builds.size + this.researching.size }
   private dir(item: Saved) { return join(this.options.store, item.id) }
   private work(item: Saved) { return join(this.dir(item), 'work') }
   /** flush 是真的写进磁盘才算存好。 */
@@ -408,7 +410,7 @@ export class Committee {
       }
     }
     for (const item of this.items.values()) {
-      if (!this.closed && item.stage === 'researching' && item.research?.state === 'running') void this.research(item, false)
+      if (!this.closed && item.stage === 'researching' && item.research?.state === 'running') this.research(item, false)
     }
     this.schedule()
   }
@@ -676,7 +678,7 @@ export class Committee {
     await this.save(item, item.stage === 'researching' && (before?.stage === 'confirming' || item.lookup?.chat !== before?.lookup?.chat))
     this.items.set(item.id, item)
     if (before?.stage === 'researching' && item.research?.state !== 'running') this.stopResearch(item.id)
-    if (!this.closed && item.stage === 'researching' && before?.stage === 'confirming' && item.research?.state === 'running') void this.research(item, true)
+    if (!this.closed && item.stage === 'researching' && before?.stage === 'confirming' && item.research?.state === 'running') this.research(item, true)
     this.schedule()
     if (!working) this.jobs.delete(item.id)
     else if (starting) {
@@ -782,7 +784,12 @@ export class Committee {
     this.researchJobs.delete(id)
   }
 
-  private async research(start: Saved, send: boolean) {
+  private research(start: Saved, send: boolean) {
+    const work = this.lookInto(start, send).finally(() => this.researching.delete(work))
+    this.researching.add(work)
+  }
+
+  private async lookInto(start: Saved, send: boolean) {
     const { id } = start
     // 界面只说一类原因，事后要靠这份查清停在哪一步、问题发出去了没有。走一步记一步，重开应用接着记；查成了就删掉。
     const trail = join(this.dir(start), `research-${start.research!.at}.txt`)
@@ -812,6 +819,7 @@ export class Committee {
       item.research = { ...item.research!, ...result }
       return true
     })
+    await logged
   }
 
   meet(id: unknown, replies: unknown) {
@@ -1386,6 +1394,7 @@ export class Committee {
       finally { clearTimeout(timer) }
     }
     await this.loaded
+    await Promise.allSettled(this.researching)
     await this.writes
     await Promise.all([...this.jobs.values()].map(job => job.stop()))
     this.jobs.clear()
