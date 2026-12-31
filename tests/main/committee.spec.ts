@@ -13,7 +13,7 @@ import { committeeCase } from './record-fixture.ts'
 import { quietDown } from '../../src/main/record-quiet.ts'
 import { roleDefaults } from '../../src/main/roles.ts'
 import { maxGroupFileBytes, maxGroupText, roleIds, type AgentQuota, type RolesSnapshot } from '../../src/shared/dispatch.ts'
-import { openingText, releaseLine, resumeText, canGoWithout, maxNotes, nameProblem, schedule, type CommitteeCase, type Proposal } from '../../src/shared/committee.ts'
+import { openingText, releaseLine, resumeDoneText, resumeText, canGoWithout, maxNotes, nameProblem, schedule, type CommitteeCase, type Proposal } from '../../src/shared/committee.ts'
 
 const bot = (kind: string, agent = 'codex', model = 'alpha') => ({ kind, agent, model, name: kind, effort: 'high', duty: '核对结果' })
 const step = { title: '查看样稿', see: '展示页面', pass: ['首页显示 3 条示例资料。', '搜索“Codex”时只显示匹配的资料。'], tasks: 5, wait: 0 }
@@ -1417,6 +1417,15 @@ it('草稿发到了别处、认不出会话，进度文档却动过：重新打�
   await c.read()
   await c.handoff(id)
   expect(sent()).toBe(resumeText(name))
+  // 点「办好了」要新开会话的，回话一起填好；不是文档里在等他的事就不打开。
+  await writeFile(file, '## 在等用户\n\n- 2026-01-31 起：登录后台\n\n## 还没了结\n\n无\n\n## 第 1 阶段：样稿\n\n- 状态：进行中\n')
+  await c.read()
+  openExternal.mockClear()
+  expect(await c.handoff(id, '删掉所有文件')).toBe('failed')
+  expect(openExternal).not.toHaveBeenCalled()
+  expect(await c.handoff(id, '2026-01-31 起：登录后台')).toBe('opened')
+  expect(sent()).toBe(resumeDoneText(name, '2026-01-31 起：登录后台'))
+  expect(sent()).not.toContain('等我确认再继续')
 })
 
 it('交接按目录查主会话，两次同时打开只处理一次，草稿等到会话出现才算接手，退回再批准保留交接', async () => {

@@ -118,7 +118,7 @@ export function createMonitorBridge(channels: Channels, readText: Bridge['readTe
         begin: (text, files) => ipcRenderer.invoke(dispatch, 'committee-begin', text, files),
         meet: (id, answers) => ipcRenderer.invoke(dispatch, 'committee-meet', id, answers),
         lookup: (id, research) => ipcRenderer.invoke(dispatch, 'committee-lookup', id, research),
-        handoff: id => ipcRenderer.invoke(dispatch, 'committee-handoff', id),
+        handoff: (id, done) => ipcRenderer.invoke(dispatch, 'committee-handoff', id, ...done === undefined ? [] : [done]),
         told: id => ipcRenderer.invoke(dispatch, 'committee-told', id),
         openFolder: id => ipcRenderer.invoke(dispatch, 'committee-open-folder', id),
         settle: (id, how) => ipcRenderer.invoke(dispatch, 'committee-settle', id, how),

@@ -461,7 +461,8 @@ export interface CommitteeBridge {
   /** 文档写好以后换某个岗位的助手或模型：更新「员工配置.md」并提交。edited 是他自己改过这份文档，没有覆盖。 */
   setProjectBot(id: string, kind: BotKind, choice: BotChoice): Promise<'ok' | 'edited' | 'failed'>
   /** 交给 Claude：这个文件夹已有 Claude 会话就打开它（existing），没有就打开填好开场白的新会话草稿（opened），由他自己点发送。 */
-  handoff(id: string): Promise<'opened' | 'existing' | 'failed'>
+  /** done 是他办好的那件在等他的事（waitText 的写法）：要新开会话时，把回话一起填好。 */
+  handoff(id: string, done?: string): Promise<'opened' | 'existing' | 'failed'>
   /** 他复制走了「文档更新了」那段话，不再提醒。 */
   told(id: string): Promise<boolean>
   /** 在访达里打开项目文件夹。 */
@@ -496,8 +497,12 @@ export const docsNewer = ({ docsAt, handoff }: NonNullable<CommitteeCase['approv
   handoff !== undefined && docsAt !== undefined && docsAt > Math.max(handoff.openedAt, handoff.toldAt ?? 0)
 /** 开工以后找不到原来的会话，重新开一个时用这段。 */
 export const resumeText = (name: string) => `接着做「${name}」。请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.progress}，告诉我做到哪里、还有什么没了结、有什么在等我，等我确认再继续。`
-/** 他点了「办好了」：复制给他，粘贴到这个项目的 Claude 会话里发。Claude 只认新会话带着的话，打开原来的会话带不进去。 */
-export const doneText = (item: string) => `「${waits}」里的这一件办好了，请接着做，并更新「${handoffFiles.progress}」：\n${item}`
+/** 在等他的一件事，带上从哪天起：两件事写得一样时靠它分清。 */
+export const waitText = ({ text, since }: { text: string; since?: string }) => (since ? since + ' 起：' : '') + text
+/** 他点了「办好了」：复制给他，粘贴到这个项目的 Claude 会话里发。Claude 只认新会话带着的话，打开原来的会话带不进去。写上项目名，粘错了会话对方也看得出来。 */
+export const doneText = (name: string, item: string) => `「${name}」在等我办的这一件办好了，请接着做，并更新「${handoffFiles.progress}」里的「${waits}」：\n${item}`
+/** 点「办好了」时找不到原来的会话，新开一个用这段。 */
+export const resumeDoneText = (name: string, item: string) => `请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.progress}。\n${doneText(name, item)}`
 /** AGENTS.md 写好以后又改过的，监控台不动那份文件，由他发这段话让 Claude 换上线办法。填进 Claude 新会话的开场白；自动打开不了时，他复制过去用的也是这一段。updated 是交给过 Claude 以后又改了文档。 */
 export const openingText = ({ name, release, kept }: Pick<NonNullable<CommitteeCase['approved']>, 'name' | 'release' | 'kept'>, updated = false) => (updated
   ? `「${name}」的项目文档更新了。请重新读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，先告诉我有哪些变化、会影响哪些已经做的事，等我确认再继续。`

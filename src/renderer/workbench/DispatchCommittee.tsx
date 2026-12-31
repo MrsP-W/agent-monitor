@@ -1,7 +1,7 @@
 import { posts } from '../../shared/room-posts.ts'
 import { forwardRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
-import { botModels, currentStage, daysSince, doneText, formatText, invalidReview, projectRole, botAccess, botBlocks, buildSteps, modelText, canAddNote, canGoWithout, clashes, committeeAgents, docsNewer, releaseLine, costText, handoffFiles, maxBots, maxName, maxNote, maxNotes, maxResearch, milestoneDate, onlyMerge, nameProblem, openingText, progressSections, projectBots, projectWait, releases, underway, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ProjectProgress, type ProjectStage, type Proposal, type Release, type Trial } from '../../shared/committee.ts'
+import { botModels, currentStage, daysSince, doneText, waitText, formatText, invalidReview, projectRole, botAccess, botBlocks, buildSteps, modelText, canAddNote, canGoWithout, clashes, committeeAgents, docsNewer, releaseLine, costText, handoffFiles, maxBots, maxName, maxNote, maxNotes, maxResearch, milestoneDate, onlyMerge, nameProblem, openingText, progressSections, projectBots, projectWait, releases, underway, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ProjectProgress, type ProjectStage, type Proposal, type Release, type Trial } from '../../shared/committee.ts'
 import { openingSentence } from '../../shared/sentence.ts'
 import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type GroupFile } from '../../shared/dispatch.ts'
 import { IconCheckOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconMicrophoneOutlineMedium, IconPanelLeftOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
@@ -1127,15 +1127,16 @@ function Stages({ progress, t }: { progress: ProjectProgress; t: WorkbenchText }
     return <li key={index} data-state={state} aria-current={stage === current ? 'step' : undefined}><Mark state={state} />{stage.title}</li> })}</ol>
 }
 /** 停下来等他的事：做完一个阶段等验收，或者要他动手。 */
-function Await({ progress, now, busy, copied, onDone, t }: { progress: ProjectProgress; now: number; busy: boolean
-  /** 点过「办好了」以后，要回的话复制成了没有。 */
-  copied: boolean | undefined; onDone: (text: string) => void; t: WorkbenchText }) {
+function Await({ progress, now, busy, reply, onDone, t }: { progress: ProjectProgress; now: number; busy: boolean
+  /** 点过「办好了」以后怎么样了，要写给他看的那句。 */
+  reply: string | undefined; onDone: (text: string) => void; t: WorkbenchText }) {
   const wait = projectWait(progress)
   if (!wait) return null
   const since = (day: string | undefined) => { const days = daysSince(day, now); return days > 0 && t('dispatch.committee.go.since', { date: dateText(now, -days, t), days }) }
-  const ok = (text: string) => <button type="button" className={css.btn} disabled={busy} aria-label={t('dispatch.committee.go.okLabel', { text })} onClick={() => onDone(text)}>{t('dispatch.committee.go.ok')}</button>
-  const list = (items: readonly { text: string; since?: string; check?: true }[]) => <ul>{items.map(({ text, since: day, check }, index) => <li key={index}><span>{text}{since(day) && <small>{since(day)}</small>}</span>{!check && ok(text)}</li>)}</ul>
-  const note = <span role="status">{t(copied === undefined ? 'dispatch.committee.go.awaitNote' : copied ? 'dispatch.committee.go.okCopied' : 'dispatch.committee.go.okFailed')}</span>
+  // 按哪件事认按钮，不按第几个：刷新时少了一件，焦点不会落到另一件的按钮上。
+  const ok = (text: string) => <button key={text} type="button" className={css.btn} disabled={busy} aria-label={t('dispatch.committee.go.okLabel', { text })} onClick={() => onDone(text)}>{t('dispatch.committee.go.ok')}</button>
+  const list = (items: readonly { text: string; since?: string; check?: true }[]) => <ul>{items.map(({ text, since: day, check }, index) => <li key={waitText({ text, ...day && { since: day } }) + items.slice(0, index).filter(one => one.text === text && one.since === day).length}><span>{text}{since(day) && <small>{since(day)}</small>}</span>{!check && ok(waitText({ text, ...day && { since: day } }))}</li>)}</ul>
+  const note = <span role="status">{reply ?? t('dispatch.committee.go.awaitNote')}</span>
   if ('stage' in wait) {
     const { n, checks } = wait.stage
     const also = [...progress.stages.flatMap(stage => stage.state === '等验收' && stage !== wait.stage ? [{ check: true as const, text: t('dispatch.committee.go.check', { n: stage.n }), ...(stage.done && { since: stage.done }) }] : []), ...progress.waits ?? []]
@@ -1146,7 +1147,7 @@ function Await({ progress, now, busy, copied, onDone, t }: { progress: ProjectPr
   const [first] = wait.items, many = wait.items.length > 1
   return <section className={own.await}><b role="status">{many ? t('dispatch.committee.go.awaitMany', { n: wait.items.length }) : t('dispatch.committee.go.await', { text: first!.text })}</b>
     {many && list(wait.items)}
-    <p>{!many && since(first!.since)}{note}</p>{!many && <div>{ok(first!.text)}</div>}</section>
+    <p>{!many && since(first!.since)}{note}</p>{!many && <div>{ok(waitText(first!))}</div>}</section>
 }
 /** 没了结的事：一直列到做完，或者他说不做了。 */
 function Left({ left, t }: { left: NonNullable<ProjectProgress['left']>; t: WorkbenchText }) {
@@ -1165,20 +1166,24 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
   // 项目进度读得出来的，页面顶上换成项目自己的阶段。老格式的文档请 Claude 补上那两栏。
   const progress = progressOf(item), begun = progress && progress.stages.length > 0
   const missing = progress && Object.entries(progressSections).flatMap(([key, title]) => progress[key as keyof typeof progressSections] ? [] : [`「${title}」`]).join('和')
-  const [sent, setSent] = useState<boolean>(), [replied, setReplied] = useState<boolean>()
-  // 在等他的事变了，说明 Claude 已经收到，「已经复制好」那句就过时了。
+  const [sent, setSent] = useState<boolean>(), [reply, setReply] = useState<string>()
+  // 在等他的事变了，说明 Claude 已经改过文档，「已经复制好」那句就过时了。
   const waits = JSON.stringify(item.progress?.waits)
-  useEffect(() => setReplied(undefined), [waits])
-  const open = async () => {
-    setOpening(true); setFailed(undefined); setCopied(undefined)
-    const result = await bridge.handoff(id).catch(() => 'failed' as const)
+  useEffect(() => setReply(undefined), [waits])
+  const open = async (item?: string) => {
+    setOpening(true); setFailed(undefined); setCopied(undefined); setReply(undefined)
+    const name = approved.name
+    // 没复制成就不打开：剪贴板里还是别的内容，过去了容易粘错。
+    if (item !== undefined && !await writeClipboard(doneText(name, item))) { if (alive.current) { setOpening(false); setReply(t('dispatch.committee.go.okFailed')) } return }
     if (!alive.current) return
+    const result = await (item === undefined ? bridge.handoff(id) : bridge.handoff(id, item)).catch(() => 'failed' as const)
+    if (!alive.current) return
+    if (item !== undefined && result !== 'failed') setReply(t(result === 'opened' ? 'dispatch.committee.go.okOpened' : 'dispatch.committee.go.okCopied', { name }))
     setOpening(false)
     if (result === 'failed') setFailed('open')
   }
-  const done = async (item: string) => { const ok = await writeClipboard(doneText(item)); if (!alive.current) return; setReplied(ok); await open() }
   const folder = async () => { setFailed(undefined); if (!await bridge.openFolder(id).catch(() => false) && alive.current) setFailed('folder') }
-  const copy = async () => { const ok = await writeClipboard(text); if (alive.current) setCopied(ok); if (ok && tell) await bridge.told(id).catch(() => false) }
+  const copy = async () => { setReply(undefined); const ok = await writeClipboard(text); if (alive.current) setCopied(ok); if (ok && tell) await bridge.told(id).catch(() => false) }
   const staff = async (...[kind, change]: Parameters<ChangeBot>) => {
     if (typeof change === 'string') return 'failed'
     const result = await bridge.setProjectBot(id, kind, change).catch(() => 'failed' as const)
@@ -1195,7 +1200,7 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
     {begun ? <Lead item={item} at="handoff" title={stageText(progress, currentStage(progress), t)} steps={<Stages progress={progress} t={t} />}
       now={now} t={t} />
       : <Lead item={item} at="handoff" title={t(`dispatch.committee.handoff.${state}`)} note={t(`dispatch.committee.handoff.${state}Note`)} now={now} t={t} />}
-    {progress && <Await progress={progress} now={now} busy={opening} copied={replied} onDone={text => void done(text)} t={t} />}
+    {progress && <Await progress={progress} now={now} busy={opening} reply={reply} onDone={text => void open(text)} t={t} />}
     <div className={own.actions}>
       <button type="button" className={css.btn} data-solid="" disabled={opening} onClick={() => void open()}>{t(({ ready: 'dispatch.committee.handoff.go', sent: 'dispatch.committee.handoff.again', taken: 'dispatch.committee.handoff.open' } as const)[state])}</button>
       <button type="button" className={css.btn} onClick={() => void folder()}>{t('dispatch.committee.handoff.folder')}</button>
@@ -1213,7 +1218,7 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
     {progress && (!begun || missing) && !updated && failed !== 'open' && <><section className={own.pass}>
       <div><b>{begun ? t('dispatch.committee.go.old', { names: missing! }) : t(progress.raw === undefined ? 'dispatch.committee.go.none' : 'dispatch.committee.go.unread')}</b><p>{t('dispatch.committee.go.oldNote')}</p></div>
       <blockquote className={own.formatText}>{formatText}</blockquote>
-      <div className={own.actions}><button type="button" className={css.btn} onClick={() => void writeClipboard(formatText).then(ok => { if (alive.current) setSent(ok) })}>{t('dispatch.committee.handoff.copyUpdated')}</button>
+      <div className={own.actions}><button type="button" className={css.btn} onClick={() => { setReply(undefined); void writeClipboard(formatText).then(ok => { if (alive.current) setSent(ok) }) }}>{t('dispatch.committee.handoff.copyUpdated')}</button>
         <span role="status" className={own.dim}>{sent !== undefined && t(sent ? 'dispatch.committee.handoff.copied' : 'dispatch.committee.handoff.copyFailed')}</span></div>
     </section>
     {progress.raw && <section className={css.bSec}><h3>{t('dispatch.committee.go.raw')}</h3><p className={own.raw}>{progress.raw}</p></section>}</>}

@@ -5,7 +5,7 @@ import { access, constants, copyFile, mkdir, open, readFile, readdir, realpath, 
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { daysSince, docsNewer, invalidReview, projectWait, resumeText, underway, type ProjectProgress, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, releases, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
+import { daysSince, docsNewer, invalidReview, projectWait, resumeDoneText, resumeText, waitText, underway, type ProjectProgress, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, releases, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
 import { maxGroupFiles, maxGroupText, type AgentQuota, type RolesSnapshot } from '../shared/dispatch.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import { uuid } from './chat-cli.ts'
@@ -1033,13 +1033,15 @@ export class Committee {
     this.options.changed()
   }
 
-  handoff(id: unknown) {
+  handoff(id: unknown, done?: unknown) {
     if (!uuid(id)) return Promise.resolve('failed' as const)
     const pending = this.opening.get(id)
     if (pending) return pending
     const action = this.serial<'opened' | 'existing' | 'failed'>(async () => {
       const item = this.items.get(id), a = item?.approved
       if (item?.stage !== 'started' || !a || !await ownsFolder(a.dir, id)) return 'failed'
+      const wait = done === undefined ? undefined : this.following.get(id)?.progress.waits?.map(waitText).find(text => text === done)
+      if (done !== undefined && wait === undefined) return 'failed'
       const session = await this.options.findSession(a.dir, true, a.since)
       if (session) {
         if (!await session.open()) return 'failed'
@@ -1047,7 +1049,7 @@ export class Committee {
         return 'existing'
       }
       const updated = docsNewer(a), progress = this.following.get(id)?.progress
-      const text = progress && underway(progress) && !updated ? resumeText(a.name) : openingText(a, updated)
+      const text = wait !== undefined ? resumeDoneText(a.name, wait) : progress && underway(progress) && !updated ? resumeText(a.name) : openingText(a, updated)
       await this.options.openExternal('claude://code/new?folder=' + encodeURIComponent(a.dir) + '&q=' + encodeURIComponent(text))
       await this.saveHandoff(item, { openedAt: this.now() })
       return 'opened'
