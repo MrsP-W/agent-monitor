@@ -1803,6 +1803,8 @@ it.each(['drop', 'carryOn', 'shutdown'] as const)('调研期间 %s 断开，迟�
   await c.lookup(id, choice)
   if (action === 'shutdown') await c.shutdown()
   else expect(await c[action](id)).toBe(true)
+  // 删掉立项时先停笔再删，之后也不再写。
+  if (action === 'drop') { await Promise.all(c['researching']); expect(c['trails'].size).toBe(0) }
   // 点「不等了」以后马上退出，也要等记录写完。
   if (action === 'carryOn') { expect(c['researching'].size).toBe(1); await Promise.all(c['researching']) }
   if (action !== 'drop') expect((await steps(join(store, id)))!.map(line => line.split('：')[0])).toEqual(['开始提问', '提问时停下'])

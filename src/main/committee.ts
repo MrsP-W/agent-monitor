@@ -333,6 +333,8 @@ export class Committee {
   private readonly researchJobs = new Map<string, ResearchJob>()
   /** 还没收尾的调研，停下以后记录也要写完才算。 */
   private readonly researching = new Set<Promise<void>>()
+  /** 每份调研记录写到哪了。立项删掉时先停笔。 */
+  private readonly trails = new Map<string, { written: Promise<void>; closed?: true }>()
   private readonly entering = new Set<string>()
   private readonly builds = new Set<Promise<void>>()
   private readonly stopBuilds = new AbortController()
@@ -793,9 +795,10 @@ export class Committee {
     const { id } = start
     // 界面只说一类原因，事后要靠这份查清停在哪一步、问题发出去了没有。走一步记一步，重开应用接着记；查成了就删掉。
     const trail = join(this.dir(start), `research-${start.research!.at}.txt`)
-    let logged = Promise.resolve()
+    const notes: { written: Promise<void>; closed?: true } = { written: Promise.resolve() }
+    this.trails.set(id, notes)
     // 排着队写，不让提问等着写盘。
-    const log = (line: string) => { const text = `${new Date(this.now()).toISOString()} ${line}\n`; logged = logged.then(() => appendFile(trail, text, { mode: 0o600 })).catch(() => {}) }
+    const log = (line: string) => { if (notes.closed) return; const text = `${new Date(this.now()).toISOString()} ${line}\n`; notes.written = notes.written.then(() => appendFile(trail, text, { mode: 0o600 })).catch(() => {}) }
     const job = new ResearchJob(this.options.home, this.now, this.options.openResearch, log)
     this.researchJobs.set(id, job)
     const result = await job.run(start.research!, start.lookup, send, lookup => this.change(id, item => {
@@ -813,13 +816,14 @@ export class Committee {
           item.research = { ...item.research!, state: 'failed', why: 'other' }
           return true
         }
-        await logged
+        await notes.written
         await rm(trail, { force: true }).catch(() => {})
       }
       item.research = { ...item.research!, ...result }
       return true
     })
-    await logged
+    await notes.written
+    if (this.trails.get(id) === notes) this.trails.delete(id)
   }
 
   meet(id: unknown, replies: unknown) {
@@ -1227,6 +1231,9 @@ export class Committee {
       const dir = this.dir(item)
       if (await hasGitOrUnreadable(dir) || await this.hasProtectedProjectDir(dir)) return false
       this.stopResearch(item.id)
+      // 一边删一边往里写，文件夹会删不掉。
+      const notes = this.trails.get(item.id)
+      if (notes) { notes.closed = true; await notes.written }
       await this.jobs.get(item.id)?.stop()
       this.jobs.delete(item.id)
       await recordWrites.write(() => rm(dir, { recursive: true, force: true }))
