@@ -65,14 +65,15 @@ async function survey(home: string, now: number, check: () => void, grant?: Code
       }
     }
   }
-  const archive = join(home, 'archived_sessions')
-  for (const root of grant ? [grant.sessions] : [join(home, 'sessions'), archive]) {
+  // 归档是链接时不跟过去，和项目用量一样；额外目录的归档没有授权，有就当作认不出。
+  check()
+  const archive = join(home, 'archived_sessions'), archived = await lstat(archive).catch(missing)
+  if (archived && (grant || !archived.isDirectory())) known = false
+  for (const root of [grant?.sessions ?? join(home, 'sessions'), ...(archived && known ? [archive] : [])]) {
     check()
     const info = await stat(root, { bigint: true }).catch(missing)
     if (info) await visit(root, info)
   }
-  check()
-  if (grant && await lstat(archive).catch(missing)) known = false
   return { ids, known, places }
 }
 
@@ -192,7 +193,10 @@ export function withDispatchUsage(codex: LocalUsage, total: CodexTotal | null | 
   // 快照还停在昨天时，合计里有一天已经不在 30 天内：改用还在的每日记录加总，免得「至少」写多了。一天都不剩就是 0。
   const sameDay = dayKeyOf(new Date(codex.tokenObservedAt ?? codex.observedAt)) === dayKeyOf(new Date(now))
   if (sameDay) return { ...codex, incomplete: true }
-  const sum = (key: 'tokens' | 'costUSD') => (daily ?? []).reduce((all, day) => all + (day[key] ?? 0), 0)
-  return { ...codex, incomplete: true, ...(codex.tokens !== undefined && { tokens: sum('tokens') }),
+  // 快照可能是午夜前读好、午夜后才用的，每日记录也按现在重新筛一遍。
+  const today = new Date(now), first = dayKeyOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29))
+  const recent = (daily ?? []).filter(day => day.dayKey >= first)
+  const sum = (key: 'tokens' | 'costUSD') => recent.reduce((all, day) => all + (day[key] ?? 0), 0)
+  return { ...codex, incomplete: true, ...(daily && { daily: recent }), ...(codex.tokens !== undefined && { tokens: sum('tokens') }),
     ...(cost?.scope === 'last30days' && { cost: { ...cost, amount: sum('costUSD') } }) }
 }

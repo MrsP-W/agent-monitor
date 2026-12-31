@@ -2,7 +2,7 @@ import { chmod, copyFile, link, mkdir, mkdtemp, readFile, realpath, rename, rm, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { DispatchUsageReader } from '../../src/main/dispatch-usage.ts'
+import { DispatchUsageReader, withDispatchUsage } from '../../src/main/dispatch-usage.ts'
 import { pinCodexHome, type CodexHomeGrant } from '../../src/main/codex-home-grant.ts'
 import { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
 import { usageToday } from '../../src/renderer/workbench/UsageRail.tsx'
@@ -362,6 +362,27 @@ it('派活目录有归档时不看里面，只显示默认那份并标明不完�
     expect((await sample()).codex).toMatchObject(one)
     expect(await calls()).toEqual([])
   }
+})
+
+it('默认目录的归档是链接时不跟过去看，只用快照并标明不完整', async () => {
+  const { home, archived, calls, sample } = await twoHomes()
+  await rm(archived, { recursive: true })
+  const outside = join(home, '没授权的')
+  await mkdir(outside)
+  await writeFile(join(outside, session(7)), '')
+  await symlink(outside, archived)
+  const seen: string[] = []
+  fsSeen.push = path => seen.push(path)
+  onTestFinished(() => { delete fsSeen.push })
+  expect((await sample()).codex).toMatchObject(one)
+  expect(seen.filter(path => path.includes(session(7)))).toEqual([])
+  expect(await calls()).toEqual([])
+})
+
+it('快照午夜前读好、午夜后才用：每日记录和合计都按新的一天重新筛', () => {
+  const at = new Date(2026, 11, 25, 23, 59, 50).getTime(), day = (dayKey: string, tokens: number, costUSD: number) => ({ dayKey, tokens, costUSD })
+  const codex = { observedAt: at, tokenObservedAt: at, tokens: 1000, cost: { amount: 10, currency: 'USD', kind: 'estimate', scope: 'last30days' } as const, daily: [day('2026-11-26', 900, 9), day('2026-12-25', 100, 1)] }
+  expect(withDispatchUsage(codex, undefined, at + 20_000)).toMatchObject({ tokens: 100, cost: { amount: 1 }, incomplete: true, daily: [day('2026-12-25', 100, 1)] })
 })
 
 it('已经看到重复时，命令出错也不再用上一批', async () => {
