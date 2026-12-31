@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Duplex } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -1792,6 +1792,50 @@ it('助手中途断开，报错和对话编号留在立项目录', async () => {
   sockets[0]!.push(null)
   expect((await wait(id, 'ready')).research).toMatchObject({ state: 'failed', why: 'helper' })
   await until(async () => expect(await steps(join(store, id))).toEqual(['开始提问', '对话编号：c_abc', '提问时停下：Error: 助手提前断开']))
+})
+
+it('调研记录被换成快捷方式或共用内容的文件，不往里写', async () => {
+  const { c, wait, sockets, store } = await researchFixture()
+  const id = (await c.begin('想法', []))!
+  await wait(id, 'asking')
+  await c.meet(id, {})
+  await wait(id, 'confirming')
+  await c.lookup(id, choice)
+  const dir = join(store, id), other = join(store, '别的文件')
+  await until(async () => expect(await steps(dir)).toEqual(['开始提问']))
+  const name = (await readdir(dir)).find(name => name.startsWith('research-'))!
+  await writeFile(other, '原样')
+  await rm(join(dir, name))
+  await symlink(other, join(dir, name))
+  sockets[0]!.push(chat)
+  await until(async () => expect(await readFile(join(dir, 'case.json'), 'utf8')).toContain('c_abc'))
+  await c['trails'].get(id)!.written
+  await rm(join(dir, name))
+  await link(other, join(dir, name))
+  sockets[0]!.push(done(2, '原话'))
+  await wait(id, 'ready')
+  await Promise.all(c['researching'])
+  expect(await readFile(other, 'utf8')).toBe('原样')
+})
+
+it('查成了但立项记录没存好，调研记录留着；存好了才删', async () => {
+  for (const broken of [true, false]) {
+    const { c, wait, sockets, store } = await researchFixture()
+    const id = (await c.begin('想法', []))!
+    await wait(id, 'asking')
+    await c.meet(id, {})
+    await wait(id, 'confirming')
+    await c.lookup(id, choice)
+    sockets[0]!.push(chat)
+    await until(async () => expect(await readFile(join(store, id, 'case.json'), 'utf8')).toContain('c_abc'))
+    const save = broken ? vi.spyOn(c as unknown as { save(): Promise<void> }, 'save').mockRejectedValueOnce(new Error('磁盘满了')) : undefined
+    sockets[0]!.push(done(0, '报告'))
+    await Promise.all(c['researching'])
+    if (save) expect(save).toHaveBeenCalled()
+    if (broken) expect((await steps(join(store, id)))?.[0]).toBe('开始提问')
+    else expect(await steps(join(store, id))).toBeUndefined()
+    save?.mockRestore()
+  }
 })
 
 it.each(['drop', 'carryOn', 'shutdown'] as const)('调研期间 %s 断开，迟到的报告不能写回', async action => {

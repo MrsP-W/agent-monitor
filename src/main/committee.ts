@@ -1,7 +1,7 @@
 import { compareWaitingOrder } from '../shared/waiting-order.ts'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { access, appendFile, constants, copyFile, mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { access, constants, copyFile, mkdir, open, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
@@ -322,6 +322,16 @@ function syncWaiting(item: Saved, now: number) {
     item.waitingRound = waits.round
     item.waitingAt = now
   }
+}
+
+/** 往记录末尾添一行。只写自己建的那份：换成快捷方式、或和别处共用内容的都不写。 */
+async function addLine(path: string, text: string) {
+  const file = await open(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)
+  try {
+    const info = await file.stat()
+    if (!info.isFile() || info.nlink !== 1) throw Error('调研记录被换成了别的文件')
+    await file.appendFile(text)
+  } finally { await file.close() }
 }
 
 export class Committee {
@@ -798,7 +808,7 @@ export class Committee {
     const notes: { written: Promise<void>; closed?: true } = { written: Promise.resolve() }
     this.trails.set(id, notes)
     // 排着队写，不让提问等着写盘。
-    const log = (line: string) => { if (notes.closed) return; const text = `${new Date(this.now()).toISOString()} ${line}\n`; notes.written = notes.written.then(() => appendFile(trail, text, { mode: 0o600 })).catch(() => {}) }
+    const log = (line: string) => { if (notes.closed) return; const text = `${new Date(this.now()).toISOString()} ${line}\n`; notes.written = notes.written.then(() => recordWrites.write(() => addLine(trail, text))).catch(() => {}) }
     const job = new ResearchJob(this.options.home, this.now, this.options.openResearch, log)
     this.researchJobs.set(id, job)
     const result = await job.run(start.research!, start.lookup, send, lookup => this.change(id, item => {
@@ -806,7 +816,8 @@ export class Committee {
       item.lookup = lookup
       return true
     }))
-    await this.change(id, async item => {
+    let kept = false
+    const saved = await this.change(id, async item => {
       if (this.researchJobs.get(id) !== job) return false
       delete item.lookup
       if (result.state === 'done') {
@@ -816,13 +827,14 @@ export class Committee {
           item.research = { ...item.research!, state: 'failed', why: 'other' }
           return true
         }
-        await notes.written
-        await rm(trail, { force: true }).catch(() => {})
+        kept = true
       }
       item.research = { ...item.research!, ...result }
       return true
     })
     await notes.written
+    // 立项记录确实存好了才删，没存好的留着查。
+    if (saved && kept) await recordWrites.write(() => rm(trail, { force: true })).catch(() => {})
     if (this.trails.get(id) === notes) this.trails.delete(id)
   }
 
