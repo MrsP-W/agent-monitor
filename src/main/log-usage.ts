@@ -115,8 +115,9 @@ function ingest(state: FileState, agent: UsageLog['agent'], line: Buffer) {
     const cwd = agent === 'claude' ? row.cwd : row.type === 'session_meta' || row.type === 'turn_context' ? payload?.cwd : undefined
     if (typeof cwd === 'string' && cwd.startsWith('/')) state.cwd = cwd
   }
-  if (agent === 'codex' && !state.session && row.type === 'session_meta' && typeof payload?.id === 'string') {
-    state.session = payload.id.toLowerCase()
+  if (agent === 'codex' && !state.session && row.type === 'session_meta') {
+    const id = payload?.id ?? payload?.session_id
+    if (typeof id === 'string') state.session = id.toLowerCase()
   }
   if (!relevant) return
   const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : typeof row.timestamp === 'number' ? row.timestamp : NaN
@@ -261,10 +262,12 @@ export class LogUsage {
         this.states.set(log.path, state)
         if (state.incomplete) problem()
         for (const [id, entry] of state.entries) {
-          const key = log.agent === 'claude' ? id : [log.home, state.session || log.path, id].join(':')
+          // 会话编号全机唯一：同一份记录拷进另一个 Codex 目录，也只算一次。
+          const key = log.agent === 'claude' ? id : [state.session || log.path, id].join(':')
           const prior = replies.get(key)
           if (!prior) replies.set(key, { log, entry })
-          else if (entry.tokens > prior.entry.tokens) prior.entry = { tokens: entry.tokens, at: prior.entry.at }
+          // Claude 分几次写，取最大的；Codex 是和前一条的差，有一份缺了中间几条时差会偏大，取最小的。
+          else if (log.agent === 'claude' ? entry.tokens > prior.entry.tokens : entry.tokens < prior.entry.tokens) prior.entry = { tokens: entry.tokens, at: prior.entry.at }
         }
       }
     } finally { if (root !== undefined) fs.closeSync(root) }

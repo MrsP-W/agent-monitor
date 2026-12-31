@@ -755,10 +755,10 @@ it('keeps the newest turn, reply and usage identities when old log records are e
   expect(claude.claudeUsage.get('5000')?.tokens).toBe(5000)
 })
 
-it('counts independent Codex roots separately and deduplicates copies inside each root', async () => {
+it('counts a Codex session once, also when it was copied into another root', async () => {
   const log = (tokens: number) => line({ type: 'session_meta', payload: { id: PARENT } }) +
     line({ type: 'event_msg', timestamp: NOW, payload: { type: 'token_count', info: { total_token_usage: { total_tokens: tokens } } } })
-  const entries = new Map([['/worker/sessions/a', log(20)], ['/worker/sessions/copy', log(18)], ['/desktop/sessions/b', log(10)]])
+  const entries = new Map([['/worker/sessions/a', log(20)], ['/worker/sessions/copy', log(18)], ['/desktop/sessions/b', log(10)], ['/desktop/sessions/c', log(5).replace(PARENT, CHILD)]])
   const bridge: MonitorBridge = {
     files: async () => [...entries].map(([path, text]) => listed({ product: 'codex', path }, text.length)),
     read: async path => {
@@ -768,7 +768,7 @@ it('counts independent Codex roots separately and deduplicates copies inside eac
     usage: async () => null, readText: async () => null, subscribe: () => () => {},
   }
   const result = await pollMonitor(bridge, new Map(), NOW)
-  expect(result.usage?.codex?.tokens).toBe(30)
+  expect(result.usage?.codex?.tokens).toBe(25)
 })
 
 it('keeps the last same-time quota in a log and the first same-time quota across logs', async () => {

@@ -6,7 +6,7 @@ import type { MonitorAgent, MonitorBridge, MonitorLog, MonitorSnapshot, MonitorS
 import { EMPTY_MONITOR, MONITOR_FILE_MAX, MONITOR_READ_MAX } from './model.ts'
 import { initialWindow, lineBreak, listedReader, MiddleScan, readWindowLines, type LogText, type WindowLines } from './tail.ts'
 import type { CodexMessageOccurrences } from './codex-conversation.ts'
-import { CLAUDE_PLAN, CLAUDE_WRAP_UP, observeClaudeProgress, observeClaudeTurn, ingestCodexHistoryLine, createDraft, ingestLines, publishDrafts, quotaSampleTime, scopedSessionId, type LogDraft } from './parse.ts'
+import { CLAUDE_PLAN, CLAUDE_WRAP_UP, observeClaudeProgress, observeClaudeTurn, ingestCodexHistoryLine, createDraft, ingestLines, publishDrafts, quotaSampleTime, type LogDraft } from './parse.ts'
 
 export interface CodexWindowHistory {
   size: number
@@ -548,7 +548,8 @@ class UsageIndex {
   update(path: string, draft: LogDraft, now: number) {
     if (draft.agent === 'codex') {
       this.codex.clear(path)
-      const id = draft.metaId ? scopedSessionId(draft, draft.metaId) : draft.id
+      // 会话编号全机唯一，拷进另一个 Codex 目录的也只算一次。
+      const id = draft.metaId?.toLowerCase() || draft.id
       if (draft.usageTokens !== undefined) this.codex.add(path, id, draft.usageTokens)
       if (this.quotas.get(path) !== draft.quota) this.quotasChanged = true
       this.quotas.set(path, draft.quota)
