@@ -103,6 +103,10 @@ it('项目用量的框收到内容高；会话名和数字之间由长条填满�
   expect(rule('.projectSessionTitle')).toContain('-webkit-line-clamp: 2')
 })
 
+it('项目用量一直给滚动条留着位置：不留的话滚动条出来、消失会让榜的列数和条数来回变，整页一直抖', () => {
+  expect(rule('.projectUsage')).toContain('scrollbar-gutter: stable')
+})
+
 it('设置里的输入框最宽 360，恢复备份、每类活用的模型这些清单各列上下对齐', () => {
   expect(rule('.settingsInput')).toContain('max-width: 360px')
   expect(readFileSync(new URL('../../src/renderer/workbench/ModelSettings.module.css', import.meta.url), 'utf8')).toMatch(/\.editor input, \.editor select, \.editor textarea \{[^}]*max-width: 360px/u)
