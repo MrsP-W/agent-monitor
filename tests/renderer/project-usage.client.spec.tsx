@@ -202,6 +202,27 @@ it('窗口在最前面过零点，当场重新统计，不空着等下一分钟�
   expect(read).toHaveBeenCalledTimes(3)
 })
 
+it('换了一天又换了时区：昨天的数不留着，当场重新统计', async () => {
+  const zone = process.env.TZ
+  try {
+    process.env.TZ = 'Asia/Taipei'
+    vi.setSystemTime(Date.parse('2026-12-25T15:55:00Z'))
+    const read = vi.fn(async () => ({ at: Date.now(), partial: false, days: week({ claude: 5 }), sessions: [used('甲', 'claude', '/Users/me/甲', 5)] }))
+    const props = { read, catalog: [], agents, t, titlesOf, onOpen: () => {} }
+    const page = render(<ProjectUsagePage {...props} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(page.getAllByRole('listitem')).toHaveLength(1)
+    process.env.TZ = 'Asia/Tokyo'
+    vi.setSystemTime(Date.parse('2026-12-25T15:55:30Z'))
+    page.rerender(<ProjectUsagePage {...props} />)
+    expect(page.queryAllByRole('listitem')).toHaveLength(0)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(page.getAllByRole('listitem')).toHaveLength(1)
+  } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone }
+})
+
 it('窗口看得见但不在最前面时，过了零点重新统计一次，之后照旧不再读', async () => {
   const page = document.documentElement.dataset
   const of = (name: string) => ({ at: Date.now(), partial: false, days: week({ claude: 5 }), sessions: [used(name, 'claude', '/Users/me/' + name, 5)] })

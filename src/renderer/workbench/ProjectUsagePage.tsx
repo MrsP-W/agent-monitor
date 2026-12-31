@@ -21,14 +21,14 @@ export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }:
   /** 一起列出的会话各叫什么；同名的带上什么时候开始。 */
   titlesOf: (sessions: readonly MonitorSession[]) => ReadonlyMap<string, SessionTitle>; onOpen: (session: MonitorSession) => void
 }) {
-  const [latest, setUsage] = useState<ProjectUsage>()
+  const [latest, setUsage] = useState<ProjectUsage & { today: number }>()
   const [failed, setFailed] = useState(false)
   const [period, setPeriod] = useState(view.period)
   const [open, setOpen] = useState(view.open)
   const [reloadTurn, setReloadTurn] = useState(0)
   useEffect(() => { view = { period, open } }, [period, open])
-  // 过了零点，昨天的数字不能当今天的看；当场重新统计，窗口不在最前面也一样。
-  const today = useToday(), outdated = latest !== undefined && latest.at < today, usage = outdated ? undefined : latest
+  // 过了零点或换了时区，昨天的数字不能当今天的看；当场重新统计，窗口不在最前面也一样。
+  const today = useToday(), outdated = latest !== undefined && (latest.today !== today || latest.at < today), usage = outdated ? undefined : latest
   const [limit, setLimit] = useState(SESSION_STEP)
   const foreground = useForeground(), periods = useSlide<HTMLDivElement>('[aria-pressed="true"]')
   const active = foreground || outdated
@@ -38,7 +38,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }:
     const refresh = () => read().catch(() => null).then(next => {
       if (!live) return
       // 统计不出来可能是目录授权失效，不留旧数字。
-      setUsage(next ?? undefined)
+      setUsage(next ? { ...next, today } : undefined)
       setFailed(!next)
     })
     void refresh()

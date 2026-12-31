@@ -753,6 +753,34 @@ it('窗口看得见时一直是最新的，不在最前面也一样；看不见�
   } finally { delete page.foreground; delete page.visible; vi.useRealTimers() }
 })
 
+it('换了一天又换了时区：读的那一刻又落在今天，30 天合计和金额照样去掉移出去的那天，重新读同一份快照也一样', () => {
+  const page = document.documentElement.dataset, zone = process.env.TZ
+  try {
+    process.env.TZ = 'Asia/Taipei'
+    const read = Date.parse('2026-12-25T15:55:00Z'), later = read + 10 * HOUR
+    const snapshot = { generatedAt: new Date(read).toISOString(), entries: dispatchSources.map(provider => ({ provider, updatedAt: new Date(read).toISOString(),
+      tokenUsage: { updatedAt: new Date(read).toISOString(), last30DaysTokens: 1_000, last30DaysCostUSD: 10 },
+      dailyUsage: [{ dayKey: '2026-11-26', totalTokens: 900, costUSD: 9 }, { dayKey: '2026-12-25', totalTokens: 100, costUSD: 1 }] })) }
+    const held = parseWidgetSnapshot(snapshot, read)
+    vi.useFakeTimers({ now: read })
+    page.visible = 'true'
+    let usage: MonitorUsageSnapshot = held
+    const rail = () => <UsageRail useMonitor={selector => selector({ running: 0, sessions: [], usage })} t={t} now={read} agents={dispatchSources} running={idle} filter="all" onFilter={() => {}} />
+    const view = render(rail())
+    const cards = () => [...view.container.querySelectorAll('button[data-agent]')].map(card => card.textContent!)
+    for (const card of cards()) { expect(card).toContain('今日用量 100'); expect(card).toContain('$10.00') }
+    process.env.TZ = 'Asia/Tokyo'
+    vi.setSystemTime(later)
+    expect(new Date(read).getDate(), '统计的那一刻在东京已经是当天').toBe(new Date(later).getDate())
+    for (const next of [held, parseWidgetSnapshot(snapshot, later)]) {
+      usage = next
+      view.rerender(rail())
+      expect(cards()).toHaveLength(3)
+      for (const card of cards()) { expect(card).toContain('今日用量 —'); expect(card).toContain('≥100'); expect(card).toContain('≥$1.00'); expect(card).not.toContain('$10.00') }
+    }
+  } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; delete page.visible; vi.useRealTimers() }
+})
+
 it('窗口看得见但不在最前面时，过了午夜马上去掉昨天的「今日」和移出 30 天的那天；当天的一份来了就换上；隐藏着过午夜的，再看见时也对', () => {
   const page = document.documentElement.dataset, night = new Date(2026, 11, 25, 23, 59).getTime(), day = (dayKey: string, tokens: number) => ({ dayKey, tokens, costUSD: tokens / 10_000 })
   const visible = (on: boolean) => act(() => { page.visible = String(on); window.dispatchEvent(new Event('monitor-visible')) })

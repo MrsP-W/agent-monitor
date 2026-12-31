@@ -609,3 +609,11 @@ it('关掉 Codex 时交回的那份标明不完整，再打开就接着加', asy
   codex.enabled = true
   expect((await sample(now + 60_000)).codex).toMatchObject({ tokens: 1600 })
 })
+
+it('快照的合计是旧的、派活那份已经数好时，用数好的，不留着「至少」', () => {
+  const at = new Date(2026, 11, 26, 9).getTime()
+  const codex = { state: 'ok' as const, observedAt: at, tokens: 100, tokenScope: 'last30days' as const, tokenObservedAt: at, incomplete: true as const }
+  const total = { tokens: 1_600, costUSD: 16, daily: [{ dayKey: '2026-12-26', tokens: 1_600, costUSD: 16 }], at, day: '2026-12-26' }
+  expect(withDispatchUsage(codex, total)).toEqual({ state: 'ok', observedAt: at, tokens: 1_600, tokenScope: 'last30days', tokenObservedAt: at, daily: total.daily,
+    cost: { amount: 16, currency: 'USD', kind: 'estimate', scope: 'last30days' } })
+})

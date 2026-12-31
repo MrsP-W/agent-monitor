@@ -148,11 +148,12 @@ export function dailyHistory(daily: MonitorUsageSource['daily'], now: number) {
 
 /**
  * CodexBar 的 30 天合计按它读的那天算。过了午夜、新的一份还没来时按每日记录重新加：移出 30 天的去掉；今天的还没数进来，只能当「至少」看。
+ * 跨时区时读的时刻可能又落在今天，所以有移出 30 天的日子也要重新加。
  */
 export function usageAsOf<T extends MonitorUsageSource | undefined>(value: T, now: number): T {
   const today = new Date(now)
-  if (value?.tokenObservedAt === undefined || value.tokenObservedAt >= today.setHours(0, 0, 0, 0)) return value
   const first = dayKeyOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (HISTORY_DAYS - 1)))
+  if (value?.tokenObservedAt === undefined || (value.tokenObservedAt >= today.setHours(0, 0, 0, 0) && !value.daily?.some(day => day.dayKey < first))) return value
   const sum = (key: 'tokens' | 'costUSD') => (value.daily ?? []).reduce((all, day) => day.dayKey < first ? all : all + (day[key] ?? 0), 0)
   return { ...value, incomplete: true, ...(value.tokenScope === 'last30days' && { tokens: sum('tokens') }),
     ...(value.cost?.scope === 'last30days' && { cost: { ...value.cost, amount: sum('costUSD') } }) }

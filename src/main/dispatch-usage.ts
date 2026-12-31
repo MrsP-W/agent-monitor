@@ -206,7 +206,7 @@ export class DispatchUsageReader {
 export function withDispatchUsage(codex: LocalUsage, total: CodexTotal | null | undefined): LocalUsage {
   if (total === null || codex.observedAt === undefined) return codex
   if (!total) return { ...codex, incomplete: true }
-  const { cost: _cost, ...rest } = codex
+  const { cost: _cost, incomplete: _incomplete, ...rest } = codex
   return { ...rest, tokens: total.tokens, tokenScope: 'last30days', tokenObservedAt: total.at, daily: total.daily, ...(total.incomplete && { incomplete: true }),
     ...(total.costUSD !== undefined && { cost: { amount: total.costUSD, currency: 'USD', kind: 'estimate', scope: 'last30days' } }) }
 }

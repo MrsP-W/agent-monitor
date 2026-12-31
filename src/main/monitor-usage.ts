@@ -16,6 +16,10 @@ export const dayKeyOf = (d: Date): string => `${d.getFullYear()}-${String(d.getM
 /** Days kept in a provider's daily series, ending on the local day of the read. */
 export const DAILY_USAGE_DAYS = 30
 
+const isDayKey = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value)
+/** 30 天里最早的那天。 */
+const firstDay = (now: number) => { const day = new Date(now); return dayKeyOf(new Date(day.getFullYear(), day.getMonth(), day.getDate() - (DAILY_USAGE_DAYS - 1))) }
+
 /**
  * Read CodexBar's per-day rows into an ascending series of at most thirty local days ending today.
  * Rows for one day are merged field by field: a tokens-only row and a cost-only row make one day.
@@ -25,14 +29,14 @@ export const DAILY_USAGE_DAYS = 30
 export function parseDailyUsage(input: unknown, now: number): LocalDailyUsage[] {
   if (!Array.isArray(input)) return []
   const today = new Date(now)
-  const first = dayKeyOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (DAILY_USAGE_DAYS - 1)))
+  const first = firstDay(now)
   const last = dayKeyOf(today)
   /** null marks a field whose rows disagree. */
   const days = new Map<string, { tokens?: number | null; costUSD?: number | null }>()
   const merge = (seen: number | null | undefined, value: number) => seen === undefined || seen === value ? value : null
   for (const entry of input) {
     const row = object(entry); const dayKey = row?.dayKey
-    if (!row || typeof dayKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(dayKey) || dayKey < first || dayKey > last) continue
+    if (!row || !isDayKey(dayKey) || dayKey < first || dayKey > last) continue
     const [year = 0, month = 0, day = 0] = dayKey.split('-').map(Number)
     if (dayKeyOf(new Date(year, month - 1, day)) !== dayKey) continue
     const tokens = row.totalTokens; const cost = row.costUSD
@@ -103,6 +107,12 @@ export function parseWidgetSnapshot(input: unknown, now: number): LocalUsageSnap
     }
     const daily = parseDailyUsage(e.dailyUsage, now)
     if (daily.length) item.daily = daily
+    // 统计过后换了一天或换了时区，合计里还带着移出 30 天的日子：按每日记录重新加。不看统计的时刻，换了时区它可能又落在今天。
+    if (Array.isArray(e.dailyUsage) && e.dailyUsage.map(row => object(row)?.dayKey).some(key => isDayKey(key) && key < firstDay(now))) {
+      const sum = (key: 'tokens' | 'costUSD') => daily.reduce((all, day) => all + (day[key] ?? 0), 0)
+      if (item.tokens !== undefined && item.tokens > sum('tokens')) { item.tokens = sum('tokens'); item.incomplete = true }
+      if (item.cost?.scope === 'last30days' && item.cost.amount > sum('costUSD') + 1e-6) { item.cost.amount = sum('costUSD'); item.incomplete = true }
+    }
     result[provider] = item
   }
   return result
