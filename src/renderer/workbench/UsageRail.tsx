@@ -1,7 +1,7 @@
 import { InstallLink } from './InstallLink.tsx'
 import { MinuteText, useMinuteValue } from './monitor/minute.ts'
-import { useForeground } from './foreground.ts'
-import { Fragment, useEffect, useRef, useState, type ComponentProps, type MutableRefObject } from 'react'
+import { useForeground, useToday } from './foreground.ts'
+import { Fragment, useEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject } from 'react'
 import type { MonitorAgent, MonitorQuota, MonitorUsageSnapshot, MonitorUsageSource } from './monitor/model.ts'
 import { USAGE_STALE_MS, usageStale, type ReportUsageAlerts } from '../../shared/usage-alerts.ts'
 import { shownRunOut, windowTimeLeft } from '../../shared/usage-forecast.ts'
@@ -146,12 +146,17 @@ export function dailyHistory(daily: MonitorUsageSource['daily'], now: number) {
   return { days, unit, since: first > 0 ? keys[first] : undefined, today: rows.get(keys[HISTORY_DAYS - 1]!) }
 }
 
+/** 这份用量是今天零点以前读的。CodexBar 的看它什么时候读，本机日志的看是哪一天的数。 */
+const fromYesterday = (value: MonitorUsageSource | undefined, today: number) => value?.tokenObservedAt !== undefined ? value.tokenObservedAt < today
+  : value?.todayKey !== undefined && value.todayKey !== dayKeyOf(new Date(today))
+
 /**
  * CodexBar 的 30 天合计按它读的那天算。过了午夜、新的一份还没来时按每日记录重新加：移出 30 天的去掉；今天的还没数进来，只能当「至少」看。
  */
 export function usageAsOf<T extends MonitorUsageSource | undefined>(value: T, now: number): T {
-  if (value?.tokenObservedAt === undefined || dayKeyOf(new Date(value.tokenObservedAt)) >= dayKeyOf(new Date(now))) return value
-  const today = new Date(now), first = dayKeyOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (HISTORY_DAYS - 1)))
+  const today = new Date(now)
+  if (value?.tokenObservedAt === undefined || !fromYesterday(value, today.setHours(0, 0, 0, 0))) return value
+  const first = dayKeyOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (HISTORY_DAYS - 1)))
   const sum = (key: 'tokens' | 'costUSD') => (value.daily ?? []).reduce((all, day) => day.dayKey < first ? all : all + (day[key] ?? 0), 0)
   return { ...value, incomplete: true, ...(value.tokenScope === 'last30days' && { tokens: sum('tokens') }),
     ...(value.cost?.scope === 'last30days' && { cost: { ...value.cost, amount: sum('costUSD') } }) }
@@ -240,11 +245,15 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
 }) {
   const foreground = useForeground()
   const previous = useRef(initialUsage)
-  // 窗口不在前面时停在上次的画面。还在读取、还没数完的画面不能停住，否则读到了也一直是旧样子。
-  const usage = useMonitor ? useMonitor(view => foreground || previous.current?.counting || usageStatus(previous.current, 0).pending ? view.usage : previous.current) : initialUsage
+  const today = useToday()
+  // 窗口不在前面时停在上次的画面。还在读取、还没数完、还是昨天的画面不能停住，否则读到了也一直是旧样子。
+  const settled = (shown: MonitorUsageSnapshot | undefined) => !shown?.counting && !usageStatus(shown, 0).pending && !dispatchSources.some(agent => fromYesterday(shown?.[agent], today))
+  const usage = useMonitor ? useMonitor(view => foreground || !settled(previous.current) ? view.usage : previous.current) : initialUsage
   useEffect(() => { previous.current = usage }, [usage])
+  // 停住的画面按换上它的那一刻算；过了午夜也重算一次，昨天的数不当今天的看。
+  const shownAt = useMemo(() => Date.now(), [usage, foreground, today])
   const [, refreshDeadline] = useState(0)
-  const now = useMonitor && foreground ? Date.now() : presentedAt
+  const now = !useMonitor ? presentedAt : foreground ? Date.now() : Math.max(presentedAt, shownAt)
   useEffect(() => {
     if (!foreground || !useMonitor || !usage) return
     let next = new Date(now).setHours(24, 0, 0, 0)

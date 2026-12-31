@@ -18,3 +18,20 @@ export function subscribeVisible(change: () => void) {
 export function useVisible() {
   return useSyncExternalStore(subscribeVisible, visibleSnapshot)
 }
+
+const startOfToday = () => new Date().setHours(0, 0, 0, 0)
+function subscribeToday(change: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const check = () => {
+    clearTimeout(timer)
+    change()
+    if (foregroundSnapshot() || visibleSnapshot()) timer = setTimeout(check, new Date().setHours(24, 0, 0, 0) - Date.now())
+  }
+  check()
+  const stops = [subscribeForeground(check), subscribeVisible(check)]
+  return () => { clearTimeout(timer); for (const stop of stops) stop() }
+}
+/** 今天零点。窗口看得见时过了午夜就换，不在最前面也一样；看不见时不计时，再看见时马上核对。写着「今天」的数字都按它算。 */
+export function useToday() {
+  return useSyncExternalStore(subscribeToday, startOfToday)
+}
