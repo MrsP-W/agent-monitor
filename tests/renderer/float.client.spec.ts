@@ -4,13 +4,13 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import type { FloatBridge, FloatView } from '../../src/shared/float.ts'
 
 const over = vi.fn(), drag = vi.fn(), press = vi.fn(), menu = vi.fn()
-let show: (view: FloatView) => void, calm: { matches: boolean; change: () => void }, flown: number
+let show: (view: FloatView) => void, calm: { matches: boolean; change: () => void }, flown: number, bounced: { item: string; playState: string }[]
 const idle: FloatView = { work: { codex: [], antigravity: [] }, claude: false, waiting: 0, letters: [], room: { left: true, right: true } }
 const icon = (name: string) => document.querySelector<HTMLElement>(`[data-item="${name}"]`)!
 
 beforeEach(async () => {
   vi.clearAllMocks(); vi.resetModules()
-  flown = 0
+  flown = 0; bounced = []
   const page = readFileSync('src/float/float.html', 'utf8')
   document.body.innerHTML = page.slice(page.indexOf('<body>') + 6, page.indexOf('</body>'))
   const bar = document.querySelector<HTMLElement>('.bar')!
@@ -22,7 +22,9 @@ beforeEach(async () => {
   Element.prototype.getAnimations = () => []
   Element.prototype.animate = function (this: Element) {
     if (this.classList.contains('letter')) flown++
-    return { finished: new Promise(() => {}), cancel() {} } as unknown as Animation
+    const motion = { item: this.parentElement?.dataset.item ?? '', playState: 'running', cancel() {}, finished: this.classList.contains('letter') ? new Promise(done => setTimeout(done, 1250)) : new Promise(() => {}) }
+    if (this.classList.contains('tile')) bounced.push(motion)
+    return motion as unknown as Animation
   }
   const bridge: FloatBridge = { onView: listener => { show = listener }, over, drag, press, menu }
   Object.assign(window, { floatBar: bridge })
@@ -100,6 +102,18 @@ it('谁在忙谁呼吸：Claude 有对话在忙时也一样，忙完就停', () 
   // 有事等你、但没有对话在忙的，只有红点。
   show({ ...idle, waiting: 1 })
   expect(breathing()).toEqual([])
+})
+
+it('两封信同时到、同时走：图标一次只弹一下，弹完了再来的照弹', async () => {
+  vi.useFakeTimers()
+  try {
+    show({ ...idle, letters: [{ id: 1, to: 'codex', back: false }, { id: 1, to: 'codex', back: true }] })
+    await vi.advanceTimersByTimeAsync(1300)
+    expect(bounced.map(({ item }) => item)).toEqual(['claude', 'codex'])
+    for (const motion of bounced) motion.playState = 'finished'
+    await vi.advanceTimersByTimeAsync(1300)
+    expect(bounced.map(({ item }) => item)).toEqual(['claude', 'codex', 'claude'])
+  } finally { vi.useRealTimers() }
 })
 
 it('锁屏时停住不呼吸，解锁后接着', () => {

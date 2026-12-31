@@ -50,9 +50,11 @@ function paint() {
   icon('claude').title = '打开 Claude'
   icon('claude').querySelector('b')!.title = `${view.waiting} 件事等你处理`
 }
-/** 叠在当时的大小上弹：正在呼吸、或呼吸还没落完时，弹完也接得上。 */
+/** 叠在当时的大小上弹：正在呼吸、或呼吸还没落完时，弹完也接得上。前一下还没弹完时不再叠一下。 */
+const bounces = new Map<HTMLElement, Animation>()
 function bounce(element: HTMLElement) {
-  play(element.firstElementChild!, [{ transform: 'scale(1)' }, { transform: 'scale(1.1)' }, { transform: 'scale(1)' }], motion.move, { composite: 'add' })
+  if (bounces.get(element)?.playState === 'running') return
+  bounces.set(element, play(element.firstElementChild!, [{ transform: 'scale(1)' }, { transform: 'scale(1.1)' }, { transform: 'scale(1)' }], motion.move, { composite: 'add' }))
 }
 
 async function fly({ to, back }: FloatLetter) {
