@@ -7,6 +7,11 @@ import { pinCodexHome, type CodexHomeGrant } from '../../src/main/codex-home-gra
 import { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
 import { usageToday } from '../../src/renderer/workbench/UsageRail.tsx'
 
+const fsSeen: { push?: (path: string) => number } = vi.hoisted(() => ({}))
+vi.mock('node:fs/promises', async load => {
+  const actual = await load<typeof import('node:fs/promises')>()
+  return { ...actual, lstat: (path: string, options: { bigint: true }) => { fsSeen.push?.(path); return actual.lstat(path, options) } }
+})
 const now = new Date(2026, 11, 25, 17).getTime()
 const quota = { primary: { usedPercent: 20, windowMinutes: 10080 }, creditsRemaining: 18 }
 const snapshot = (at = now - 30_000, tokenUsage: object | undefined = { last30DaysTokens: 1000, last30DaysCostUSD: 10 }) => {
@@ -26,7 +31,7 @@ const cost = report(600, [['2026-12-23', 100, 1], ['2026-12-24', 200, 2], ['2026
 const answer = 'case "$CODEX_HOME" in */.codex) cat "$HOME/usual.json";; *) cat "$HOME/cost.json";; esac'
 
 async function setup(text = snapshot(), sessions = true, enabled = true) {
-  const codex = { enabled }
+  const codex = { enabled }, env: NodeJS.ProcessEnv = {}
   const home = await realpath(await mkdtemp(join(tmpdir(), 'monitor-dispatch-')))
   const system = join(home, '系统')
   const command = join(system, 'CodexBar.app/Contents/Helpers/CodexBarCLI')
@@ -49,8 +54,8 @@ async function setup(text = snapshot(), sessions = true, enabled = true) {
   const calls = () => readFile(join(home, 'calls'), 'utf8').then(value => value.trim().split('\n'), () => [])
   const root = join(home, 'agent-tools/codex-home')
   const grants: CodexHomeGrant[] = sessions ? [pinCodexHome(root)] : []
-  const reader = open(new DispatchUsageReader(home, () => grants, () => codex.enabled, system))
-  return { codex, home, root, grants, reader, install, calls, observe, sample: (at = now, visible = true) => reader.read(at, visible), plain: () => open().read(now, true) }
+  const reader = open(new DispatchUsageReader(home, () => grants, () => codex.enabled, system, env))
+  return { codex, env, home, root, grants, reader, install, calls, observe, sample: (at = now, visible = true) => reader.read(at, visible), plain: () => open().read(now, true) }
 }
 
 it('把派活那份加进今日、每日、30 天和费用，额度、其他助手和断更检查不变', async () => {
@@ -437,4 +442,40 @@ it('跨过午夜后快照还停在昨天：移出 30 天的用量和金额不再
     tokenUsage: { updatedAt, last30DaysTokens: 1000, last30DaysCostUSD: 10 }, dailyUsage: [day('2026-11-26', 900, 9), day('2026-12-25', 100, 1)] }] }))
   expect((await sample(at.getTime() + 60_000)).codex).toMatchObject({ tokens: 1000, cost: { amount: 10 }, incomplete: true })
   expect((await sample(at.getTime() + 900_000)).codex).toMatchObject({ tokens: 100, cost: { amount: 1 }, incomplete: true })
+  // 一天都不剩时是 0，不留着过期的合计。
+  expect((await sample(at.getTime() + 30 * 86_400_000)).codex).toMatchObject({ tokens: 0, cost: { amount: 0 }, incomplete: true })
+})
+
+it('撤掉授权后，正在列的目录剩下的文件一个也不再看', async () => {
+  const { extraDay, usualHome, grants, reader } = await twoHomes()
+  for (const n of [3, 4, 5]) await writeFile(join(extraDay, session(n)), '')
+  const { dispatch } = reader as unknown as { dispatch: DispatchUsageReader }
+  const seen: string[] = []
+  const list = [...grants]
+  // 每次核对授权都会来问一次；看到第二个文件时撤掉。
+  let asked = 0
+  grants.find = ((test: (item: CodexHomeGrant) => boolean) => { asked++; if (seen.length === 2) return undefined; return list.find(item => test(item)) }) as typeof grants.find
+  fsSeen.push = (path: string) => { if (path.startsWith(extraDay) || path.startsWith(usualHome)) seen.push(path); return seen.length }
+  onTestFinished(() => { delete (fsSeen as { push?: unknown }).push })
+  await dispatch.read(now, true)
+  expect(asked).toBeGreaterThan(2)
+  expect(seen).toHaveLength(2)
+})
+
+it('Codex 主目录设在别处时，默认目录要列在设置里才看，而且不看归档', async () => {
+  const { home, env, usualHome, archived, grants, calls, sample } = await twoHomes()
+  env.CODEX_HOME = join(home, '别处')
+  await mkdir(join(env.CODEX_HOME, 'sessions'), { recursive: true })
+  expect((await sample()).codex).toMatchObject(one)
+  expect(await calls()).toEqual([])
+  await rm(archived, { recursive: true })
+  grants.push(pinCodexHome(usualHome))
+  expect((await sample(now + 300_000)).codex).toMatchObject(both)
+  await mkdir(archived)
+  expect((await sample(now + 600_000)).codex).toMatchObject(one)
+  await rm(archived, { recursive: true })
+  await rename(usualHome, usualHome + '-旧')
+  await mkdir(join(usualHome, 'sessions'), { recursive: true })
+  expect((await sample(now + 900_000)).codex).toMatchObject(one)
+  expect(await calls()).toHaveLength(2)
 })

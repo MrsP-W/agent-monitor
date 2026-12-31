@@ -1,8 +1,9 @@
 import type { BigIntStats } from 'node:fs'
 import { access, constants, lstat, readdir, realpath, stat } from 'node:fs/promises'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { matchesCodexHome, type CodexHomeGrant } from './codex-home-grant.ts'
 import { listCodexDirectory } from './codex-session-tree.ts'
+import { logRoots } from './generation-directory.ts'
 import type { LocalDailyUsage, LocalUsage } from './ipc.ts'
 import { dayKeyOf, parseDailyUsage } from './monitor-usage.ts'
 import { PolledCommand, runCommand } from './polled-command.ts'
@@ -41,19 +42,19 @@ function add(one: Usage, other: Usage): Usage {
 
 /**
  * 会话目录当时的样子：有哪些对话，和每层目录什么时候改过。只列文件名，不打开文件。
- * 对话按文件名里的编号认：拷贝、搬动、归档和 Codex 压缩旧记录都不改它。有认不出编号的，`known` 为假。三十天没动过的不在统计范围里，不列。
+ * 对话按文件名里的编号认：拷贝、搬动、归档和 Codex 压缩旧记录都不改它。有认不出的，`known` 为假。三十天没动过的不在统计范围里，不列。
  * 目录里多了、少了、换了文件，改动时间都会变，数完再看一次就知道中途有没有搬动。
- * @param grant - 有授权的目录从核对过的位置逐级列，不跟随链接。
+ * @param check - 每碰一个目录或文件以前核对一次，授权撤掉了就抛错。
+ * @param grant - 不写时是当前主目录，会话和归档都看。其他目录只授权了 sessions，从核对过的位置逐级列，不跟随链接；有归档时不看里面，当作认不出。
  */
-async function survey(roots: readonly string[], now: number, check: () => void, grant?: CodexHomeGrant) {
+async function survey(home: string, now: number, check: () => void, grant?: CodexHomeGrant) {
   const ids = new Set<string>()
   let known = true, places = ''
   const visit = async (path: string, info: BigIntStats) => {
     places += [path, info.dev, info.ino, info.mtimeNs].join(':') + '\n'
     check()
-    const names = await (grant ? listCodexDirectory(grant, relative(grant.sessions, path), check) : readdir(path))
-    check()
-    for (const name of names) {
+    for (const name of await (grant ? listCodexDirectory(grant, relative(grant.sessions, path), check) : readdir(path))) {
+      check()
       const at = join(path, name), item = await lstat(at, { bigint: true })
       if (item.isDirectory()) await visit(at, item)
       else if (item.isFile() && /^[^.].*\.jsonl(?:\.zst)?$/u.test(name) && now - Number(item.mtimeMs) <= 31 * 86_400_000) {
@@ -63,10 +64,14 @@ async function survey(roots: readonly string[], now: number, check: () => void, 
       }
     }
   }
-  for (const root of roots) {
+  const archive = join(home, 'archived_sessions')
+  for (const root of grant ? [grant.sessions] : [join(home, 'sessions'), archive]) {
+    check()
     const info = await stat(root, { bigint: true }).catch(missing)
     if (info) await visit(root, info)
   }
+  check()
+  if (grant && await lstat(archive).catch(missing)) known = false
   return { ids, known, places }
 }
 
@@ -84,7 +89,7 @@ export class DispatchUsageReader {
   private polled = this.open()
 
   constructor(private readonly home: string, private readonly grants: () => readonly CodexHomeGrant[],
-    private readonly enabled = () => true, private readonly applications = '/Applications') {}
+    private readonly enabled = () => true, private readonly applications = '/Applications', private readonly env = process.env) {}
 
   /** 读失败或等太久时沿用上一批。 */
   private open() {
@@ -116,18 +121,27 @@ export class DispatchUsageReader {
   private async query(now: number, controller: AbortController): Promise<CodexTotal | null | undefined> {
     const started = Date.now(), day = dayKeyOf(new Date(now))
     const home = await realpath(this.home), usualHome = join(home, '.codex'), extraHome = join(home, 'agent-tools/codex-home')
-    const grant = this.grants().find(item => item.path === extraHome)
-    if (!grant) return null
-    // 换成了别的目录时不读，也不沿用旧数；设置页会请用户重新选。
-    if (!await matchesCodexHome(grant)) return
+    const grantOf = (path: string | undefined) => this.grants().find(item => item.path === path)
+    const extraGrant = grantOf(extraHome)
+    if (!extraGrant) return null
+    const needed = [extraGrant]
     // 中途撤掉授权或关掉 Codex，后面的目录和命令都不再碰。
-    const check = () => { if (controller.signal.aborted || !this.enabled() || !this.grants().some(item => item.path === extraHome)) throw new Error('这一批已经作废') }
+    const check = () => { if (controller.signal.aborted || !this.enabled() || !needed.every(item => grantOf(item.path))) throw new Error('这一批已经作废') }
+    // Codex 主目录设在别处时，默认目录也要列在设置里才能看。
+    const usualPath = await realpath(usualHome).catch(missing), roots = await logRoots(this.env, home, undefined, [], undefined, undefined, check)
+    const primary = await realpath(dirname(roots.paths.codex[0]!)).catch(missing) === usualPath
+    const usualGrant = primary ? undefined : grantOf(usualPath)
+    if (usualGrant) needed.push(usualGrant)
+    else if (!primary && usualPath) return
+    /** 换成了别的目录时不读，也不沿用旧数；设置页会请用户重新选。 */
+    const matches = async () => {
+      for (const grant of needed) if (!await matchesCodexHome(grant, check)) return false
+      return true
+    }
+    if (!await matches()) return
     const look = async () => {
-      const extra = await survey([grant.sessions], now, check, grant)
-      const usual = await survey(['sessions', 'archived_sessions'].map(name => join(usualHome, name)), now, check)
-      // 派活目录只授权了 sessions。有归档时不看里面，也就不知道有没有重复。
-      const archived = await lstat(join(extraHome, 'archived_sessions')).catch(missing)
-      return { apart: !archived && extra.known && usual.known && ![...extra.ids].some(id => usual.ids.has(id)), places: extra.places + usual.places }
+      const extra = await survey(extraHome, now, check, extraGrant), usual = await survey(usualHome, now, check, usualGrant)
+      return { apart: extra.known && usual.known && ![...extra.ids].some(id => usual.ids.has(id)), places: extra.places + usual.places }
     }
     const before = await look()
     // 已经看到重复：命令成不成都不能再用上一批。
@@ -149,7 +163,7 @@ export class DispatchUsageReader {
     const extra = await count(extraHome, ['--provider-native-only'])
     const usual = await count(usualHome, [])
     const after = await look()
-    if (!after.apart || !await matchesCodexHome(grant)) return
+    if (!after.apart || !await matches()) return
     // 正好新开、搬动或压缩了对话，说不清数进去没有：沿用上一批，下次再数。
     if (after.places !== before.places) throw new Error('数的时候会话目录有变动')
     if (dayKeyOf(new Date(now + Date.now() - started)) !== day) throw new Error('数的时候跨了一天')
@@ -176,10 +190,10 @@ export function withDispatchUsage(codex: LocalUsage, total: CodexTotal | null | 
     return { ...rest, tokens: total.tokens, tokenScope: 'last30days', tokenObservedAt: total.at, daily: total.daily, ...(total.incomplete && { incomplete: true }),
       ...(total.costUSD !== undefined && { cost: { amount: total.costUSD, currency: 'USD', kind: 'estimate', scope: 'last30days' } }) }
   }
-  // 快照还停在昨天时，合计里有一天已经不在 30 天内：改用还在的每日记录加总，免得「至少」写多了。
+  // 快照还停在昨天时，合计里有一天已经不在 30 天内：改用还在的每日记录加总，免得「至少」写多了。一天都不剩就是 0。
   const sameDay = dayKeyOf(new Date(codex.tokenObservedAt ?? codex.observedAt)) === dayKeyOf(new Date(now))
-  if (sameDay || !daily) return { ...codex, incomplete: true }
-  const sum = (key: 'tokens' | 'costUSD') => daily.reduce((all, day) => all + (day[key] ?? 0), 0)
+  if (sameDay) return { ...codex, incomplete: true }
+  const sum = (key: 'tokens' | 'costUSD') => (daily ?? []).reduce((all, day) => all + (day[key] ?? 0), 0)
   return { ...codex, incomplete: true, ...(codex.tokens !== undefined && { tokens: sum('tokens') }),
     ...(cost?.scope === 'last30days' && { cost: { ...cost, amount: sum('costUSD') } }) }
 }
