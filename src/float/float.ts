@@ -33,7 +33,8 @@ function breathe(element: HTMLElement, busy: boolean) {
   const { transform } = getComputedStyle(tile), { opacity } = getComputedStyle(ink, '::before')
   element.classList.toggle('busy', busy)
   if (!rest) return
-  play(pop, [{ transform }, {}], motion.move)
+  // 叠上去：正在弹的时候交回，也从当时的大小接着落。
+  play(pop, [{ transform }, { transform: 'scale(1)' }], motion.move, { composite: 'add' })
   play(ink, [{ opacity }, {}], motion.move)
 }
 function paint() {

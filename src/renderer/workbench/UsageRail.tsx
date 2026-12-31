@@ -147,6 +147,17 @@ export function dailyHistory(daily: MonitorUsageSource['daily'], now: number) {
 }
 
 /**
+ * CodexBar 的 30 天合计按它读的那天算。过了午夜、新的一份还没来时按每日记录重新加：移出 30 天的去掉；今天的还没数进来，只能当「至少」看。
+ */
+export function usageAsOf<T extends MonitorUsageSource | undefined>(value: T, now: number): T {
+  if (value?.tokenObservedAt === undefined || dayKeyOf(new Date(value.tokenObservedAt)) >= dayKeyOf(new Date(now))) return value
+  const today = new Date(now), first = dayKeyOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (HISTORY_DAYS - 1)))
+  const sum = (key: 'tokens' | 'costUSD') => (value.daily ?? []).reduce((all, day) => day.dayKey < first ? all : all + (day[key] ?? 0), 0)
+  return { ...value, incomplete: true, ...(value.tokenScope === 'last30days' && { tokens: sum('tokens') }),
+    ...(value.cost?.scope === 'last30days' && { cost: { ...value.cost, amount: sum('costUSD') } }) }
+}
+
+/**
  * What one provider used today. Tokens come from CodexBar's row for today, else from the local measurement
  * for today, which is a lower bound; a local figure for another day is not today's.
  */
@@ -229,8 +240,8 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
 }) {
   const foreground = useForeground()
   const previous = useRef(initialUsage)
-  // 窗口不在前面时停在上次的画面。还在读取的画面不能停住，否则读到了也一直写着读取中。
-  const usage = useMonitor ? useMonitor(view => foreground || usageStatus(previous.current, 0).pending ? view.usage : previous.current) : initialUsage
+  // 窗口不在前面时停在上次的画面。还在读取、还没数完的画面不能停住，否则读到了也一直是旧样子。
+  const usage = useMonitor ? useMonitor(view => foreground || previous.current?.counting || usageStatus(previous.current, 0).pending ? view.usage : previous.current) : initialUsage
   useEffect(() => { previous.current = usage }, [usage])
   const [, refreshDeadline] = useState(0)
   const now = useMonitor && foreground ? Date.now() : presentedAt
@@ -294,7 +305,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
         : window % 60 === 0 ? t('monitor.usageWindowHours', { n: window / 60 }) : t('monitor.usageWindowMinutes', { n: window })
   const amount = (today: ReturnType<typeof usageToday>) => today.tokens !== undefined ? tokenCount(today.tokens, locale, today.partial || today.incomplete)
     : today.costUSD !== undefined ? price(today.costUSD, 'USD', locale, today.incomplete) : undefined
-  const sources = dispatchSources.map(agent => ({ agent, name: t(agentKey(agent)), value: usage?.[agent], today: usageToday(usage?.[agent], now) }))
+  const sources = dispatchSources.map(agent => ({ agent, name: t(agentKey(agent)), value: usageAsOf(usage?.[agent], now), today: usageToday(usage?.[agent], now) }))
   const enabledSources = sources.filter(source => agents.includes(source.agent))
   const allOff = enabledSources.length === 0
   const [resetPrefix = '', resetSuffix = ''] = t('monitor.usageResetIn', { time: '\u0000' }).split('\u0000')

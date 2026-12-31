@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -29,8 +29,18 @@ it('安装状态接口只返回布尔值；Harness 应用删了、只剩旧配�
   await writeFile(profile, JSON.stringify({ dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } } }))
   expect((await host.installations()).harness, '用到的文件在已经删掉的应用里').toBe(false)
   await writeFile(profile, JSON.stringify({ dsh: { profile: { bundles: [] } } }))
-  expect((await host.installations()).harness).toBe(true)
-  await rm(profile)
+  expect((await host.installations()).harness, '没有一项能改').toBe(false)
+  await writeFile(profile, JSON.stringify({ dsh: { profile: { bundles: ['own'] } } }))
+  const own = join(dirname(profile), 'node_modules/own')
+  await mkdir(own, { recursive: true })
+  await writeFile(join(own, 'package.json'), JSON.stringify({ name: 'own', dsh: { bundle: { patch: 'patch.yml' } } }))
+  await writeFile(join(own, 'patch.yml'), '- id: llm\n  name: llm\n')
+  expect((await host.installations()).harness, '自己带齐了').toBe(true)
+  // 上层目录是链接的不跟过去看。
+  await rename(join(home, '.dsh/profiles'), join(home, '别处'))
+  await symlink(join(home, '别处'), join(home, '.dsh/profiles'))
+  expect((await host.installations()).harness, '目录是链接').toBe(false)
+  await rm(join(home, '.dsh'), { recursive: true })
   expect(await host.installations()).toEqual({ harness: false, assistantExecutable: false })
   await mkdir(join(home, '.local/bin'), { recursive: true })
   await writeFile(join(home, '.local/bin/agy'), '', { mode: 0o755 })

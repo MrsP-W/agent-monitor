@@ -33,6 +33,12 @@ export async function openCodexLog(grant: CodexHomeGrant, subpath: string, check
   }
 }
 
+/** 从打开的目录逐级找到一个文件，只看属性。链接和文件夹打不开。 */
+export async function statFrom(root: number, subpath: string) {
+  const fd = await codexSessionBinding().lookup(root, subpath, false)
+  try { return await statFd(fd, { bigint: true }) } finally { await closeFd(fd) }
+}
+
 export function listCodexDirectory(grant: CodexHomeGrant, subpath: string, checkAccess?: () => void) {
   return withSessions(grant, (lookup, root) => lookup(root, subpath, true), checkAccess)
 }

@@ -222,6 +222,8 @@ async function installedRuntime() {
     if (!path?.endsWith('.app')) continue
     const archive = join(path, 'Contents/Resources/app.asar')
     try {
+      // 先看应用在不在：Electron 读 app.asar 里的文件时，包不存在给的错误没有代码，分不清是没装还是坏了。
+      await lstat(path)
       const pkg = JSON.parse(await readFile(join(archive, 'package.json'), 'utf8'))
       if (pkg.name === '@deepseek-ai/dsh-desktop') return join(archive, 'dsh')
     } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) fail('inheritance') }
@@ -803,10 +805,18 @@ export function createModelSettings(schemaFile: string, home = resolveDshHome())
       lstat(path).then(info => info.isFile(), () => false)))
     return files.some(Boolean) || Boolean(await installedRuntime().catch(() => undefined))
   }
-  /** 模型配置能不能在这里改：应用在，或者配置自己带齐了要用的文件。应用删了、只剩旧配置时不显示那一栏；应用在却读不了的照样显示，好让人看到原因。 */
+  /**
+   * 模型配置能不能在这里改：应用在，或者配置自己带齐了要用的文件。应用删了、只剩旧配置时不显示那一栏。
+   * 应用在却读不了的照样显示，好让人看到原因。
+   */
   async function editable() {
-    try { return Boolean(await installedRuntime()) || (await bundleLayer(profile, await localFile(manifest), undefined)).known }
+    try { if (await installedRuntime()) return true }
     catch { return true }
+    try {
+      await paths()
+      const { known, patches } = await bundleLayer(profile, await localFile(manifest), undefined)
+      return known && patches.length > 0
+    } catch { return false }
   }
   return { installed, editable, read, save, key } satisfies ModelSettingsBridge & { installed(): Promise<boolean>; editable(): Promise<boolean> }
 }

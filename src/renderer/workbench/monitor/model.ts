@@ -231,7 +231,7 @@ export type MonitorUsageSnapshot = Partial<Record<MonitorAgent, MonitorUsageSour
   readonly widgetState?: 'loading' | 'pending' | 'not-installed'
   readonly widgetUpdatedAt?: number
   readonly apiCredits?: readonly ApiCredit[]
-  /** 派活的 Codex 用量第一次还没数完：过几秒再问一次。 */
+  /** 派活的 Codex 用量第一次还没数完：马上再问一次。 */
   readonly counting?: true
 }
 

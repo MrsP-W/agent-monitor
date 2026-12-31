@@ -4,13 +4,13 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import type { FloatBridge, FloatView } from '../../src/shared/float.ts'
 
 const over = vi.fn(), drag = vi.fn(), press = vi.fn(), menu = vi.fn()
-let show: (view: FloatView) => void, calm: { matches: boolean; change: () => void }, flown: number, bounced: { item: string; playState: string }[], inside: string[]
+let show: (view: FloatView) => void, calm: { matches: boolean; change: () => void }, flown: number, bounced: { item: string; playState: string }[], inside: string[], layered: string[]
 const idle: FloatView = { work: { codex: [], antigravity: [] }, claude: false, waiting: 0, letters: [], room: { left: true, right: true } }
 const icon = (name: string) => document.querySelector<HTMLElement>(`[data-item="${name}"]`)!
 
 beforeEach(async () => {
   vi.clearAllMocks(); vi.resetModules()
-  flown = 0; bounced = []; inside = []
+  flown = 0; bounced = []; inside = []; layered = []
   const page = readFileSync('src/float/float.html', 'utf8')
   document.body.innerHTML = page.slice(page.indexOf('<body>') + 6, page.indexOf('</body>'))
   const bar = document.querySelector<HTMLElement>('.bar')!
@@ -20,14 +20,14 @@ beforeEach(async () => {
   vi.stubGlobal('matchMedia', () => ({ get matches() { return calm.matches }, addEventListener: (_name: string, change: () => void) => { calm.change = change } }))
   vi.stubGlobal('CSSAnimation', class {})
   Element.prototype.getAnimations = () => []
-  Element.prototype.animate = function (this: Element, _frames: unknown, options?: number | KeyframeAnimationOptions) {
+  Element.prototype.animate = function (this: Element, frames: Keyframe[], options?: number | KeyframeAnimationOptions) {
     const effect = typeof options === 'object' ? options.composite : undefined
     if (typeof options === 'object' && options.pseudoElement) inside.push(options.pseudoElement)
     if (this.classList.contains('letter')) flown++
     // 呼吸占着的那一层，除了样式里的呼吸什么都不许放。
     if (this.classList.contains('tile')) inside.push('tile')
     const motion = { item: this.parentElement?.dataset.item ?? '', playState: 'running', cancel() {}, finished: this.classList.contains('letter') ? new Promise(done => setTimeout(done, 1250)) : new Promise(() => {}) }
-    if (this.classList.contains('pop') && effect === 'add') bounced.push(motion)
+    if (this.classList.contains('pop')) { layered.push(effect ?? 'replace'); if (frames.length === 3) bounced.push(motion) }
     return motion as unknown as Animation
   }
   const bridge: FloatBridge = { onView: listener => { show = listener }, over, drag, press, menu }
@@ -133,6 +133,8 @@ it('弹一下、落回去都不放在呼吸那一层；还没落完又来活，�
     await vi.advanceTimersByTimeAsync(1300)
     expect(bounced.map(({ item }) => item)).toEqual(['claude', 'codex'])
     expect(inside, '呼吸那一层叠了别的动画，浏览器会一直自己重算，占掉大半个处理器核心').toEqual([])
+    // 弹到一半交回的，叠着落，不突然缩一下。
+    expect(new Set(layered)).toEqual(new Set(['add']))
   } finally { vi.useRealTimers() }
 })
 

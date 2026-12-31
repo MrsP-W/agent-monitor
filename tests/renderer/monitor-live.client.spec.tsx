@@ -162,7 +162,7 @@ it('reuses the session array and groups events only when the transcript changes 
   } finally { stop(); groups.mockRestore(); vi.useRealTimers() }
 })
 
-it('用量还在数时每 3 秒再问一次，数完马上显示；窗口不在最前面也一样，看不见时不问', async () => {
+it('用量还在数时隔 1 秒再问一次，数完马上显示；窗口不在最前面也一样，看不见时不问', async () => {
   vi.useFakeTimers({ now: 1_800_000_000_000 })
   const page = document.documentElement.dataset
   page.visible = 'true'; page.foreground = 'false'
@@ -175,7 +175,6 @@ it('用量还在数时每 3 秒再问一次，数完马上显示；窗口不在�
   try {
     await vi.advanceTimersByTimeAsync(0)
     expect(store.getSnapshot().usage).toMatchObject({ codex: { tokens: 1000 } })
-    expect(store.getSnapshot().usage).not.toHaveProperty('counting')
     page.visible = 'false'
     window.dispatchEvent(new Event('monitor-visible'))
     await vi.advanceTimersByTimeAsync(6_000)
@@ -184,8 +183,9 @@ it('用量还在数时每 3 秒再问一次，数完马上显示；窗口不在�
     window.dispatchEvent(new Event('monitor-visible'))
     await vi.advanceTimersByTimeAsync(0)
     expect(usage).toHaveBeenCalledTimes(2)
-    await vi.advanceTimersByTimeAsync(3_000)
-    expect(store.getSnapshot().usage?.codex?.tokens).toBe(1600)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.getSnapshot().usage).toMatchObject({ codex: { tokens: 1600 } })
+    expect(store.getSnapshot().usage?.counting, '数完了').toBeUndefined()
     await vi.advanceTimersByTimeAsync(20_000)
     expect(usage).toHaveBeenCalledTimes(3)
   } finally { stop(); delete page.visible; delete page.foreground; vi.useRealTimers() }

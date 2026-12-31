@@ -57,6 +57,10 @@ it('桌面浮标只有在干活的图标会一直呼吸，只动缩放和透明�
   expect([...(css + script).matchAll(/\binfinite\b/gu)]).toHaveLength(2)
   expect([...css.matchAll(/@keyframes \w+ \{(.+)\}$/gmu)].map(match => [...new Set(match[1]!.match(/(?<=\{ )\w+(?=:)/gu))])).toEqual([['transform'], ['opacity']])
   expect([...css.matchAll(/@keyframes/gu)]).toHaveLength(2)
+  // 用户看过、定下的呼吸：2.8 秒一次，胀到 1.1 倍，图案淡到 0.35。
+  expect([...css.matchAll(/ (\w+) ([\d.]+)s steps/gu)].map(match => match[2])).toEqual(['2.8', '2.8'])
+  expect(css).toMatch(/50% \{ transform: scale\(1\.1\); \}/u)
+  expect(css).toMatch(/50% \{ opacity: \.35; \}/u)
   expect(css).toContain('@media (prefers-reduced-motion: reduce) { .item.busy .tile, .item.busy .tile i::before { animation: none; } b, .item { transition: none; } }')
   expect(script).not.toMatch(/\bInfinity\b|iterations|requestAnimationFrame/u)
   expect([...script.matchAll(/\.animate\(/gu)].length, '浮标的动画都从 play 播').toBe(1)

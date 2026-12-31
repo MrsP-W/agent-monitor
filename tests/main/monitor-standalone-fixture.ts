@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -187,7 +187,13 @@ export async function standaloneFixture(home: string, watch?: (path: string, opt
         return Object.assign(Object.create(fs), {
           realpath: (path: string) => fs.realpath(inFixture(path)),
           readlink: (path: string) => fs.readlink(inFixture(path)),
-          readFile: (path: string, ...options: unknown[]) => fs.readFile(inFixture(path), ...options),
+          lstat: (path: string) => fs.lstat(inFixture(path)),
+          // Electron 读包里的文件，包不存在时抛的错误没有代码。
+          readFile: async (path: string, ...options: unknown[]) => {
+            const [archive] = /^.*\.asar(?=\/)/u.exec(inFixture(path)) ?? []
+            if (archive && !existsSync(archive)) throw new Error('Invalid package ' + archive)
+            return fs.readFile(inFixture(path), ...options)
+          },
         })
       }
       // 测试里不真的打开别的应用，只记打开了谁。

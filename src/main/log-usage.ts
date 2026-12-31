@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import { join, relative } from 'node:path'
 import type { CodexHomeGrant } from './codex-home-grant.ts'
 import { codexSessionBinding } from './codex-session-binding.ts'
-import { openCodexLog } from './codex-session-tree.ts'
+import { openCodexLog, statFrom } from './codex-session-tree.ts'
 import type { DayUsage, ProjectUsage, SessionUsage } from '../shared/project-usage.ts'
 
 /** 主进程核对过的一份日志。读之前再比一次设备号和节点号，文件被换掉就不读。额外添加的目录带授权，从核对过的目录句柄逐级打开。 */
@@ -217,20 +217,17 @@ function openArchive({ home, dev, ino }: NonNullable<LogUsageRequest['archive']>
 }
 
 async function archivedLogs(home: string, root: number, since: number, problem: () => void): Promise<UsageLog[]> {
+  const logs: UsageLog[] = []
   let names: string[]
   try { names = await codexSessionBinding().lookup(root, ARCHIVE, true) } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') problem()
     return []
   }
-  return names.filter(name => /^rollout-.*\.jsonl$/u.test(name)).flatMap((name): UsageLog[] => {
-    const path = join(home, ARCHIVE, name)
-    try {
-      // 这里只按时间筛选，真正读的时候从句柄打开并核对是同一个文件。
-      const info = fs.lstatSync(path, { bigint: true })
-      if (!info.isFile() || Number(info.mtimeMs) < since) return []
-      return [{ id: 'codex:' + path, agent: 'codex', path, home, dev: String(info.dev), ino: String(info.ino), mtime: Number(info.mtimeMs), created: Number(info.birthtimeMs) }]
-    } catch { problem(); return [] }
-  })
+  for (const name of names.filter(name => /^rollout-.*\.jsonl$/u.test(name))) try {
+    const path = join(home, ARCHIVE, name), info = await statFrom(root, join(ARCHIVE, name))
+    if (Number(info.mtimeMs) >= since) logs.push({ id: 'codex:' + path, agent: 'codex', path, home, dev: String(info.dev), ino: String(info.ino), mtime: Number(info.mtimeMs), created: Number(info.birthtimeMs) })
+  } catch { problem() }
+  return logs
 }
 
 /** 按会话统计今天和近 7 天的用量，同时给出每天各家的数。只读新增的部分，读过的数字留在内存里。 */

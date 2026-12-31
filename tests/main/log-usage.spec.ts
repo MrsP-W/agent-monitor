@@ -165,6 +165,27 @@ it('归档只看当前主目录，设了别的主目录就不读 ~/.codex 的归
   expect(await source.verify()).toBe(false)
 })
 
+it('统计途中关掉一家：正在收集的清单马上停，后面的项目不再看，也不报错', async () => {
+  const dir = await realpath(await home())
+  for (const name of ['甲', '乙', '丙']) {
+    await mkdir(join(dir, '.claude/projects', name), { recursive: true })
+    await writeFile(join(dir, '.claude/projects', name, '一.jsonl'), claude(name, Date.now() - 1000, 10))
+  }
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+  onTestFinished(() => { report.mockRestore() })
+  const monitor = new GenerationMonitor(undefined, {}, dir, undefined, []), reader = new MonitorUsageReader(new URL('../../src/main/monitor-usage-worker.ts', import.meta.url), dir)
+  onTestFinished(async () => { await reader.close(); monitor.close() })
+  const products: ('codex' | 'claude')[] = ['claude']
+  let asked = 0
+  const result = await reader.projects(async current => ({ ...await monitor.usageLogs(products, () => {
+    if (products.length && ++asked === 3) { products.length = 0; reader.resetProjects(false) }
+    return current()
+  }), antigravity: false }))
+  expect(asked).toBe(3)
+  expect(result?.sessions).toEqual([])
+  expect(report).not.toHaveBeenCalled()
+})
+
 it('统计途中撤销目录授权，旧结果作废，等着的请求按新授权重算', async () => {
   const dir = await realpath(await home()), path = join(dir, '一.jsonl')
   await writeFile(path, claude('甲', Date.now() - 1000, 10))

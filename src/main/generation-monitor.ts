@@ -201,9 +201,9 @@ export class GenerationMonitor {
     if (changed(before) || (this.windowListing && changed(this.windowLogs))) this.notifyVersionChange()
   }
 
-  private checkHomes(homes: readonly CodexHomeGrant[] | undefined) {
+  private checkHomes(homes: readonly CodexHomeGrant[] | undefined, current = () => true) {
     const revision = this.homesRevision
-    return () => { if (this.closed || homes !== this.extraHomes || revision !== this.homesRevision) throw scanCancelled }
+    return () => { if (this.closed || !current() || homes !== this.extraHomes || revision !== this.homesRevision) throw scanCancelled }
   }
 
   // 桌面跳转也要检查所有已授权目录里的冷会话。
@@ -215,11 +215,14 @@ export class GenerationMonitor {
     catch (error) { if (error !== scanCancelled) throw error }
   }
 
-  /** 项目用量要读的全部日志，个别文件不可读时照样给出其余的。归档只看当前主目录，其他目录只授权了 sessions。 */
-  async usageLogs(products: readonly ('codex' | 'claude')[]) {
+  /**
+   * 项目用量要读的全部日志，个别文件不可读时照样给出其余的。归档只看当前主目录，其他目录只授权了 sessions。
+   * @param current - 不再需要时返回假，还没看的目录和文件就不看了。
+   */
+  async usageLogs(products: readonly ('codex' | 'claude')[], current?: () => boolean) {
     const homes = this.extraHomes
-    const checkAccess = this.checkHomes(homes)
-    const catalogs = await Promise.all(products.map(product => this.collectCatalog(product)))
+    const checkAccess = this.checkHomes(homes, current)
+    const catalogs = await Promise.all(products.map(product => this.collectCatalog(product, undefined, current)))
     const grants = new Set<CodexHomeGrant>()
     const logs = products.flatMap((agent, i) => [...catalogs[i]!.files].map(([path, file]) => {
       if (file.grant) grants.add(file.grant)
@@ -247,10 +250,10 @@ export class GenerationMonitor {
       } }
   }
 
-  private async collectCatalog(product: 'codex' | 'claude', targetRoot?: string) {
+  private async collectCatalog(product: 'codex' | 'claude', targetRoot?: string, current?: () => boolean) {
     const problems: ScanProblems = { codex: false, claude: false, antigravity: false }
     const homes = this.extraHomes
-    const checkAccess = this.checkHomes(homes)
+    const checkAccess = this.checkHomes(homes, current)
     const roots = await logRoots(this.env, this.home, problems, homes, this.autoHomes, this.config, checkAccess)
     const files = new Map<string, GrantedGenerationLog & { historical: boolean }>()
     const seen = new Set<string>()

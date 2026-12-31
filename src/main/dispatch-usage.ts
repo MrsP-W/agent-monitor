@@ -1,8 +1,9 @@
 import type { BigIntStats } from 'node:fs'
-import { access, constants, lstat, readdir, realpath, stat } from 'node:fs/promises'
+import { access, constants, lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { matchesCodexHome, type CodexHomeGrant } from './codex-home-grant.ts'
-import { listCodexDirectory } from './codex-session-tree.ts'
+import { codexSessionBinding } from './codex-session-binding.ts'
+import { listCodexDirectory, statFrom } from './codex-session-tree.ts'
 import { logRoots } from './generation-directory.ts'
 import type { LocalDailyUsage, LocalUsage } from './ipc.ts'
 import { dayKeyOf, parseDailyUsage } from './monitor-usage.ts'
@@ -46,33 +47,50 @@ function add(one: Usage, other: Usage): Usage {
  * 对话按文件名里的编号认：拷贝、搬动、归档和 Codex 压缩旧记录都不改它。有认不出的，`known` 为假。
  * 目录里多了、少了、换了文件，改动时间都会变，数完再看一次就知道中途有没有搬动。
  * @param check - 每碰一个目录或文件以前核对一次，授权撤掉了就抛错。
- * @param grant - 不写时是当前主目录，会话和归档都看。额外目录只授权了 sessions，从核对过的位置逐级列，不跟随链接；有归档时不看里面，当作认不出。
+ * @param grant - 不写时是当前主目录，会话和归档都看；归档从打开的目录往下看，不跟随链接。额外目录只授权了 sessions，从核对过的位置逐级列，也不跟随链接；有归档时不看里面，当作认不出。
  */
 async function survey(home: string, now: number, check: () => void, grant?: CodexHomeGrant) {
   const ids = new Set<string>()
   let known = true, places = ''
+  const place = (path: string, info: BigIntStats) => { places += [path, info.dev, info.ino, info.mtimeNs].join(':') + '\n' }
+  const add = (name: string, info: BigIntStats) => {
+    if (!/^[^.].*\.jsonl(?:\.zst)?$/iu.test(name) || stale(name, Number(info.mtimeMs), now)) return
+    const found = name.toLowerCase().match(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/gu)
+    if (!found) known = false
+    found?.forEach(id => ids.add(id))
+  }
   const visit = async (path: string, info: BigIntStats) => {
-    places += [path, info.dev, info.ino, info.mtimeNs].join(':') + '\n'
+    place(path, info)
     check()
     for (const name of await (grant ? listCodexDirectory(grant, relative(grant.sessions, path), check) : readdir(path))) {
       check()
       const at = join(path, name), item = await lstat(at, { bigint: true })
       if (item.isDirectory()) await visit(at, item)
-      else if (item.isFile() && /^[^.].*\.jsonl(?:\.zst)?$/iu.test(name) && !stale(name, Number(item.mtimeMs), now)) {
-        const found = name.toLowerCase().match(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/gu)
-        if (!found) known = false
-        found?.forEach(id => ids.add(id))
-      }
+      else if (item.isFile()) add(name, item)
     }
   }
-  // 归档是链接时不跟过去，和项目用量一样；额外目录的归档没有授权，有就当作认不出。
   check()
   const archive = join(home, 'archived_sessions'), archived = await lstat(archive).catch(missing)
-  if (archived && (grant || !archived.isDirectory())) known = false
-  for (const root of [grant?.sessions ?? join(home, 'sessions'), ...(archived && known ? [archive] : [])]) {
+  // 归档是链接时不跟过去，和项目用量一样；额外目录的归档没有授权，有就当作认不出。
+  if (archived && (grant || !archived.isDirectory())) return { ids, known: false, places }
+  const sessions = grant?.sessions ?? join(home, 'sessions')
+  check()
+  const info = await stat(sessions, { bigint: true }).catch(missing)
+  if (info) await visit(sessions, info)
+  if (archived) {
     check()
-    const info = await stat(root, { bigint: true }).catch(missing)
-    if (info) await visit(root, info)
+    const root = await open(archive, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    try {
+      place(archive, await root.stat({ bigint: true }))
+      check()
+      for (const name of await codexSessionBinding().lookup(root.fd, '', true)) {
+        check()
+        // 归档里只该有文件；打不开的（链接、文件夹）说不清是什么，当作认不出。
+        const item = await statFrom(root.fd, name).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') throw error })
+        if (item) add(name, item)
+        else known = false
+      }
+    } finally { await root.close() }
   }
   return { ids, known, places }
 }
@@ -184,22 +202,11 @@ export class DispatchUsageReader {
   cancel() { return this.polled.cancel() }
 }
 
-/** 把快照里 Codex 的用量换成两边的合计；没有合计时用快照的，标明不完整。额度仍用快照的。 */
-export function withDispatchUsage(codex: LocalUsage, total: CodexTotal | null | undefined, now: number): LocalUsage {
+/** 把快照里 Codex 的用量换成两边的合计；没有合计时用快照的，标明不完整。额度仍用快照的。过了午夜的那份由左栏显示时按当天重算。 */
+export function withDispatchUsage(codex: LocalUsage, total: CodexTotal | null | undefined): LocalUsage {
   if (total === null || codex.observedAt === undefined) return codex
-  const { cost, daily } = codex
-  if (total) {
-    const { cost: _cost, ...rest } = codex
-    return { ...rest, tokens: total.tokens, tokenScope: 'last30days', tokenObservedAt: total.at, daily: total.daily, ...(total.incomplete && { incomplete: true }),
-      ...(total.costUSD !== undefined && { cost: { amount: total.costUSD, currency: 'USD', kind: 'estimate', scope: 'last30days' } }) }
-  }
-  // 快照还停在昨天时，合计里有一天已经不在 30 天内：改用还在的每日记录加总，免得「至少」写多了。一天都不剩就是 0。
-  const sameDay = dayKeyOf(new Date(codex.tokenObservedAt ?? codex.observedAt)) === dayKeyOf(new Date(now))
-  if (sameDay) return { ...codex, incomplete: true }
-  // 快照可能是午夜前读好、午夜后才用的，每日记录也按现在重新筛一遍。
-  const today = new Date(now), first = dayKeyOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29))
-  const recent = (daily ?? []).filter(day => day.dayKey >= first)
-  const sum = (key: 'tokens' | 'costUSD') => recent.reduce((all, day) => all + (day[key] ?? 0), 0)
-  return { ...codex, incomplete: true, ...(daily && { daily: recent }), ...(codex.tokens !== undefined && { tokens: sum('tokens') }),
-    ...(cost?.scope === 'last30days' && { cost: { ...cost, amount: sum('costUSD') } }) }
+  if (!total) return { ...codex, incomplete: true }
+  const { cost: _cost, ...rest } = codex
+  return { ...rest, tokens: total.tokens, tokenScope: 'last30days', tokenObservedAt: total.at, daily: total.daily, ...(total.incomplete && { incomplete: true }),
+    ...(total.costUSD !== undefined && { cost: { amount: total.costUSD, currency: 'USD', kind: 'estimate', scope: 'last30days' } }) }
 }

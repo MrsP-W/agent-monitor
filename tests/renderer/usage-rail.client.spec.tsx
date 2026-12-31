@@ -724,6 +724,42 @@ it('没有 API 额度数据时整组不出现，没装 CodexBar 也照样显示�
   expect(apiCard(odd.view, 'anthropic').textContent).toContain('剩余$0 / $10')
 })
 
+it('窗口不在前面时，还没数完的用量数完就换上，之后停在这一次', () => {
+  document.documentElement.dataset.foreground = 'false'
+  try {
+    const of = (tokens: number, more: object = {}): MonitorUsageSnapshot => ({ codex: { tokens, tokenScope: 'last30days', tokenObservedAt: now, ...more } })
+    let usage: MonitorUsageSnapshot = { ...of(10_000, { incomplete: true }), counting: true }
+    const rail = () => <UsageRail useMonitor={selector => selector({ running: 0, sessions: [], usage })} t={t} now={now}
+      agents={dispatchSources} running={idle} filter="all" onFilter={() => {}} />
+    const view = render(rail())
+    const card = () => view.container.querySelector('button[data-agent="codex"]')!.textContent
+    expect(card()).toContain('≥10K')
+    usage = of(20_000)
+    view.rerender(rail())
+    expect(card()).toContain('20K')
+    expect(card()).not.toContain('≥')
+    usage = of(30_000)
+    view.rerender(rail())
+    expect(card()).toContain('20K')
+  } finally { delete document.documentElement.dataset.foreground }
+})
+
+it('过了午夜、用量还是昨天那份时，三家的 30 天合计都去掉移出的那天，写成「至少」', () => {
+  const night = new Date(2026, 11, 25, 23, 59).getTime()
+  const source = { tokens: 100_000, tokenScope: 'last30days', tokenObservedAt: night, cost: { amount: 10, currency: 'USD', kind: 'estimate', scope: 'last30days' },
+    daily: [{ dayKey: '2026-11-26', tokens: 90_000, costUSD: 9 }, { dayKey: '2026-12-25', tokens: 10_000, costUSD: 1 }] } as const
+  const text = (at: number) => {
+    const view = render(<UsageRail usage={Object.fromEntries(dispatchSources.map(agent => [agent, source]))} t={t} now={at} agents={dispatchSources} running={idle} filter="all" onFilter={() => {}} />)
+    const cards = [...view.container.querySelectorAll('button[data-agent]')].map(card => card.textContent!)
+    view.unmount()
+    return cards
+  }
+  const before = text(night + 1_000), after = text(night + 120_000)
+  expect(before).toHaveLength(3)
+  for (const card of before) { expect(card).toContain('100K'); expect(card).not.toContain('≥') }
+  for (const card of after) { expect(card).toContain('≥10K'); expect(card).not.toContain('100K') }
+})
+
 it('窗口不在前面时，还在读取的额度读到就显示，读到以后停在这一次', () => {
   document.documentElement.dataset.foreground = 'false'
   try {

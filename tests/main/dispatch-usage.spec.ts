@@ -1,3 +1,4 @@
+import { rmSync, symlinkSync } from 'node:fs'
 import { chmod, copyFile, link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -5,7 +6,8 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { DispatchUsageReader, withDispatchUsage } from '../../src/main/dispatch-usage.ts'
 import { pinCodexHome, type CodexHomeGrant } from '../../src/main/codex-home-grant.ts'
 import { MonitorUsageReader } from '../../src/main/monitor-usage.ts'
-import { usageToday } from '../../src/renderer/workbench/UsageRail.tsx'
+import type { MonitorUsageSource } from '../../src/renderer/workbench/monitor/model.ts'
+import { usageAsOf, usageToday } from '../../src/renderer/workbench/UsageRail.tsx'
 
 const fsSeen: { push?: (path: string) => number } = vi.hoisted(() => ({}))
 vi.mock('node:fs/promises', async load => {
@@ -128,6 +130,40 @@ it('第一批还没数完时说一声，数完就不说了；以后再数不算'
   expect((await sample(now + 300_000)).counting).toBeUndefined()
 }, 20_000)
 
+it('等别的读数时派活那份刚数完：这次就用上，也不再说还在数', async () => {
+  const { sample, reader } = await setup()
+  const total = { tokens: 1600, daily: [], incomplete: false, at: now, day: '2026-12-25' }
+  const read = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue(total)
+  Object.assign(reader, { dispatch: { read, counting: false, cancel: async () => undefined } })
+  const value = await sample()
+  expect([value.codex?.tokens, value.codex?.incomplete, value.counting]).toEqual([1600, undefined, undefined])
+  expect(read.mock.calls).toEqual([[now, true], [now, false]])
+})
+
+it('等别的读数时过了午夜：按新的一天算，移出 30 天的不再算进「至少」', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 25, 23, 59, 59) })
+  try {
+    const old = JSON.parse(snapshot(Date.now() - 30_000, { last30DaysTokens: 1000, last30DaysCostUSD: 10 }))
+    old.entries[0].dailyUsage = [{ dayKey: '2026-11-26', totalTokens: 900, costUSD: 9 }, { dayKey: '2026-12-25', totalTokens: 100, costUSD: 1 }]
+    const { reader } = await setup(JSON.stringify(old))
+    vi.spyOn(reader as unknown as { scan(): Promise<object> }, 'scan').mockImplementation(async () => {
+      await new Promise(done => setTimeout(done, 50))
+      vi.setSystemTime(new Date(2026, 11, 26, 0, 0, 1))
+      return { state: 'ok' }
+    })
+    expect(usageAsOf((await reader.read()).codex, Date.now())).toMatchObject({ tokens: 100, incomplete: true, cost: { amount: 1 } })
+  } finally { vi.useRealTimers() }
+})
+
+it('关掉的是别家时，数好的那份留着，不重数', async () => {
+  const { install, calls, reader, sample } = await setup()
+  await install()
+  await sample()
+  reader.resetProjects(false)
+  expect((await sample(now + 1)).codex?.tokens).toBe(1600)
+  expect(await calls()).toHaveLength(2)
+})
+
 it('命令太慢时先给上一批，跑完再换成新的', async () => {
   const { home, install, sample } = await setup()
   await install()
@@ -169,8 +205,8 @@ it('后来失败时沿用上一批，超过十分钟标明不完整，隔天就�
   await install('exit 1')
   expect((await sample(now + 300_000)).codex).toEqual(first)
   expect((await sample(now + 600_001)).codex).toEqual({ ...first, incomplete: true })
-  // 快照也停在昨天，合计改用还在 30 天内的每日记录加总。
-  expect((await sample(now + 86_400_000)).codex).toMatchObject({ tokens: 307, cost: { amount: 4 }, incomplete: true })
+  // 快照也停在昨天，显示时改用还在 30 天内的每日记录加总。
+  expect(usageAsOf((await sample(now + 86_400_000)).codex, now + 86_400_000)).toMatchObject({ tokens: 307, cost: { amount: 4 }, incomplete: true })
 })
 
 it('五分钟内不重跑，窗口看不见时一次也不跑', async () => {
@@ -389,10 +425,49 @@ it('默认目录的归档是链接时不跟过去看，只用快照并标明不�
   expect(await calls()).toEqual([])
 })
 
-it('快照午夜前读好、午夜后才用：每日记录和合计都按新的一天重新筛', () => {
+it('正在看会话时归档被换成链接：不跟过去看，这批不用', async () => {
+  const { home, usualDay, archived, calls, sample } = await twoHomes()
+  const outside = join(home, '没授权的')
+  await mkdir(outside)
+  await writeFile(join(outside, session(7)), '')
+  const seen: string[] = []
+  fsSeen.push = path => {
+    if (path.startsWith(usualDay) && !seen.some(one => one.startsWith(usualDay))) { rmSync(archived, { recursive: true }); symlinkSync(outside, archived) }
+    return seen.push(path)
+  }
+  onTestFinished(() => { delete fsSeen.push })
+  expect((await sample()).codex).toMatchObject(one)
+  expect(seen.filter(path => path.startsWith(archived + '/') || path.startsWith(outside))).toEqual([])
+  expect(await calls()).toEqual([])
+})
+
+it('归档里有打不开的，说不清是什么：只用快照并标明不完整', async () => {
+  const { home, archived, calls, sample } = await twoHomes()
+  await symlink(join(home, '没授权的.jsonl'), join(archived, session(7)))
+  expect((await sample()).codex).toMatchObject(one)
+  expect(await calls()).toEqual([])
+})
+
+it('快照等超时了、别的还没好时刚读到：这次就用上', async () => {
+  const { reader } = await setup()
+  Object.assign(reader, { dispatch: undefined, sampleWidget: vi.fn().mockResolvedValueOnce('pending').mockResolvedValue({ snapshot: { codex: { tokens: 7 } }, readAt: now }), lateWidget: {} })
+  expect((await reader.read(now)).codex).toEqual({ tokens: 7 })
+})
+
+it('过了午夜、新的一份还没来：显示时按每日记录重新加，有没有派活目录、合计数没数过都一样', () => {
   const at = new Date(2026, 11, 25, 23, 59, 50).getTime(), day = (dayKey: string, tokens: number, costUSD: number) => ({ dayKey, tokens, costUSD })
-  const codex = { observedAt: at, tokenObservedAt: at, tokens: 1000, cost: { amount: 10, currency: 'USD', kind: 'estimate', scope: 'last30days' } as const, daily: [day('2026-11-26', 900, 9), day('2026-12-25', 100, 1)] }
-  expect(withDispatchUsage(codex, undefined, at + 20_000)).toMatchObject({ tokens: 100, cost: { amount: 1 }, incomplete: true, daily: [day('2026-12-25', 100, 1)] })
+  const codex = { observedAt: at, tokenObservedAt: at, tokens: 1000, tokenScope: 'last30days', cost: { amount: 10, currency: 'USD', kind: 'estimate', scope: 'last30days' }, daily: [day('2026-11-26', 900, 9), day('2026-12-25', 100, 1)] } as const satisfies MonitorUsageSource
+  const total = { at, day: '2026-12-25', tokens: 1600, costUSD: 16, daily: [day('2026-11-26', 1400, 14), day('2026-12-25', 200, 2)] }
+  const shown = (dispatch: Parameters<typeof withDispatchUsage>[1], now: number) => {
+    const { tokens, cost, incomplete } = usageAsOf(withDispatchUsage({ ...codex, daily: [...codex.daily] }, dispatch), now)
+    return [tokens, cost?.amount, incomplete]
+  }
+  for (const [dispatch, before, after] of [[null, [1000, 10, undefined], 100], [undefined, [1000, 10, true], 100], [total, [1600, 16, undefined], 200]] as const) {
+    expect(shown(dispatch, at + 5_000)).toEqual(before)
+    expect(shown(dispatch, at + 20_000)).toEqual([after, after / 100, true])
+    // 一天都不剩时是 0，不留着过期的合计。
+    expect(shown(dispatch, at + 30 * 86_400_000)).toEqual([0, 0, true])
+  }
 })
 
 it('已经看到重复时，命令出错也不再用上一批', async () => {
@@ -472,17 +547,6 @@ it('同一天几条记录的金额对不上：能确定的照样加，标明不�
   await writeFile(join(home, 'usual.json'), report(1000, [['2026-12-24', 300, 3], ['2026-12-25', 7, 1], ['2026-12-25', 7, 2]]))
   const { codex } = await sample()
   expect(usageToday(codex, now)).toEqual({ tokens: 307, partial: false, incomplete: true, costUSD: 3 })
-})
-
-it('跨过午夜后快照还停在昨天：移出 30 天的用量和金额不再算进「至少」', async () => {
-  const at = new Date(2026, 11, 25, 23, 50), updatedAt = at.toISOString()
-  const day = (dayKey: string, totalTokens: number, costUSD: number) => ({ dayKey, totalTokens, costUSD })
-  const { sample } = await setup(JSON.stringify({ generatedAt: updatedAt, entries: [{ provider: 'codex', updatedAt, ...quota,
-    tokenUsage: { updatedAt, last30DaysTokens: 1000, last30DaysCostUSD: 10 }, dailyUsage: [day('2026-11-26', 900, 9), day('2026-12-25', 100, 1)] }] }))
-  expect((await sample(at.getTime() + 60_000)).codex).toMatchObject({ tokens: 1000, cost: { amount: 10 }, incomplete: true })
-  expect((await sample(at.getTime() + 900_000)).codex).toMatchObject({ tokens: 100, cost: { amount: 1 }, incomplete: true })
-  // 一天都不剩时是 0，不留着过期的合计。
-  expect((await sample(at.getTime() + 30 * 86_400_000)).codex).toMatchObject({ tokens: 0, cost: { amount: 0 }, incomplete: true })
 })
 
 it('撤掉授权后，正在列的目录剩下的文件一个也不再看', async () => {

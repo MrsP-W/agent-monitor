@@ -23,8 +23,8 @@ export { zh } from './locales/workbench.ts'
 const COMPLETION_WINDOW_MS = 10 * 60_000
 const COMPLETION_LIMIT = 50
 const unread: MonitorUsageSnapshot = { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
-/** 用量还没数完时，隔多久再问一次。 */
-const RECOUNT_MS = 3_000
+/** 用量还没数完时，答完隔多久再问；每次问本身最多等它 5 秒。 */
+const RECOUNT_MS = 1_000
 
 function trayProject(cwd: string): string {
   const name = cwd.split(/[/\\]/u).findLast(part => part.length > 0) ?? ''
@@ -50,7 +50,7 @@ function desktopBridge(): MonitorBridge | undefined {
 
 function usageWhileRefreshing(previous: MonitorUsageSnapshot, sample: MonitorUsageSnapshot): MonitorUsageSnapshot {
   // API 额度每次都按本次读到的为准，文件删了就不再沿用旧卡。
-  const { antigravity, apiCredits: _old, ...widgets } = previous
+  const { antigravity, apiCredits: _old, counting: _counting, ...widgets } = previous
   const result = { ...widgets, ...sample }
   // 快照仍在等授权时，主进程也可能已取得当前账号的 agy 额度。
   if (!antigravity) return result
@@ -144,9 +144,9 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
     clearTimeout(recount)
     void bridge.usage().catch(() => null).then((answer) => {
       if (asked !== removals) return
-      const { counting, ...value } = answer ?? unread
+      const value = answer ?? unread
       // 还在数的，数完马上显示：不等下一轮，窗口不在最前面时也一样。
-      if (counting && !stopped) recount = setTimeout(() => { if (usageVisible) { rescan = true; sampleUsage() } }, RECOUNT_MS)
+      if (value.counting && !stopped) recount = setTimeout(() => { if (usageVisible) { rescan = true; sampleUsage() } }, RECOUNT_MS)
       const next: MonitorUsageSnapshot = value.widgetState === 'pending' ? usageWhileRefreshing(hostUsage, value) : value
       if (deepEqual(usageData(next), usageData(hostUsage), true)) {
         if (!stopped && typeof window !== 'undefined') window.dispatchEvent(new Event('monitor-usage-sampled'))

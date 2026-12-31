@@ -45,19 +45,29 @@ app.whenReady().then(async () => {
     window.webContents.debugger.attach()
     await window.webContents.debugger.sendCommand('Performance.enable')
     const count = async () => (await window.webContents.debugger.sendCommand('Performance.getMetrics')).metrics.find(one => one.name === 'RecalcStyleCount').value
-    return { name, count, pid: window.webContents.getOSProcessId() }
+    const breathing = () => window.webContents.executeJavaScript("document.getAnimations().filter(one => one.animationName === 'breathe' && one.playState === 'running').length")
+    return { name, count, breathing, pid: window.webContents.getOSProcessId() }
   }))
   await nap(3500)
   app.getAppMetrics()
-  const before = await Promise.all(opened.map(one => one.count())), from = performance.now()
-  await nap(5000)
-  const after = await Promise.all(opened.map(one => one.count())), seconds = (performance.now() - from) / 1000, usage = app.getAppMetrics()
+  // 一秒一段，取中间那段：换场景时重算零点几秒不算，一直退不回去的才算。
+  const slices = []
+  for (let index = 0, last = await Promise.all(opened.map(one => one.count())); index < 5; index++) {
+    await nap(1000)
+    const now = await Promise.all(opened.map(one => one.count()))
+    slices.push(now.map((value, scene) => value - last[scene]))
+    last = now
+  }
+  const awake = await Promise.all(opened.map(one => one.breathing()))
+  const usage = app.getAppMetrics(), middle = scene => slices.map(one => one[scene]).sort((a, b) => a - b)[2]
   // 换算成占一个处理器核心的多少。
   const load = one => ((one ? one.cpu.percentCPUUsage : 0) * cpus().length).toFixed(0) + '%'
-  const rows = opened.map(({ name, pid }, index) => ({ 场景: name, 每秒重算: Math.round((after[index] - before[index]) / seconds), 界面占用: load(usage.find(one => one.pid === pid)) }))
+  const rows = opened.map(({ name, pid }, index) => ({ 场景: name, 每秒重算: middle(index), 界面占用: load(usage.find(one => one.pid === pid)) }))
   console.table(rows)
   console.log(`屏幕每秒刷新 ${Math.round(displayFrequency)} 次；${rows.length} 个窗口合起来画面处理占 ${load(usage.find(one => one.type === 'GPU'))}`)
+  const still = opened.filter((_, index) => !awake[index])
+  if (still.length) console.error('没在呼吸，量了不算：' + still.map(one => one.name).join('、') + '。系统开着「减少动态效果」时先关掉再量。')
   const bad = rows.filter(row => row.每秒重算 > 5)
   if (bad.length) console.error('呼吸退回给页面自己算了：' + bad.map(row => row.场景).join('、') + '。看看是不是有别的动画和呼吸放在同一层。')
-  process.exitCode = bad.length ? 1 : 0
+  process.exitCode = bad.length || still.length ? 1 : 0
 }).catch(error => { console.error(error); process.exitCode = 1 }).finally(() => { rmSync(temp, { recursive: true, force: true, maxRetries: 5 }); app.exit(process.exitCode) })

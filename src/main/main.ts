@@ -91,7 +91,7 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
 }, (key, on) => {
   if (!on && key === 'antigravity') { void agy.cancel(); void roles.cancel() }
   // 正在统计的停下，按剩下的几家重算，不再把关掉的那家读完。
-  if (!on && attentionSources.some(agent => agent === key)) usage.resetProjects()
+  if (!on && attentionSources.some(agent => agent === key)) usage.resetProjects(key === 'codex')
   // 开关一家助手会影响立项能不能用、谁能上岗，调度页要跟着变。
   if (attentionSources.some(agent => agent === key)) mainWindow?.webContents.send('monitor:committee-changed')
 }, showFloat)
@@ -482,9 +482,9 @@ async function copyOrigins(root: string) {
 
 /** 归档的会话也算用量，只读数字和工作目录，不进会话清单。 */
 function projectUsage() {
-  return usage.projects(async () => {
+  return usage.projects(async current => {
     const [source, copies] = await Promise.all([
-      monitor?.usageLogs((['codex', 'claude'] as const).filter(agent => !settings.disabled.includes(agent))),
+      monitor?.usageLogs((['codex', 'claude'] as const).filter(agent => !settings.disabled.includes(agent)), current),
       records.promise.then(ok => ok ? copyOrigins(root) : []),
     ])
     return source && { ...source, ...(copies.length && { copies }), antigravity: !settings.disabled.includes('antigravity') }
