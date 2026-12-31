@@ -28,6 +28,13 @@ it('走一整天：出现时一次，1 小时后一次，之后每 4 小时一�
   expect(shown[0]).toEqual({ title: '书架：等你拍板', body: '书架 用哪种颜色？', key: 'dir:/书架', at: '5日09:00' })
 })
 
+it('只留在名单里的不弹提醒，也不算进件数', async () => {
+  await walk(time(9), time(15), () => [wait('甲', { quiet: true })])
+  expect(shown).toEqual([])
+  await walk(time(15, 1), time(15, 1), () => [wait('甲', { quiet: true }), wait('乙')])
+  expect(shown).toMatchObject([{ title: '乙：等你拍板' }])
+})
+
 it('晚上 10 点到早上 8 点一条都不弹，攒到 8 点合成一条，点开到最早的那件', async () => {
   const born: [string, number][] = [['甲', time(21, 30)], ['乙', time(22)], ['丙', time(2, 0, 1)], ['丁', time(7, 59, 1)]]
   await walk(time(21), time(9, 30, 1), at => born.filter(([, since]) => at >= since).map(([id]) => wait(id)).reverse())

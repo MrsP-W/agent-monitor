@@ -63,7 +63,7 @@ import { committeeFocus } from '../../shared/committee.ts'
 import { dailyFocus } from '../../shared/daily-plan.ts'
 import { dailyStore, useDaily } from './daily-store.ts'
 import { DispatchPage } from './DispatchPage.tsx'
-import { openCase, useCommittee } from './DispatchCommittee.tsx'
+import { openCase, projectRow, useCommittee } from './DispatchCommittee.tsx'
 import { DefaultRoles } from './DispatchRoles.tsx'
 import { chatSessions, MAX_SHOWN, mergedOutput, pointSortKey, streamRowId, sessionIssues, unlistedSessions, nextChatExpiry, RECENT_CHAT_MS, recentOutput, recentSessions, sessionRequests, shownSessions, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
 import { compareLatestOrder, compareWaitingOrder } from '../../shared/waiting-order.ts'
@@ -1924,7 +1924,7 @@ type MonitorBoardProps = {
   onOpenSession: (session: MonitorSession) => void
   onOpenSettings: () => void
   projectUsage?: WorkbenchShellProps['projectUsage']
-  dispatch?: { bridge: NonNullable<WorkbenchShellProps['dispatch']>; cases: import('../../shared/committee.ts').CommitteeSnapshot | undefined; hasCommittee: boolean; hasDaily: boolean; dailyNeed: boolean | null; openOnce: 'cases' | 'daily' | undefined; onOpened: () => void } | undefined
+  dispatch?: { bridge: NonNullable<WorkbenchShellProps['dispatch']>; cases: import('../../shared/committee.ts').CommitteeSnapshot | undefined; hasCommittee: boolean; hasDaily: boolean; dailyNeed: boolean | null; openOnce: 'cases' | 'daily' | undefined; onOpened: () => void; openCase: (id: string) => void } | undefined
   usage: MonitorSnapshot['usage']
   onOpenDetail: (session: MonitorSession) => void
   onFilter: (next: 'all' | 'codex' | 'antigravity' | 'claude', showConversation?: boolean) => void
@@ -2136,7 +2136,7 @@ function openPoint(point: StuckPoint & { session: MonitorSession }, issue: Monit
 }
 
 /** 只在看进度时才算，数据没变就不重算。 */
-function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onOpenSession, onOpenCard }: Pick<MonitorBoardProps, 'catalog' | 'ready' | 'searching' | 't' | 'onFocus' | 'onOpenSession'> & { onOpenCard: (id: number) => void; scope: string
+function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onOpenSession, onOpenCard, cases, onOpenCase }: Pick<MonitorBoardProps, 'catalog' | 'ready' | 'searching' | 't' | 'onFocus' | 'onOpenSession'> & { cases: import('../../shared/committee.ts').CommitteeSnapshot | undefined; onOpenCase: ((id: string) => void) | undefined; onOpenCard: (id: number) => void; scope: string
   input: Pick<Parameters<typeof progressRows>[0], 'sessions' | 'running' | 'waitingMessages' | 'tasks' | 'now' | 'failedSessionIds'> & { points: readonly StuckPoint[]; all: boolean } }) {
   const { sessions, running, points, all, waitingMessages, tasks, now, failedSessionIds } = input
   const today = useToday()
@@ -2154,7 +2154,12 @@ function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onO
     }
     return { rows, nameOf }
   }, [sessions, running, points, all, searching, waitingMessages, tasks, today, now, catalog, t, failedSessionIds])
-  return <ProgressList rows={rows} view={scope} ready={ready !== false} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
+  // 那个会话自己已经列在等你处理里的，不再为同一件事多列一行。
+  const projects = useMemo(() => !all || searching || !onOpenCase ? [] : (cases?.cases ?? []).flatMap(item => {
+    const row = cases!.waiting.includes(item.id) && projectRow(item, now, t)
+    return row && !rows.waiting.some(({ session }) => session?.id === row.session) ? [row] : []
+  }), [cases, all, searching, rows, now, t, onOpenCase])
+  return <ProgressList projects={projects} onProject={id => onOpenCase?.(id)} rows={rows} view={scope} ready={ready !== false} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
     onPoint={point => { if (point.card) onOpenCard(point.card.id); else openPoint({ ...point, session: point.session! }, point.approval, undefined, onFocus) }}
     onFailed={({ session, issue }) => onFocus({ ...session, attention: issue }, session.steps.find(step => step.id === issue.stepId) ?? issue.step, undefined, undefined, undefined, true)}
     onSession={onOpenSession} />
@@ -2420,7 +2425,7 @@ function MonitorBoard({
           onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
           reading={reading.current} points={points} resume={resume} />
         <SideCard focus={focus} left={sideLeft} setLeft={setSideLeft} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now, failedSessionIds }} scope={eventScope ?? ''}
-          catalog={catalog} ready={ready} searching={searching} t={t} onFocus={onFocus} onOpenSession={onOpenSession} onOpenCard={id => autoloop?.reveal(id)} />} events={tabs => <RecentEvents tabs={tabs} runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
+          catalog={catalog} ready={ready} searching={searching} t={t} onFocus={onFocus} onOpenSession={onOpenSession} onOpenCard={id => autoloop?.reveal(id)} cases={dispatch?.cases} onOpenCase={dispatch?.openCase} />} events={tabs => <RecentEvents tabs={tabs} runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
           waiting={visibleWaiting}
           attentionItems={attentionItems}
           openCard={id => autoloop?.reveal(id)} />} sessions={sessions} catalog={catalog} now={now} t={t} focus={focus} failed={focusFailed} onFocus={onFocus} scope={eventScope} searching={searching} ready={ready} />} />
@@ -2520,6 +2525,7 @@ export function WorkbenchShell({
   }, [visible, dispatch?.daily])
   const [openOnce, setOpenOnce] = useState<'cases' | 'daily'>()
   const opened = useCallback(() => setOpenOnce(undefined), [])
+  const revealCase = useCallback((id: string) => { openCase(id); goTo('dispatch'); setOpenOnce('cases') }, [])
   // 点了系统提醒：是立项的就直接打开那一份，一次性切到立项页签。
   useEffect(() => dispatch?.onFocus?.(key => { goTo('dispatch'); if (key.startsWith(committeeFocus)) { openCase(key.slice(committeeFocus.length)); setOpenOnce('cases') } else if (key === dailyFocus) setOpenOnce('daily') }), [dispatch])
   const hasCommittee = dispatch?.committee !== undefined && cases !== null
@@ -2530,7 +2536,7 @@ export function WorkbenchShell({
   const dispatchNavLabel: WorkbenchKey = casesWaiting && dailyWaiting ? 'dispatch.navBoth' : casesWaiting ? 'dispatch.navWaiting' : dailyWaiting ? 'dispatch.navDaily' : 'dispatch.title'
   // 标记只为今日分工亮着时，点进来就停在今日分工。
   const openDispatch = () => { goTo('dispatch'); if (dailyWaiting && !casesWaiting) setOpenOnce('daily') }
-  const dispatchOn = useMemo(() => dispatch && { bridge: dispatch, cases: cases ?? undefined, hasCommittee, hasDaily, dailyNeed, openOnce, onOpened: opened }, [dispatch, cases, hasCommittee, hasDaily, dailyNeed, openOnce, opened])
+  const dispatchOn = useMemo(() => dispatch && { bridge: dispatch, cases: cases ?? undefined, hasCommittee, hasDaily, dailyNeed, openOnce, onOpened: opened, openCase: revealCase }, [dispatch, cases, hasCommittee, hasDaily, dailyNeed, openOnce, opened, revealCase])
   useEffect(() => {
     if (page !== 'dispatch' || canDispatch) return
     if (!openOnce) { setPage('overview'); return }
@@ -2594,7 +2600,7 @@ export function WorkbenchShell({
   const activeWaiting = useMemo(() => orderedPoints.filter(point => isWaiting(point, resume, activeAutoloop)), [orderedPoints, resume, activeAutoloop])
   const openFirstWaiting = () => {
     const first = activeWaiting[0]
-    if (!first && cases?.waiting.length) { openCase(cases.waiting[0]!); goTo('dispatch'); setOpenOnce('cases'); return }
+    if (!first && cases?.waiting.length) { revealCase(cases.waiting[0]!); return }
     if (!first && dailyWaiting) { openDispatch(); return }
     if (!first) { autoloop.reveal(); return }
     if (first.card) { autoloop.reveal(first.card.id); return }

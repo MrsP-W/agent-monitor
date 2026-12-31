@@ -18,9 +18,10 @@ function elapsed(ms: number, t: WorkbenchText) {
 }
 
 /** 每个对话做到哪一步：等你处理的在最前，做完的写结果。步骤和结果是助手自己在对话里报的。 */
-export function ProgressList({ rows, view, ready, now, t, empty, nameOf, clock, onPoint, onFailed, onSession }: {
+export function ProgressList({ rows, view, ready, now, t, empty, nameOf, clock, onPoint, onFailed, onSession, projects, onProject }: {
   rows: Rows; /** 筛选和搜索的范围。 */ view: string; /** 已经读进来了；刚读进来的那一下整份出现，不逐条动。 */ ready: boolean; now: number; t: WorkbenchText; empty: string; nameOf: (session: MonitorSession) => Name; clock: (at: number) => string
   onPoint: (point: StuckPoint) => void; onFailed: (row: Rows['failed'][number]) => void; onSession: (session: MonitorSession) => void
+  /** 立项开工以后停下来等他的项目。 */ projects: readonly { id: string; title: string; text: string; days: number }[]; onProject: (id: string) => void
 }) {
   const list = useRef<HTMLDivElement>(null), used = new Set<string>()
   const row = (key: string, session: MonitorSession | undefined, title: string | undefined, side: ReactNode, line: ReactNode, open: () => void, state?: 'ask' | 'error') => {
@@ -37,7 +38,7 @@ export function ProgressList({ rows, view, ready, now, t, empty, nameOf, clock, 
   const groups: [string, ReactNode[]][] = [
     [t('monitor.attention'), [...rows.waiting.map(point => row(point.key, point.session, safeToolText(point.card?.title ?? ''),
       point.at !== null && point.at > 0 && <MinuteText now={now} format={at => at - point.at! < 60_000 ? t('progress.waitNew') : t(point.kind === 'stopped' ? 'progress.stopped' : 'progress.waited', { time: elapsed(at - point.at!, t) })} />,
-      safeToolText(askedText(point)), () => onPoint(point), 'ask')), ...rows.failed.map(item => row('error:' + item.session.id, item.session, undefined, item.issue.timeRecorded !== false && item.issue.at > 0 && clock(item.issue.at),
+      safeToolText(askedText(point)), () => onPoint(point), 'ask')), ...projects.map(({ id, title, text, days }) => row('case:' + id, undefined, title, days > 0 && t('progress.waitedDays', { n: days }), text, () => onProject(id), 'ask')), ...rows.failed.map(item => row('error:' + item.session.id, item.session, undefined, item.issue.timeRecorded !== false && item.issue.at > 0 && clock(item.issue.at),
       safeToolText(item.issue.label ?? t('monitor.latestError')), () => onFailed(item), 'error'))]],
     [t('progress.active'), rows.active.map(({ session, running, at: last }) => row(session.id, session, undefined, step(session) ?? t(agentKey(session.agent)), <>
       {session.plan && <span className={css.bar} aria-hidden="true">{session.plan.steps.map((step, index) => <i key={index} data-step={index === session.plan!.current ? 'now' : step.done ? 'done' : undefined} />)}</span>}

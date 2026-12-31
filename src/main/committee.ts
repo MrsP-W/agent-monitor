@@ -5,11 +5,12 @@ import { access, constants, copyFile, mkdir, readFile, readdir, realpath, rm, st
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { docsNewer, invalidReview, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, releases, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
+import { daysSince, docsNewer, invalidReview, projectWait, type ProjectProgress, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, releases, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
 import { maxGroupFiles, maxGroupText, type AgentQuota, type RolesSnapshot } from '../shared/dispatch.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import { uuid } from './chat-cli.ts'
 import { BuildError, buildStep, ownsFolder, updateStaff } from './committee-build.ts'
+import { readProgress } from './committee-progress.ts'
 import { DraftFiles, privateFile, type GroupAttachInput } from './committee-files.ts'
 import type { Waiting } from './reminders.ts'
 import { recordWrites } from './write-gate.ts'
@@ -27,7 +28,7 @@ interface Options extends MeetingHost {
   shutdownMs?: number
   openResearch?: () => Duplex
   quotas: () => Promise<AgentQuota[]>
-  findSession: (dir: string, refresh: boolean, /** 只认这个时间以后新开的。 */ since?: number) => Promise<{ id: string; open: () => Promise<boolean> } | undefined>
+  findSession: (dir: string, refresh: boolean, /** 只认这个时间以后新开的。 */ since?: number) => Promise<{ id: string; /** 上次有动静的时间。 */ at: number; open: () => Promise<boolean> } | undefined>
   openExternal: (url: string) => Promise<void>
   openPath: (dir: string) => Promise<string>
   roles: Pick<Roles, 'read' | 'supported'>
@@ -293,6 +294,23 @@ function waitsFor(item: Saved, now: number): { round: string; title: string; bod
   return { round: 'ready:' + proposal!.version, title: name + '的立项书写好了，等你看', body: '看过以后，可以批准、提出修改，或者先搁置。' }
 }
 
+/** 他和 Claude 正说着话时，不用再到名单里提醒他一遍。 */
+const settled = 30 * minute
+/** 开工以后停下来等他的。停多久都留着，到文档里不再写着等他为止；不弹提醒。 */
+function projectWaits(item: Saved, progress: ProjectProgress, now: number, written: number): Waiting | undefined {
+  const wait = projectWait(progress), name = called(item)
+  if (!wait) return
+  const since = new Date(now), first = 'items' in wait ? wait.items[0]!.text : ''
+  since.setHours(0, 0, 0, 0)
+  since.setDate(since.getDate() - daysSince(wait.since, now))
+  return {
+    id: `case:${item.id}:${'stage' in wait ? 'check:' + wait.stage.n : 'await:' + wait.items.map(({ text }) => text).join('\n')}`,
+    key: committeeFocus + item.id, quiet: true, at: wait.since ? Math.min(since.getTime(), written) : written,
+    title: 'stage' in wait ? `${name}第 ${wait.stage.n} 阶段做完了，等你验收` : wait.items.length > 1 ? `${name}有 ${wait.items.length} 件事在等你` : `${name}在等你：${first}`,
+    body: '在 Claude 的会话里告诉它，就能接着做。',
+  }
+}
+
 /** 同步当前轮次的开始等待时间：新进入一轮等待时记下当前时刻，离开等待时清除。 */
 function syncWaiting(item: Saved, now: number) {
   const waits = waitsFor(item, now)
@@ -356,6 +374,8 @@ export class Committee {
     return [...this.items.values()].flatMap(item => {
       // 文件夹没了就没法交给 Claude，不催。
       if (item.stage === 'started' && this.gone.has(item.id)) return []
+      const project = item.stage === 'started' && this.following.get(item.id)?.waiting
+      if (project) return [project]
       const waits = waitsFor(item, this.now())
       const at = waits?.at ?? (typeof item.waitingAt === 'number' && Number.isFinite(item.waitingAt) && item.waitingAt > 0 ? item.waitingAt : undefined)
       return waits ? [{ id: `case:${item.id}:${waits.round}`, key: committeeFocus + item.id, title: waits.title, body: waits.body, ...(at !== undefined && { at }) }] : []
@@ -545,11 +565,27 @@ export class Committee {
   /** 模型清单和额度过期后要联网取几秒。先用上次的，取到不同的再通知页面，免得选一下、写完了都要等。 */
   /** 建好的项目文件夹已经不在了的那几份，每次读和每次提醒前重看一遍。 */
   private gone = new Set<string>()
+  /** 交给 Claude 的项目做到哪里了，和上面那份一起重看。 */
+  private following = new Map<string, { progress: ProjectProgress; waiting?: Waiting }>()
+  private looks = 0
+  private async follow(item: Saved): Promise<[string, { progress: ProjectProgress; waiting?: Waiting }][]> {
+    const { dir, since } = item.approved!
+    const [doc, session] = await Promise.all([readProgress(dir, item.id), this.options.findSession(dir, false, since).catch(() => undefined)])
+    if (!doc) return []
+    const now = this.now(), idle = now - Math.max(doc.at, session?.at ?? 0), quiet = Math.floor(idle / day)
+    const progress = { ...doc.progress, ...(quiet > 0 && { quiet }) }, waiting = idle >= settled ? projectWaits(item, progress, now, doc.at) : undefined
+    return [[item.id, { progress, ...(waiting && { waiting }) }]]
+  }
   async look() {
+    const turn = ++this.looks
     const made = [...this.items.values()].filter(item => item.approved && item.stage !== 'building')
     const gone = new Set((await Promise.all(made.map(async ({ id, approved }) => await vanished(approved!.dir) ? [id] : []))).flat())
-    const same = gone.size === this.gone.size && [...gone].every(id => this.gone.has(id))
+    const following = new Map((await Promise.all(made.filter(item => item.stage === 'started' && item.approved!.handoff && !gone.has(item.id)).map(item => this.follow(item).catch(() => [])))).flat())
+    // 等的时候又看过一遍的，以后来那一遍为准。
+    if (turn !== this.looks) return
+    const same = gone.size === this.gone.size && [...gone].every(id => this.gone.has(id)) && JSON.stringify([...following]) === JSON.stringify([...this.following])
     this.gone = gone
+    this.following = following
     if (!same && !this.closed) this.options.changed()
   }
 
@@ -595,7 +631,7 @@ export class Committee {
     await this.look()
     // 马上就会自己接着做的，不闪一下「已中断」；接不下去时才照实写。
     const going = (item: Saved) => !halted(item) || blocked || item.paused && this.full() ? item : { ...item, paused: undefined, build: item.build && { ...item.build, broken: undefined } }
-    const cases = items.map(item => ({ ...visible(going(item) as Saved), ...(this.gone.has(item.id) && { folderGone: true as const }) }))
+    const cases = items.map(item => ({ ...visible(going(item) as Saved), ...(this.gone.has(item.id) && { folderGone: true as const }), ...(item.stage === 'started' && this.following.has(item.id) && { progress: this.following.get(item.id)!.progress }) }))
     return { home, busy: this.full(), ...(blocked && { blocked }), ...(lost && { lost }), models: settings ? this.models(settings) : { claude: [], codex: [], antigravity: [] }, cases, waiting: this.waiting().map(({ key }) => key.slice(committeeFocus.length)), members: members(settings).map(member => {
       const used = out.find(q => q.agent === member.agent), backAt = used?.resetsAt
       return { ...member, ...(used && { out: true as const }), ...(backAt !== undefined && { backAt }), ...(this.off(member.agent) && { off: true as const }) }
@@ -760,15 +796,14 @@ export class Committee {
     }))
     await this.change(id, async item => {
       if (this.researchJobs.get(id) !== job) return false
-      // 对话编号和原话一起留下：界面只说一类原因，事后要靠它们查清停在哪一步、问题发出去了没有。
-      const { lookup } = item
       delete item.lookup
-      if (result.state === 'failed') {
-        await this.record(item, 'research-error', [result.why, job.said, lookup?.chat].filter(Boolean).join('\n')).catch(() => {})
-      }
+      // 界面只说一类原因，事后要靠这份查清停在哪一步、问题发出去了没有。
+      const failed = (why: string) => this.record(item, 'research-error', [why, ...job.trail].join('\n')).catch(() => {})
+      if (result.state === 'failed') await failed(result.why)
       if (result.state === 'done') {
         try { await this.write(join(this.work(item), '调研.md'), result.text) }
-        catch {
+        catch (error) {
+          await failed('存报告时出错：' + String(error))
           item.research = { ...item.research!, state: 'failed', why: 'other' }
           return true
         }

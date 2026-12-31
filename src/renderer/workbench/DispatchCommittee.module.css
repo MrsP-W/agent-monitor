@@ -326,6 +326,19 @@
 .pass[data-failed] { border-color: var(--s-err); }
 .pass[data-failed] b { color: var(--s-err); }
 .pass p { max-width: 52em; color: var(--muted); }
+/* 停下来等他的事：和提醒同一种底色，别的框不用这个颜色。 */
+.await { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--s-ink); background: color-mix(in srgb, var(--amber) 15%, var(--raised)); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; text-wrap: pretty; }
+.await p { max-width: 52em; color: var(--muted); }
+.await ul { display: grid; gap: 4px; max-width: 52em; margin: 0; padding-left: 20px; list-style: square; }
+.await small { margin-left: 10px; color: var(--muted); font-size: 13px; }
+/* 没了结的事：左边是哪件、哪个阶段留下的，右边是打算什么时候补。窄了右边排到下面。 */
+.left { margin: 0; padding: 0; list-style: none; }
+.left li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 20px; padding: 8px 0; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
+.left li > span { flex: 1 1 320px; min-width: 0; text-wrap: pretty; }
+.left small { margin-left: 10px; color: var(--s-dim); font-size: 13px; white-space: nowrap; }
+.left em { flex: 0 1 auto; max-width: 100%; color: var(--muted); font-size: 13px; font-style: normal; }
+.raw { max-width: 52em; max-height: 360px; margin: 0; padding: 10px 12px; overflow-y: auto; border: 1px solid var(--edge); color: var(--muted); font-size: 13px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.formatText { max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
 .pass blockquote { max-width: 52em; margin: 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--s-rule); overflow-wrap: anywhere; user-select: text; }
 /* 写了哪几份文档：名字一列，写的是什么一列。 */
 .docs > div { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 0 14px; padding: 7px 0; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 21px; }

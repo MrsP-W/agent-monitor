@@ -1,7 +1,7 @@
 import { posts } from '../../shared/room-posts.ts'
 import { forwardRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
-import { botModels, invalidReview, projectRole, botAccess, botBlocks, buildSteps, modelText, canAddNote, canGoWithout, clashes, committeeAgents, docsNewer, releaseLine, costText, handoffFiles, maxBots, maxName, maxNote, maxNotes, maxResearch, milestoneDate, onlyMerge, nameProblem, openingText, projectBots, releases, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type Proposal, type Release, type Trial } from '../../shared/committee.ts'
+import { botModels, currentStage, daysSince, formatText, invalidReview, projectRole, botAccess, botBlocks, buildSteps, modelText, canAddNote, canGoWithout, clashes, committeeAgents, docsNewer, releaseLine, costText, handoffFiles, maxBots, maxName, maxNote, maxNotes, maxResearch, milestoneDate, onlyMerge, nameProblem, openingText, projectBots, projectWait, releases, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ProjectProgress, type ProjectStage, type Proposal, type Release, type Trial } from '../../shared/committee.ts'
 import { openingSentence } from '../../shared/sentence.ts'
 import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type GroupFile } from '../../shared/dispatch.ts'
 import { IconCheckOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconMicrophoneOutlineMedium, IconPanelLeftOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
@@ -145,8 +145,33 @@ export function caseLine(item: CommitteeCase, snapshot: CommitteeSnapshot, t: Wo
     case 'ready': return t('dispatch.committee.rowReady')
     case 'shelved': return item.trying ? t(`dispatch.committee.trial.row.${trialState(item.trying, now)}`, { date: dateText(item.trying.until, 0, t) }) : t('dispatch.committee.rowShelved')
     case 'building': return t(item.build?.broken ? 'dispatch.committee.rowBroken' : 'dispatch.committee.rowBuilding')
-    case 'started': return t(item.folderGone ? 'dispatch.committee.handoff.gone' : ({ ready: 'dispatch.committee.rowStarted', sent: 'dispatch.committee.rowSent', taken: 'dispatch.committee.rowTaken' } as const)[handoffOf(item)])
+    case 'started': { const progress = progressOf(item), line = progress && progressLine(progress, now, t); if (line) return line }
+      return t(item.folderGone ? 'dispatch.committee.handoff.gone' : ({ ready: 'dispatch.committee.rowStarted', sent: 'dispatch.committee.rowSent', taken: 'dispatch.committee.rowTaken' } as const)[handoffOf(item)])
   }
+}
+
+/** 交给 Claude 以后读得到的项目进度。草稿还没发、一个阶段也没动的，仍按没交过去算。 */
+const progressOf = (item: CommitteeCase) => item.stage === 'started' && !item.folderGone && item.progress && (handoffOf(item) === 'taken' || item.progress.stages.some(stage => stage.state !== '未开始')) ? item.progress : undefined
+/** 做到第几个阶段，页面顶上和清单都用这一句。 */
+function stageText({ stages }: ProjectProgress, stage: ProjectStage | undefined, t: WorkbenchText) {
+  if (!stage) return t('dispatch.committee.go.done', { total: stages.length })
+  return stage.state === '未开始' ? t('dispatch.committee.go.notYet', { n: stage.n }) : t('dispatch.committee.go.doing', { n: stage.n, total: stages.length })
+}
+/** 清单上的一句：做到第几阶段，或者在等他。认不出阶段、也没写等他的，没有这一句。 */
+function progressLine(progress: ProjectProgress, now: number, t: WorkbenchText) {
+  const stage = currentStage(progress), wait = projectWait(progress), days = daysSince(wait?.since, now), n = stage?.n ?? 0
+  if (wait && 'stage' in wait) return t('dispatch.committee.go.check', { n })
+  if (wait) return days > 0 ? t('dispatch.committee.go.waited', { days }) : stage ? t('dispatch.committee.go.waiting', { n }) : t('dispatch.committee.go.waitingOnly')
+  if (!progress.stages.length) return
+  if (!stage && progress.left?.length) return t('dispatch.committee.go.doneLeft', { left: progress.left.length })
+  return stage?.state === '进行中' && progress.quiet ? t('dispatch.committee.go.quiet', { n, days: progress.quiet }) : stageText(progress, stage, t)
+}
+/** 总览「等你处理」里的一行：停下来等他的项目。 */
+export function projectRow(item: CommitteeCase, now: number, t: WorkbenchText) {
+  const wait = item.progress && projectWait(item.progress)
+  if (!wait || item.stage !== 'started') return
+  return { id: item.id, title: titleOf(item), days: daysSince(wait.since, now), session: item.approved?.handoff?.session,
+    text: 'stage' in wait ? t('dispatch.committee.go.check', { n: wait.stage.n }) : wait.items.length > 1 ? t('dispatch.committee.go.awaitMany', { n: wait.items.length }) : wait.items[0]!.text }
 }
 
 /** 选中的那一份立项：走到哪一步就显示哪一步；没选中的就是写新想法。 */
@@ -260,6 +285,8 @@ function CaseTag({ item, now, t }: { item: CommitteeCase; now: number; t: Workbe
   if (queued(item)) return <Tag s="live">{t('dispatch.committee.stage.queued')}</Tag>
   if (item.trying) { const state = trialState(item.trying, now); return <Tag s={({ on: 'stopped', due: 'ask', enough: 'report' } as const)[state]}>{t(`dispatch.committee.trial.tag.${state}`)}</Tag> }
   if (item.stage === 'started' && item.folderGone) return <Tag s="failed">{t('dispatch.committee.stage.gone')}</Tag>
+  const progress = progressOf(item)
+  if (progress && projectWait(progress)) return <Tag s="ask">{t('dispatch.committee.stage.await')}</Tag>
   if (item.stage === 'started') { const [s, text] = handoffTags[handoffOf(item)]; return <Tag s={s}>{t(`dispatch.committee.stage.${text}`)}</Tag> }
   return item.build?.broken ? <Tag s="failed">{t('dispatch.committee.stage.broken')}</Tag> : <Tag s={stageTags[item.stage]}>{t(`dispatch.committee.stage.${item.stage}`)}</Tag>
 }
@@ -395,10 +422,10 @@ function Flow({ at, t }: { at: typeof flow[number]; t: WorkbenchText }) {
     return <li key={step} data-state={state} aria-current={state === 'doing' ? 'step' : undefined}><Mark state={state} />{t(`dispatch.committee.step.${step}`)}</li> })}</ol>
 }
 /** 这一步的标题、已经用了多久，和走到第几步。 */
-function Lead({ item, at, title, note, since = item.since, now, t }: { item: CommitteeCase; at: typeof flow[number]; title: string; note?: string; since?: number | undefined; now: number; t: WorkbenchText }) {
+function Lead({ item, at, title, note, steps, since = item.since, now, t }: { item: CommitteeCase; at: typeof flow[number]; title: string; note?: string | undefined; /** 开工以后换成项目自己的几个阶段。 */ steps?: ReactNode; since?: number | undefined; now: number; t: WorkbenchText }) {
   return <header className={own.lead}>
     <div><h3 className={own.title} role="status">{title}</h3>{since !== undefined && <span>{t('dispatch.committee.spent', { span: spanText(now - since, t) })}</span>}</div>
-    <Flow at={at} t={t} />
+    {steps ?? <Flow at={at} t={t} />}
     {note && <p className={own.text}>{note}</p>}
   </header>
 }
@@ -1093,6 +1120,34 @@ function Building({ item, models, blocked, now, t, onResume, onBack }: { onBack:
   </Desk>
 }
 
+/** 项目分几个阶段、做到第几个。名称照进度文档里写的：改过立项书、文档还没跟上时，两边可能不一样。 */
+function Stages({ progress, t }: { progress: ProjectProgress; t: WorkbenchText }) {
+  const current = currentStage(progress)
+  return <ol aria-label={t('dispatch.committee.go.label')}>{progress.stages.map((stage, index) => { const state = stage.state === '已验收' ? 'done' : stage.state === '未开始' ? 'todo' : 'doing'
+    return <li key={index} data-state={state} aria-current={stage === current ? 'step' : undefined}><Mark state={state} />{stage.title}</li> })}</ol>
+}
+/** 停下来等他的事：做完一个阶段等验收，或者要他动手。 */
+function Await({ progress, now, t }: { progress: ProjectProgress; now: number; t: WorkbenchText }) {
+  const wait = projectWait(progress)
+  if (!wait) return null
+  const since = (day: string | undefined) => { const days = daysSince(day, now); return days > 0 && t('dispatch.committee.go.since', { date: dateText(now, -days, t), days }) }
+  if ('stage' in wait) {
+    const { n, checks } = wait.stage
+    return <section className={own.await} role="status"><b>{t('dispatch.committee.go.check', { n })}</b>
+      <p>{checks && t('dispatch.committee.go.checks', { total: checks.passed + checks.open + checks.dropped, parts: (['passed', 'open', 'dropped'] as const).flatMap(kind => checks[kind] ? [t(`dispatch.committee.go.checks.${kind}`, { n: checks[kind] })] : []).join('，') })}{t('dispatch.committee.go.checkNote')}</p>
+      {(progress.waits?.length ?? 0) > 0 && <ul>{progress.waits!.map(({ text }, index) => <li key={index}>{text}</li>)}</ul>}</section>
+  }
+  const [first] = wait.items, many = wait.items.length > 1
+  return <section className={own.await} role="status"><b>{many ? t('dispatch.committee.go.awaitMany', { n: wait.items.length }) : t('dispatch.committee.go.await', { text: first!.text })}</b>
+    {many && <ul>{wait.items.map(({ text, since: day }, index) => <li key={index}>{text}{since(day) && <small>{since(day)}</small>}</li>)}</ul>}
+    <p>{!many && since(first!.since)}{t('dispatch.committee.go.awaitNote')}</p></section>
+}
+/** 没了结的事：一直列到做完，或者他说不做了。 */
+function Left({ left, t }: { left: NonNullable<ProjectProgress['left']>; t: WorkbenchText }) {
+  return <section className={css.bSec}><h3>{t('dispatch.committee.go.left', { n: left.length })}</h3>
+    <ul className={own.left}>{left.map(({ text, from, plan }, index) => <li key={index}><span>{text}{from !== undefined && <small>{t('dispatch.committee.go.from', { n: from })}</small>}</span>{plan && <em>{plan}</em>}</li>)}</ul></section>
+}
+
 /** 文档写好以后：交给 Claude、看写了哪几份、换岗位、回去改立项书。 */
 function Handoff({ item, bridge, models, off, now, t, onBack }: { item: CommitteeCase; bridge: CommitteeBridge; models: CommitteeSnapshot['models']; off: readonly CommitteeAgent[]; now: number; t: WorkbenchText; onBack: () => void }) {
   const { id } = item, approved = item.approved!, state = handoffOf(item), { kept = [] } = approved
@@ -1101,6 +1156,9 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
   // 复制走以后不再提醒，这一次的提示留着让他看到。
   const updated = docsNewer(approved), tell = state === 'taken' && (updated || copied !== undefined)
   const text = openingText(approved, updated || tell), stuck = failed === 'open' && state !== 'taken'
+  // 项目进度读得出来的，页面顶上换成项目自己的阶段。老格式的文档请 Claude 补上那两栏。
+  const progress = progressOf(item), begun = progress && progress.stages.length > 0, old = progress && !(begun && progress.waits && progress.left)
+  const [sent, setSent] = useState<boolean>()
   const open = async () => {
     setOpening(true); setFailed(undefined); setCopied(undefined)
     const result = await bridge.handoff(id).catch(() => 'failed' as const)
@@ -1123,7 +1181,10 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
   </>
   const docs = [[handoffFiles.product, 'product'], [handoffFiles.staff, 'staff'], [handoffFiles.progress, 'progress'], ...(item.research?.state === 'done' ? [[handoffFiles.research, 'research'] as const] : []), ['AGENTS.md', 'rules']] as const
   return <>
-    <Lead item={item} at="handoff" title={t(`dispatch.committee.handoff.${state}`)} note={t(`dispatch.committee.handoff.${state}Note`)} now={now} t={t} />
+    {begun ? <Lead item={item} at="handoff" title={stageText(progress, currentStage(progress), t)} steps={<Stages progress={progress} t={t} />}
+      note={progress.quiet && currentStage(progress)?.state === '进行中' && !projectWait(progress) ? t('dispatch.committee.go.quietNote', { days: progress.quiet }) : undefined} now={now} t={t} />
+      : <Lead item={item} at="handoff" title={t(`dispatch.committee.handoff.${state}`)} note={t(`dispatch.committee.handoff.${state}Note`)} now={now} t={t} />}
+    {progress && <Await progress={progress} now={now} t={t} />}
     <div className={own.actions}>
       <button type="button" className={css.btn} data-solid="" disabled={opening} onClick={() => void open()}>{t(({ ready: 'dispatch.committee.handoff.go', sent: 'dispatch.committee.handoff.again', taken: 'dispatch.committee.handoff.open' } as const)[state])}</button>
       <button type="button" className={css.btn} onClick={() => void folder()}>{t('dispatch.committee.handoff.folder')}</button>
@@ -1137,6 +1198,14 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
         <div className={own.actions}><button type="button" className={css.btn} onClick={() => void copy()}>{t(stuck ? 'dispatch.committee.handoff.copy' : 'dispatch.committee.handoff.copyUpdated')}</button>
           <span role="status" className={own.dim}>{copied !== undefined && t(copied ? 'dispatch.committee.handoff.copied' : 'dispatch.committee.handoff.copyFailed')}</span></div></>}
     </section>}
+    {progress?.left && progress.left.length > 0 && <Left left={progress.left} t={t} />}
+    {old && !tell && failed !== 'open' && <section className={own.pass}>
+      <div><b>{t(begun ? 'dispatch.committee.go.old' : 'dispatch.committee.go.unread')}</b><p>{t('dispatch.committee.go.oldNote')}</p></div>
+      <blockquote className={own.formatText}>{formatText}</blockquote>
+      <div className={own.actions}><button type="button" className={css.btn} onClick={() => void writeClipboard(formatText).then(ok => { if (alive.current) setSent(ok) })}>{t('dispatch.committee.handoff.copyUpdated')}</button>
+        <span role="status" className={own.dim}>{sent !== undefined && t(sent ? 'dispatch.committee.handoff.copied' : 'dispatch.committee.handoff.copyFailed')}</span></div>
+    </section>}
+    {progress?.raw && <section className={css.bSec}><h3>{t('dispatch.committee.go.raw')}</h3><p className={own.raw}>{progress.raw}</p></section>}
     <section className={css.bSec}><h3>{t('dispatch.committee.docs')}</h3>
       <dl className={own.docs}>{docs.map(([name, key]) => <div key={name}><dt>{name}</dt><dd>{t(`dispatch.committee.docs.${key}`)}</dd></div>)}</dl>
       {kept.length > 0 && <p className={own.keptNote} role="note">{t('dispatch.committee.docs.kept', { files: kept.map(name => `「${name}」`).join('、') })}</p>}

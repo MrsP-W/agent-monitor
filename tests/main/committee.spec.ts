@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Duplex } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -103,7 +103,7 @@ async function fixture(initial: Record<string, unknown> = {}) {
     return socket
   }
   const openPath = vi.fn(async (_dir: string) => ''), openExternal = vi.fn(async (_url: string) => {})
-  const findSession = vi.fn<(_dir: string, _refresh: boolean) => Promise<{ id: string; open: () => Promise<boolean> } | undefined>>(async () => undefined)
+  const findSession = vi.fn<(_dir: string, _refresh: boolean) => Promise<{ id: string; at: number; open: () => Promise<boolean> } | undefined>>(async () => undefined)
   const start = () => {
     const c = new Committee({ home, store, openResearch, sensitiveWords: () => words, shutdownMs: 250, cli, notify, openPath, openExternal, findSession, now: () => state.now, disabled: () => state.off ? ['claude'] : state.closed as never,
       changed: () => { changed(); for (const { id } of c.waiting()) asked.set(id, id.split(':')[2]!) },
@@ -1368,6 +1368,51 @@ it('换岗只提交员工配置，批准原稿和其他暂存内容不动，手�
   expect((await next.read())!.cases[0]!.approved).toMatchObject({ kept: ['员工配置.md'], bots: item.approved!.bots })
 })
 
+it('开工后停下来等他的，满半小时进名单、一直留着、不弹提醒，不再等他就不在了；读到的不写进立项记录', async () => {
+  const { c, id, name, dir, wait, state, findSession, path, changed } = await building(), file = join(dir, '项目进度.md'), minute = 60_000
+  expect(await c.approve(id, name, dirname(dir))).toBe(true)
+  await wait(id, 'started')
+  const write = async (text: string, at = state.now) => { await writeFile(file, text); await utimes(file, new Date(at), new Date(at)) }
+  const stage = (n: number, status: string, done = '') => `## 第 ${n} 阶段：阶段${n}\n\n- 状态：${status}\n- 做完：${done}\n`
+  const look = async () => { const { cases, waiting } = (await c.read())!; return [cases[0]!.progress, waiting, c.waiting()] as const }
+  // 还没交给 Claude 的，不去读。
+  await write(stage(1, '等验收'))
+  expect((await look())[0]).toBeUndefined()
+  let session = state.now
+  findSession.mockImplementation(async () => ({ id: 'claude:项目会话', at: session, open: async () => true }))
+  expect(await c.handoff(id)).toBe('existing')
+  await write(stage(1, '等验收', '2026-12-29') + stage(2, '未开始'))
+  state.now += 29 * minute
+  expect(await look()).toMatchObject([{ stages: [{ n: 1, state: '等验收' }, { n: 2 }] }, [], []])
+  // 会话里还在说话，就不催。
+  session = state.now
+  state.now += 29 * minute
+  expect((await look())[1]).toEqual([])
+  state.now += minute
+  const [, listed, waiting] = await look()
+  expect([listed, waiting]).toEqual([[id], [{ id: `case:${id}:check:1`, key: 'committee:' + id, quiet: true, at: new Date(2026, 11, 29).getTime(), title: `「${name}」第 1 阶段做完了，等你验收`, body: expect.any(String) }]])
+  changed.mockClear()
+  await c.look()
+  expect(changed).not.toHaveBeenCalled()
+  // 停多久都留着。
+  state.now += 40 * 24 * 60 * minute
+  expect(await look()).toMatchObject([{ quiet: 40 }, [id], [{ quiet: true }]])
+  await write('## 在等用户\n\n- 登录后台\n' + stage(1, '已验收') + stage(2, '进行中'))
+  expect((await look())[1]).toEqual([])
+  state.now += 30 * minute
+  expect((await look())[2]).toMatchObject([{ id: `case:${id}:await:登录后台`, title: `「${name}」在等你：登录后台`, at: state.now - 30 * minute }])
+  await write('## 在等用户\n\n- 登录后台\n- 选颜色\n' + stage(2, '进行中'), state.now - 60 * minute)
+  expect((await look())[2]).toMatchObject([{ title: `「${name}」有 2 件事在等你` }])
+  await write('## 在等用户\n\n无\n' + stage(2, '进行中'), state.now - 60 * minute)
+  expect(await look()).toMatchObject([{ waits: [] }, [], []])
+  // 找不到会话也照样读文档。
+  findSession.mockRejectedValue(new Error('没读到'))
+  expect((await look())[0]).toMatchObject({ stages: [{ n: 2 }] })
+  await rm(file)
+  expect((await look())[0]).toBeUndefined()
+  expect(await readFile(path, 'utf8')).not.toMatch(/progress|登录后台/u)
+})
+
 it('交接按目录查主会话，两次同时打开只处理一次，草稿等到会话出现才算接手，退回再批准保留交接', async () => {
   const { c, id, name, dir, wait, state, openExternal, openPath, findSession, dispute, git } = await building()
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
@@ -1376,7 +1421,7 @@ it('交接按目录查主会话，两次同时打开只处理一次，草稿等�
   expect(await c.openFolder(dir)).toBe(false)
   expect(await c.openFolder(id)).toBe(true)
   expect(openPath).toHaveBeenCalledExactlyOnceWith(dir)
-  findSession.mockResolvedValue({ id: 'claude:打不开', open: async () => false })
+  findSession.mockResolvedValue({ id: 'claude:打不开', at: 0, open: async () => false })
   expect(await c.handoff(id)).toBe('failed')
   expect((await c.read())!.cases[0]!.approved).not.toHaveProperty('handoff')
   expect(openExternal).not.toHaveBeenCalled()
@@ -1389,7 +1434,7 @@ it('交接按目录查主会话，两次同时打开只处理一次，草稿等�
   expect(openExternal).toHaveBeenCalledExactlyOnceWith('claude://code/new?folder=' + encodeURIComponent(dir) + '&q=' + encodeURIComponent(openingText({ name })))
   expect((await c.read())!.cases[0]!.approved!.handoff).toEqual({ openedAt: state.now })
   const open = vi.fn(async () => true)
-  findSession.mockResolvedValue({ id: 'claude:项目会话', open })
+  findSession.mockResolvedValue({ id: 'claude:项目会话', at: 0, open })
   const handoff = { openedAt: state.now, session: 'claude:项目会话' }
   expect((await c.read())!.cases[0]!.approved!.handoff).toEqual(handoff)
   expect(open).not.toHaveBeenCalled()
@@ -1716,10 +1761,10 @@ it.each([[6, 'permission'], [3, 'busy'], [4, 'helper'], [2, 'other']] as const)(
   sockets[0]!.push(chat + done(code, '助手的原话'))
   const { research } = await wait(id, 'ready')
   expect(research).toMatchObject({ state: 'failed', why })
-  expect(JSON.stringify(research)).not.toContain('助手的原话')
+  expect(await readFile(join(store, id, 'case.json'), 'utf8')).not.toContain('助手的原话')
   const kept = (await readdir(join(store, id))).filter(name => name.startsWith('research-error-'))
   expect(kept).toHaveLength(1)
-  expect(await readFile(join(store, id, kept[0]!), 'utf8')).toBe([why, '助手的原话', JSON.parse(chat).chat].join('\n'))
+  expect(await readFile(join(store, id, kept[0]!), 'utf8')).toBe([why, '对话编号：c_abc', `提问，返回 ${code}：助手的原话`].join('\n'))
   expect(await readFile(join(store, id, 'work/说明.md'), 'utf8')).toContain('这次没查成，以下问题尚未查实：' + choice.question)
   const assessments = await calls('独立评估')
   expect(assessments).toHaveLength(3)
@@ -1737,7 +1782,7 @@ it('助手中途断开，报错和对话编号留在立项目录', async () => {
   sockets[0]!.push(null)
   expect((await wait(id, 'ready')).research).toMatchObject({ state: 'failed', why: 'helper' })
   const [kept] = (await readdir(join(store, id))).filter(name => name.startsWith('research-error-'))
-  expect(await readFile(join(store, id, kept!), 'utf8')).toBe('helper\nError: 助手提前断开\nc_abc')
+  expect(await readFile(join(store, id, kept!), 'utf8')).toBe('helper\n对话编号：c_abc\n提问时停下：Error: 助手提前断开')
 })
 
 it.each(['drop', 'carryOn', 'shutdown'] as const)('调研期间 %s 断开，迟到的报告不能写回', async action => {

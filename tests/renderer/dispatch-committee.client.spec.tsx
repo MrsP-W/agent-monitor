@@ -5,7 +5,7 @@ import { caseLine, openCase, resetCommitteeMemory } from '../../src/renderer/wor
 import { MarkdownDelegateProvider } from '../../src/renderer/primitives/markdown/MarkdownDelegate.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
-import { canAddNote, handoffFiles, maxNote, maxNotes, maxResearch, openingText, releaseLine, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ResearchWhy } from '../../src/shared/committee.ts'
+import { canAddNote, formatText, handoffFiles, maxNote, maxNotes, maxResearch, openingText, releaseLine, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ProjectProgress, type ProjectStage, type ResearchWhy } from '../../src/shared/committee.ts'
 import type { DispatchBridge } from '../../src/shared/dispatch.ts'
 import { Committee } from './committee-page.tsx'
 import { notesDisk, quits } from './notes-disk.ts'
@@ -819,7 +819,7 @@ describe('评估前查资料', () => {
     } finally { height.mockRestore() }
   })
 
-  it.each<[ResearchWhy, RegExp]>([['permission', /隐私与安全性 → 辅助功能.*Gemini 提问助手/u], ['helper', /没连上，或者没能操作 Gemini 客户端/u], ['busy', /正忙/u], ['timeout', /等了太久/u], ['stopped', /没等它查完/u], ['other', /没有拿到能用的结果/u]])('没查成写明原因，说明不影响评估（%s）', (why, says) => {
+  it.each<[ResearchWhy, RegExp]>([['permission', /隐私与安全性 → 辅助功能.*Gemini 提问助手/u], ['helper', /这次没有查成.*Gemini 客户端是不是都开着/u], ['busy', /正忙/u], ['timeout', /等了太久/u], ['stopped', /没等它查完/u], ['other', /没有拿到能用的结果/u]])('没查成写明原因，说明不影响评估（%s）', (why, says) => {
     const page = put({ ...meeting, research: { ...draft, state: 'failed', at, why } })
     expect(screen.getByText(t('dispatch.committee.research.failed'))).toBeTruthy()
     expect(page.container.textContent).toMatch(says)
@@ -855,6 +855,77 @@ describe('交给 Claude', () => {
     await fireAndSettle(button(`dispatch.committee.handoff.${go}`)!)
     expect(bridge.handoff).toHaveBeenLastCalledWith('甲')
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  const steps = (...states: ProjectStage['state'][]): ProjectStage[] => states.map((state, i) => ({ n: i + 1, title: ['能搜到', '能下单', '能发货'][i]!, state }))
+  const day = (ago: number) => { const date = new Date(Date.now() - ago * 86_400_000); return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-') }
+  const going = (progress: Partial<ProjectProgress>, more: Partial<NonNullable<CommitteeCase['approved']>> = {}) => started({ handoff: { openedAt: at + 1, session: '会话' }, ...more }, { progress: { stages: steps('已验收', '进行中', '未开始'), waits: [], left: [], ...progress } })
+  const text = () => document.querySelector('[data-committee]')!.textContent!
+
+  it.each([
+    [{}, '第 2 阶段，共 3 个', '已接手'], [{ quiet: 3 }, '第 2 阶段，停了 3 天', '已接手'], [{ stages: steps('已验收', '等验收', '未开始'), quiet: 3 }, '第 2 阶段做完了，等你验收', '在等你'],
+    [{ waits: [{ text: '登录' }] }, '第 2 阶段，在等你', '在等你'], [{ waits: [{ text: '登录', since: day(2) }, { text: '选色' }] }, '等你 2 天了', '在等你'], [{ stages: steps('已验收', '未开始') }, '第 2 阶段还没开始', '已接手'],
+    [{ stages: steps('已验收', '已验收'), quiet: 9 }, '2 个阶段都验收了', '已接手'], [{ stages: steps('已验收'), left: [{ text: '补说明' }] }, '都验收了，还有 1 件没了结', '已接手'],
+    [{ stages: [], raw: '原文' }, 'Claude 已接手', '已接手'], [{ stages: [], raw: '原文', waits: [{ text: '登录' }] }, '在等你', '在等你'],
+  ] as const)('清单和标签按进度文档写（%#）', (progress, line, tag) => {
+    const item = going(progress as Partial<ProjectProgress>)
+    put(item)
+    expect(lineOf(item)).toBe(line)
+    expect(screen.getByText(tag, { selector: '[data-s]' })).toBeTruthy()
+  })
+
+  it('页面顶上是项目自己的阶段；没有在等他、没有没了结的，那两段都不出现', () => {
+    put(going({}))
+    expect(screen.getAllByRole('status')[0]!.textContent).toContain('第 2 阶段，共 3 个')
+    const list = within(screen.getByRole('list', { name: t('dispatch.committee.go.label') })).getAllByRole('listitem')
+    expect(list.map(item => [item.textContent, item.dataset.state, item.getAttribute('aria-current')])).toEqual([['能搜到', 'done', null], ['能下单', 'doing', 'step'], ['能发货', 'todo', null]])
+    expect(text()).not.toMatch(/等你|没了结的|天没有动静|整理成下面的格式/u)
+    expect(button('dispatch.committee.handoff.open')).not.toBeNull()
+    put(going({ quiet: 3 }))
+    expect(text()).toContain('3 天没有动静了。')
+    // 文件夹没了、退回去改的，不再说做到哪里。
+    put({ ...going({}), folderGone: true })
+    expect(text()).toContain(t('dispatch.committee.handoff.gone'))
+    expect(lineOf({ ...going({}), folderGone: true })).toBe(t('dispatch.committee.handoff.gone'))
+  })
+
+  it('在等他的写在最上面：等验收带几条验证了，要他动手的写清哪件、等了几天', () => {
+    put(going({ stages: [steps('已验收')[0]!, { n: 2, title: '能下单', state: '等验收', checks: { passed: 5, open: 2, dropped: 0 } }], waits: [{ text: '选颜色' }] }))
+    expect(screen.getAllByRole('status')[1]!.textContent).toBe('第 2 阶段做完了，等你验收7 条验收标准，5 条已验证，2 条没验证。' + t('dispatch.committee.go.checkNote') + '选颜色')
+    put(going({ waits: [{ text: '登录后台', since: day(2) }] }))
+    expect(screen.getAllByRole('status')[1]!.textContent).toMatch(/^在等你：登录后台从.+等到现在，2 天了。办好以后/u)
+    put(going({ waits: [{ text: '登录后台' }, { text: '选颜色', since: day(0) }] }))
+    expect(within(screen.getAllByRole('status')[1]!).getAllByRole('listitem').map(item => item.textContent)).toEqual(['登录后台', '选颜色'])
+    expect(screen.getAllByRole('status')[1]!.textContent).toContain('有 2 件事在等你')
+  })
+
+  it('没了结的逐件列出：哪个阶段留下的、打算什么时候补', () => {
+    put(going({ left: [{ text: '手机上没试过', from: 1, plan: '第 2 阶段一起试' }, { text: '等回信' }] }))
+    const list = within(screen.getByRole('heading', { name: '还没了结的 2 件事' }).parentElement!).getAllByRole('listitem')
+    expect(list.map(item => item.textContent)).toEqual(['手机上没试过第 1 阶段留下的第 2 阶段一起试', '等回信'])
+  })
+
+  it('旧格式的给一段话去补；认不出阶段的再给原文，不猜', async () => {
+    put(started({ handoff: { openedAt: at + 1, session: '会话' } }, { progress: { stages: steps('进行中') } }))
+    expect(text()).toContain(t('dispatch.committee.go.old'))
+    expect(document.querySelector('blockquote')!.textContent).toBe(formatText)
+    await fireAndSettle(button('dispatch.committee.handoff.copyUpdated')!)
+    expect(writeText).toHaveBeenLastCalledWith(formatText)
+    expect(screen.getByText(t('dispatch.committee.handoff.copied'))).toBeTruthy()
+    expect(bridge.told).not.toHaveBeenCalled()
+    put(started({ handoff: { openedAt: at + 1, session: '会话' } }, { progress: { stages: [], raw: '自己写的进度' } }))
+    for (const words of [t('dispatch.committee.handoff.taken'), t('dispatch.committee.go.unread'), '自己写的进度']) expect(text()).toContain(words)
+    // 立项书刚改过、要先告诉 Claude 的，一次只给一段话。
+    put(started({ docsAt: at + 5, handoff: { openedAt: at + 1, session: '会话' } }, { progress: { stages: steps('进行中') } }))
+    expect(document.querySelectorAll('blockquote')).toHaveLength(1)
+    expect(text()).not.toContain(t('dispatch.committee.go.old'))
+  })
+
+  it('草稿还没发出去的，进度文档没动过就仍按等着发送算', () => {
+    const item = going({ stages: steps('未开始', '未开始') }, { handoff: { openedAt: at + 1 } })
+    put(item)
+    expect(lineOf(item)).toBe(t('dispatch.committee.rowSent'))
+    expect(text()).toContain(t('dispatch.committee.handoff.sentNote'))
   })
 
   it('打不开 Claude：给出开场白，能复制，也能打开文件夹', async () => {
