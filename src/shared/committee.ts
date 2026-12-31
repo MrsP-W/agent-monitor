@@ -496,6 +496,8 @@ export const docsNewer = ({ docsAt, handoff }: NonNullable<CommitteeCase['approv
   handoff !== undefined && docsAt !== undefined && docsAt > Math.max(handoff.openedAt, handoff.toldAt ?? 0)
 /** 开工以后找不到原来的会话，重新开一个时用这段。 */
 export const resumeText = (name: string) => `接着做「${name}」。请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.progress}，告诉我做到哪里、还有什么没了结、有什么在等我，等我确认再继续。`
+/** 他点了「办好了」：复制给他，粘贴到这个项目的 Claude 会话里发。Claude 只认新会话带着的话，打开原来的会话带不进去。 */
+export const doneText = (item: string) => `「${waits}」里的这一件办好了，请接着做，并更新「${handoffFiles.progress}」：\n${item}`
 /** AGENTS.md 写好以后又改过的，监控台不动那份文件，由他发这段话让 Claude 换上线办法。填进 Claude 新会话的开场白；自动打开不了时，他复制过去用的也是这一段。updated 是交给过 Claude 以后又改了文档。 */
 export const openingText = ({ name, release, kept }: Pick<NonNullable<CommitteeCase['approved']>, 'name' | 'release' | 'kept'>, updated = false) => (updated
   ? `「${name}」的项目文档更新了。请重新读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，先告诉我有哪些变化、会影响哪些已经做的事，等我确认再继续。`

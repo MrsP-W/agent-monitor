@@ -332,7 +332,10 @@
 /* 停下来等他的事：和提醒同一种底色，别的框不用这个颜色。 */
 .await { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--s-ink); background: color-mix(in srgb, var(--amber) 15%, var(--raised)); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; text-wrap: pretty; }
 .await p { max-width: 52em; color: var(--muted); }
-.await ul { display: grid; gap: 4px; max-width: 52em; margin: 0; padding-left: 20px; list-style: square; }
+.await ul { display: grid; gap: 6px; max-width: 60em; margin: 0; padding: 0; list-style: none; }
+/* 按钮靠右对齐成一列；字多的在左边折行，按钮不跟着跑。 */
+.await li { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: start; gap: 4px 16px; padding-left: 20px; position: relative; }
+.await li::before { content: ''; position: absolute; top: 9px; left: 6px; width: 5px; height: 5px; background: currentColor; }
 .await small { margin-left: 10px; color: var(--muted); font-size: 13px; }
 /* 没了结的事：左边是哪件、哪个阶段留下的，右边是打算什么时候补。窄了右边排到下面。 */
 .left { margin: 0; padding: 0; list-style: none; }

@@ -1,7 +1,7 @@
 import { posts } from '../../shared/room-posts.ts'
 import { forwardRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
-import { botModels, currentStage, daysSince, formatText, invalidReview, projectRole, botAccess, botBlocks, buildSteps, modelText, canAddNote, canGoWithout, clashes, committeeAgents, docsNewer, releaseLine, costText, handoffFiles, maxBots, maxName, maxNote, maxNotes, maxResearch, milestoneDate, onlyMerge, nameProblem, openingText, progressSections, projectBots, projectWait, releases, underway, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ProjectProgress, type ProjectStage, type Proposal, type Release, type Trial } from '../../shared/committee.ts'
+import { botModels, currentStage, daysSince, doneText, formatText, invalidReview, projectRole, botAccess, botBlocks, buildSteps, modelText, canAddNote, canGoWithout, clashes, committeeAgents, docsNewer, releaseLine, costText, handoffFiles, maxBots, maxName, maxNote, maxNotes, maxResearch, milestoneDate, onlyMerge, nameProblem, openingText, progressSections, projectBots, projectWait, releases, underway, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ProjectProgress, type ProjectStage, type Proposal, type Release, type Trial } from '../../shared/committee.ts'
 import { openingSentence } from '../../shared/sentence.ts'
 import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type GroupFile } from '../../shared/dispatch.ts'
 import { IconCheckOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconMicrophoneOutlineMedium, IconPanelLeftOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
@@ -1127,22 +1127,26 @@ function Stages({ progress, t }: { progress: ProjectProgress; t: WorkbenchText }
     return <li key={index} data-state={state} aria-current={stage === current ? 'step' : undefined}><Mark state={state} />{stage.title}</li> })}</ol>
 }
 /** 停下来等他的事：做完一个阶段等验收，或者要他动手。 */
-function Await({ progress, now, t }: { progress: ProjectProgress; now: number; t: WorkbenchText }) {
+function Await({ progress, now, busy, copied, onDone, t }: { progress: ProjectProgress; now: number; busy: boolean
+  /** 点过「办好了」以后，要回的话复制成了没有。 */
+  copied: boolean | undefined; onDone: (text: string) => void; t: WorkbenchText }) {
   const wait = projectWait(progress)
   if (!wait) return null
   const since = (day: string | undefined) => { const days = daysSince(day, now); return days > 0 && t('dispatch.committee.go.since', { date: dateText(now, -days, t), days }) }
-  const list = (items: NonNullable<ProjectProgress['waits']>) => <ul>{items.map(({ text, since: day }, index) => <li key={index}>{text}{since(day) && <small>{since(day)}</small>}</li>)}</ul>
+  const ok = (text: string) => <button type="button" className={css.btn} disabled={busy} aria-label={t('dispatch.committee.go.okLabel', { text })} onClick={() => onDone(text)}>{t('dispatch.committee.go.ok')}</button>
+  const list = (items: readonly { text: string; since?: string; check?: true }[]) => <ul>{items.map(({ text, since: day, check }, index) => <li key={index}><span>{text}{since(day) && <small>{since(day)}</small>}</span>{!check && ok(text)}</li>)}</ul>
+  const note = <span role="status">{t(copied === undefined ? 'dispatch.committee.go.awaitNote' : copied ? 'dispatch.committee.go.okCopied' : 'dispatch.committee.go.okFailed')}</span>
   if ('stage' in wait) {
     const { n, checks } = wait.stage
-    const also = [...progress.stages.flatMap(stage => stage.state === '等验收' && stage !== wait.stage ? [{ text: t('dispatch.committee.go.check', { n: stage.n }), ...(stage.done && { since: stage.done }) }] : []), ...progress.waits ?? []]
-    return <section className={own.await} role="status"><b>{t('dispatch.committee.go.check', { n })}</b>
+    const also = [...progress.stages.flatMap(stage => stage.state === '等验收' && stage !== wait.stage ? [{ check: true as const, text: t('dispatch.committee.go.check', { n: stage.n }), ...(stage.done && { since: stage.done }) }] : []), ...progress.waits ?? []]
+    return <section className={own.await}><b role="status">{t('dispatch.committee.go.check', { n })}</b>
       <p>{since(wait.stage.done)}{checks && t('dispatch.committee.go.checks', { total: checks.passed + checks.open + checks.dropped, parts: (['passed', 'open', 'dropped'] as const).flatMap(kind => checks[kind] ? [t(`dispatch.committee.go.checks.${kind}`, { n: checks[kind] })] : []).join('，') })}{t('dispatch.committee.go.checkNote')}</p>
-      {also.length > 0 && <><p>{t('dispatch.committee.go.also')}</p>{list(also)}</>}</section>
+      {also.length > 0 && <><p>{t('dispatch.committee.go.also')}</p>{list(also)}{progress.waits?.length ? <p>{note}</p> : null}</>}</section>
   }
   const [first] = wait.items, many = wait.items.length > 1
-  return <section className={own.await} role="status"><b>{many ? t('dispatch.committee.go.awaitMany', { n: wait.items.length }) : t('dispatch.committee.go.await', { text: first!.text })}</b>
+  return <section className={own.await}><b role="status">{many ? t('dispatch.committee.go.awaitMany', { n: wait.items.length }) : t('dispatch.committee.go.await', { text: first!.text })}</b>
     {many && list(wait.items)}
-    <p>{!many && since(first!.since)}{t('dispatch.committee.go.awaitNote')}</p></section>
+    <p>{!many && since(first!.since)}{note}</p>{!many && <div>{ok(first!.text)}</div>}</section>
 }
 /** 没了结的事：一直列到做完，或者他说不做了。 */
 function Left({ left, t }: { left: NonNullable<ProjectProgress['left']>; t: WorkbenchText }) {
@@ -1161,7 +1165,10 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
   // 项目进度读得出来的，页面顶上换成项目自己的阶段。老格式的文档请 Claude 补上那两栏。
   const progress = progressOf(item), begun = progress && progress.stages.length > 0
   const missing = progress && Object.entries(progressSections).flatMap(([key, title]) => progress[key as keyof typeof progressSections] ? [] : [`「${title}」`]).join('和')
-  const [sent, setSent] = useState<boolean>()
+  const [sent, setSent] = useState<boolean>(), [replied, setReplied] = useState<boolean>()
+  // 在等他的事变了，说明 Claude 已经收到，「已经复制好」那句就过时了。
+  const waits = JSON.stringify(item.progress?.waits)
+  useEffect(() => setReplied(undefined), [waits])
   const open = async () => {
     setOpening(true); setFailed(undefined); setCopied(undefined)
     const result = await bridge.handoff(id).catch(() => 'failed' as const)
@@ -1169,6 +1176,7 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
     setOpening(false)
     if (result === 'failed') setFailed('open')
   }
+  const done = async (item: string) => { const ok = await writeClipboard(doneText(item)); if (!alive.current) return; setReplied(ok); await open() }
   const folder = async () => { setFailed(undefined); if (!await bridge.openFolder(id).catch(() => false) && alive.current) setFailed('folder') }
   const copy = async () => { const ok = await writeClipboard(text); if (alive.current) setCopied(ok); if (ok && tell) await bridge.told(id).catch(() => false) }
   const staff = async (...[kind, change]: Parameters<ChangeBot>) => {
@@ -1187,7 +1195,7 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
     {begun ? <Lead item={item} at="handoff" title={stageText(progress, currentStage(progress), t)} steps={<Stages progress={progress} t={t} />}
       now={now} t={t} />
       : <Lead item={item} at="handoff" title={t(`dispatch.committee.handoff.${state}`)} note={t(`dispatch.committee.handoff.${state}Note`)} now={now} t={t} />}
-    {progress && <Await progress={progress} now={now} t={t} />}
+    {progress && <Await progress={progress} now={now} busy={opening} copied={replied} onDone={text => void done(text)} t={t} />}
     <div className={own.actions}>
       <button type="button" className={css.btn} data-solid="" disabled={opening} onClick={() => void open()}>{t(({ ready: 'dispatch.committee.handoff.go', sent: 'dispatch.committee.handoff.again', taken: 'dispatch.committee.handoff.open' } as const)[state])}</button>
       <button type="button" className={css.btn} onClick={() => void folder()}>{t('dispatch.committee.handoff.folder')}</button>

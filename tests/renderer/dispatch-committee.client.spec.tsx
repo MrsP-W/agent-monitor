@@ -5,7 +5,7 @@ import { caseLine, openCase, resetCommitteeMemory } from '../../src/renderer/wor
 import { MarkdownDelegateProvider } from '../../src/renderer/primitives/markdown/MarkdownDelegate.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
 import type { WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
-import { canAddNote, formatText, handoffFiles, maxNote, maxNotes, maxResearch, openingText, releaseLine, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ProjectProgress, type ProjectStage, type ResearchWhy } from '../../src/shared/committee.ts'
+import { canAddNote, doneText, formatText, handoffFiles, maxNote, maxNotes, maxResearch, openingText, releaseLine, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ProjectProgress, type ProjectStage, type ResearchWhy } from '../../src/shared/committee.ts'
 import type { DispatchBridge } from '../../src/shared/dispatch.ts'
 import { Committee } from './committee-page.tsx'
 import { notesDisk, quits } from './notes-disk.ts'
@@ -888,17 +888,38 @@ describe('交给 Claude', () => {
     expect(lineOf({ ...going({}), folderGone: true })).toBe(t('dispatch.committee.handoff.gone'))
   })
 
+  const waitBox = () => screen.getAllByRole('status')[1]!.closest('section')!
   it('在等他的写在最上面：等验收带几条验证了，要他动手的写清哪件、等了几天', () => {
     put(going({ stages: [steps('已验收')[0]!, { n: 2, title: '能下单', state: '等验收', done: day(3), checks: { passed: 5, open: 2, dropped: 0 } }], waits: [{ text: '选颜色', since: day(1) }] }))
-    expect(screen.getAllByRole('status')[1]!.textContent!.replace(/从[^，]+等到现在/gu, '从那天等到现在')).toBe('第 2 阶段做完了，等你验收从那天等到现在，3 天了。7 条验收标准，5 条已验证，2 条没验证。' + t('dispatch.committee.go.checkNote') + t('dispatch.committee.go.also') + '选颜色从那天等到现在，1 天了。')
+    expect(waitBox().textContent!.replace(/从[^，]+等到现在/gu, '从那天等到现在')).toBe('第 2 阶段做完了，等你验收从那天等到现在，3 天了。7 条验收标准，5 条已验证，2 条没验证。' + t('dispatch.committee.go.checkNote') + t('dispatch.committee.go.also') + '选颜色从那天等到现在，1 天了。' + t('dispatch.committee.go.ok') + t('dispatch.committee.go.awaitNote'))
     // 两个阶段都做完了的，另一个也写出来。
     put(going({ stages: steps('等验收', '等验收') }))
-    expect(screen.getAllByRole('status')[1]!.textContent).toContain(t('dispatch.committee.go.also') + t('dispatch.committee.go.check', { n: 2 }))
+    expect(waitBox().textContent).toContain(t('dispatch.committee.go.also') + t('dispatch.committee.go.check', { n: 2 }))
     put(going({ waits: [{ text: '登录后台', since: day(2) }] }))
-    expect(screen.getAllByRole('status')[1]!.textContent).toMatch(/^在等你：登录后台从.+等到现在，2 天了。办好以后/u)
+    expect(waitBox().textContent).toMatch(/^在等你：登录后台从.+等到现在，2 天了。办好一件/u)
     put(going({ waits: [{ text: '登录后台' }, { text: '选颜色', since: day(0) }] }))
-    expect(within(screen.getAllByRole('status')[1]!).getAllByRole('listitem').map(item => item.textContent)).toEqual(['登录后台', '选颜色'])
-    expect(screen.getAllByRole('status')[1]!.textContent).toContain('有 2 件事在等你')
+    expect(within(waitBox()).getAllByRole('listitem').map(item => item.firstElementChild!.textContent)).toEqual(['登录后台', '选颜色'])
+    expect(waitBox().textContent).toContain('有 2 件事在等你')
+  })
+
+  it('「办好了」：先复制要回的话，再打开 Claude 的会话；没复制成就说清楚，照样打开', async () => {
+    const press = (text: string) => settling(async () => { fireEvent.click(screen.getByRole('button', { name: t('dispatch.committee.go.okLabel', { text }) })) })
+    const two = going({ waits: [{ text: '登录后台' }, { text: '选颜色' }] }), page = put(two)
+    await press('选颜色')
+    expect(writeText).toHaveBeenLastCalledWith(doneText('选颜色'))
+    expect(doneText('选颜色')).toMatch(/「在等用户」.+「项目进度\.md」：\n选颜色$/u)
+    expect(bridge.handoff).toHaveBeenCalledExactlyOnceWith(two.id)
+    expect(writeText.mock.invocationCallOrder[0]!).toBeLessThan(bridge.handoff.mock.invocationCallOrder[0]!)
+    expect(waitBox().textContent).toContain(t('dispatch.committee.go.okCopied'))
+    page.unmount()
+    writeText.mockRejectedValueOnce(new Error('不让复制'))
+    put(going({ waits: [{ text: '登录后台' }] }))
+    await press('登录后台')
+    expect(waitBox().textContent).toContain(t('dispatch.committee.go.okFailed'))
+    expect(bridge.handoff).toHaveBeenCalledTimes(2)
+    // 等验收的要先看结果再说通过，不给「办好了」；一起等着的那几件照样有。
+    put(going({ stages: steps('等验收', '等验收'), waits: [{ text: '选颜色' }] }))
+    expect(within(waitBox()).getAllByRole('button').map(one => one.getAttribute('aria-label'))).toEqual([t('dispatch.committee.go.okLabel', { text: '选颜色' })])
   })
 
   it('没了结的逐件列出：哪个阶段留下的、打算什么时候补', () => {
