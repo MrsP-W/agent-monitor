@@ -70,7 +70,8 @@ const selectTerminal = `on run argv
   error "Terminal tab missing"
 end run`
 
-async function openTerminal(pid: number, run: Run, current: () => boolean) {
+/** 除了系统自带的终端，别的只能把应用调到前面，认不出是哪个标签页。exact 时遇到这种就不调，回 'tab'。 */
+async function openTerminal(pid: number, run: Run, current: () => boolean, exact: boolean) {
   const tty = terminalDevice((await run('/bin/ps', ['-p', String(pid), '-o', 'tty='])).stdout.trim())
   if (!tty) return false
   const visited = new Set<number>()
@@ -88,6 +89,7 @@ async function openTerminal(pid: number, run: Run, current: () => boolean) {
   }
   if (!current() || !owner || parent > 1) return false
   if (owner === '/System/Applications/Utilities/Terminal.app') await run('/usr/bin/osascript', ['-e', selectTerminal, tty])
+  else if (exact) return 'tab'
   else await run('/usr/bin/open', ['-a', owner])
   return true
 }
@@ -100,6 +102,8 @@ type Host = {
   headers?: CodexHeaderIndex
   home?: string
   run?: Run
+  /** 打开后他会直接粘贴、发送：认不准是哪个标签页的，就不打开。 */
+  exact?: boolean
 }
 export function sessionOpener(host: Host): OpenSession {
   const headers = host.headers ?? new CodexHeaderIndex()
@@ -121,7 +125,10 @@ export function sessionOpener(host: Host): OpenSession {
       const workers = (await host.processes().catch(() => null))?.[file.product] ?? []
       for (const worker of workers) {
         if (!current() || !worker.terminal || worker.sessionId !== sessionId) continue
-        try { if (await openTerminal(worker.pid, run, current)) return { ok: true } }
+        try {
+          const opened = await openTerminal(worker.pid, run, current, host.exact === true)
+          if (opened) return opened === 'tab' ? { ok: false, reason: 'terminal-tab' } : { ok: true }
+        }
         catch { /* The process or its tab may have exited during the probe. */ }
       }
       if (!current()) return { ok: false, reason: 'missing-session' }

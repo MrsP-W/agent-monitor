@@ -461,8 +461,8 @@ export interface CommitteeBridge {
   /** 文档写好以后换某个岗位的助手或模型：更新「员工配置.md」并提交。edited 是他自己改过这份文档，没有覆盖。 */
   setProjectBot(id: string, kind: BotKind, choice: BotChoice): Promise<'ok' | 'edited' | 'failed'>
   /** 交给 Claude：这个文件夹已有 Claude 会话就打开它（existing），没有就打开填好开场白的新会话草稿（opened），由他自己点发送。 */
-  /** done 是他办好的那件在等他的事（waitText 的写法）：要新开会话时，把回话一起填好。 */
-  handoff(id: string, done?: string): Promise<'opened' | 'existing' | 'failed'>
+  /** done 是他办好的那件在等他的事（waitText 的写法）：要新开会话时，把回话一起填好；会话开在终端里、认不准是哪个标签页时不打开，回 'tab'。 */
+  handoff(id: string, done?: string): Promise<'opened' | 'existing' | 'tab' | 'failed'>
   /** 他复制走了「文档更新了」那段话，不再提醒。 */
   told(id: string): Promise<boolean>
   /** 在访达里打开项目文件夹。 */

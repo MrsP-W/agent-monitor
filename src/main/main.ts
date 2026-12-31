@@ -181,7 +181,10 @@ const committee = new Committee({
     const match = await sessions.projectSession(dir, refresh, since)
     if (!match) return
     const { id, file } = match
-    return { id, open: async () => (await sessionOpener({ ...sessionHost, lookup: key => key === id ? file : undefined })(id)).ok }
+    return { id, open: async exact => {
+      const result = await sessionOpener({ ...sessionHost, lookup: key => key === id ? file : undefined, exact })(id)
+      return result.ok || result.reason === 'terminal-tab' && 'tab'
+    } }
   },
   openExternal: url => shell.openExternal(url),
   openPath: dir => shell.openPath(dir),

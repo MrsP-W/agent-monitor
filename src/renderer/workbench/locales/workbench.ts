@@ -660,6 +660,7 @@ export const zh = {
   'dispatch.committee.go.okLabel': '办好了：{text}',
   'dispatch.committee.go.okCopied': '要回的话已经复制好。在 Claude 里找到「{name}」的会话，粘贴、发送，就能接着做。',
   'dispatch.committee.go.okOpened': '没找到「{name}」原来的会话，新开了一个，要回的话已经填好，看一眼再发送。',
+  'dispatch.committee.go.okTab': '要回的话已经复制好。「{name}」的会话开在终端里，没法直接跳过去：先自己找到它的标签页，再粘贴、发送。',
   'dispatch.committee.go.okFailed': '没复制成，还没打开 Claude。再点一次「办好了」，或者点「在 Claude 里打开」，自己说一声哪件办好了。',
   'dispatch.committee.go.left': '还没了结的 {n} 件事',
   'dispatch.committee.go.from': '第 {n} 阶段留下的',

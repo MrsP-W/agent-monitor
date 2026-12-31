@@ -1178,7 +1178,7 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
     if (!alive.current) return
     const result = await (item === undefined ? bridge.handoff(id) : bridge.handoff(id, item)).catch(() => 'failed' as const)
     if (!alive.current) return
-    if (item !== undefined && result !== 'failed') setReply(t(result === 'opened' ? 'dispatch.committee.go.okOpened' : 'dispatch.committee.go.okCopied', { name }))
+    if (item !== undefined && result !== 'failed') setReply(t(({ opened: 'dispatch.committee.go.okOpened', existing: 'dispatch.committee.go.okCopied', tab: 'dispatch.committee.go.okTab' } as const)[result], { name }))
     setOpening(false)
     if (result === 'failed') setFailed('open')
   }

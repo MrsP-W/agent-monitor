@@ -1405,7 +1405,7 @@ it('开工后停下来等他的，文档里一写就进名单、一直留着、�
 })
 
 it('草稿发到了别处、认不出会话，进度文档却动过：重新打开时接着做，不从第一阶段说起', async () => {
-  const { c, id, name, dir, wait, openExternal } = await building(), file = join(dir, '项目进度.md')
+  const { c, id, name, dir, wait, openExternal, findSession } = await building(), file = join(dir, '项目进度.md')
   const sent = () => decodeURIComponent(String(openExternal.mock.lastCall![0]).split('&q=')[1]!)
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
   await wait(id, 'started')
@@ -1426,6 +1426,12 @@ it('草稿发到了别处、认不出会话，进度文档却动过：重新打�
   expect(await c.handoff(id, '2026-01-31 起：登录后台')).toBe('opened')
   expect(sent()).toBe(resumeDoneText(name, '2026-01-31 起：登录后台'))
   expect(sent()).not.toContain('等我确认再继续')
+  // 有原来的会话：他要去粘贴的，只许打开认得准的；平时照旧。
+  const open = vi.fn(async (exact: boolean) => exact ? 'tab' as const : true)
+  findSession.mockResolvedValue({ id: 'claude:项目会话', at: 0, open })
+  expect(await c.handoff(id, '2026-01-31 起：登录后台')).toBe('tab')
+  expect(await c.handoff(id)).toBe('existing')
+  expect(open.mock.calls).toEqual([[true], [false]])
 })
 
 it('交接按目录查主会话，两次同时打开只处理一次，草稿等到会话出现才算接手，退回再批准保留交接', async () => {
