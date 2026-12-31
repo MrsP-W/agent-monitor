@@ -25,6 +25,7 @@ const nextLine = String.raw`(?:[:：][*_ \t]*\r?\n(?:[ \t]*${'`'}{3}\w*\r?\n)?[ 
 /** 值是一串英文数字符号。「8-20 位」「6 个字符」这类说的是要求，不是值；加密办法的名字也不是。 */
 const secret = String.raw`(?!\d+(?:[ \t]*[-~][ \t]*\d+)?[ \t]*[位个字次条天小分秒])(?!(?:sha|aes|md5|rsa|hmac|pbkdf|bcrypt|argon|scrypt)[\w-]*)[a-z\d!@#$%^&*_+~](?:(?!${'`'})[\x21\x23-\x26\x28-\x7b\x7d\x7e]){2,}`
 const chinese = String.raw`(?:密码|口令|密钥|私钥|令牌|授权码|访问码|验证码)`
+const remark = String.raw`[ \t]?[（(\[【](?:\[已隐藏\]|[^（）()\[\]【】\n]){1,30}[）)\]】]`
 const opening = String.raw`["'${'`'}“‘「『《]`
 /** 中文写的值：到标点、空格或行尾为止。写着要求、状态和界面的说明不算。 */
 const hanWord = String.raw`(?![否不空错对什怎哪何谁你我他她用由从在有没跟和同这那给放存写另先后上下见已未无太很可需要]|[\p{Script=Han}]{0,24}(?:加密|哈希|明文|密文|隐藏|显示|可见|必填|选填|可选|必须|必要|至少|最多|不少于|不超过|自动|手动|随机|输入|点击|点一下|字符|数字|字母|[一二两三四五六七八九十]位|验证|登录|注册|找回|忘记|按钮|用户|默认|统一|单独|强度|长度|规则|过期|有效))[\p{Script=Han}][\p{Script=Han}\w!@#$%^&*+-]{1,29}(?=$|[\s。，,；;！!？?、）)(（」』》”’"'${'`'}|])`
@@ -42,6 +43,9 @@ const values = [
   // 密码 abc123：没写「是」，值里要有数字或符号才算。
   new RegExp(String.raw`(${named}${joint}{0,12}${nextLine}${opening}?)(?=[\x21-\x7e]*[\d!@#$%^&*+~])${secret}`, 'giu'),
   new RegExp(String.raw`((?<![a-z\d])(?:token|secret|key|pwd)(?![a-z\d_])${joint}{1,12}${opening}?)(?=[\x21-\x7e]*\d)(?=[\x21-\x7e]*[a-z])(?=[\x21-\x7e]{8})${secret}`, 'giu'),
+  // 名字后面带括号说明的：密钥（临时）：abc、密码（新的）是 abc123。
+  new RegExp(String.raw`(${named}${remark}[ \t*]{0,4}[:：=]${joint}{0,12}${opening}?)(?:${hanValue}|${notValue}${lead}${secret})`, 'giu'),
+  new RegExp(String.raw`(${named}${remark}${joint}{0,12}${nextLine}${opening}?)(?=[\x21-\x7e]*[\d!@#$%^&*+~])${secret}`, 'giu'),
 ]
 /** abc123 是密码。 */
 const before = new RegExp(String.raw`(?=[\x21-\x7e]*\d)${secret}(?=["'${'`'}”’」』]?\s*[当作做是](?:成|为)?[\p{Script=Han}]{0,4}(?:密码|口令|密钥))`, 'giu')
@@ -82,8 +86,11 @@ function hideColumns(text: string) {
   }).join('\n')
 }
 
+/** 整块私钥：没写结尾的，后面那几行编码也算。 */
+const keyBlock = /-----BEGIN (?:[A-Z\d]+ )*KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END (?:[A-Z\d]+ )*KEY(?: BLOCK)?-----|(?:(?:\s|\\[rn]|>)+[A-Za-z\d+/=]{16,})*)/gu
 /** 汇报、派活详情给他看的原文：密码、密钥只遮掉值，前后的话一字不动。只是提到「密码」的不动。 */
-export function hideSecrets(text: string): string {
+export function hideSecrets(source: string): string {
+  const text = source.replace(keyBlock, hidden)
   let out = '', after = 0
   for (const { start, value, end } of credentialRanges(text)) {
     const name = text.slice(start, value), raw = text.slice(value, end), said = raw.split(/[。！？、）」』”]/u)[0]!

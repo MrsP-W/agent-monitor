@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -475,7 +475,16 @@ it.each([false, true])('设置页按安装状态显示来源，只在保存时�
   fireEvent.change(input(), {target: {value: 'synthetic-replacement'}})
   expect(group.queryByRole('alert')).toBeNull()
   await click(group.getByRole('button', {name: '保存'}))
-  await click(await group.findByRole('button', {name: '删除'}))
+  // 删除不和「更换」并排，点开更换才有；还要再确认一次，默认停在「不删」。
+  await waitFor(() => expect(group.getByRole('button', {name: '更换'})).toBeTruthy())
+  expect(group.queryByRole('button', {name: /删除/u})).toBeNull()
+  await click(group.getByRole('button', {name: '更换'}))
+  await click(group.getByRole('button', {name: '删除已存的密钥'}))
+  expect(document.activeElement?.textContent).toBe('不删')
+  await click(group.getByRole('button', {name: '不删'}))
+  expect(group.queryByText(missing)).toBeNull()
+  await click(group.getByRole('button', {name: '删除已存的密钥'}))
+  await click(group.getByRole('button', {name: '删除'}))
   await group.findByText(missing)
   expect(!!group.queryByText(warning)).toBe(installed)
   expect(input().value).toBe('')

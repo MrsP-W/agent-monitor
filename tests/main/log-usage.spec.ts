@@ -86,7 +86,7 @@ it('没有换行的完整末行、毫秒时间戳都计入，缺日期时说明�
   expect(await read()).toMatchObject({ sessions: [{ today: 140 }] })
 })
 
-it('Codex 同一会话的副本和归档只算一次，不同目录分开算，链接和换掉的目录不读', async () => {
+it('Codex 同一会话的副本和归档只算一次，拷进另一个目录也一样，链接和换掉的目录不读', async () => {
   const dir = await realpath(await home()), archived = join(dir, 'archived_sessions'), live = join(dir, 'rollout-甲.jsonl')
   const text = row({ type: 'session_meta', payload: { id: '同一个', cwd: '/work/甲' } }) + codex(Date.now() - 1000, 40, 40)
   const other = join(dir, '别处')
@@ -103,7 +103,7 @@ it('Codex 同一会话的副本和归档只算一次，不同目录分开算，�
   await writeFile(join(archived, 'rollout-甲.jsonl'), text)
   await symlink(join(other, 'archived_sessions', 'rollout-外.jsonl'), join(archived, 'rollout-链接.jsonl'))
   expect((await read()).sessions).toMatchObject([{ week: 40 }])
-  expect((await read([listed, { ...listed, id: 'codex:另一目录', home: other }])).sessions.map(item => item.week)).toEqual([40, 40])
+  expect((await read([listed, { ...listed, id: 'codex:另一目录', home: other }])).sessions.map(item => item.week)).toEqual([40])
   // 搬进归档后，清单里的旧位置读不到，归档里的同一份照算。
   await rm(live)
   expect(await read()).toMatchObject({ sessions: [{ id: 'codex:' + join(archived, 'rollout-甲.jsonl'), week: 40 }], partial: true })
@@ -112,6 +112,29 @@ it('Codex 同一会话的副本和归档只算一次，不同目录分开算，�
   await symlink(join(other, 'archived_sessions'), archived)
   expect((await read([])).sessions).toEqual([])
   expect(await read([], { ...archive, ino: '1' })).toMatchObject({ sessions: [], partial: true })
+})
+
+it('同一会话拷进另一个 Codex 目录后各自接着用：共有的只算一次，新增的都算；会话头只写 session_id 也认得', async () => {
+  const dir = await realpath(await home()), a = join(dir, '甲'), b = join(dir, '乙')
+  const head = row({ type: 'session_meta', payload: { session_id: '同一个', cwd: '/work/甲' } }) + codex(now - 2 * hour, 100, 100)
+  await writeFile(a, head + codex(now - hour, 150, 50))
+  await writeFile(b, head + codex(now - hour + 1, 140, 40))
+  const logs = [{ ...await log('codex', a, 1), home: '/一' }, { ...await log('codex', b, 2), home: '/二' }]
+  const { sessions, partial } = await new LogUsage().read({ logs, now })
+  expect(sessions.map(item => item.week)).toEqual([150, 40])
+  expect(partial).toBe(false)
+})
+
+it('同一会话的一份副本缺了中间几条：按完整的那份算，和先读哪份无关', async () => {
+  const dir = await realpath(await home()), full = join(dir, '全'), part = join(dir, '缺')
+  const head = row({ type: 'session_meta', payload: { id: '同一个', cwd: '/work/甲' } }) + codex(now - 3 * hour, 50, 50)
+  await writeFile(full, head + codex(now - 2 * hour, 100, 50) + codex(now - hour, 150, 50))
+  await writeFile(part, head + codex(now - hour, 150, 50))
+  for (const [first, second] of [[full, part], [part, full]] as const) {
+    const logs = [{ ...await log('codex', first, 1), home: '/一' }, { ...await log('codex', second, 2), home: '/二' }]
+    const { sessions } = await new LogUsage().read({ logs, now })
+    expect(sessions.reduce((sum, item) => sum + item.week, 0)).toBe(150)
+  }
 })
 
 it('归档只看当前主目录，设了别的主目录就不读 ~/.codex 的归档，个别日志不可读时其余照算', async () => {
@@ -140,6 +163,27 @@ it('归档只看当前主目录，设了别的主目录就不读 ~/.codex 的归
   expect(await source.verify()).toBe(true)
   await writeFile(join(old, 'config.toml'), '\n')
   expect(await source.verify()).toBe(false)
+})
+
+it('统计途中关掉一家：正在收集的清单马上停，后面的项目不再看，也不报错', async () => {
+  const dir = await realpath(await home())
+  for (const name of ['甲', '乙', '丙']) {
+    await mkdir(join(dir, '.claude/projects', name), { recursive: true })
+    await writeFile(join(dir, '.claude/projects', name, '一.jsonl'), claude(name, Date.now() - 1000, 10))
+  }
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+  onTestFinished(() => { report.mockRestore() })
+  const monitor = new GenerationMonitor(undefined, {}, dir, undefined, []), reader = new MonitorUsageReader(new URL('../../src/main/monitor-usage-worker.ts', import.meta.url), dir)
+  onTestFinished(async () => { await reader.close(); monitor.close() })
+  const products: ('codex' | 'claude')[] = ['claude']
+  let asked = 0
+  const result = await reader.projects(async current => ({ ...await monitor.usageLogs(products, () => {
+    if (products.length && ++asked === 3) { products.length = 0; reader.resetProjects(false) }
+    return current()
+  }), antigravity: false }))
+  expect(asked).toBe(3)
+  expect(result?.sessions).toEqual([])
+  expect(report).not.toHaveBeenCalled()
 })
 
 it('统计途中撤销目录授权，旧结果作废，等着的请求按新授权重算', async () => {

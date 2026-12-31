@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { DayUsage, ProjectUsage } from '../../shared/project-usage.ts'
 import { IconChevronRightOutlineMedium } from '../primitives/icons/index.tsx'
-import { useForeground } from './foreground.ts'
+import { useForeground, useToday } from './foreground.ts'
 import { agentKey, dispatchSources } from './MonitorSettings.tsx'
 import { tokenCount, usageLocale } from './UsageRail.tsx'
 import type { SessionTitle, WorkbenchText } from './WorkbenchShell.tsx'
@@ -15,36 +15,36 @@ const SESSION_STEP = 10
 const TOP_SESSIONS = 10
 /** 从会话返回时停在原来看的地方。只记看法，不留用量数字，免得授权撤销后还显示旧目录。 */
 let view: { period: UsagePeriod; open?: string | undefined } = { period: 'today' }
-const today = (at: number) => new Date(at).toDateString() === new Date().toDateString()
 
 export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }: {
   read: () => Promise<ProjectUsage | null>; catalog: readonly MonitorSession[]; agents: readonly MonitorAgent[]; t: WorkbenchText
   /** 一起列出的会话各叫什么；同名的带上什么时候开始。 */
   titlesOf: (sessions: readonly MonitorSession[]) => ReadonlyMap<string, SessionTitle>; onOpen: (session: MonitorSession) => void
 }) {
-  const [latest, setUsage] = useState<ProjectUsage>()
+  const [latest, setUsage] = useState<ProjectUsage & { today: number }>()
   const [failed, setFailed] = useState(false)
   const [period, setPeriod] = useState(view.period)
   const [open, setOpen] = useState(view.open)
   const [reloadTurn, setReloadTurn] = useState(0)
   useEffect(() => { view = { period, open } }, [period, open])
-  // 过了零点，昨天的数字不能当今天的看。
-  const usage = latest && today(latest.at) ? latest : undefined
+  // 过了零点或换了时区，昨天的数字不能当今天的看；当场重新统计，窗口不在最前面也一样。
+  const today = useToday(), outdated = latest !== undefined && (latest.today !== today || latest.at < today), usage = outdated ? undefined : latest
   const [limit, setLimit] = useState(SESSION_STEP)
   const foreground = useForeground(), periods = useSlide<HTMLDivElement>('[aria-pressed="true"]')
+  const active = foreground || outdated
   useEffect(() => {
-    if (!foreground) return
+    if (!active) return
     let live = true
     const refresh = () => read().catch(() => null).then(next => {
       if (!live) return
       // 统计不出来可能是目录授权失效，不留旧数字。
-      setUsage(next ?? undefined)
+      setUsage(next ? { ...next, today } : undefined)
       setFailed(!next)
     })
     void refresh()
     const timer = setInterval(refresh, REFRESH_MS)
     return () => { live = false; clearInterval(timer) }
-  }, [read, foreground, agents, reloadTurn])
+  }, [read, active, agents, reloadTurn, today])
   const rows = useMemo(() => usage ? projectRows(usage, catalog, agents, period) : [], [usage, catalog, agents, period])
   const names = useMemo(() => projectNames(rows), [rows])
   const shown = dispatchSources.filter(agent => agents.includes(agent))

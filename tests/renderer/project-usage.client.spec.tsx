@@ -188,6 +188,60 @@ it('过了零点不把昨天的数字当成今天的', async () => {
   expect(page.getByRole('alert').textContent).toBe(t('usage.failed'))
 })
 
+it('窗口在最前面过零点，当场重新统计，不空着等下一分钟；之后还是每分钟一次', async () => {
+  const start = new Date(2026, 11, 16, 23, 59, 5).getTime()
+  vi.setSystemTime(start)
+  const read = vi.fn(async () => ({ at: Date.now(), partial: false, days: week({ claude: 5 }), sessions: [used('甲', 'claude', '/Users/me/甲', 5)] }))
+  const page = render(<ProjectUsagePage read={read} catalog={[]} agents={agents} t={t} titlesOf={titlesOf} onOpen={() => {}} />)
+  await act(async () => { await vi.advanceTimersByTimeAsync(56_000) })
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(page.getAllByRole('listitem')).toHaveLength(1)
+  await act(async () => { await vi.advanceTimersByTimeAsync(59_000) })
+  expect(read).toHaveBeenCalledTimes(2)
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+  expect(read).toHaveBeenCalledTimes(3)
+})
+
+it('换了一天又换了时区：昨天的数不留着，当场重新统计', async () => {
+  const zone = process.env.TZ
+  try {
+    process.env.TZ = 'Asia/Taipei'
+    vi.setSystemTime(Date.parse('2026-12-25T15:55:00Z'))
+    const read = vi.fn(async () => ({ at: Date.now(), partial: false, days: week({ claude: 5 }), sessions: [used('甲', 'claude', '/Users/me/甲', 5)] }))
+    const props = { read, catalog: [], agents, t, titlesOf, onOpen: () => {} }
+    const page = render(<ProjectUsagePage {...props} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(page.getAllByRole('listitem')).toHaveLength(1)
+    process.env.TZ = 'Asia/Tokyo'
+    vi.setSystemTime(Date.parse('2026-12-25T15:55:30Z'))
+    page.rerender(<ProjectUsagePage {...props} />)
+    expect(page.queryAllByRole('listitem')).toHaveLength(0)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(page.getAllByRole('listitem')).toHaveLength(1)
+  } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone }
+})
+
+it('窗口看得见但不在最前面时，过了零点重新统计一次，之后照旧不再读', async () => {
+  const page = document.documentElement.dataset
+  const of = (name: string) => ({ at: Date.now(), partial: false, days: week({ claude: 5 }), sessions: [used(name, 'claude', '/Users/me/' + name, 5)] })
+  const read = vi.fn(async () => of(read.mock.calls.length === 1 ? '甲' : '乙'))
+  page.visible = 'true'
+  try {
+    const view = render(<ProjectUsagePage read={read} catalog={[]} agents={agents} t={t} titlesOf={titlesOf} onOpen={() => {}} />)
+    await act(async () => {})
+    foreground(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(8 * 3_600_000) })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(view.container.textContent).toContain('甲')
+    await act(async () => { await vi.advanceTimersByTimeAsync(3 * 3_600_000) })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(view.container.textContent).toContain('乙')
+    expect(view.container.textContent).not.toContain('甲')
+  } finally { delete page.visible }
+})
+
 it('左边项目多，右边的榜就多列几条，两边差不多高；窄窗口上下排时只列默认条数', async () => {
   let resized = () => {}
   vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { resized = callback } observe() {} disconnect() {} })

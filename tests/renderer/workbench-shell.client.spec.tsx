@@ -980,10 +980,7 @@ describe('WorkbenchShell', () => {
     ] }
     const view = render(<WorkbenchShell t={t} useActivity={selector => selector(idle)} useMonitor={selector => selector(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
     const wave = view.container.querySelector<HTMLElement>('[data-dispatch-wave]')!
-    const wait = wave.querySelector('[data-kind="wait"]')!, error = wave.querySelector('[data-kind="error"]')!
-    expect(wait.textContent).toContain('等你确认计划')
-    expect(wait.textContent).not.toContain('等你批准')
-    expect(wait.textContent).toContain('定方案')
+    const error = wave.querySelector('[data-kind="error"]')!
     expect(error.querySelector('b')!.textContent).toBe('1')
     expect(error.textContent).toContain('项目甲')
     expect(error.textContent).not.toContain('中止的')
@@ -995,6 +992,11 @@ describe('WorkbenchShell', () => {
     expect(sources.getAttribute('title')).toContain('其中 1 个没对上对话记录')
     // 日志没记文件名的步骤只写“查看文件”，时间带秒。
     fireEvent.click(view.getByRole('button', { name: '放大查看' }))
+    // 平时不重复「等你处理」，放大了才写明是哪一件。
+    const wait = view.getByRole('dialog', { name: '调度中心放大视图' }).querySelector('[data-kind="wait"]')!
+    expect(wait.textContent).toContain('等你确认计划')
+    expect(wait.textContent).not.toContain('等你批准')
+    expect(wait.textContent).toContain('定方案')
     const recent = view.getByRole('region', { name: '最近记录' }).textContent!
     expect(recent).toContain('查看文件')
     expect(recent).not.toContain('读取文件')

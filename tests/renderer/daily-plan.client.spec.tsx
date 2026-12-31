@@ -608,3 +608,20 @@ it('安排到点了，例行检查时重新读一次', async () => {
   await act(async () => { await dailyStore(daily).recheck() })
   expect(row('codex').getByRole('button', { name: t('daily.mode.normal') }).getAttribute('aria-pressed')).toBe('true')
 })
+
+it('从菜单栏第一次点开今日分工，还没查到也不落回总览；期间去了别处就不再拉回来', async () => {
+  for (const leave of [false, true]) {
+    cleanup()
+    let focus = (_key: string) => {}, answer = (_need: boolean) => {}
+    const slow = new Promise<boolean>(done => { answer = done })
+    const daily: DailyBridge = { arrange: async () => null, need: () => slow, read: async () => makePlan(), agree: async () => null }
+    const dispatch = { onHearing: () => () => {}, roles: async () => null, committee: { onChange: () => () => {}, read: async () => null },
+      onFocus: (hook: typeof focus) => { focus = hook; return () => {} }, daily } as unknown as DispatchBridge
+    await act(async () => { render(<WorkbenchShell t={t} useActivity={pick => pick({} as never)} useMonitor={pick => pick({ sessions: [], running: 0 } as never)} dispatch={dispatch}
+      sessionOf={() => undefined} SessionProvider={({ children }: { children?: ReactNode }) => <>{children}</>} renderSlot={() => null} />) })
+    await act(async () => { focus('daily') })
+    if (leave) await act(async () => { fireEvent.click(screen.getByRole('button', { name: t('monitor.overview') })) })
+    await act(async () => { answer(true) })
+    expect(document.querySelector('[data-daily-plan]') !== null).toBe(!leave)
+  }
+})

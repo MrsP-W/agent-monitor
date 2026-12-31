@@ -327,7 +327,6 @@ describe('第 1 条与审查 #2：总览「等你」「出错停下」置顶并�
     }
     const view = render(<DispatchWave model={idleModel} night={false} visible foreground ready activity={[]} onSelectNotice={onSelect} />)
     expect(view.container.querySelector('[data-dispatch-urgent]')).toBeNull()
-    expect(view.container.textContent).toContain('等你处理 0')
     expect(view.container.textContent).toContain('出错停下 0')
 
     const alertModel: DispatchModel = {
@@ -343,7 +342,7 @@ describe('第 1 条与审查 #2：总览「等你」「出错停下」置顶并�
         }),
       ],
     }
-    view.rerender(<DispatchWave model={alertModel} night visible foreground ready activity={[]} onSelectNotice={onSelect} />)
+    view.rerender(<DispatchWave model={alertModel} night visible detailed foreground ready activity={[]} onSelectNotice={onSelect} />)
     const urgent = view.container.querySelector('[data-dispatch-urgent]')!
     expect(urgent).toBeTruthy()
     const canvas = view.container.querySelector('canvas')!
@@ -383,12 +382,7 @@ describe('第 1 条与审查 #2：总览「等你」「出错停下」置顶并�
       onFocus: () => () => {},
     }
     const view = render(<WorkbenchShell t={t} useActivity={s => s(idleView)} useMonitor={s => s(monitor)} autoloopBridge={autoloopBridge} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
-    const waitBtn = await waitFor(() => {
-      const btn = view.container.querySelector<HTMLButtonElement>('[data-dispatch-urgent] button[data-kind="wait"]')
-      expect(btn).toBeTruthy()
-      return btn!
-    })
-    expect(waitBtn.textContent).toContain('最早的卡')
+    const waitBtn = await waitFor(() => within(view.getByRole('navigation')).getByRole('button', { name: /^等你处理/u }))
     fireEvent.click(waitBtn)
     await waitFor(() => expect(view.container.textContent).toContain('最早内容'))
   })
@@ -421,9 +415,7 @@ describe('第 1 条与审查 #2：总览「等你」「出错停下」置顶并�
       },
     }
     const view = render(<WorkbenchShell t={t} useActivity={s => s(idleView)} useMonitor={s => s(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
-    const waitBtn = view.container.querySelector<HTMLButtonElement>('[data-dispatch-urgent] button[data-kind="wait"]')!
-    expect(waitBtn.textContent).toContain('等你处理 2')
-    fireEvent.click(waitBtn)
+    fireEvent.click(within(view.getByRole('navigation')).getByRole('button', { name: /^等你处理/u }))
     await waitFor(() => {
       const deck = view.container.querySelector('[data-monitor-region="conversation"]')!
       expect(deck.textContent).toContain('最早题目')
@@ -452,9 +444,7 @@ describe('第 1 条与审查 #2：总览「等你」「出错停下」置顶并�
       },
     }
     const view = render(<WorkbenchShell t={t} useActivity={s => s(idleView)} useMonitor={s => s(monitor)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
-    const waitBtn = view.container.querySelector<HTMLButtonElement>('[data-dispatch-urgent] button[data-kind="wait"]')!
-    expect(waitBtn).toBeTruthy()
-    fireEvent.click(waitBtn)
+    fireEvent.click(within(view.getByRole('navigation')).getByRole('button', { name: /^等你处理/u }))
     await waitFor(() => {
       const focusedCard = view.container.querySelector<HTMLElement>('[data-monitor-region="conversation"] article[data-focused]')
       expect(focusedCard).toBeTruthy()
@@ -587,7 +577,7 @@ describe('第 1 条与审查 #2：总览「等你」「出错停下」置顶并�
     const view = render(<WorkbenchShell t={t} useActivity={s => s(idleView)} useMonitor={s => s(current)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
 
     // 点击顶部「等你」 -> 展开卡片
-    fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-dispatch-urgent] button[data-kind="wait"]')!)
+    fireEvent.click(within(view.getByRole('navigation')).getByRole('button', { name: /^等你处理/u }))
     const collapseBtn = await waitFor(() => {
       const btn = view.container.querySelector<HTMLButtonElement>('[data-monitor-region="conversation"] button[aria-expanded="true"]')
       expect(btn).toBeTruthy()
@@ -604,9 +594,8 @@ describe('第 1 条与审查 #2：总览「等你」「出错停下」置顶并�
     expect(view.container.querySelector('[data-monitor-region="conversation"] button[aria-expanded="true"]')).toBeNull()
     expect(view.container.querySelector('[data-monitor-region="conversation"] button[aria-expanded="false"]')).toBeTruthy()
 
-    // 回到总览再次点「等你」 -> 新的定位请求应重新展开
-    fireEvent.click(view.getByRole('button', { name: zh['monitor.returnAll'] }))
-    fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-dispatch-urgent] button[data-kind="wait"]')!)
+    // 再次点「等你」 -> 新的定位请求应重新展开
+    fireEvent.click(within(view.getByRole('navigation')).getByRole('button', { name: /^等你处理/u }))
     await waitFor(() => {
       expect(view.container.querySelector('[data-monitor-region="conversation"] button[aria-expanded="true"]')).toBeTruthy()
     })
@@ -1256,7 +1245,7 @@ describe('第 7 条与审查 #1、#3：实测裁切、160px 最小高度双提�
     expect(within(list).getByRole('button', { name: '还有 10 个' })).toBeTruthy()
   })
 
-  it('调度中心拖到最小高度 160px（内高 108px）、窄栏且同时有「等你」与「出错停下」时，各部分相加不超 108px 且完整露出双提醒与「还有 N 个」', () => {
+  it('调度中心拖到最小高度 160px（内高 108px）、窄栏且同时有「等你」与「出错停下」时，只提醒出错，各部分相加不超 108px 且完整露出提醒与「还有 N 个」', () => {
     const now = Date.now()
     // 对应 @container (max-height: 180px) 的真实紧凑高度：双提醒堆叠 61px + 边框 1px + 列表内边距 4px + 紧凑按钮 24px = 90px <= 108px
     stubMeasuredLayout({ width: 1100, height: 700, frameWidth: 360, frameHeight: 108, urgentHeight: 61, rowHeight: 44, moreHeight: 24, listPaddingY: 4 })
@@ -1277,7 +1266,7 @@ describe('第 7 条与审查 #1、#3：实测裁切、160px 最小高度双提�
     })} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
     const wave = view.container.querySelector<HTMLElement>('[data-monitor-region="activity"] [data-dispatch-wave]')!
     const urgent = view.container.querySelector('[data-dispatch-urgent]')!
-    expect(urgent.querySelector('button[data-kind="wait"]')).toBeTruthy()
+    expect(urgent.querySelector('button[data-kind="wait"]')).toBeNull()
     expect(urgent.querySelector('button[data-kind="error"]')).toBeTruthy()
     const list = view.container.querySelector<HTMLElement>('[data-monitor-region="activity"] [data-capped]')!
     expect(list.hasAttribute('data-only-more')).toBe(true)
@@ -1348,13 +1337,13 @@ describe('第 7 条与审查 #1、#3：实测裁切、160px 最小高度双提�
     assertWaveBottomFits(wave, 300)
   })
 
-  it('390×275 面板从 1 种提醒变为 2 种提醒后，监听高度变化并立即重算行数', () => {
+  it('390×275 面板冒出「出错停下」后，监听高度变化并立即重算行数', () => {
     const now = Date.now()
-    // 1 种提醒：275 - 32(urgent) - 120(canvas) - 32(foot) = 91 -> available=90 -> 1 行(8+44+30=82 <= 90)
-    // 2 种提醒：275 - 76(urgent) - 120(canvas) - 32(foot) = 47 -> available=46 -> 0 行 + 查看 12 个会话
+    // 没有提醒：275 - 120(canvas) - 32(foot) = 123 -> available=122 -> 1 行(8+44+30=82 <= 122)
+    // 有提醒：275 - 76(urgent) - 120(canvas) - 32(foot) = 47 -> available=46 -> 0 行 + 查看 12 个会话
     const layout = stubMeasuredLayout({
       width: 1100, height: 700, frameWidth: 390, frameHeight: 275,
-      urgentHeight: el => el.querySelectorAll('button[data-kind]').length > 1 ? 76 : 32,
+      urgentHeight: 76,
       footHeight: 32, rowHeight: 44, moreHeight: 30, listPaddingY: 8,
     })
     const stoppedErr = makeSession('err-dyn', now - 10_000, {
@@ -1368,14 +1357,14 @@ describe('第 7 条与审查 #1、#3：实测裁切、160px 最小高度双提�
       decisionMessage: { id: 'm-dyn', role: 'assistant', text: '要继续吗？', at: now - 15_000 },
     })
     const running = Array.from({ length: 12 }, (_, i) => makeSession(`dyn-${i}`, now, { steps: [] }))
-    let snapshot: MonitorSnapshot = { sessions: [stoppedErr, ...running], running: 12 }
+    let snapshot: MonitorSnapshot = { sessions: [waitSess, ...running], running: 12 }
     const view = render(<WorkbenchShell t={t} useActivity={s => s(idleView)} useMonitor={s => s(snapshot)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
 
     let list = view.container.querySelector<HTMLElement>('[data-monitor-region="activity"] [data-capped]')!
     expect(list.querySelectorAll('[data-list-row]')).toHaveLength(1)
     expect(within(list).getByRole('button', { name: '还有 11 个' })).toBeTruthy()
 
-    // 变为两种提醒并触发高度变化通知
+    // 冒出一条出错并触发高度变化通知
     snapshot = { sessions: [stoppedErr, waitSess, ...running], running: 12 }
     view.rerender(<WorkbenchShell t={t} useActivity={s => s(idleView)} useMonitor={s => s(snapshot)} sessionOf={() => undefined} SessionProvider={SessionProvider} renderSlot={renderSlot} />)
     act(() => layout.notifyAll())

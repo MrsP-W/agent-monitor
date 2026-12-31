@@ -14,7 +14,9 @@ type LocalCost = { amount: number; currency: string; kind: 'estimate' } & (
 export interface LocalDailyUsage { dayKey: string; tokens?: number; costUSD?: number }
 /** `incomplete`：用量和金额没算全，只能当下限看：缺派活那份、那份是旧的，或有的日子只有其中一项。 */
 export interface LocalUsage { incomplete?: true; groupedQuotas?: true; creditsRemaining?: number; creditsObservedAt?: number; daily?: LocalDailyUsage[]; tokens?: number; tokenScope?: 'observed' | 'last30days'; tokenObservedAt?: number; todayTokens?: number; todayKey?: string; latestTokenAt?: number; partial?: boolean; observedAt?: number; quotas?: LocalQuota[]; cost?: LocalCost; state?: 'ok' | 'missing' | 'error' }
-export type LocalUsageSnapshot = Partial<Record<'codex' | 'antigravity' | 'claude', LocalUsage>> & { widgetState?: 'pending' | 'not-installed'; widgetUpdatedAt?: number; apiCredits?: ApiCredit[] }
+export type LocalUsageSnapshot = Partial<Record<'codex' | 'antigravity' | 'claude', LocalUsage>> & { widgetState?: 'pending' | 'not-installed'; widgetUpdatedAt?: number; apiCredits?: ApiCredit[];
+  /** 派活的 Codex 用量第一次还没数完，左栏先显示少的那份。 */
+  counting?: true }
 /** Persistent standalone monitor switches. Every switch starts enabled. */
 export type MonitorSwitch = 'error' | 'approval' | 'keepInTray' | 'codex' | 'claude' | 'antigravity'
 export interface ExplainSettings { enabled: boolean; projects: string[]; sensitiveWords: string[]; monthTokens: number; monthLimit: number; month: string }

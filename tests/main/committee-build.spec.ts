@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { buildStep } from '../../src/main/committee-build.ts'
-import type { BuildStep, Proposal } from '../../src/shared/committee.ts'
+import { parseProgress } from '../../src/main/committee-progress.ts'
+import { formatText, progressRules, type BuildStep, type Proposal } from '../../src/shared/committee.ts'
 
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>()
@@ -157,7 +158,7 @@ it.each(['done', 'failed'] as const)('产品说明保留问题、回答、补充
   await run('docs')
   const progress = git('show', 'HEAD:项目进度.md')
   expect(progress).toContain('## 第 1 阶段：样稿')
-  expect(progress).toContain('- 状态：未开始\n- 开始：\n- 做完：\n- 成果：\n- 检查结果：')
+  expect(progress).toContain('- 状态：未开始\n- 开始：\n- 做完：\n- 成果：\n- 检查结果：\n  - 没验证：能打开')
   expect(git('show', 'HEAD:AGENTS.md')).toContain('项目进度.md')
   // 开工后 Claude 记过的进度，重新批准时原样留着，也不当成用户手改的来提示。
   await writeFile(join(item.approved!.dir, '项目进度.md'), '已经记过')
@@ -174,6 +175,19 @@ it.each(['done', 'failed'] as const)('产品说明保留问题、回答、补充
     expect(product).toContain(question)
     expect(git('ls-files', '调研资料.md')).toBe('')
   }
+})
+
+it('新写的进度文档，监控台自己读得出来，规矩也写进项目规则；发给老项目的那段话说的是同一套', async () => {
+  const { item, dir, run } = await project()
+  item.proposal!.milestones = [{ id: 'a', day: 1, title: '能搜到', see: '', pass: ['搜名字能搜到', '没有结果时有提示'] }, { id: 'b', day: 3, title: '能下单', see: '', pass: ['能付钱'] }]
+  await run('folder')
+  await run('docs')
+  expect(parseProgress(await readFile(join(dir, '项目进度.md'), 'utf8'))).toEqual({ waits: [], left: [], stages: [
+    { n: 1, title: '能搜到', state: '未开始', checks: { passed: 0, open: 2, dropped: 0 } }, { n: 2, title: '能下单', state: '未开始', checks: { passed: 0, open: 1, dropped: 0 } }] })
+  const rules = await readFile(join(dir, 'AGENTS.md'), 'utf8')
+  for (const rule of progressRules('用户')) expect(rules).toContain('- ' + rule)
+  for (const rule of progressRules('我')) expect(formatText).toContain('- ' + rule)
+  expect(formatText).not.toContain('用户说')
 })
 
 it('交给 Claude 以后不再替换项目进度，缺了才补；交接前没改过的跟着新计划走', async () => {

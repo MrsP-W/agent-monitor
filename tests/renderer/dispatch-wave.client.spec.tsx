@@ -273,7 +273,7 @@ it('等批准画成琥珀色标注并一直在动，出错画成红色标注；�
   const wave = mountWave(model({
     waiting: [{ session: session('k', 'claude', { title: '绘制月球地图' }), at: T0 - 192_000, label: '等你批准' }],
     errored: [{ session: session('a', 'antigravity', { title: '整理星星图册 #01' }), since: T0 - 480_000 }],
-  }))
+  }), { detailed: true })
   // 没有会话在跑，但有人在等：标记要闪，所以继续出帧。
   expect(wave.host.dataset.moving).toBe('true')
   const texts = wave.context.texts
@@ -410,7 +410,7 @@ it('等待的类型、标题和起始时间取自同一条卡点：最早的是�
   const k1 = session('k1', 'claude', { title: '先问的' }), k2 = session('k2', 'claude', { title: '后批的' })
   const built = model({ sessions: [k1, k2], waiting: [{ session: k2, at: 900, label: '等你批准' }, { session: k1, at: 300, label: '等你选择' }] })
   expect(built.sources[2]!.waiting).toEqual({ count: 2, sessionId: 'k1', title: '先问的', since: 300, label: '等你选择' })
-  const one = mountWave(model({ sessions: [k1], waiting: [{ session: k1, at: T0 - 65_000, label: '等你确认计划' }] }))
+  const one = mountWave(model({ sessions: [k1], waiting: [{ session: k1, at: T0 - 65_000, label: '等你确认计划' }] }), { detailed: true })
   expect(one.context.texts.some(({ text }) => text === '等你确认计划 · 先问的 · 1 分 05 秒')).toBe(true)
   expect(one.host.querySelector('[data-kind="wait"]')!.textContent).toMatch(/\d\d:\d\d 起 · 等你确认计划$/u)
   one.unmount(); cleanup()
@@ -462,6 +462,9 @@ it('没关联到会话的中台请求在“全部”视图里计入“等你”�
   expect(built.unlinked).toEqual({ count: 1, title: '要不要发读书周报', since: T0 - 30_000, label: '等你处理' })
   expect(dispatchSignature(built)).not.toBe(dispatchSignature(model()))
   const wave = mountWave(built)
+  // 平时页面上别处已经写了，这里不重复；放大了才写。
+  expect(wave.host.querySelector('[data-kind="wait"]')).toBeNull()
+  wave.set({ detailed: true })
   const cell = wave.host.querySelector('[data-kind="wait"]')!
   expect(cell.hasAttribute('data-on')).toBe(true)
   expect(cell.querySelector('b')!.textContent).toBe('1')
@@ -493,7 +496,7 @@ it('汇总行等待按最久优先、出错按最新优先，没记时间的排�
   const wave = mountWave(model({
     waiting: [{ session: c, at: T0 - 2000, label: '等你批准' }, { session: k, at: T0 - 3_600_000, label: '等你批准' }, { session: a, at: null, label: '等你回答' }],
     errored: [{ session: c, since: null }, { session: a, since: T0 - 1000 }, { session: k, since: T0 - 500 }],
-  }))
+  }), { detailed: true })
   const wait = wave.host.querySelector('[data-kind="wait"]')!, error = wave.host.querySelector('[data-kind="error"]')!
   expect(wait.querySelector('b')!.textContent).toBe('3')
   expect(wait.textContent).toContain('Claude Code · 等了一小时')

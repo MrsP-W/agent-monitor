@@ -638,6 +638,36 @@ it('恢复停在一半：不备份换到一半的记录，也不接新的恢复�
   expect(halves).toBeGreaterThan(0)
 }, 60_000)
 
+it('旧版恢复到一半断电，升级后重开：不管那一份换没换过去，都按现在的规则停住', async () => {
+  const item = { ...committeeCase('meeting'), stage: 'scoping' }, path = `committee/${item.id}/case.json`
+  await put(path, item)
+  expect(await open().byHand()).toEqual({ state: 'ok' })
+  const id = (await open().list()).items[0]!.id
+  now += day
+  await open().request(id)
+  let total = 0, moved = 0, waiting = 0
+  await trial(async () => { disk.used = 0; await open().beforeStart(); total = disk.used })
+  for (let step = 1; step <= total; step++) await trial(async () => {
+    disk.mode = 'off'; disk.left = step
+    await open().beforeStart().catch(() => {})
+    disk.left = Infinity
+    const file = join(root, 'restore-request.json')
+    if (!existsSync(file)) return
+    const { quiet, ...asked } = JSON.parse(readFileSync(file, 'utf8'))
+    if (!asked.swap) return
+    // 旧版没有这个标记，准备好的那份也没停住。
+    expect(quiet).toBeGreaterThan(0)
+    await fs.writeFile(file, JSON.stringify(asked))
+    const next = join(root, 'backups', 'restoring', 'new', path)
+    if (existsSync(next)) { waiting++; await fs.writeFile(next, JSON.stringify(item)) }
+    else if (existsSync(join(root, path))) { moved++; await put(path, item) }
+    expect((await open().beforeStart()).restore).toMatchObject({ state: 'ok' })
+    expect(read(path), `第 ${step} 步`).toMatchObject({ paused: true, trouble: true })
+  })
+  expect(waiting).toBeGreaterThan(0)
+  expect(moved).toBeGreaterThan(0)
+}, 60_000)
+
 it('磁盘满了：现在的没能先存好就不恢复，记录原样', async () => {
   const id = await saved()
   now += day

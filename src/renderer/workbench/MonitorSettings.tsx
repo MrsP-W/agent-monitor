@@ -9,6 +9,7 @@ import { modelName } from './monitor/dispatch-view.ts'
 import { effortText } from './DispatchRoles.tsx'
 import { sourcesNow, watchSources } from './monitor/sources.ts'
 import { crossfade, useSlide } from '../motion.ts'
+import { isEscape } from './monitor/keys.ts'
 import css from './WorkbenchShell.module.css'
 
 /** 三家助手的顺序。筛选、用量、调度中心、项目用量和设置都按它排，同一屏里不出现两种次序。 */
@@ -244,12 +245,14 @@ function ExplainKeySettings({ t, manage }: { t: WorkbenchText; manage: NonNullab
   const [busy, setBusy] = useState(true)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
+  const [removing, setRemoving] = useState(false)
   const apply = useCallback((result: ExplainKeyResult) => {
     setBusy(false)
     if (!result.ok) { setError(result.reason); return }
     setStatus(result.status)
     setError(undefined)
     setEditing(false)
+    setRemoving(false)
     setDraft('')
   }, [])
   useEffect(() => {
@@ -282,16 +285,20 @@ function ExplainKeySettings({ t, manage }: { t: WorkbenchText; manage: NonNullab
       {status.source === 'own' && <>
         {status.ownSaved && !editing ? <div className={css.settingRow}>
           <span>{t('model.saved')}</span>
-          <span className={css.settingActions}>
-            <button className={css.settingsButton} type="button" disabled={busy} onClick={() => { changeDraft(''); setEditing(true) }}>{t('explain.replaceKey')}</button>
-            <button className={css.settingsButton} type="button" disabled={busy} onClick={() => void update('delete')}>{t('explain.deleteKey')}</button>
-          </span>
+          <button className={css.settingsButton} type="button" disabled={busy} onClick={() => { changeDraft(''); setEditing(true) }}>{t('explain.replaceKey')}</button>
         </div> : <form className={css.settingRow} onSubmit={event => { event.preventDefault(); if (!busy && draft.trim()) void update('save', draft) }}>
           <input className={css.settingsInput} type="password" autoComplete="new-password" spellCheck={false} aria-label={t('explain.keyOption.own')}
             placeholder={t('explain.keyPlaceholder')} value={draft} disabled={busy} onChange={event => changeDraft(event.target.value)} />
           <button className={css.settingsButton} type="submit" disabled={busy || !draft.trim()}>{t('model.save')}</button>
-          {editing && <button className={css.settingsButton} type="button" disabled={busy} onClick={() => { changeDraft(''); setEditing(false) }}>{t('model.cancel')}</button>}
+          {editing && <button className={css.settingsButton} type="button" disabled={busy} onClick={() => { changeDraft(''); setEditing(false); setRemoving(false) }}>{t('model.cancel')}</button>}
         </form>}
+        {status.ownSaved && editing && (removing ? <div className={css.settingRow} role="group" aria-label={t('explain.deleteAsk')} onKeyDown={event => { if (isEscape(event)) setRemoving(false) }}>
+          <span>{t('explain.deleteAsk')}</span>
+          <span className={css.settingActions}>
+            <button className={css.settingsButton} type="button" autoFocus disabled={busy} onClick={() => setRemoving(false)}>{t('explain.deleteNo')}</button>
+            <button className={css.settingsButton} type="button" disabled={busy} onClick={() => void update('delete')}>{t('explain.deleteYes')}</button>
+          </span>
+        </div> : <button className={css.settingsButton} type="button" disabled={busy} onClick={() => setRemoving(true)}>{t('explain.deleteKey')}</button>)}
         <p className={css.settingsNote}>{t('explain.keyStorage')}</p>
       </>}
       <p className={css.settingsNote} role="status">{status.readable ? t(`explain.usingKey.${status.source}`)

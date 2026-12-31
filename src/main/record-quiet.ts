@@ -121,7 +121,7 @@ export async function readIndex(root: string, skipped?: (path: string, error: un
 /** 和 groups.ts 的 log() 同一个读法：读不出来的行跳过。 */
 async function messages(roots: readonly string[], name: string): Promise<GroupMessage[]> {
   for (const root of roots) {
-    const text = await readFile(join(root, 'groups', name), 'utf8').catch(() => undefined)
+    const text = await readFile(join(root, 'groups', name), 'utf8').catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error; return undefined })
     if (text !== undefined) return text.split('\n').flatMap(line => { try { return line ? [JSON.parse(line) as GroupMessage] : [] } catch { return [] } }).sort((a, b) => a.at - b.at)
   }
   return []
@@ -162,7 +162,7 @@ function quietStandards(book: Record<string, Task>, log: GroupMessage[]) {
   }
 }
 
-interface Case { stage: string; research?: unknown; lookup?: unknown; lastAttempt?: number; trusted?: true }
+interface Case { stage: string; auto?: true; resume?: unknown; reviseWaiting?: unknown; questions?: unknown; research?: unknown; lookup?: unknown; lastAttempt?: number; trusted?: true; seats?: unknown; paused?: boolean; trouble?: boolean; revising?: boolean; revision?: string; reviseKept?: string; reviseFailed?: boolean; build?: { broken?: string; done?: number } }
 function quietCase(item: Case) {
   // 取回的对话不能自己去读。让它和中断的评估一样，等他点继续。
   if (item.stage === 'researching') {
@@ -173,12 +173,25 @@ function quietCase(item: Case) {
       item.research.why = 'stopped'
     }
   }
-  // 等额度的那种一恢复就会自己接着开会，改回请他选等不等。其余做到一半的，立项载入时本来就会停下。
-  if (item.stage === 'waiting') {
-    item.stage = 'short'
+  // 旧版没有问题要答时也停在 asking，载入后会自己往下走，先换成现在的写法再停。
+  if (item.stage === 'asking' && Array.isArray(item.questions) && !item.questions.length) item.stage = record(item.research) && item.research.state === 'draft' ? 'confirming' : 'scoping'
+  delete item.auto
+  // 等额度的、做到一半的，载入后都会自己接着做。取回来的是旧进度，都停住，等他点继续。
+  if (item.stage === 'waiting' || item.stage === 'short') {
+    item.stage = Array.isArray(item.seats) && item.seats.length ? 'meeting' : item.resume === 'scoping' ? 'scoping' : 'preparing'
+    delete item.resume
     delete item.lastAttempt
     delete item.trusted
   }
+  if (item.stage === 'preparing' || item.stage === 'scoping' || item.stage === 'meeting') item.paused = item.trouble = true
+  if (item.revising) {
+    delete item.revising
+    delete item.reviseWaiting
+    if (item.revision !== undefined) item.reviseKept = item.revision
+    delete item.revision
+    item.reviseFailed = true
+  }
+  if (item.stage === 'building' && record(item.build) && (!item.build.broken || item.build.broken === 'quit')) item.build.broken = 'other'
 }
 
 /**
@@ -192,22 +205,32 @@ function quietReleases({ releases }: { releases: Record<string, unknown>[] }) {
   Object.assign(last, { state: 'unclear', restored: true })
 }
 
+/** 没有这一份就是 undefined，读不到就报错。 */
+const present = <T>(reading: Promise<T>) => reading.catch((error: NodeJS.ErrnoException) => {
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined
+  throw error
+})
+const names = async (dir: string) => await present(readdir(dir)) ?? []
+
 /**
  * 把从备份取回的记录里会自己动起来的都清掉。root 是还没换上去的那一份，里面有哪几份就清哪几份；
- * live 是现在的数据目录，只取回一份标准时，对话要从那里读。读不出来的原样留着，由各自的功能停用。
+ * live 是现在的数据目录，只取回一份标准时，对话要从那里读。内容坏了的原样留着，由各自的功能停用；
+ * 一时读不到的就中止恢复：当成没有的话，换上去以后又读得到，就会自己开工。
  */
 export async function quietDown(root: string, live: string) {
-  const dir = join(root, 'groups'), index = await readIndex(root)
+  const dir = join(root, 'groups')
+  // 登记读不到时不能悄悄换成备用的那份。
+  for (const name of ['groups.json', 'groups.json.bak']) await present(readFile(join(dir, name)))
+  const index = await readIndex(root)
   const change = async <T>(path: string, valid: (value: unknown) => boolean, edit: (value: T) => void) => {
-    const value = await readRecord(path)
+    const text = await present(readFile(path, 'utf8'))
+    let value: unknown
+    try { value = text === undefined ? undefined : JSON.parse(text) } catch { return }
     if (!valid(value)) return
     edit(value as T)
     await putRecord(path, value)
   }
-  for (const key of await readdir(join(root, 'rooms')).catch(error => {
-    if (error.code === 'ENOENT') return []
-    throw error
-  })) {
+  for (const key of await names(join(root, 'rooms'))) {
     if (!/^[a-f0-9-]{36}$/u.test(key)) continue
     const { data } = await readRoom(join(root, 'rooms'), key)
     await putRecord(join(root, 'rooms', key, 'room.json'), { ...data, restored: true })
@@ -222,14 +245,14 @@ export async function quietDown(root: string, live: string) {
   await change<{ rule: { paused: boolean } }[]>(join(dir, 'automations.json'), value => Array.isArray(value) && value.every(row => record(row) && record(row.rule)), rows => {
     for (const { rule } of rows) rule.paused = true
   })
-  for (const name of await readdir(dir).catch(() => [])) {
+  for (const name of await names(dir)) {
     if (!name.endsWith('.acceptance.json')) continue
     const log = await messages([root, live], name.replace(/\.acceptance\.json$/u, '.jsonl'))
     await change<Record<string, Task>>(join(dir, name), value => record(value) && Object.values(value).every(task => record(task) && Array.isArray(task.items) && task.items.every(record)), book => quietStandards(book, log))
   }
-  for (const name of await readdir(join(root, 'committee')).catch(() => [])) await change<Case>(join(root, 'committee', name, 'case.json'), record, quietCase)
+  for (const name of await names(join(root, 'committee'))) await change<Case>(join(root, 'committee', name, 'case.json'), record, quietCase)
   // 整份恢复不换上线记录，走到这里的都是单独取回的。
-  for (const name of await readdir(join(root, 'projects')).catch(() => [])) {
+  for (const name of await names(join(root, 'projects'))) {
     const path = join(root, 'projects', name, 'releases.json')
     await change<Parameters<typeof quietReleases>[0]>(path, value => record(value) && Array.isArray(value.releases) && value.releases.length > 0 && value.releases.every(record), quietReleases)
   }

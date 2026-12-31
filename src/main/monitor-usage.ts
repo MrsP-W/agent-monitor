@@ -4,7 +4,7 @@ import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import type { AgyUsageReader } from './agy-usage.ts'
 import { readApiCredits } from './api-credits.ts'
-import { addDispatchUsage, type DispatchUsageReader } from './dispatch-usage.ts'
+import { withDispatchUsage, type DispatchUsageReader } from './dispatch-usage.ts'
 import type { LogUsageRequest } from './log-usage.ts'
 import type { ProjectUsage } from '../shared/project-usage.ts'
 import type { LocalDailyUsage, LocalQuota, LocalUsage, LocalUsageSnapshot } from './ipc.ts'
@@ -16,6 +16,10 @@ export const dayKeyOf = (d: Date): string => `${d.getFullYear()}-${String(d.getM
 /** Days kept in a provider's daily series, ending on the local day of the read. */
 export const DAILY_USAGE_DAYS = 30
 
+const isDayKey = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value)
+/** 30 天里最早的那天。 */
+const firstDay = (now: number) => { const day = new Date(now); return dayKeyOf(new Date(day.getFullYear(), day.getMonth(), day.getDate() - (DAILY_USAGE_DAYS - 1))) }
+
 /**
  * Read CodexBar's per-day rows into an ascending series of at most thirty local days ending today.
  * Rows for one day are merged field by field: a tokens-only row and a cost-only row make one day.
@@ -25,14 +29,14 @@ export const DAILY_USAGE_DAYS = 30
 export function parseDailyUsage(input: unknown, now: number): LocalDailyUsage[] {
   if (!Array.isArray(input)) return []
   const today = new Date(now)
-  const first = dayKeyOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (DAILY_USAGE_DAYS - 1)))
+  const first = firstDay(now)
   const last = dayKeyOf(today)
   /** null marks a field whose rows disagree. */
   const days = new Map<string, { tokens?: number | null; costUSD?: number | null }>()
   const merge = (seen: number | null | undefined, value: number) => seen === undefined || seen === value ? value : null
   for (const entry of input) {
     const row = object(entry); const dayKey = row?.dayKey
-    if (!row || typeof dayKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(dayKey) || dayKey < first || dayKey > last) continue
+    if (!row || !isDayKey(dayKey) || dayKey < first || dayKey > last) continue
     const [year = 0, month = 0, day = 0] = dayKey.split('-').map(Number)
     if (dayKeyOf(new Date(year, month - 1, day)) !== dayKey) continue
     const tokens = row.totalTokens; const cost = row.costUSD
@@ -103,6 +107,12 @@ export function parseWidgetSnapshot(input: unknown, now: number): LocalUsageSnap
     }
     const daily = parseDailyUsage(e.dailyUsage, now)
     if (daily.length) item.daily = daily
+    // 统计过后换了一天或换了时区，合计里还带着移出 30 天的日子：按每日记录重新加。不看统计的时刻，换了时区它可能又落在今天。
+    if (Array.isArray(e.dailyUsage) && e.dailyUsage.map(row => object(row)?.dayKey).some(key => isDayKey(key) && key < firstDay(now))) {
+      const sum = (key: 'tokens' | 'costUSD') => daily.reduce((all, day) => all + (day[key] ?? 0), 0)
+      if (item.tokens !== undefined && item.tokens > sum('tokens')) { item.tokens = sum('tokens'); item.incomplete = true }
+      if (item.cost?.scope === 'last30days' && item.cost.amount > sum('costUSD') + 1e-6) { item.cost.amount = sum('costUSD'); item.incomplete = true }
+    }
     result[provider] = item
   }
   return result
@@ -287,9 +297,12 @@ export class MonitorUsageReader {
       }).finally(() => { this.pending = undefined })
   }
 
-  /** 目录授权变了：丢掉正在进行的统计和读过的缓存，等着的请求按新的授权重算。 */
-  resetProjects(): void {
-    this.dispatch?.reset()
+  /**
+   * 目录授权变了，或开关了一家：丢掉正在进行的统计和读过的缓存，等着的请求按现在的设置重算。
+   * @param codex - 和 Codex 有关时，左栏里派活的那份也重新数。
+   */
+  resetProjects(codex = true): void {
+    if (codex) this.dispatch?.reset()
     this.projectRevision++
     const worker = this.workers.logs
     delete this.workers.logs
@@ -300,13 +313,13 @@ export class MonitorUsageReader {
   }
 
   /** 按会话统计用量，供「项目用量」使用。首次要读一周的日志，放在单独的线程里，不耽误额度采样。 */
-  projects(load: () => Promise<ProjectSource | undefined>): Promise<ProjectUsage | null> {
+  projects(load: (current: () => boolean) => Promise<ProjectSource | undefined>): Promise<ProjectUsage | null> {
     return this.pendingProjects ??= (async () => {
       while (!this.closed) {
         const revision = this.projectRevision
-        const now = Date.now()
-        const usage = await this.scanProjects(load, now, () => revision === this.projectRevision).catch(error => {
-          this.report('项目用量统计失败', error)
+        const now = Date.now(), current = () => !this.closed && revision === this.projectRevision
+        const usage = await this.scanProjects(load, now, current).catch(error => {
+          if (current()) this.report('项目用量统计失败', error)
           return null
         })
         if (revision === this.projectRevision) return usage
@@ -315,8 +328,8 @@ export class MonitorUsageReader {
     })().finally(() => { this.pendingProjects = undefined })
   }
 
-  private async scanProjects(load: () => Promise<ProjectSource | undefined>, now: number, current: () => boolean): Promise<ProjectUsage | null> {
-    const source = await load()
+  private async scanProjects(load: (current: () => boolean) => Promise<ProjectSource | undefined>, now: number, current: () => boolean): Promise<ProjectUsage | null> {
+    const source = await load(current)
     if (!source || !current()) return null
     const result = await this.request<Partial<Pick<ProjectUsage, 'sessions' | 'days' | 'partial'>> & { state?: string }>('logs',
       { home: this.home, now, antigravity: source.antigravity, logs: { logs: source.logs, archive: source.archive, copies: source.copies, now } }, 120_000)
@@ -327,25 +340,29 @@ export class MonitorUsageReader {
 
   /** 后台仍刷新额度，本地用量沿用上次扫描结果。 */
   async read(now?: number, scanLocal = true): Promise<LocalUsageSnapshot & { widgetReadAt?: number }> {
-    const at = now ?? Date.now(), revision = this.projectRevision
+    const at = now ?? Date.now()
     const localSample = scanLocal ? this.scan(at).then(value => this.lastLocal = value) : this.lastLocal
-    const [file, local, agy, apiCredits, dispatch] = await Promise.all([
+    const [early, local, agy, apiCredits] = await Promise.all([
       this.sampleWidget(now),
       localSample,
       this.closed ? undefined : this.agy?.read(at),
       this.closed ? undefined : readApiCredits(this.home, at),
       this.closed ? undefined : this.dispatch?.read(at, scanLocal),
     ])
+    // 都齐了再取一次派活的合计：等别的读数时可能刚数完、刚撤掉授权，也可能过了午夜。
+    const dispatch = this.closed ? undefined : await this.dispatch?.read(now ?? Date.now(), false)
+    // 快照也一样：等超时以后、别的还没好时刚读到的，这次就用上。
+    const file = early === 'pending' && this.lateWidget !== undefined ? await this.sampleWidget() : early
     const result: LocalUsageSnapshot & { widgetReadAt?: number } = file === 'error'
       ? { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
       : file === 'pending' ? { widgetState: 'pending' } : { ...file.snapshot, widgetReadAt: file.readAt }
-    // 等别的读数时目录授权变了，先读到的派活那份也不能用。
-    if (this.dispatch && result.codex) result.codex = addDispatchUsage(result.codex, revision === this.projectRevision ? dispatch : undefined, at, this.dispatch.since)
+    if (this.dispatch && result.codex) result.codex = withDispatchUsage(result.codex, dispatch)
     // 只替换额度，保留快照里的用量、费用和每日记录。断更检查仍使用原始快照。
     const widget = agy ? { ...result.antigravity, ...agy } : result.antigravity
     const state = local.state === 'error' || widget?.state === 'error' ? 'error' : widget?.state ?? local.state
     result.antigravity = { ...local, ...widget, ...(state && { state }), ...(widget?.tokens !== undefined && { partial: false }) }
     if (apiCredits !== undefined) result.apiCredits = apiCredits
+    if (this.dispatch?.counting) result.counting = true
     return result
   }
 

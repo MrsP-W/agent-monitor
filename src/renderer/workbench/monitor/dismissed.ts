@@ -58,11 +58,31 @@ export function isDismissed(point: Dismissible): boolean {
   return at !== undefined && (at === null || point.at === null || at === point.at)
 }
 
-export function dismiss(point: Dismissible): void {
-  const key = keyOf(point)
-  saved = new Map([...[...dismissedSnapshot()].filter(([other]) => other !== key), [key, point.at] as const].slice(-KEEP))
+/** 刚点过的留这么久可以撤销。 */
+export const RESTORE_MS = 8_000
+let recent: string[] = [], forget: ReturnType<typeof setTimeout> | undefined
+export const justDismissed = () => recent.length
+
+function store(next: Saved) {
+  saved = next
   try { localStorage.setItem(storageKey, JSON.stringify([...saved])) } catch { /* 存不下时本次运行内仍有效。 */ }
   window.dispatchEvent(new Event(changed))
+}
+
+export function dismiss(point: Dismissible): void {
+  const key = keyOf(point)
+  recent = [...recent.filter(other => other !== key), key]
+  clearTimeout(forget)
+  forget = setTimeout(() => { recent = []; window.dispatchEvent(new Event(changed)) }, RESTORE_MS)
+  store(new Map([...[...dismissedSnapshot()].filter(([other]) => other !== key), [key, point.at] as const].slice(-KEEP)))
+}
+
+/** 把刚才点掉的都放回来。 */
+export function restoreDismissed(): void {
+  const back = new Set(recent)
+  recent = []
+  clearTimeout(forget)
+  store(new Map([...dismissedSnapshot()].filter(([key]) => !back.has(key))))
 }
 
 export function subscribeDismissed(listener: () => void): () => void {

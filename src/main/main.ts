@@ -36,6 +36,7 @@ import { Committee, validCase } from './committee.ts'
 import { committeeFocus } from '../shared/committee.ts'
 import { Roles } from './roles.ts'
 import { DailyPlans } from './daily-plan.ts'
+import { dailyFocus } from '../shared/daily-plan.ts'
 import { showNotice } from './notice.ts'
 import { DraftStore, isNotePlace } from './draft-store.ts'
 import { ProjectStore } from './project-store.ts'
@@ -65,6 +66,8 @@ let quitting = false
 let leaving = false
 /** 恢复备份以后自己重开，不再问要不要退出。 */
 let restarting = false
+/** 正在核对要恢复的那份备份。这时到点的回复先不发，卡片还在。 */
+let checking = false
 /** 立项、草稿这些记录能不能读：每次打开先做完备份和恢复。恢复到一半停住时是 false，这次打开就都不碰。 */
 const records = Promise.withResolvers<boolean>()
 let readable = false, halted = false
@@ -87,8 +90,11 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
 }, (key, on) => {
   if (!on && key === 'antigravity') { void agy.cancel(); void roles.cancel() }
-  // 开关一家助手会影响立项能不能用、谁能上岗，调度页要跟着变。
-  if (attentionSources.some(agent => agent === key)) mainWindow?.webContents.send('monitor:committee-changed')
+  if (!attentionSources.some(agent => agent === key)) return
+  // 开关一家助手：正在统计的停下，按现在开着的几家重算，关掉的不再读完，打开的不漏掉。
+  usage.resetProjects(key === 'codex')
+  // 也会影响立项能不能用、谁能上岗，调度页要跟着变。
+  mainWindow?.webContents.send('monitor:committee-changed')
 }, showFloat)
 /** 桌面浮标：看 Claude 把活派给谁、谁交回来了。 */
 let floatBar: FloatBar | undefined
@@ -129,7 +135,8 @@ const codexBar = new CodexBarRecovery((problem, observedAt) => tray?.notifyCodex
   () => attentionSources.some(agent => !settings.disabled.includes(agent)))
 const chatCli = new ChatCli()
 const agy = new AgyUsageReader(chatCli, () => !settings.disabled.includes('antigravity'))
-const usage = new MonitorUsageReader(join(__dirname, 'monitor-usage-worker.cjs'), homedir(), undefined, codexBar.observe.bind(codexBar), agy, reportBackgroundTrouble, new DispatchUsageReader(homedir(), () => settings.extraCodexHomes, () => !settings.disabled.includes('codex')))
+const dispatchUsage = new DispatchUsageReader(homedir(), () => settings.extraCodexHomes, () => !settings.disabled.includes('codex'))
+const usage = new MonitorUsageReader(join(__dirname, 'monitor-usage-worker.cjs'), homedir(), undefined, codexBar.observe.bind(codexBar), agy, reportBackgroundTrouble, dispatchUsage)
 // Tests point the app at a throwaway hub. The override only works beside an explicit test profile, never in a normal launch.
 const autoloopOverride = process.argv.some(arg => arg.startsWith('--user-data-dir=')) ? process.env.AGENT_MONITOR_AUTOLOOP_CONFIG : undefined
 const autoloop = new AutoloopMonitor({
@@ -146,7 +153,7 @@ ipcMain.handle('monitor:autoloop', (event, refresh: unknown, subscribed: unknown
   return refresh === true ? autoloop.refresh() : autoloop.current()
 })
 ipcMain.handle('monitor:autoloop-answer', (event, id: unknown, choice: unknown, text: unknown, serviceId: unknown, version: unknown, digest: unknown) =>
-  allowed(event) ? autoloop.answer(id, choice, text, serviceId, version, digest) : { ok: false, reason: 'unavailable' } as const)
+  allowed(event) && !checking && !restarting ? autoloop.answer(id, choice, text, serviceId, version, digest) : { ok: false, reason: 'unavailable' } as const)
 
 const roles = new Roles(homedir(), () => settings.disabled, controller => quitting ? Promise.resolve(undefined) : runAgy(chatCli, ['models'], controller))
 const dailyPlans = new DailyPlans(homedir(), chatCli, () => settings.disabled.includes('antigravity'))
@@ -192,8 +199,19 @@ const committee = new Committee({
 /** 立项里等他动手的几条交给菜单栏，和提醒用同一份。 */
 function showCases() {
   const waiting = committee.waiting()
-  tray?.setCases(waiting)
+  tray?.setCases([...waiting, ...(dailyWaits ? [{ key: dailyFocus, title: '今日分工等你同意' }] : [])])
   return waiting
+}
+/** 今日分工等不等他同意。和左上角的数用同一个答案。 */
+let dailyWaits = false, dailyAsked = 0
+async function dailyNeed() {
+  dailyAsked = Date.now()
+  const need = await dailyPlans.need()
+  if (need !== null && dailyWaits !== need) {
+    dailyWaits = need
+    showCases()
+  }
+  return need
 }
 const reminders = new Reminders({
   store: projectStore, now: Date.now, on: () => !settings.disabled.includes('approval'), front: monitorForeground,
@@ -290,7 +308,8 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
     if (action !== 'project-restore' || args.length !== 2 || typeof id !== 'string' || id.length > 100) return { state: 'failed' }
     const names = busy()
     if (names.length) return { state: 'blocked', why: names.join('、') + '还有活在干，先去停下再恢复。' }
-    const result = await backup.request(id)
+    checking = true
+    const result = await backup.request(id).finally(() => { checking = false })
     if (result.state === 'ok') {
       restarting = true
       setImmediate(() => { app.relaunch(); app.quit() })
@@ -307,7 +326,7 @@ ipcMain.handle('monitor:dispatch', async (event, ...args: unknown[]) => {
   if (action === 'project-notes' && args.length === 1) return (await drafts.read()).drafts.filter(({ place }) => isNotePlace(place))
   if (action === 'roles' && args.length === 1) return roles.read()
   if (action === 'set-role' && args.length === 5) return roles.set(id, text, ask, args[4])
-  if (action === 'daily-need' && args.length === 1) return dailyPlans.need()
+  if (action === 'daily-need' && args.length === 1) return dailyNeed()
   if (action === 'daily-read' && args.length === 1) return dailyPlans.read()
   if (action === 'daily-agree' && args.length === 3) return dailyPlans.agree(id, text)
   if (action === 'daily-arrange' && args.length === 3) return dailyPlans.arrange(id, text)
@@ -345,6 +364,8 @@ const quitTasks = {
   get count() { return chat.count + committee.count + drafts.count },
   async shutdown() {
     leaving = true
+    // 还没发出去的中台回复不再发，收尾要等几秒，等不到真的退出。
+    autoloop.stop()
     await Promise.all([chat.shutdown(), committee.shutdown().catch(error => console.error('保存立项中断记录失败', error))])
     await drafts.flush()
   },
@@ -354,7 +375,7 @@ const allowQuit = chatQuit(quitTasks, () => {
   const names = busy()
   return !names.length || dialog.showMessageBoxSync({
     type: 'question', message: '还有活在做，要退出吗？',
-    detail: names.join('、') + '会停下，已经改的文件留着。',
+    detail: [committee.working().length > 0 && committee.working().join('、') + '会先停下，下次打开监控台自动接着做。', chat.count > 0 && '快捷回复会停下，已经改的文件留着。'].filter(Boolean).join('\n'),
     buttons: ['停下并退出', '取消'], defaultId: 1, cancelId: 1,
   }) === 0
 }, () => app.quit())
@@ -365,7 +386,7 @@ ipcMain.handle('monitor:chat-state', (event, ...args: unknown[]) => {
 })
 ipcMain.handle('monitor:chat-send', (event, ...args: unknown[]) => {
   if (!allowed(event) || args.length !== 1) return { ok: false, error: 'invalid' }
-  return quitting ? { ok: false, error: 'quitting' } : chat.send(args[0])
+  return quitting || checking || restarting ? { ok: false, error: 'quitting' } : chat.send(args[0])
 })
 const listingHealth = () => {
   const listing = monitor?.windowListing
@@ -389,7 +410,7 @@ ipcMain.handle('monitor:read', async (event, path: unknown, offset: unknown, max
 const denied = { ok: false, error: 'unavailable' } as const
 ipcMain.handle('monitor:installations', async event => {
   if (!allowed(event)) return null
-  const [harness, assistantExecutable] = await Promise.all([modelSettings.installed(), chatCli.hasAssistantExecutable()])
+  const [harness, assistantExecutable] = await Promise.all([modelSettings.editable(), chatCli.hasAssistantExecutable()])
   return { harness, assistantExecutable }
 })
 ipcMain.handle('monitor:model-read', event => allowed(event) ? modelSettings.read() : denied)
@@ -462,9 +483,9 @@ async function copyOrigins(root: string) {
 
 /** 归档的会话也算用量，只读数字和工作目录，不进会话清单。 */
 function projectUsage() {
-  return usage.projects(async () => {
+  return usage.projects(async current => {
     const [source, copies] = await Promise.all([
-      monitor?.usageLogs((['codex', 'claude'] as const).filter(agent => !settings.disabled.includes(agent))),
+      monitor?.usageLogs((['codex', 'claude'] as const).filter(agent => !settings.disabled.includes(agent)), current),
       records.promise.then(ok => ok ? copyOrigins(root) : []),
     ])
     return source && { ...source, ...(copies.length && { copies }), antigravity: !settings.disabled.includes('antigravity') }
@@ -731,8 +752,13 @@ async function openRecords() {
   await committee.look()
   if (!accepting()) return
   showCases()
-  reminding = { timer: setInterval(() => void remind(), 60_000) }
+  reminding = { timer: setInterval(() => { 
+    void remind()
+    // 窗口开着时它每分钟会问，菜单栏用同一个答案，不再另问一遍。
+    if (Date.now() - dailyAsked >= 59_000) void dailyNeed()
+  }, 60_000) }
   void remind()
+  void dailyNeed()
   backingUp = setInterval(() => void backup.daily().then(backedUp), 3_600_000)
 }
 

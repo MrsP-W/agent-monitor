@@ -27,8 +27,11 @@
 .lead > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
 .lead > div > span { color: var(--s-dim); font-size: 13px; line-height: 20px; }
 .lead ol { display: flex; flex-wrap: wrap; gap: 6px 10px; margin: 0; padding: 0; list-style: none; }
-.lead li { display: inline-flex; align-items: center; gap: 7px; color: var(--s-dim); font: 12px/18px var(--mono); }
+.lead li { display: inline-flex; align-items: center; min-width: 0; overflow-wrap: anywhere; gap: 7px; color: var(--s-dim); font: 12px/18px var(--mono); }
 .lead li + li::before { width: 18px; margin-right: 3px; border-top: 1px solid var(--s-dim); content: ''; }
+/* 项目自己的阶段几个、名字多长都不定，会换行，不画连线。 */
+.lead .stages li + li::before { display: none; }
+.lead .stages { gap: 6px 18px; }
 .lead li[data-state='done'] { color: var(--s-ink); }
 .lead li[data-state='doing'] { color: var(--s-ink); font-weight: 600; }
 .title { font-size: 17px; line-height: 24px; font-weight: 600; }
@@ -197,12 +200,9 @@
 .later { margin-top: -6px; max-width: none; }
 
 /* 额度不够：两种选法各一格，写清几点开始、几点出、缺谁。 */
-.ways { display: grid; gap: 16px; }
-.way { display: grid; grid-template-rows: auto 1fr auto; gap: 12px; justify-items: start; padding: 14px 16px 16px; border: 1px solid var(--s-ink); }
-.way h4 { font-size: 15px; line-height: 22px; font-weight: 600; }
-.way dl, .place { display: grid; gap: 6px; align-content: start; font-size: 14px; line-height: 21px; text-wrap: pretty; }
-.way dl > div, .place { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 0 10px; }
-:is(.way, .place) dt { color: var(--s-dim); font-size: 13px; }
+.place { display: grid; gap: 6px; align-content: start; font-size: 14px; line-height: 21px; text-wrap: pretty; }
+.place { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 0 10px; }
+.place dt { color: var(--s-dim); font-size: 13px; }
 /* 等额度时的时间点：连线只画在相邻两点之间，到最后一个点收住。 */
 .line { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 .line li { position: relative; padding: 0 0 14px 20px; }
@@ -243,13 +243,10 @@
 .trialParts ol { list-style: decimal; }
 .trialParts ul { list-style: square; }
 .dispute { min-width: 0; margin: 0; padding: 0 12px 4px; border: 1px solid var(--s-rule); }
-.dispute[data-open] { border-color: var(--s-ink); background: color-mix(in srgb, var(--amber) 15%, var(--raised)); }
 .dispute legend { float: left; width: 100%; padding: 9px 0 7px; font-size: 14px; line-height: 21px; font-weight: 600; text-wrap: pretty; }
 .dispute legend b { margin-right: 10px; padding: 0 5px; border: 1px solid var(--s-ink); font: 600 12px/16px var(--mono); vertical-align: 1px; display: inline-block; }
-.dispute[data-open] legend b { border-color: var(--s-run); background: var(--s-run); color: var(--s-bg); }
 .options { display: grid; clear: both; }
 .option { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 10px 0 11px; border-top: 1px solid var(--edge); cursor: pointer; }
-.dispute[data-open] .option { border-top-color: color-mix(in srgb, var(--s-ink) 16%, transparent); }
 .option:has(:disabled) { cursor: default; }
 .option:has(:disabled):not(:has(:checked)) { color: var(--s-dim); }
 .body .option input { margin-top: 4px; }
@@ -332,6 +329,22 @@
 .pass[data-failed] { border-color: var(--s-err); }
 .pass[data-failed] b { color: var(--s-err); }
 .pass p { max-width: 52em; color: var(--muted); }
+/* 停下来等他的事：和提醒同一种底色，别的框不用这个颜色。 */
+.await { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--s-ink); background: color-mix(in srgb, var(--amber) 15%, var(--raised)); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; text-wrap: pretty; }
+.await p { max-width: 52em; color: var(--muted); }
+.await ul { display: grid; gap: 6px; max-width: 60em; margin: 0; padding: 0; list-style: none; }
+/* 按钮靠右对齐成一列；字多的在左边折行，按钮不跟着跑。 */
+.await li { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: start; gap: 4px 16px; padding-left: 20px; position: relative; }
+.await li::before { content: ''; position: absolute; top: 9px; left: 6px; width: 5px; height: 5px; background: currentColor; }
+.await small { margin-left: 10px; color: var(--muted); font-size: 13px; }
+/* 没了结的事：左边是哪件、哪个阶段留下的，右边是打算什么时候补。窄了右边排到下面。 */
+.left { margin: 0; padding: 0; list-style: none; }
+.left li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 20px; padding: 8px 0; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
+.left li > span { flex: 1 1 320px; min-width: 0; text-wrap: pretty; }
+.left small { margin-left: 10px; color: var(--s-dim); font-size: 13px; white-space: nowrap; }
+.left em { flex: 0 1 auto; max-width: 100%; color: var(--muted); font-size: 13px; font-style: normal; }
+.raw { max-width: 52em; max-height: 360px; margin: 0; padding: 10px 12px; overflow-y: auto; border: 1px solid var(--edge); color: var(--muted); font-size: 13px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.formatText { max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
 .pass blockquote { max-width: 52em; margin: 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--s-rule); overflow-wrap: anywhere; user-select: text; }
 /* 写了哪几份文档：名字一列，写的是什么一列。 */
 .docs > div { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 0 14px; padding: 7px 0; border-bottom: 1px solid var(--edge); font-size: 14px; line-height: 21px; }
@@ -362,7 +375,7 @@
   .pendingRow[data-n='3'] { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; align-items: start; }
 }
 @container (min-width: 620px) {
-  .ways:has(> :nth-child(2)), .options[data-n='2'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .options[data-n='2'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .options[data-n='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .options { column-gap: 24px; }
   .line { grid-template-columns: repeat(3, minmax(0, max-content)); gap: 0 36px; }

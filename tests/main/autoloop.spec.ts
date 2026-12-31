@@ -80,6 +80,17 @@ it('缺配置、无 owner、非回环地址和无效配置都静默离线', asyn
   expect(fresh).not.toHaveBeenCalled()
 })
 
+it('定了要退出以后，正在等的那几秒到了也不再提交', async () => {
+  const f = await hub()
+  await f.monitor.refresh()
+  const { serviceId } = f.monitor.current(), digest = digestOf(f.monitor, 1)
+  const late = f.monitor.answer(1, 0, undefined, serviceId, 1, digest)
+  f.monitor.stop()
+  expect(await late).toMatchObject({ ok: false })
+  expect(await f.monitor.answer(1, 0, undefined, serviceId, 1, digest)).toMatchObject({ ok: false, reason: 'offline' })
+  expect(f.posts).toEqual([])
+})
+
 it('5 秒轮询只推变化，首次读取静默，每张新增的待办卡只通知一次', async () => {
   const { monitor, state, changed, fresh, owner, seen } = await hub()
   state.cards = Array.from({ length: 55 }, (_, index) => ({ ...ask, id: index + 1 }))

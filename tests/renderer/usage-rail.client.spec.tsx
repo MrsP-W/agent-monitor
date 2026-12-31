@@ -2,7 +2,7 @@
 import { MarkdownDelegateProvider } from '../../src/renderer/primitives/markdown/MarkdownDelegate.tsx'
 import { readFileSync } from 'node:fs'
 import { parseWidgetSnapshot } from '../../src/main/monitor-usage.ts'
-import { cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { dispatchSources } from '../../src/renderer/workbench/MonitorSettings.tsx'
 import { dailyHistory, usageToday, UsageRail } from '../../src/renderer/workbench/UsageRail.tsx'
@@ -724,20 +724,89 @@ it('没有 API 额度数据时整组不出现，没装 CodexBar 也照样显示�
   expect(apiCard(odd.view, 'anthropic').textContent).toContain('剩余$0 / $10')
 })
 
-it('窗口不在前面时，还在读取的额度读到就显示，读到以后停在这一次', () => {
-  document.documentElement.dataset.foreground = 'false'
+it('窗口看得见时一直是最新的，不在最前面也一样；看不见时停在上次的画面，再看见马上换', () => {
+  const page = document.documentElement.dataset
+  vi.useFakeTimers({ now })
+  page.foreground = 'false'; page.visible = 'true'
   try {
     let usage: MonitorUsageSnapshot = { widgetState: 'pending' }
-    const rail = () => <UsageRail useMonitor={selector => selector({ running: 0, sessions: [], usage })} t={t} now={now}
-      agents={dispatchSources} running={idle} filter="all" onFilter={() => {}} />
+    const rail = () => <UsageRail useMonitor={selector => selector({ running: 0, sessions: [], usage })} t={t} now={now} agents={dispatchSources} running={idle} filter="all" onFilter={() => {}} />
     const view = render(rail())
-    const week = () => view.container.querySelector('button[data-agent="codex"] [data-window="week"]')!.textContent
-    expect(week()).toContain(zh['monitor.usageReading'])
-    usage = { codex: { quotas: [quota(51, 10080, 5 * DAY)] } }
-    view.rerender(rail())
-    expect(week()).toContain('49%')
-    usage = { codex: { quotas: [quota(60, 10080, 5 * DAY)] } }
-    view.rerender(rail())
-    expect(week()).toContain('49%')
-  } finally { delete document.documentElement.dataset.foreground }
+    const card = () => view.container.querySelector('button[data-agent="codex"]')!.textContent!
+    const show = (next: MonitorUsageSnapshot) => { usage = next; view.rerender(rail()) }
+    const of = (tokens: number, used: number, more: object = {}): MonitorUsageSnapshot => ({ codex: { tokens, tokenScope: 'last30days', tokenObservedAt: Date.now(), quotas: [{ usedPercent: used, windowMinutes: 10080, observedAt: Date.now(), resetsAt: now + 5 * HOUR }], ...more } })
+    expect(card()).toContain(zh['monitor.usageReading'])
+    show({ ...of(10_000, 51, { incomplete: true }), counting: true })
+    expect(card()).toContain('49%'); expect(card()).toContain('≥10K')
+    show(of(20_000, 60))
+    expect(card()).toContain('40%'); expect(card()).toContain('20K'); expect(card()).not.toContain('≥')
+    // 摆在旁边两个小时：额度一直在更新，不能说它停在两小时前，也不能按两小时前算还有多久重置。
+    vi.setSystemTime(now + 2 * HOUR)
+    show(of(30_000, 70))
+    expect(card()).toContain('30K'); expect(card()).toContain('3 小时后重置')
+    expect(view.container.textContent).not.toContain('数据停在')
+    page.visible = 'false'
+    show(of(40_000, 80))
+    expect(card()).toContain('30K')
+    act(() => { page.visible = 'true'; window.dispatchEvent(new Event('monitor-visible')) })
+    expect(card()).toContain('40K')
+  } finally { delete page.foreground; delete page.visible; vi.useRealTimers() }
+})
+
+it('换了一天又换了时区：读的那一刻又落在今天，30 天合计和金额照样去掉移出去的那天，重新读同一份快照也一样', () => {
+  const page = document.documentElement.dataset, zone = process.env.TZ
+  try {
+    process.env.TZ = 'Asia/Taipei'
+    const read = Date.parse('2026-12-25T15:55:00Z'), later = read + 10 * HOUR
+    const snapshot = { generatedAt: new Date(read).toISOString(), entries: dispatchSources.map(provider => ({ provider, updatedAt: new Date(read).toISOString(),
+      tokenUsage: { updatedAt: new Date(read).toISOString(), last30DaysTokens: 1_000, last30DaysCostUSD: 10 },
+      dailyUsage: [{ dayKey: '2026-11-26', totalTokens: 900, costUSD: 9 }, { dayKey: '2026-12-25', totalTokens: 100, costUSD: 1 }] })) }
+    const held = parseWidgetSnapshot(snapshot, read)
+    vi.useFakeTimers({ now: read })
+    page.visible = 'true'
+    let usage: MonitorUsageSnapshot = held
+    const rail = () => <UsageRail useMonitor={selector => selector({ running: 0, sessions: [], usage })} t={t} now={read} agents={dispatchSources} running={idle} filter="all" onFilter={() => {}} />
+    const view = render(rail())
+    const cards = () => [...view.container.querySelectorAll('button[data-agent]')].map(card => card.textContent!)
+    for (const card of cards()) { expect(card).toContain('今日用量 100'); expect(card).toContain('$10.00') }
+    process.env.TZ = 'Asia/Tokyo'
+    vi.setSystemTime(later)
+    expect(new Date(read).getDate(), '统计的那一刻在东京已经是当天').toBe(new Date(later).getDate())
+    for (const next of [held, parseWidgetSnapshot(snapshot, later)]) {
+      usage = next
+      view.rerender(rail())
+      expect(cards()).toHaveLength(3)
+      for (const card of cards()) { expect(card).toContain('今日用量 —'); expect(card).toContain('≥100'); expect(card).toContain('≥$1.00'); expect(card).not.toContain('$10.00') }
+    }
+  } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; delete page.visible; vi.useRealTimers() }
+})
+
+it('窗口看得见但不在最前面时，过了午夜马上去掉昨天的「今日」和移出 30 天的那天；当天的一份来了就换上；隐藏着过午夜的，再看见时也对', () => {
+  const page = document.documentElement.dataset, night = new Date(2026, 11, 25, 23, 59).getTime(), day = (dayKey: string, tokens: number) => ({ dayKey, tokens, costUSD: tokens / 10_000 })
+  const visible = (on: boolean) => act(() => { page.visible = String(on); window.dispatchEvent(new Event('monitor-visible')) })
+  vi.useFakeTimers({ now: night })
+  page.foreground = 'false'
+  try {
+    for (const hidden of [false, true]) {
+      vi.setSystemTime(night)
+      page.visible = 'true'
+      const of = (at: number, tokens: number, daily: object[]): MonitorUsageSnapshot => Object.fromEntries(dispatchSources.map(agent => [agent, {
+        tokens, tokenScope: 'last30days', tokenObservedAt: at, daily, cost: { amount: tokens / 10_000, currency: 'USD', kind: 'estimate', scope: 'last30days' } }]))
+      let usage = of(night, 100_000, [day('2026-11-26', 90_000), day('2026-12-25', 10_000)])
+      const rail = () => <UsageRail useMonitor={selector => selector({ running: 0, sessions: [], usage })} t={t} now={night} agents={dispatchSources} running={idle} filter="all" onFilter={() => {}} />
+      const view = render(rail())
+      const cards = () => [...view.container.querySelectorAll('button[data-agent]')].map(card => card.textContent!)
+      for (const card of cards()) { expect(card).toContain('今日用量 10K'); expect(card).toContain('$10.00') }
+      if (hidden) visible(false)
+      act(() => { vi.advanceTimersByTime(61_000) })
+      if (hidden) visible(true)
+      expect(cards()).toHaveLength(3)
+      for (const card of cards()) { expect(card).toContain('今日用量 —'); expect(card).toContain('≥$1.00'); expect(card).not.toContain('$10.00') }
+      act(() => { vi.advanceTimersByTime(8 * 3_600_000) })
+      usage = of(Date.now(), 30_000, [day('2026-12-25', 10_000), day('2026-12-26', 20_000)])
+      view.rerender(rail())
+      for (const card of cards()) { expect(card).toContain('今日用量 20K'); expect(card).toContain('$3.00'); expect(card).not.toContain('≥') }
+      view.unmount()
+    }
+  } finally { delete page.foreground; delete page.visible; vi.useRealTimers() }
 })

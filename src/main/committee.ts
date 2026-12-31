@@ -1,15 +1,16 @@
 import { compareWaitingOrder } from '../shared/waiting-order.ts'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { access, constants, copyFile, mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { access, constants, copyFile, mkdir, open, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { docsNewer, invalidReview, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, releases, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
+import { daysSince, docsNewer, invalidReview, projectWait, resumeText, underway, type ProjectProgress, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, releases, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
 import { maxGroupFiles, maxGroupText, type AgentQuota, type RolesSnapshot } from '../shared/dispatch.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import { uuid } from './chat-cli.ts'
 import { BuildError, buildStep, ownsFolder, updateStaff } from './committee-build.ts'
+import { readProgress } from './committee-progress.ts'
 import { DraftFiles, privateFile, type GroupAttachInput } from './committee-files.ts'
 import type { Waiting } from './reminders.ts'
 import { recordWrites } from './write-gate.ts'
@@ -56,6 +57,10 @@ interface Saved extends Omit<CommitteeCase, 'merger' | 'views'> {
   lastAttempt?: number
   /** 上次是读数说还有额度才试的。仍用完就半小时后再试：读数不含单个模型的上限。 */
   trusted?: true
+  /** 在这台电脑上开的工，因为退出停下时下次打开自己接着做。从备份取回的、没做成的、旧版留下的没有这个标记，等他点继续。 */
+  auto?: true
+  /** 改版时有过认不出的亲选。从那以后新出现的分歧都请他选，不替他按推荐定。 */
+  unsure?: true
   /** 当前等待轮次标记与进入等待的时间，用于各入口统一按等得最久排序。 */
   waitingRound?: string
   waitingAt?: number
@@ -108,7 +113,7 @@ const vanished = async (dir: string) => await stat(dir).then(() => false, error 
 
 const merger = (item: Saved) => item.substitute ? 'codex' : 'claude'
 function visible(saved: Saved): CommitteeCase {
-  const { lookup, parked, pinned, returnedDirs, formerApproval, files, reports, substitute, revision, lastAttempt, trusted, waitingRound, waitingAt, ...item } = saved
+  const { lookup, parked, pinned, returnedDirs, formerApproval, files, reports, substitute, revision, lastAttempt, trusted, auto, unsure, waitingRound, waitingAt, ...item } = saved
   return structuredClone({ ...item, files: files.map(path => basename(path)), views: reports, merger: merger(saved) })
 }
 
@@ -118,24 +123,52 @@ function pinModel(item: Saved, kind: unknown, change: unknown) {
   item.pinned = pinned
 }
 
-function shortage(item: Saved, missing: Agent[]) {
+/** 额度不够就等，恢复了自己接着做；不想等的，页面上可以点「先由两家评估」。 */
+function shortage(item: Saved, missing: Agent[], now: number) {
   delete item.merging
-  item.stage = item.lastAttempt === undefined ? 'short' : 'waiting'
+  item.stage = 'waiting'
+  item.lastAttempt ??= now
   item.missing = missing
 }
 
-function interrupted(item: Saved) {
+/**
+ * 分歧先按推荐选好，他亲手选过的留着。没记过谁选的是旧记录，那时都是他选的。
+ * 改版后他选过的那一处对不上了，不能悄悄换成推荐：没了的选法、说不清是不是同一处的新分歧都空着，请他再选。
+ */
+function fillPicks(item: Saved, old?: Saved['proposal']) {
+  const disputes = item.proposal?.disputes ?? [], own = item.chosen ?? Object.keys(item.picks)
+  const chosen = own.filter(id => disputes.some(d => d.id === id && d.options.some(option => option.id === item.picks[id])))
+  // 上一版还欠着没选的也算：再改一版不能就当他选过了。
+  if (old && (own.some(id => !chosen.includes(id)) || old.disputes.some(d => !item.picks[d.id]))) item.unsure = true
+  item.picks = Object.fromEntries(disputes.flatMap(({ id, options }) => {
+    const known = old?.disputes.some(d => d.id === id)
+    if (!chosen.includes(id) && (own.includes(id) || (known ? !item.picks[id] : old && item.unsure))) return []
+    const pick = chosen.includes(id) ? item.picks[id] : options.find(option => option.recommended)?.id
+    return pick ? [[id, pick]] : []
+  }))
+  item.chosen = chosen
+}
+
+/** 因为退出停在半路的，重新打开后不用他点，自己接着做。没做成的不算，要他看过再说。 */
+const halted = (item: Saved) => item.auto === true && (item.paused === true && !item.trouble || item.build?.broken === 'quit')
+
+/** quit 是退出停下的；修改到一半的留着原样，下次打开重做这一次。 */
+function interrupted(item: Saved, quit = false) {
   delete item.since
+  if (quit && item.revising) return true
   if (item.stage === 'building' && item.build && !item.build.broken) {
     item.build.broken = 'quit'
+    if (quit) item.auto = true
     delete item.build.detail
   } else if (item.revising) {
     delete item.revising
+    delete item.reviseWaiting
     if (item.revision !== undefined) item.reviseKept = item.revision
     delete item.revision
     item.reviseFailed = true
   } else if (!item.paused && (item.stage === 'preparing' || item.stage === 'scoping' || item.stage === 'meeting')) {
     item.paused = true
+    if (quit) item.auto = true
     delete item.merging
   } else return false
   return true
@@ -145,6 +178,14 @@ function interrupted(item: Saved) {
 function upgrade(item: Saved) {
   // 那时没有问题要答、只等确认调研的，也停在 asking。
   if (item.stage === 'asking' && Array.isArray(item.questions) && !item.questions.length) item.stage = validResearch(item.research) && item.research.state === 'draft' ? 'confirming' : 'scoping'
+  // 8.6.0 和更早的版本额度不够时停下来问要不要等，分歧也要他逐项选。停着的分不清是不是从备份取回的，等他点一次继续。
+  if (item.stage as string === 'short') Object.assign(item, { stage: item.seats.length ? 'meeting' : 'preparing', paused: true, trouble: true })
+  if (item.chosen !== undefined && !Array.isArray(item.chosen)) delete item.chosen
+  if (item.proposal && (item.stage === 'ready' || item.stage === 'shelved') && Array.isArray(item.proposal.disputes) && record(item.picks)) {
+    if (!item.chosen) fillPicks(item)
+    // 选的不是推荐的，只能是他选的：退回旧版选过再升级时没有记下来。
+    else for (const { id, options } of item.proposal.disputes) if (!item.chosen.includes(id) && options.some(option => option.id === item.picks[id] && !option.recommended)) item.chosen.push(id)
+  }
   const a = item.approved as (NonNullable<Saved['approved']> & { step?: unknown; key?: unknown }) | undefined, b = item.build
   if (!record(a) || a.step === undefined) return
   item.formerApproval ??= structuredClone(a) as Record<string, unknown>
@@ -160,7 +201,7 @@ function upgrade(item: Saved) {
 function restored(item: Saved, id: string) {
   upgrade(item)
   if (item.id !== id || !validText(item.idea, maxGroupText) || !Number.isFinite(item.at) ||
-    !['preparing', 'asking', 'scoping', 'confirming', 'researching', 'short', 'waiting', 'meeting', 'ready', 'shelved', 'building', 'started'].includes(item.stage) ||
+    !['preparing', 'asking', 'scoping', 'confirming', 'researching', 'waiting', 'meeting', 'ready', 'shelved', 'building', 'started'].includes(item.stage) ||
     !record(item.replies) || !record(item.picks) || !record(item.reports) ||
     !Array.isArray(item.files) || !Array.isArray(item.answers) || !Array.isArray(item.questions) ||
     !Array.isArray(item.missing) || !item.missing.every(a => agents.includes(a)) ||
@@ -181,6 +222,8 @@ function restored(item: Saved, id: string) {
   if (item.approved?.release !== undefined && !releases.includes(item.approved.release)) delete item.approved.release
   if (item.approved?.since !== undefined && !Number.isFinite(item.approved.since)) delete item.approved.since
   if (item.release !== undefined && !releases.includes(item.release)) delete item.release
+  if (item.reviseWaiting !== undefined && !(item.revising && Array.isArray(item.reviseWaiting) && item.reviseWaiting.length && item.reviseWaiting.every(a => agents.includes(a)))) delete item.reviseWaiting
+  if (item.resume !== undefined && !(item.resume === 'scoping' && item.stage === 'waiting')) delete item.resume
   if (item.waitingRound !== undefined && typeof item.waitingRound !== 'string') delete item.waitingRound
   if (item.waitingAt !== undefined && (!Number.isFinite(item.waitingAt) || item.waitingAt <= 0)) delete item.waitingAt
   for (const report of Object.values(item.reports)) assessment(report)
@@ -231,12 +274,12 @@ const editable = (item: Saved) => !item.revising && (item.stage === 'ready' || i
 const called = (item: Saved) => `「${firstSentence(item.approved?.name ?? item.proposal?.title ?? item.idea, 20).replace(/[。！？；!?;.]+$/u, '')}」`
 const unrevised = (item: Saved) => ({ title: called(item) + '的立项书没改成', body: '还是上一版，你写的修改意见留着。可以点「提出修改」再交一次，或者就按这一版批准。' })
 
-/** 他不动手就没法往下走的，要他做什么。正在评估、正在修改、正在建、等额度自己恢复的，都不算；搁置的是他自己放下的，也不算。 */
+/** 他不动手就没法往下走的，要他做什么。正在评估、正在修改、正在建、等额度自己恢复的、退出过正要自动接着做的，都不算；搁置的是他自己放下的，也不算。 */
 function waitsFor(item: Saved, now: number): { round: string; title: string; body: string; at?: number } | undefined {
   const { stage, build, questions, missing = [], proposal } = item, name = called(item)
-  if (item.revising) return
+  if (item.revising || halted(item)) return
   if (item.paused) return { round: 'paused:' + stage, title: name + '的评估停在半路',
-    body: `${item.trouble ? '这次没评估成' : '上次退出监控台时停下了'}，做完的都留着。点「${stage !== 'meeting' ? '继续' : item.seats.length && item.seats.every(seat => seat.state !== 'reading') ? '继续汇总' : '继续评估'}」接着做。` }
+    body: `这次没评估成，做完的都留着。点「${stage !== 'meeting' ? '继续' : item.seats.length && item.seats.every(seat => seat.state !== 'reading') ? '继续汇总' : '继续评估'}」接着做。` }
   if (build?.broken) return { round: `broken:${build.done}:${build.broken}`, title: name + '没建成，停在半路', body: build.detail ?? '打开看看停在哪一步，处理好以后点「继续创建」。' }
   if (stage === 'started' && !item.approved!.handoff) return { round: 'handoff', title: name + '的项目文档写好了', body: '看过以后，点「交给 Claude」开工。' }
   if (stage === 'confirming') return {
@@ -244,13 +287,27 @@ function waitsFor(item: Saved, now: number): { round: string; title: string; bod
     body: '可以改好问题再发给 Gemini，也可以跳过调研直接评估。',
   }
   if (stage === 'asking') return { round: 'asking:' + questions[0]!.id, title: `${name}有 ${questions.length} 个问题要你答`, body: '没选的问题由委员会决定。' }
-  if (stage === 'short') return { round: 'short:' + missing.join('+'), title: name + '要你选：等不等额度恢复',
-    body: `${missing.map(agent => agentNames[agent]).join('、')} 的额度用完了。点「等待恢复」${canGoWithout({ ...item, merger: merger(item) }) ? `，或者点「${onlyMerge(item, missing) ? '由 Codex 汇总' : '先由两家评估'}」` : '，恢复了会自己接着做'}。` }
   if (item.trying && !item.trying.enough && item.trying.until <= now) return { round: 'trial:' + item.trying.until, at: item.trying.until,
     title: name + '试用到期，等你定', body: '现成的办法够用，就不立项了；不够用，再回来批准。' }
   if (stage !== 'ready') return
   if (item.reviseFailed) return { round: `ready:${proposal!.version}:failed`, ...unrevised(item) }
   return { round: 'ready:' + proposal!.version, title: name + '的立项书写好了，等你看', body: '看过以后，可以批准、提出修改，或者先搁置。' }
+}
+
+/** 开工以后停下来等他的。文档里写着在等就算，到不再这么写为止；不弹提醒。 */
+function projectWaits(item: Saved, progress: ProjectProgress, now: number, written: number): Waiting | undefined {
+  const wait = projectWait(progress), name = called(item)
+  if (!wait) return
+  const since = new Date(now), session = item.approved!.handoff?.session, first = 'items' in wait ? wait.items[0]!.text : ''
+  since.setHours(0, 0, 0, 0)
+  since.setDate(since.getDate() - daysSince(wait.since, now))
+  return {
+    id: `case:${item.id}:${'stage' in wait ? 'check:' + wait.stage.n : 'await:' + wait.items.map(({ text }) => text).join('\n')}`,
+    key: committeeFocus + item.id, quiet: true, at: wait.since ? Math.min(since.getTime(), written) : written,
+    ...(session && { session }),
+    title: 'stage' in wait ? `${name}第 ${wait.stage.n} 阶段做完了，等你验收` : wait.items.length > 1 ? `${name}有 ${wait.items.length} 件事在等你` : `${name}在等你：${first}`,
+    body: '在 Claude 的会话里告诉它，就能接着做。',
+  }
 }
 
 /** 同步当前轮次的开始等待时间：新进入一轮等待时记下当前时刻，离开等待时清除。 */
@@ -267,6 +324,16 @@ function syncWaiting(item: Saved, now: number) {
   }
 }
 
+/** 往记录末尾添一行。只写自己建的那份：换成快捷方式、或和别处共用内容的都不写。 */
+async function addLine(path: string, text: string) {
+  const file = await open(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)
+  try {
+    const info = await file.stat()
+    if (!info.isFile() || info.nlink !== 1) throw Error('调研记录被换成了别的文件')
+    await file.appendFile(text)
+  } finally { await file.close() }
+}
+
 export class Committee {
   private readonly items = new Map<string, Saved>()
   /** 整份读不出来的，记的是文件夹的名字。 */
@@ -274,6 +341,10 @@ export class Committee {
   private readonly opening = new Map<string, Promise<'opened' | 'existing' | 'failed'>>()
   private readonly jobs = new Map<string, MeetingProcess>()
   private readonly researchJobs = new Map<string, ResearchJob>()
+  /** 还没收尾的调研，停下以后记录也要写完才算。 */
+  private readonly researching = new Set<Promise<void>>()
+  /** 每份调研记录写到哪了。立项删掉时先停笔。 */
+  private readonly trails = new Map<string, { written: Promise<void>; closed?: true }>()
   private readonly entering = new Set<string>()
   private readonly builds = new Set<Promise<void>>()
   private readonly stopBuilds = new AbortController()
@@ -292,7 +363,7 @@ export class Committee {
     this.drafts = new DraftFiles(options.store)
   }
 
-  get count() { return this.pending + this.jobs.size + this.builds.size + this.researchJobs.size }
+  get count() { return this.pending + this.jobs.size + this.builds.size + this.researching.size }
   private dir(item: Saved) { return join(this.options.store, item.id) }
   private work(item: Saved) { return join(this.dir(item), 'work') }
   /** flush 是真的写进磁盘才算存好。 */
@@ -308,7 +379,7 @@ export class Committee {
 
   /** 还在调研、开会、修改立项书或建项目的，写给他看的名字。恢复备份以前要先停下。 */
   working() {
-    return [...this.items.values()].flatMap(item => running(item) || item.stage === 'researching' || item.revising || item.stage === 'building' && !item.build!.broken
+    return [...this.items.values()].flatMap(item => running(item) || item.stage === 'researching' || item.revising && !item.reviseWaiting || item.stage === 'building' && !item.build!.broken
       ? [item.approved?.name ?? item.proposal?.title ?? firstSentence(item.idea, 20)] : [])
   }
   /** 等他动手的那几份。提醒、菜单栏、左栏都只认这一份名单。同一轮的编号每次一样，换一轮才变。 */
@@ -316,6 +387,8 @@ export class Committee {
     return [...this.items.values()].flatMap(item => {
       // 文件夹没了就没法交给 Claude，不催。
       if (item.stage === 'started' && this.gone.has(item.id)) return []
+      const project = item.stage === 'started' && this.following.get(item.id)?.waiting
+      if (project) return [project]
       const waits = waitsFor(item, this.now())
       const at = waits?.at ?? (typeof item.waitingAt === 'number' && Number.isFinite(item.waitingAt) && item.waitingAt > 0 ? item.waitingAt : undefined)
       return waits ? [{ id: `case:${item.id}:${waits.round}`, key: committeeFocus + item.id, title: waits.title, body: waits.body, ...(at !== undefined && { at }) }] : []
@@ -340,7 +413,8 @@ export class Committee {
       try {
         const item: Saved = JSON.parse(await readFile(join(this.options.store, entry.name, 'case.json'), 'utf8'))
         if (!restored(item, entry.name)) { this.unread.add(entry.name); continue }
-        if (interrupted(item)) { syncWaiting(item, this.now()); await this.save(item) }
+        // 存不下时先用着，原来那份还在，下次打开再改。
+        if (interrupted(item, item.auto === true)) { syncWaiting(item, this.now()); await this.save(item).catch(() => {}) }
         this.items.set(item.id, item)
       } catch (error) {
         // 一份损坏的记录应留在原处，其他立项仍可继续。只有文件夹、没有记录的，是新建时没建完，不算坏。
@@ -348,13 +422,14 @@ export class Committee {
       }
     }
     for (const item of this.items.values()) {
-      if (!this.closed && item.stage === 'researching' && item.research?.state === 'running') void this.research(item, false)
+      if (!this.closed && item.stage === 'researching' && item.research?.state === 'running') this.research(item, false)
     }
     this.schedule()
   }
 
   private schedule() {
-    const waiting = !this.closed && [...this.items.values()].some(item => item.stage === 'waiting' || queued(item))
+    const waiting = !this.closed && [...this.items.values()].some(item => item.stage === 'waiting' || item.reviseWaiting || queued(item) || this.idle(item))
+    if (waiting) this.pickUp()
     if (waiting && !this.full()) this.openMeetings()
     if (waiting && !this.timer) this.timer = setInterval(() => void this.tick(), minute)
     if (!waiting && this.timer) { clearInterval(this.timer); this.timer = undefined }
@@ -362,6 +437,57 @@ export class Committee {
     const now = this.now(), next = Math.min(...[...this.items.values()].flatMap(({ trying }) => trying && !trying.enough && trying.until > now ? [trying.until] : []))
     // 电脑睡过去时计时会停，所以最多隔一分钟看一次。
     if (!this.closed && Number.isFinite(next)) this.trialTimer = setTimeout(() => { if (this.now() >= next) this.options.changed(); this.schedule() }, Math.min(next - now, minute))
+  }
+
+  /** 退出时停在半路、现在没有在做的。 */
+  private idle(item: Saved) { return halted(item) || item.revising === true && !item.reviseWaiting && !this.jobs.has(item.id) }
+  /** 自己接着做。没有空位或工具暂时不可用时由 tick 再试。 */
+  private pickUp() {
+    for (const { id } of [...this.items.values()].filter(item => this.idle(item))) {
+      if (this.entering.has(id)) continue
+      this.entering.add(id)
+      let tried = false
+      void this.change(id, async item => {
+        if (!this.idle(item) || !await this.supported() || item.paused && this.full()) return false
+        tried = true
+        if (item.revising) return true
+        if (item.build?.broken) { delete item.build.broken; return true }
+        return this.proceed(item)
+      }).then(async done => { if (!done && tried) await this.giveUp(id) }).finally(() => this.entering.delete(id))
+    }
+  }
+  /** 试了却没接上，照实写停在哪，等他点。 */
+  private giveUp(id: string) {
+    return this.serial(async () => {
+      const current = this.items.get(id)
+      if (!current || !this.idle(current)) return
+      const item = structuredClone(current)
+      delete item.auto
+      if (item.revising) interrupted(item)
+      else if (item.build?.broken) item.build.broken = 'other'
+      else item.trouble = true
+      try { await this.publish(item, current) } catch {
+        this.keep(item)
+      }
+    }, undefined)
+  }
+  /** 存不下时先在这次运行里写明。 */
+  private keep(item: Saved) {
+    syncWaiting(item, this.now())
+    this.items.set(item.id, item)
+    this.options.changed()
+  }
+  /** 从停下的那一步往下做。 */
+  private async proceed(item: Saved) {
+    if (!item.paused || this.full() || (item.stage !== 'preparing' && item.stage !== 'scoping' && item.stage !== 'meeting') || !await this.supported()) return false
+    delete item.paused
+    delete item.trouble
+    if (item.stage === 'meeting') {
+      const settings = await this.options.roles.read()
+      if (!settings) return false
+      await this.enter(item, settings)
+    }
+    return true
   }
 
   /** 调研结果先存盘。每次有空位就试着开评，工具暂时不可用时由 tick 再试。 */
@@ -452,11 +578,25 @@ export class Committee {
   /** 模型清单和额度过期后要联网取几秒。先用上次的，取到不同的再通知页面，免得选一下、写完了都要等。 */
   /** 建好的项目文件夹已经不在了的那几份，每次读和每次提醒前重看一遍。 */
   private gone = new Set<string>()
+  /** 交给 Claude 的项目做到哪里了，和上面那份一起重看。 */
+  private following = new Map<string, { progress: ProjectProgress; waiting?: Waiting }>()
+  private looks = 0
+  private async follow(item: Saved): Promise<[string, { progress: ProjectProgress; waiting?: Waiting }][]> {
+    const doc = await readProgress(item.approved!.dir, item.id)
+    if (!doc) return []
+    const { progress } = doc, now = this.now(), waiting = projectWaits(item, progress, now, doc.at ?? now)
+    return [[item.id, { progress, ...(waiting && { waiting }) }]]
+  }
   async look() {
+    const turn = ++this.looks
     const made = [...this.items.values()].filter(item => item.approved && item.stage !== 'building')
     const gone = new Set((await Promise.all(made.map(async ({ id, approved }) => await vanished(approved!.dir) ? [id] : []))).flat())
-    const same = gone.size === this.gone.size && [...gone].every(id => this.gone.has(id))
+    const following = new Map((await Promise.all(made.filter(item => item.stage === 'started' && item.approved!.handoff && !gone.has(item.id)).map(item => this.follow(item).catch(() => [])))).flat())
+    // 等的时候又看过一遍的，以后来那一遍为准。
+    if (turn !== this.looks) return
+    const same = gone.size === this.gone.size && [...gone].every(id => this.gone.has(id)) && JSON.stringify([...following]) === JSON.stringify([...this.following])
     this.gone = gone
+    this.following = following
     if (!same && !this.closed) this.options.changed()
   }
 
@@ -500,7 +640,9 @@ export class Committee {
     }
     const items = [...this.items.values()].reverse().sort((a, b) => b.at - a.at), lost = (await this.lost()).length
     await this.look()
-    const cases = items.map(item => ({ ...visible(item), ...(this.gone.has(item.id) && { folderGone: true as const }) }))
+    // 马上就会自己接着做的，不闪一下「已中断」；接不下去时才照实写。
+    const going = (item: Saved) => !halted(item) || blocked || item.paused && this.full() ? item : { ...item, paused: undefined, build: item.build && { ...item.build, broken: undefined } }
+    const cases = items.map(item => ({ ...visible(going(item) as Saved), ...(this.gone.has(item.id) && { folderGone: true as const }), ...(item.stage === 'started' && this.following.has(item.id) && { progress: this.following.get(item.id)!.progress }) }))
     return { home, busy: this.full(), ...(blocked && { blocked }), ...(lost && { lost }), models: settings ? this.models(settings) : { claude: [], codex: [], antigravity: [] }, cases, waiting: this.waiting().map(({ key }) => key.slice(committeeFocus.length)), members: members(settings).map(member => {
       const used = out.find(q => q.agent === member.agent), backAt = used?.resetsAt
       return { ...member, ...(used && { out: true as const }), ...(backAt !== undefined && { backAt }), ...(this.off(member.agent) && { off: true as const }) }
@@ -535,8 +677,11 @@ export class Committee {
 
   /** again 是换一轮重新做，不等正在跑的那一轮。 */
   private async publish(item: Saved, before?: Saved, again = false) {
-    if (!running(item) && item.stage !== 'waiting') { delete item.lastAttempt; delete item.trusted }
-    const working = running(item) || item.revising === true, starting = working && !this.closed && (again || before?.stage !== item.stage || !this.jobs.has(item.id))
+    if (!running(item) && item.stage !== 'waiting' && !item.revising) { delete item.lastAttempt; delete item.trusted }
+    // 开工时就写下来，停在哪一刻都分得清是不是自己的。
+    if (running(item) || item.revising || item.stage === 'building' && !item.build!.broken) item.auto = true
+    else if (!halted(item)) delete item.auto
+    const working = running(item) || item.revising === true && !item.reviseWaiting, starting = working && !this.closed && (again || before?.stage !== item.stage || !this.jobs.has(item.id))
     // 页面上写「已用几分钟」，从这一步开始算起，停着的不算。
     if (starting && item.stage === 'scoping') await this.describe(item)
     if (starting) item.since = this.now()
@@ -545,7 +690,7 @@ export class Committee {
     await this.save(item, item.stage === 'researching' && (before?.stage === 'confirming' || item.lookup?.chat !== before?.lookup?.chat))
     this.items.set(item.id, item)
     if (before?.stage === 'researching' && item.research?.state !== 'running') this.stopResearch(item.id)
-    if (!this.closed && item.stage === 'researching' && before?.stage === 'confirming' && item.research?.state === 'running') void this.research(item, true)
+    if (!this.closed && item.stage === 'researching' && before?.stage === 'confirming' && item.research?.state === 'running') this.research(item, true)
     this.schedule()
     if (!working) this.jobs.delete(item.id)
     else if (starting) {
@@ -556,11 +701,19 @@ export class Committee {
     if (this.closed) return
     this.options.changed()
     if (!this.closed && item.stage === 'building' && !item.build!.broken) {
-      // 查明文件夹是别人的以后，要等它移走，空的也不接管。
+      // 查明文件夹是别人的以后，要等它移走，空的也不接管。退出后自动接着建的，同样不接管认不出归属的。
       const broken = before?.build?.broken
-      const step = this.advance(item, !!broken && broken !== 'occupied')
+      const step = this.advance(item, !!broken && broken !== 'occupied' && broken !== 'quit')
       this.builds.add(step)
       void step.finally(() => this.builds.delete(step))
+    }
+    if (item.stage === 'waiting' && before && before.stage !== 'waiting' && before.lastAttempt === undefined) {
+      this.options.notify(item.id, called(item) + '在等 ' + item.missing.map(agent => agentNames[agent]).join('、') + ' 的额度恢复',
+        '恢复后自动接着做，不用管它。' + (canGoWithout({ ...item, merger: merger(item) }, this.options.disabled()) ? '不想等，点进来可以现在就接着做。' : ''), false)
+    }
+    if (item.reviseWaiting && !before?.reviseWaiting && before?.lastAttempt === undefined) {
+      this.options.notify(item.id, called(item) + '在等 ' + item.reviseWaiting.map(agent => agentNames[agent]).join('、') + ' 的额度恢复',
+        '恢复后自动按你的意见接着改，不用管它。', false)
     }
     if (item.trouble && !before?.trouble || item.reviseFailed && !before?.reviseFailed) {
       // 名单里没有的只有一种：搁置着让改，没改成。
@@ -617,10 +770,11 @@ export class Committee {
       return { ...member, state: this.off(member.agent) || (without && item.missing.includes(member.agent)) ? 'absent' as const : 'reading' as const }
     })
     if (without && item.missing.includes('claude')) item.substitute = true
+    delete item.resume
     item.seats = seats
     if (!without && item.stage !== 'waiting') {
       const out = (await this.quotas()).filter(q => q.state === 'out' && this.needed(item, q.agent))
-      if (out.length) return shortage(item, out.map(q => q.agent))
+      if (out.length) return shortage(item, out.map(q => q.agent), this.now())
     }
     item.missing = []
     item.stage = 'meeting'
@@ -642,28 +796,46 @@ export class Committee {
     this.researchJobs.delete(id)
   }
 
-  private async research(start: Saved, send: boolean) {
+  private research(start: Saved, send: boolean) {
+    const work = this.lookInto(start, send).finally(() => this.researching.delete(work))
+    this.researching.add(work)
+  }
+
+  private async lookInto(start: Saved, send: boolean) {
     const { id } = start
-    const job = new ResearchJob(this.options.home, this.now, this.options.openResearch)
+    // 界面只说一类原因，事后要靠这份查清停在哪一步、问题发出去了没有。走一步记一步，重开应用接着记；查成了就删掉。
+    const trail = join(this.dir(start), `research-${start.research!.at}.txt`)
+    const notes: { written: Promise<void>; closed?: true } = { written: Promise.resolve() }
+    this.trails.set(id, notes)
+    // 排着队写，不让提问等着写盘。
+    const log = (line: string) => { if (notes.closed) return; const text = `${new Date(this.now()).toISOString()} ${line}\n`; notes.written = notes.written.then(() => recordWrites.write(() => addLine(trail, text))).catch(() => {}) }
+    const job = new ResearchJob(this.options.home, this.now, this.options.openResearch, log)
     this.researchJobs.set(id, job)
     const result = await job.run(start.research!, start.lookup, send, lookup => this.change(id, item => {
       if (this.researchJobs.get(id) !== job) return false
       item.lookup = lookup
       return true
     }))
-    await this.change(id, async item => {
+    let kept = false
+    const saved = await this.change(id, async item => {
       if (this.researchJobs.get(id) !== job) return false
       delete item.lookup
       if (result.state === 'done') {
         try { await this.write(join(this.work(item), '调研.md'), result.text) }
-        catch {
+        catch (error) {
+          log('存报告时出错：' + String(error))
           item.research = { ...item.research!, state: 'failed', why: 'other' }
           return true
         }
+        kept = true
       }
       item.research = { ...item.research!, ...result }
       return true
     })
+    await notes.written
+    // 立项记录确实存好了才删，没存好的留着查。
+    if (saved && kept) await recordWrites.write(() => rm(trail, { force: true })).catch(() => {})
+    if (this.trails.get(id) === notes) this.trails.delete(id)
   }
 
   meet(id: unknown, replies: unknown) {
@@ -697,13 +869,17 @@ export class Committee {
 
   settle(id: unknown, how: unknown) {
     return this.change(id, async item => {
-      if (item.stage !== 'short' && item.stage !== 'waiting') return false
-      if (how === 'wait' && item.stage === 'short') {
-        item.stage = 'waiting'
-        item.lastAttempt = this.now()
+      // 不等着改了，先用现在这一版，意见留着。
+      if (item.reviseWaiting && how === 'without') {
+        interrupted(item)
+        delete item.reviseFailed
         return true
       }
-      if (how !== 'without' || this.full() || !canGoWithout({ ...item, merger: merger(item) }) || !await this.supported()) return false
+      if (item.stage !== 'waiting' || how !== 'without' || this.full() || !canGoWithout({ ...item, merger: merger(item) }, this.options.disabled()) || !await this.supported()) return false
+      // 等的这会儿，别家也可能用完了。意见已经交了的也看：可能要由它汇总。
+      const out = (await this.quotas()).filter(q => q.state === 'out' && !this.off(q.agent)).map(q => q.agent)
+      item.missing = [...new Set([...item.missing, ...out])]
+      if (!canGoWithout({ ...item, merger: merger(item) }, this.options.disabled())) return true
       delete item.lastAttempt
       delete item.trusted
       const settings = await this.options.roles.read()
@@ -716,7 +892,9 @@ export class Committee {
   async tick() {
     await this.initialize()
     if (!await this.supported()) return
+    this.pickUp()
     if (!this.full()) this.openMeetings()
+    for (const { id } of [...this.items.values()].filter(item => item.reviseWaiting)) await this.change(id, item => this.reviseAgain(item))
     for (const entry of this.items.values()) {
       if (entry.stage !== 'waiting') continue
       await this.change(entry.id, async item => {
@@ -740,7 +918,8 @@ export class Committee {
         if (missing.length) delete item.trusted
         else item.trusted = true
         if (!item.seats.length) {
-          item.stage = 'preparing'
+          item.stage = item.resume ?? 'preparing'
+          delete item.resume
           item.missing = []
         } else {
           const settings = await this.options.roles.read()
@@ -751,6 +930,23 @@ export class Committee {
       })
     }
   }
+
+  /** 能改的有一家恢复了就接着改。读不到额度，或读数说有却又用完的，隔半小时再试。 */
+  private async reviseAgain(item: Saved) {
+    if (!item.reviseWaiting) return false
+    const quotas = await this.quotas(), now = this.now(), writers = this.writers()
+    const left = writers.filter(agent => quotas.find(q => q.agent === agent)?.state !== 'out')
+    if (!left.length) return false
+    const read = left.some(agent => quotas.some(q => q.agent === agent))
+    if ((!read || item.trusted) && now - (item.lastAttempt ?? 0) < retryUnknown) return false
+    item.lastAttempt = now
+    if (read) item.trusted = true
+    else delete item.trusted
+    delete item.reviseWaiting
+    return true
+  }
+  /** 能写立项书的。 */
+  private writers() { return (['claude', 'codex'] as const).filter(agent => !this.off(agent)) }
 
   /** 立项书写好以前他补充的一句。正在评估的不打断，起草调研问题和汇总时带上新补充重做。 */
   note(id: unknown, text: unknown) {
@@ -779,15 +975,7 @@ export class Committee {
         delete item.parked
         return true
       }
-      if (!item.paused || this.full() || (item.stage !== 'preparing' && item.stage !== 'scoping' && item.stage !== 'meeting') || !await this.supported()) return false
-      delete item.paused
-      delete item.trouble
-      if (item.stage === 'meeting') {
-        const settings = await this.options.roles.read()
-        if (!settings) return false
-        await this.enter(item, settings)
-      }
-      return true
+      return this.proceed(item)
     })
   }
 
@@ -795,6 +983,7 @@ export class Committee {
     return this.change(id, item => {
       if (!editable(item) || !uuid(dispute) || !uuid(option) ||
         !item.proposal?.disputes.some(d => d.id === dispute && d.options.some(o => o.id === option))) return false
+      item.chosen = [...new Set([...item.chosen ?? Object.keys(item.picks), dispute])]
       item.picks[dispute] = option
       return true
     })
@@ -857,7 +1046,8 @@ export class Committee {
         await this.saveHandoff(item, { ...a.handoff ?? { openedAt: this.now() }, session: session.id })
         return 'existing'
       }
-      const text = openingText(a, docsNewer(a))
+      const updated = docsNewer(a), progress = this.following.get(id)?.progress
+      const text = progress && underway(progress) && !updated ? resumeText(a.name) : openingText(a, updated)
       await this.options.openExternal('claude://code/new?folder=' + encodeURIComponent(a.dir) + '&q=' + encodeURIComponent(text))
       await this.saveHandoff(item, { openedAt: this.now() })
       return 'opened'
@@ -998,8 +1188,10 @@ export class Committee {
           if (text) detail = detail.replaceAll(text, '〔已省略〕')
         }
         await this.record(current, 'build-error', detail).catch(() => {})
-        const broken = this.closed ? 'quit' : error instanceof BuildError ? error.problem : 'other'
-        const stopped: Saved = { ...current, build: { done, broken } }
+        // 退出时强行停掉 Git，查身份会跟着失败，那不算查明；文件夹是别人的一直算数。
+        const known = error instanceof BuildError && (error.problem === 'occupied' || !this.stopBuilds.signal.aborted)
+        const broken = known ? error.problem : this.stopBuilds.signal.aborted ? 'quit' : 'other'
+        const stopped: Saved = { ...current, build: { done, broken }, ...(broken === 'quit' && { auto: true as const }) }
         if (broken === 'claude' && error instanceof BuildError) stopped.build!.detail = error.message
         try { await this.publish(stopped, current) } catch {
           // 磁盘恢复后可以直接继续，重启时也会从上次写入的进度恢复。
@@ -1051,6 +1243,9 @@ export class Committee {
       const dir = this.dir(item)
       if (await hasGitOrUnreadable(dir) || await this.hasProtectedProjectDir(dir)) return false
       this.stopResearch(item.id)
+      // 一边删一边往里写，文件夹会删不掉。
+      const notes = this.trails.get(item.id)
+      if (notes) { notes.closed = true; await notes.written }
       await this.jobs.get(item.id)?.stop()
       this.jobs.delete(item.id)
       await recordWrites.write(() => rm(dir, { recursive: true, force: true }))
@@ -1102,7 +1297,10 @@ export class Committee {
         let draft: unknown
         if (existsSync(researchPath(this.options.home))) {
           try { draft = await ask('claude', 'scope', scope, value => record(value) ? value.research : undefined) }
-          catch (error) { await failed('scope', error) }
+          catch (error) {
+            if (error instanceof Exhausted) throw error
+            await failed('scope', error)
+          }
         }
         if (!await update(async item => {
           if (this.publicQuestion(draft)) {
@@ -1131,7 +1329,7 @@ export class Committee {
         }))
         if (!await update(item => {
           if (missing.length) {
-            shortage(item, missing)
+            shortage(item, missing, this.now())
           } else if (item.seats.filter(s => s.state === 'done').length < 2) {
             item.paused = item.trouble = true
           } else {
@@ -1146,10 +1344,16 @@ export class Committee {
       const item = this.items.get(id)
       if (!item || this.jobs.get(id) !== job || !(item.merging || item.revising)) return
       speaker = this.off('codex') ? 'claude' : merger(item)
+      // 修改时谁有额度谁来改，已知用完的不叫。
+      const out = item.revising ? (await this.quotas()).filter(q => q.state === 'out').map(q => q.agent) : []
+      const able = this.writers().filter(agent => !out.includes(agent)), other = () => able.find(agent => agent !== speaker)
+      if (item.revising && !able.length) throw new Exhausted()
+      if (item.revising && !able.some(agent => agent === speaker)) speaker = able[0]!
       const write = (agent: Agent) => ask(agent, item.revising ? 'revision' : 'merge', synthesis(item, item.reports, item.revision),
         value => proposal(value, { ...settings, models: this.models(settings) }, item.reports, item.proposal, agents.filter(agent => this.off(agent))))
       const next = await write(speaker).catch(error => {
-        if (item.revising && speaker === 'claude' && error instanceof Exhausted && !this.off('codex')) return write('codex')
+        const next = item.revising && error instanceof Exhausted && other()
+        if (next && !this.off(next)) return write(next)
         throw error
       })
       if (!await update(async draft => {
@@ -1158,26 +1362,40 @@ export class Committee {
           if (before && draft.pinned?.includes(bot.kind)) Object.assign(bot, { agent: before.agent, model: before.model, effort: before.effort })
         }
         if (draft.pinned) draft.pinned = draft.pinned.filter(kind => next.bots.some(b => b.kind === kind))
+        const old = draft.proposal
         draft.proposal = next
         draft.stage = 'ready'
         delete draft.reviseKept
         delete draft.revision
         delete draft.revising
         delete draft.merging
-        draft.picks = Object.fromEntries(Object.entries(draft.picks).filter(([key, choice]) =>
-          next.disputes.some(d => d.id === key && d.options.some(o => o.id === choice))))
+        fillPicks(draft, old)
         await this.archive(draft)
       })) throw new Error('未能保存立项书')
     } catch (error) {
       if (!(error instanceof Exhausted)) await failed('run', error)
-      await update(item => {
-        if (!item.revising && error instanceof Exhausted) {
-          shortage(item, [speaker])
+      const saved = await update(item => {
+        if (error instanceof Exhausted && item.revising) {
+          item.reviseWaiting = this.writers()
+          item.lastAttempt ??= this.now()
+        } else if (error instanceof Exhausted) {
+          if (item.stage === 'scoping') item.resume = 'scoping'
+          shortage(item, [speaker], this.now())
         } else {
           interrupted(item)
           if (item.paused) item.trouble = true
         }
       })
+      // 做完了却存不下，不能一直写着正在做。
+      if (!saved) await this.serial(async () => {
+        const current = this.items.get(id)
+        if (!current || this.jobs.get(id) !== job) return
+        const item = structuredClone(current)
+        interrupted(item)
+        if (item.paused) item.trouble = true
+        this.jobs.delete(id)
+        this.keep(item)
+      }, undefined)
     }
   }
 
@@ -1195,10 +1413,11 @@ export class Committee {
       finally { clearTimeout(timer) }
     }
     await this.loaded
+    await Promise.allSettled(this.researching)
     await this.writes
     await Promise.all([...this.jobs.values()].map(job => job.stop()))
     this.jobs.clear()
-    for (const item of this.items.values()) if (interrupted(item)) { syncWaiting(item, this.now()); await this.save(item) }
+    for (const item of this.items.values()) if (interrupted(item, true)) { syncWaiting(item, this.now()); await this.save(item) }
     await this.drafts.clear()
   }
 }

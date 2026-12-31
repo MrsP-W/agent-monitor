@@ -1,6 +1,6 @@
 import { InstallLink } from './InstallLink.tsx'
 import { MinuteText, useMinuteValue } from './monitor/minute.ts'
-import { useForeground } from './foreground.ts'
+import { useForeground, useVisible } from './foreground.ts'
 import { Fragment, useEffect, useRef, useState, type ComponentProps, type MutableRefObject } from 'react'
 import type { MonitorAgent, MonitorQuota, MonitorUsageSnapshot, MonitorUsageSource } from './monitor/model.ts'
 import { USAGE_STALE_MS, usageStale, type ReportUsageAlerts } from '../../shared/usage-alerts.ts'
@@ -147,6 +147,19 @@ export function dailyHistory(daily: MonitorUsageSource['daily'], now: number) {
 }
 
 /**
+ * CodexBar 的 30 天合计按它读的那天算。过了午夜、新的一份还没来时按每日记录重新加：移出 30 天的去掉；今天的还没数进来，只能当「至少」看。
+ * 跨时区时读的时刻可能又落在今天，所以有移出 30 天的日子也要重新加。
+ */
+export function usageAsOf<T extends MonitorUsageSource | undefined>(value: T, now: number): T {
+  const today = new Date(now)
+  const first = dayKeyOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (HISTORY_DAYS - 1)))
+  if (value?.tokenObservedAt === undefined || (value.tokenObservedAt >= today.setHours(0, 0, 0, 0) && !value.daily?.some(day => day.dayKey < first))) return value
+  const sum = (key: 'tokens' | 'costUSD') => (value.daily ?? []).reduce((all, day) => day.dayKey < first ? all : all + (day[key] ?? 0), 0)
+  return { ...value, incomplete: true, ...(value.tokenScope === 'last30days' && { tokens: sum('tokens') }),
+    ...(value.cost?.scope === 'last30days' && { cost: { ...value.cost, amount: sum('costUSD') } }) }
+}
+
+/**
  * What one provider used today. Tokens come from CodexBar's row for today, else from the local measurement
  * for today, which is a lower bound; a local figure for another day is not today's.
  */
@@ -227,15 +240,15 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
   /** 所有助手都关闭时，点击按钮跳转到设置页。 */
   onOpenSettings?: (() => void) | undefined
 }) {
-  const foreground = useForeground()
+  const foreground = useForeground(), visible = useVisible(), seen = foreground || visible
   const previous = useRef(initialUsage)
-  // 窗口不在前面时停在上次的画面。还在读取的画面不能停住，否则读到了也一直写着读取中。
-  const usage = useMonitor ? useMonitor(view => foreground || usageStatus(previous.current, 0).pending ? view.usage : previous.current) : initialUsage
+  // 窗口看得见时一直是最新的，不在最前面也一样；看不见时停在上次的画面。
+  const usage = useMonitor ? useMonitor(view => seen ? view.usage : previous.current) : initialUsage
   useEffect(() => { previous.current = usage }, [usage])
   const [, refreshDeadline] = useState(0)
-  const now = useMonitor && foreground ? Date.now() : presentedAt
+  const now = useMonitor && seen ? Date.now() : presentedAt
   useEffect(() => {
-    if (!foreground || !useMonitor || !usage) return
+    if (!seen || !useMonitor || !usage) return
     let next = new Date(now).setHours(24, 0, 0, 0)
     const due = (at?: number) => { if (at !== undefined && at > now) next = Math.min(next, at) }
     for (const agent of dispatchSources) {
@@ -253,7 +266,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
     if (usage.widgetUpdatedAt) due(usage.widgetUpdatedAt + USAGE_STALE_MS + 1)
     const timer = setTimeout(() => refreshDeadline(Date.now()), next - now)
     return () => clearTimeout(timer)
-  }, [foreground, useMonitor, usage, now])
+  }, [seen, useMonitor, usage, now])
   const [open, setOpen] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
   const root = useRef<HTMLDivElement>(null)
@@ -294,7 +307,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
         : window % 60 === 0 ? t('monitor.usageWindowHours', { n: window / 60 }) : t('monitor.usageWindowMinutes', { n: window })
   const amount = (today: ReturnType<typeof usageToday>) => today.tokens !== undefined ? tokenCount(today.tokens, locale, today.partial || today.incomplete)
     : today.costUSD !== undefined ? price(today.costUSD, 'USD', locale, today.incomplete) : undefined
-  const sources = dispatchSources.map(agent => ({ agent, name: t(agentKey(agent)), value: usage?.[agent], today: usageToday(usage?.[agent], now) }))
+  const sources = dispatchSources.map(agent => ({ agent, name: t(agentKey(agent)), value: usageAsOf(usage?.[agent], now), today: usageToday(usage?.[agent], now) }))
   const enabledSources = sources.filter(source => agents.includes(source.agent))
   const allOff = enabledSources.length === 0
   const [resetPrefix = '', resetSuffix = ''] = t('monitor.usageResetIn', { time: '\u0000' }).split('\u0000')

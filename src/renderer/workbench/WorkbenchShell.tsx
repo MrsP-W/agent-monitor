@@ -1,7 +1,7 @@
 import { sessionDecisionLifetime } from '../../shared/chat-decision.ts'
 import { equalFields } from './monitor/equal.ts'
-import { MinuteText, useMinuteValue } from './monitor/minute.ts'
-import { foregroundSnapshot, subscribeVisible, useForeground, useVisible, visibleSnapshot } from './foreground.ts'
+import { MinuteText } from './monitor/minute.ts'
+import { foregroundSnapshot, subscribeVisible, useForeground, useToday, useVisible, visibleSnapshot } from './foreground.ts'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ComponentType, CSSProperties, KeyboardEvent, PointerEvent, ReactNode } from 'react'
 import {
@@ -42,13 +42,14 @@ import {
 import { InstallLink } from './InstallLink.tsx'
 import { UsageRail } from './UsageRail.tsx'
 import { PaneSplit } from './PaneSplit.tsx'
-import { Appear, enter, Glide, leave, stretch, useAppear, useLinger, useSlide } from '../motion.ts'
+import { Appear, bringIntoView, enter, Glide, leave, stretch, useAppear, useLinger, useSlide } from '../motion.ts'
 import { DEFAULT_LAYOUT, fitLayout, readLayout, resizePane, writeLayout, type PaneKey, type PaneLayout } from './monitor/layout.ts'
 import type { ChatBridge } from '../../shared/chat.ts'
 import { isWaiting, OriginalText, StuckDeck, useResume } from './StuckDeck.tsx'
 import { ExplainProvider, useExplain, useHasExplain, type ExplainBridge } from './Explain.tsx'
 import { activityExplainSnapshot } from './monitor/explain-text.ts'
 import { currentSessionIssues, isMainSession, mainSessionCounts } from './monitor/model.ts'
+import { DismissedBar } from './Undo.tsx'
 import { dismiss, dismissedSnapshot, failurePoint, subscribeDismissed } from './monitor/dismissed.ts'
 import { childWork, finishedCompletion, unfinishedSessions } from './monitor/finished.ts'
 import { awayItems, useAwayPeriod } from './monitor/away.ts'
@@ -59,15 +60,16 @@ import { AwaySummary } from './AwaySummary.tsx'
 import { ProjectUsagePage } from './ProjectUsagePage.tsx'
 import { MonitorBackups } from './MonitorBackups.tsx'
 import { committeeFocus } from '../../shared/committee.ts'
+import { dailyFocus } from '../../shared/daily-plan.ts'
 import { dailyStore, useDaily } from './daily-store.ts'
 import { DispatchPage } from './DispatchPage.tsx'
-import { openCase, useCommittee } from './DispatchCommittee.tsx'
+import { openCase, projectRow, useCommittee } from './DispatchCommittee.tsx'
 import { DefaultRoles } from './DispatchRoles.tsx'
 import { chatSessions, MAX_SHOWN, mergedOutput, pointSortKey, streamRowId, sessionIssues, unlistedSessions, nextChatExpiry, RECENT_CHAT_MS, recentOutput, recentSessions, sessionRequests, shownSessions, stuckPoints, type StuckPoint } from './monitor/stuck.ts'
 import { compareLatestOrder, compareWaitingOrder } from '../../shared/waiting-order.ts'
 import { whenText } from './monitor/dispatch-view.ts'
 import {
-  AutoloopConfirm, AutoloopCount, DecisionMark, useAutoloop,
+  AutoloopCount, DecisionMark, useAutoloop,
   type AutoloopBridge, type AutoloopState,
 } from './Autoloop.tsx'
 import { outputBody } from './monitor/autoloop-messages.ts'
@@ -579,7 +581,8 @@ function SourceStatusBar({ runningState, agents, filter, onSelect, t, waiting }:
   return <div ref={group} className={css.feedFilters} role="group" aria-label={t('monitor.filter')} data-monitor-region="source-status">
     {(['all', ...agents] as const).map(agent => {
       const running = agent === 'all' ? runningState.items.length > 0 : runningState.counts[agent] > 0
-      const count = waiting.filter(point => agent === 'all' || point.session?.agent === agent).length
+      // 总数只写在左上角，这里只写是哪一家的。
+      const count = agent === 'all' ? 0 : waiting.filter(point => point.session?.agent === agent).length
       return <button key={agent} type="button" data-state={running ? 'running' : 'idle'} aria-pressed={filter === agent} onClick={() => onSelect(agent)}>
         {agent !== 'all' && <i className={css.statusDot} aria-hidden="true" />}{agent === 'all' ? t('monitor.all') : t(agentKey(agent))}
         {count > 0 && <> <b key={count} data-tick="" aria-label={`${count} 件等你处理`}>{count}</b></>}</button>
@@ -1515,10 +1518,10 @@ function ConversationPanel({ available, onHold, runningState, catalog, shown, un
     if (!focus || focus.whole || !activeConversation || (!exact && (outside || noTime)) || positioned.current === focus) return
     const el = viewport.current
     const first = el?.querySelector('[data-focus-message="true"]')
-    if (el && first && typeof first.scrollIntoView === 'function') {
+    if (el && first) {
       gliding.current = false
       finishReveal()
-      first.scrollIntoView({ block: 'start' })
+      bringIntoView(first, 'start')
       positioned.current = focus
       const position = readingPosition(el)
       positions.set(focus.sessionId, position)
@@ -1736,7 +1739,7 @@ function ConversationPanel({ available, onHold, runningState, catalog, shown, un
 }
 
 /** 窗口矮时，点开的文件在一屏之外，滚到看得见的地方。 */
-const showPreview = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest' })
+const showPreview = (el: HTMLElement | null) => bringIntoView(el)
 
 const noAnchor = () => false
 
@@ -1921,7 +1924,7 @@ type MonitorBoardProps = {
   onOpenSession: (session: MonitorSession) => void
   onOpenSettings: () => void
   projectUsage?: WorkbenchShellProps['projectUsage']
-  dispatch?: { bridge: NonNullable<WorkbenchShellProps['dispatch']>; cases: import('../../shared/committee.ts').CommitteeSnapshot | undefined; hasCommittee: boolean; hasDaily: boolean; dailyNeed: boolean | null; openOnce: 'cases' | 'daily' | undefined; onOpened: () => void } | undefined
+  dispatch?: { bridge: NonNullable<WorkbenchShellProps['dispatch']>; cases: import('../../shared/committee.ts').CommitteeSnapshot | undefined; hasCommittee: boolean; hasDaily: boolean; dailyNeed: boolean | null; openOnce: 'cases' | 'daily' | undefined; onOpened: () => void; openCase: (id: string) => void } | undefined
   usage: MonitorSnapshot['usage']
   onOpenDetail: (session: MonitorSession) => void
   onFilter: (next: 'all' | 'codex' | 'antigravity' | 'claude', showConversation?: boolean) => void
@@ -2080,7 +2083,7 @@ function RecentEvents({ sessions, catalog, runningState, now, t, focus, failed, 
     const target = [...el.querySelectorAll<HTMLElement>('[data-workbench-trace]')].find(node => node.dataset.workbenchTrace === selected)
     if (!target) return
     scrolledSequence.current = focus.sequence
-    target.scrollIntoView?.({ block: 'nearest' })
+    bringIntoView(target)
   }, [focus, selected, selectedFound, rows])
   const select = (id: string) => {
     for (const { records } of groups) {
@@ -2132,11 +2135,13 @@ function openPoint(point: StuckPoint & { session: MonitorSession }, issue: Monit
   else onFocus(point.session, undefined, point.messageId, point.at ?? undefined, native, false)
 }
 
+/** 这个会话自己有话在问他。额度用完停下的、中台的不算，和菜单栏的算法一样。 */
+const asks = (points: readonly StuckPoint[], id: string | undefined) => id !== undefined && points.some(({ card, kind, session }) => !card && kind !== 'stopped' && session?.id === id)
 /** 只在看进度时才算，数据没变就不重算。 */
-function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onOpenSession, onOpenCard }: Pick<MonitorBoardProps, 'catalog' | 'ready' | 'searching' | 't' | 'onFocus' | 'onOpenSession'> & { onOpenCard: (id: number) => void; scope: string
-  input: Pick<Parameters<typeof progressRows>[0], 'sessions' | 'running' | 'waitingMessages' | 'tasks' | 'now' | 'failedSessionIds'> & { points: readonly StuckPoint[]; all: boolean } }) {
-  const { sessions, running, points, all, waitingMessages, tasks, now, failedSessionIds } = input
-  const today = useMinuteValue(now, at => new Date(at).setHours(0, 0, 0, 0))
+function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onOpenSession, onOpenCard, cases, onOpenCase }: Pick<MonitorBoardProps, 'catalog' | 'ready' | 'searching' | 't' | 'onFocus' | 'onOpenSession'> & { cases: import('../../shared/committee.ts').CommitteeSnapshot | undefined; onOpenCase: ((id: string) => void) | undefined; onOpenCard: (id: number) => void; scope: string
+  input: Pick<Parameters<typeof progressRows>[0], 'sessions' | 'running' | 'waitingMessages' | 'tasks' | 'now' | 'failedSessionIds'> & { points: readonly StuckPoint[]; all: boolean; /** 只看 Claude。 */ own: boolean } }) {
+  const { sessions, running, points, all, own, waitingMessages, tasks, now, failedSessionIds } = input
+  const today = useToday()
   const { rows, nameOf } = useMemo(() => {
     const waiting = points.filter(point => point.session ? sessions.includes(point.session) : all && !searching)
     const rows = progressRows({ sessions, catalog, running, waiting, issues: sessionIssues(sessions, waiting, tasks ?? [], now), waitingMessages, tasks, today, now, failedSessionIds })
@@ -2151,7 +2156,12 @@ function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onO
     }
     return { rows, nameOf }
   }, [sessions, running, points, all, searching, waitingMessages, tasks, today, now, catalog, t, failedSessionIds])
-  return <ProgressList rows={rows} view={scope} ready={ready !== false} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
+  // 那个会话自己已经在问他的，不再为同一件事多列一行。项目都交给了 Claude，只看 Claude 时也列。
+  const projects = useMemo(() => !(all || own) || searching || !onOpenCase ? [] : (cases?.waiting ?? []).flatMap(id => {
+    const item = cases!.cases.find(item => item.id === id), row = item && projectRow(item, now, t)
+    return row && !asks(points, row.session) ? [row] : []
+  }), [cases, all, own, searching, points, rows, now, t, onOpenCase])
+  return <ProgressList projects={projects} onProject={id => onOpenCase?.(id)} rows={rows} view={scope} ready={ready !== false} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
     onPoint={point => { if (point.card) onOpenCard(point.card.id); else openPoint({ ...point, session: point.session! }, point.approval, undefined, onFocus) }}
     onFailed={({ session, issue }) => onFocus({ ...session, attention: issue }, session.steps.find(step => step.id === issue.stepId) ?? issue.step, undefined, undefined, undefined, true)}
     onSession={onOpenSession} />
@@ -2416,8 +2426,8 @@ function MonitorBoard({
         </>} noAssistants={noAssistants} onHold={onHold} runningState={runningState} catalog={catalog} shown={shown} unlisted={unlisted} opening={opening} filter={filter} conversations={conversations} focus={focus} restore={restore} onRestored={onRestored}
           onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
           reading={reading.current} points={points} resume={resume} />
-        <SideCard focus={focus} left={sideLeft} setLeft={setSideLeft} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now, failedSessionIds }} scope={eventScope ?? ''}
-          catalog={catalog} ready={ready} searching={searching} t={t} onFocus={onFocus} onOpenSession={onOpenSession} onOpenCard={id => autoloop?.reveal(id)} />} events={tabs => <RecentEvents tabs={tabs} runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
+        <SideCard focus={focus} left={sideLeft} setLeft={setSideLeft} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', own: filter === 'claude', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now, failedSessionIds }} scope={eventScope ?? ''}
+          catalog={catalog} ready={ready} searching={searching} t={t} onFocus={onFocus} onOpenSession={onOpenSession} onOpenCard={id => autoloop?.reveal(id)} cases={dispatch?.cases} onOpenCase={dispatch?.openCase} />} events={tabs => <RecentEvents tabs={tabs} runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
           waiting={visibleWaiting}
           attentionItems={attentionItems}
           openCard={id => autoloop?.reveal(id)} />} sessions={sessions} catalog={catalog} now={now} t={t} focus={focus} failed={focusFailed} onFocus={onFocus} scope={eventScope} searching={searching} ready={ready} />} />
@@ -2492,7 +2502,7 @@ export function WorkbenchShell({
   const [restore, setRestore] = useState<ConversationRestore | undefined>()
   const [query, setQuery] = useState('')
   const [page, setPage] = useState<MonitorPage>('overview')
-  const goTo = (next: MonitorPage) => { stopOpening(); setPage(next) }
+  const goTo = (next: MonitorPage) => { stopOpening(); setOpenOnce(undefined); setPage(next) }
   const goSettings = () => { if (openSettings) { stopOpening(); showSettings() } else goTo('settings') }
   useEffect(() => {
     if (page === 'settings') onEnterSettings?.()
@@ -2517,18 +2527,25 @@ export function WorkbenchShell({
   }, [visible, dispatch?.daily])
   const [openOnce, setOpenOnce] = useState<'cases' | 'daily'>()
   const opened = useCallback(() => setOpenOnce(undefined), [])
+  const revealCase = useCallback((id: string) => { openCase(id); goTo('dispatch'); setOpenOnce('cases') }, [])
   // 点了系统提醒：是立项的就直接打开那一份，一次性切到立项页签。
-  useEffect(() => dispatch?.onFocus?.(key => { if (key.startsWith(committeeFocus)) { openCase(key.slice(committeeFocus.length)); setOpenOnce('cases') } goTo('dispatch') }), [dispatch])
+  useEffect(() => dispatch?.onFocus?.(key => { goTo('dispatch'); if (key.startsWith(committeeFocus)) { openCase(key.slice(committeeFocus.length)); setOpenOnce('cases') } else if (key === dailyFocus) setOpenOnce('daily') }), [dispatch])
   const hasCommittee = dispatch?.committee !== undefined && cases !== null
   const hasDaily = dispatch?.daily !== undefined && dailyNeed !== null
   const canDispatch = hasCommittee || hasDaily
   const casesWaiting = !!cases?.waiting.length, dailyWaiting = dailyNeed === true
-  const dispatchWaiting = casesWaiting || dailyWaiting
+  const dispatchWaiting = (cases?.waiting.length ?? 0) + Number(dailyWaiting)
   const dispatchNavLabel: WorkbenchKey = casesWaiting && dailyWaiting ? 'dispatch.navBoth' : casesWaiting ? 'dispatch.navWaiting' : dailyWaiting ? 'dispatch.navDaily' : 'dispatch.title'
   // 标记只为今日分工亮着时，点进来就停在今日分工。
-  const openDispatch = () => { if (dailyWaiting && !casesWaiting) setOpenOnce('daily'); goTo('dispatch') }
-  const dispatchOn = useMemo(() => dispatch && { bridge: dispatch, cases: cases ?? undefined, hasCommittee, hasDaily, dailyNeed, openOnce, onOpened: opened }, [dispatch, cases, hasCommittee, hasDaily, dailyNeed, openOnce, opened])
-  useEffect(() => { if (page === 'dispatch' && !canDispatch) setPage('overview') }, [page, canDispatch])
+  const openDispatch = () => { goTo('dispatch'); if (dailyWaiting && !casesWaiting) setOpenOnce('daily') }
+  const dispatchOn = useMemo(() => dispatch && { bridge: dispatch, cases: cases ?? undefined, hasCommittee, hasDaily, dailyNeed, openOnce, onOpened: opened, openCase: revealCase }, [dispatch, cases, hasCommittee, hasDaily, dailyNeed, openOnce, opened, revealCase])
+  useEffect(() => {
+    if (page !== 'dispatch' || canDispatch) return
+    if (!openOnce) { setPage('overview'); return }
+    // 从菜单栏点进来时可能还没查到，等一会儿再说。
+    const timer = setTimeout(opened, 15_000)
+    return () => clearTimeout(timer)
+  }, [page, canDispatch, openOnce, opened])
   const lastPresented = useRef<MonitorSnapshot>()
   const monitor = useMonitor?.(view => {
     const previous = lastPresented.current
@@ -2583,9 +2600,12 @@ export function WorkbenchShell({
     })
   }, [rawPoints, retainedPoints, resume, activeAutoloop])
   const activeWaiting = useMemo(() => orderedPoints.filter(point => isWaiting(point, resume, activeAutoloop)), [orderedPoints, resume, activeAutoloop])
+  // 项目的那个会话自己已经在等他的，左上角只算一次，和总览、菜单栏对得上。
+  const askedTwice = cases?.cases.filter(({ id, stage, approved }) => stage === 'started' && cases.waiting.includes(id) && asks(activeWaiting, approved?.handoff?.session)).length ?? 0
   const openFirstWaiting = () => {
     const first = activeWaiting[0]
-    if (!first && cases?.waiting.length) { openCase(cases.waiting[0]!); setOpenOnce('cases'); goTo('dispatch'); return }
+    if (!first && cases?.waiting.length) { revealCase(cases.waiting[0]!); return }
+    if (!first && dailyWaiting) { openDispatch(); return }
     if (!first) { autoloop.reveal(); return }
     if (first.card) { autoloop.reveal(first.card.id); return }
     if (first.session) {
@@ -2814,7 +2834,7 @@ export function WorkbenchShell({
             <>
               <div className={css.railTop}>
                 <span className={css.mark} role="img" aria-label={t('monitor.title')}>{t('monitor.mark')}</span>
-                <AutoloopCount count={activeWaiting.length + (cases?.waiting.length ?? 0)} state={autoloop} t={t} onOpen={openFirstWaiting} />
+                <AutoloopCount count={activeWaiting.length + dispatchWaiting - askedTwice} state={autoloop} t={t} onOpen={openFirstWaiting} />
               </div>
               <button
                 type="button"
@@ -2827,7 +2847,7 @@ export function WorkbenchShell({
                 <span>{t('monitor.overview')}</span>
               </button>
               {canDispatch && <button type="button" className={css.navItem} aria-label={t(dispatchNavLabel)} aria-current={page === 'dispatch' ? 'page' : undefined} onClick={openDispatch}>
-                <IconBranchOutlineMedium size={16} /><span>{t('dispatch.title')}</span>{dispatchWaiting && <i className={css.navMark} data-appear="" data-nav-mark="" aria-hidden="true" />}
+                <IconBranchOutlineMedium size={16} /><span>{t('dispatch.title')}</span>{dispatchWaiting > 0 && <i key={dispatchWaiting} className={css.navMark} data-appear="" data-nav-mark="" aria-hidden="true">{dispatchWaiting}</i>}
               </button>}
               {projectUsage && <button type="button" className={css.navItem} aria-label={t('usage.title')} aria-current={page === 'usage' ? 'page' : undefined} onClick={() => goTo('usage')}>
                 <IconGaugeOutlineMedium size={16} /><span>{t('usage.title')}</span>
@@ -3143,7 +3163,7 @@ export function WorkbenchShell({
       )}
       {monitor !== undefined && container > 0 && <PaneSplit pane="rail" axis="x" label={t('resize.rail')} fit={railFit}
         onResize={px => changeLayout(resizePane(layout, 'rail', px, shellBox))} onReset={() => changeLayout({ ...layout, rail: DEFAULT_LAYOUT.rail })} />}
-      <AutoloopConfirm state={autoloop} t={t} />
+      {monitor !== undefined && <DismissedBar t={t} />}
     </div>
   )
 }

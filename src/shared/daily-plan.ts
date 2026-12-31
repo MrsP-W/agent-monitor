@@ -1,3 +1,5 @@
+/** 从菜单栏点「今日分工等你同意」进来时带的记号。 */
+export const dailyFocus = 'daily'
 /** 今日分工涉及的四家额度槽位。 */
 export const dailyAgents = ['claude', 'codex', 'gemini', 'opus'] as const
 export type DailyAgent = typeof dailyAgents[number]

@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { useRef, useState } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { Appear, Glide, motion, stretch, useLinger, useSlide } from '../../src/renderer/motion.ts'
+import { Appear, bringIntoView, Glide, motion, stretch, useLinger, useSlide } from '../../src/renderer/motion.ts'
 
 /** 每一段动画：在谁身上、从什么样子到什么样子；end 是播完，cancel 是中途停下。 */
 interface Played { node: Element; frames: Keyframe[]; pseudo: string | undefined; live: boolean; end: () => void }
@@ -144,4 +144,17 @@ it('展开的正文等高度收完才撤掉；不能动时当场撤', () => {
   rerender(<Body open={false} />)
   expect(container.textContent).toBe('')
   vi.useRealTimers()
+})
+
+it('跳到刚展开的清单里：外面的展开当场到位再滚，自己和旁边的照常播', () => {
+  const at: number[] = []
+  Element.prototype.scrollIntoView = () => { at.push(live().length) }
+  const view = (on: boolean) => <><Appear on={on} look="fold"><p>要看的</p></Appear><Appear on={on} look="fold">旁边的</Appear></>
+  const { rerender, getByText } = render(view(false))
+  rerender(view(true))
+  expect(live()).toHaveLength(2)
+  bringIntoView(getByText('要看的'))
+  expect(at).toEqual([1])
+  expect(live().map(one => one.node.textContent)).toEqual(['旁边的'])
+  Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
 })

@@ -13,6 +13,10 @@ export interface Waiting {
   at?: number
   /** 放着不管也不耽误别的，只提醒一次：改好了等他看、等合回。 */
   once?: true
+  /** 只留在名单里，不弹提醒。 */
+  quiet?: true
+  /** 是哪个会话里的事。那个会话自己已经在等他时，合计里只算一次。 */
+  session?: string
 }
 export interface Notice { title: string; body: string; key: string }
 
@@ -49,7 +53,7 @@ export class Reminders {
     const saved = await store.update(null, 'reminders', ({ items }) => {
       const at = this.options.now()
       // 取名单的时候项目还在，这会儿已经删了的不算。
-      const rows = waiting.filter(({ id, key }) => !ofRemoved(id) && !removedKeys.has(key))
+      const rows = waiting.filter(({ id, key, quiet }) => !quiet && !ofRemoved(id) && !removedKeys.has(key))
       for (const id of Object.keys(items)) if (!kept(id) && !rows.some(item => item.id === id)) delete items[id]
       // 关着的时候不记次数：再打开时，还没定的照样提醒他一次。
       if (!this.options.on()) return

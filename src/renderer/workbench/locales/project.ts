@@ -31,5 +31,5 @@ export const projectZh = {
   'project.backup.yes': '恢复',
   'project.backup.busy': '{names}还有活在干，先去停下再恢复。',
   'project.backup.restoring': '正在恢复…',
-  'project.remind.approval': '有事等你处理就提醒一次；1 小时没处理再提醒，之后每 4 小时一次。晚上 10 点到早上 8 点不弹，早上合成一条。',
+  'project.remind.approval': '有事等你处理就提醒一次；1 小时没处理再提醒，之后每 4 小时一次。晚上 10 点到早上 8 点不弹，早上合成一条。已经交给 Claude 的项目停下来等你，只列在「等你处理」里，不弹提醒。',
 } as const

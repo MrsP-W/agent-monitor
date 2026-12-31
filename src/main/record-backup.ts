@@ -52,7 +52,10 @@ interface Manifest {
   skipped?: Span[]
 }
 interface Span { from: number; to: number }
+/** 取回来的记录按哪一版规则停住的。规则变严时加一。 */
+const QUIET = 2
 interface Request {
+  quiet?: number
   version: 1
   name: string
   at: number
@@ -395,9 +398,15 @@ export class RecordBackup {
       return { state: 'failed', why: `没有恢复：${why}。记录还是原来的样子。` }
     }
     if (!record(asked) || asked.version !== 1 || !named(asked.name)) return refuse('要恢复哪一份没有存下来')
+    // 8.6 和更早的版本准备好、还没换完的，没按现在的规则停住会自己动起来的。先换回去，重新准备。
+    if (asked.swap && asked.quiet !== QUIET) {
+      await this.swapBack(asked.swap.put, asked.swap.drop)
+      delete asked.swap
+      await putRecord(this.requestPath, asked)
+    }
     if (!asked.swap) {
       try {
-        asked = { ...asked, swap: await this.prepare(asked) }
+        asked = { ...asked, quiet: QUIET, swap: await this.prepare(asked) }
         await putRecord(this.requestPath, asked)
       } catch (error) { return refuse(reason(error)) }
     }

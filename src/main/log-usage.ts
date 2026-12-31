@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import { join, relative } from 'node:path'
 import type { CodexHomeGrant } from './codex-home-grant.ts'
 import { codexSessionBinding } from './codex-session-binding.ts'
-import { openCodexLog } from './codex-session-tree.ts'
+import { openCodexLog, statFrom } from './codex-session-tree.ts'
 import type { DayUsage, ProjectUsage, SessionUsage } from '../shared/project-usage.ts'
 
 /** 主进程核对过的一份日志。读之前再比一次设备号和节点号，文件被换掉就不读。额外添加的目录带授权，从核对过的目录句柄逐级打开。 */
@@ -115,8 +115,9 @@ function ingest(state: FileState, agent: UsageLog['agent'], line: Buffer) {
     const cwd = agent === 'claude' ? row.cwd : row.type === 'session_meta' || row.type === 'turn_context' ? payload?.cwd : undefined
     if (typeof cwd === 'string' && cwd.startsWith('/')) state.cwd = cwd
   }
-  if (agent === 'codex' && !state.session && row.type === 'session_meta' && typeof payload?.id === 'string') {
-    state.session = payload.id.toLowerCase()
+  if (agent === 'codex' && !state.session && row.type === 'session_meta') {
+    const id = payload?.id ?? payload?.session_id
+    if (typeof id === 'string') state.session = id.toLowerCase()
   }
   if (!relevant) return
   const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : typeof row.timestamp === 'number' ? row.timestamp : NaN
@@ -216,20 +217,17 @@ function openArchive({ home, dev, ino }: NonNullable<LogUsageRequest['archive']>
 }
 
 async function archivedLogs(home: string, root: number, since: number, problem: () => void): Promise<UsageLog[]> {
+  const logs: UsageLog[] = []
   let names: string[]
   try { names = await codexSessionBinding().lookup(root, ARCHIVE, true) } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') problem()
     return []
   }
-  return names.filter(name => /^rollout-.*\.jsonl$/u.test(name)).flatMap((name): UsageLog[] => {
-    const path = join(home, ARCHIVE, name)
-    try {
-      // 这里只按时间筛选，真正读的时候从句柄打开并核对是同一个文件。
-      const info = fs.lstatSync(path, { bigint: true })
-      if (!info.isFile() || Number(info.mtimeMs) < since) return []
-      return [{ id: 'codex:' + path, agent: 'codex', path, home, dev: String(info.dev), ino: String(info.ino), mtime: Number(info.mtimeMs), created: Number(info.birthtimeMs) }]
-    } catch { problem(); return [] }
-  })
+  for (const name of names.filter(name => /^rollout-.*\.jsonl$/u.test(name))) try {
+    const path = join(home, ARCHIVE, name), info = await statFrom(root, join(ARCHIVE, name))
+    if (Number(info.mtimeMs) >= since) logs.push({ id: 'codex:' + path, agent: 'codex', path, home, dev: String(info.dev), ino: String(info.ino), mtime: Number(info.mtimeMs), created: Number(info.birthtimeMs) })
+  } catch { problem() }
+  return logs
 }
 
 /** 按会话统计今天和近 7 天的用量，同时给出每天各家的数。只读新增的部分，读过的数字留在内存里。 */
@@ -261,10 +259,12 @@ export class LogUsage {
         this.states.set(log.path, state)
         if (state.incomplete) problem()
         for (const [id, entry] of state.entries) {
-          const key = log.agent === 'claude' ? id : [log.home, state.session || log.path, id].join(':')
+          // 会话编号全机唯一：同一份记录拷进另一个 Codex 目录，也只算一次。
+          const key = log.agent === 'claude' ? id : [state.session || log.path, id].join(':')
           const prior = replies.get(key)
           if (!prior) replies.set(key, { log, entry })
-          else if (entry.tokens > prior.entry.tokens) prior.entry = { tokens: entry.tokens, at: prior.entry.at }
+          // Claude 分几次写，取最大的；Codex 是和前一条的差，有一份缺了中间几条时差会偏大，取最小的。
+          else if (log.agent === 'claude' ? entry.tokens > prior.entry.tokens : entry.tokens < prior.entry.tokens) prior.entry = { tokens: entry.tokens, at: prior.entry.at }
         }
       }
     } finally { if (root !== undefined) fs.closeSync(root) }
