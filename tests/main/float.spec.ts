@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { FloatWorkReader, floatSupported, readHead, whereOf } from '../../src/main/float-work.ts'
+import { claudeBusy, FloatWorkReader, floatSupported, readHead, whereOf } from '../../src/main/float-work.ts'
 import { ipcMain, screen } from 'electron'
 import { clampFloat, FloatBar, jobMinutes, jobRows, roomBeside, startOfFloat } from '../../src/main/float.ts'
 
@@ -58,6 +58,24 @@ async function setup() {
   const doing = () => ({ codex: reader.work.codex.length, antigravity: reader.work.antigravity.length })
   return { home, root, reader, poll, doing, dead, born, send, later: (ms: number) => { now += ms } }
 }
+
+it('Claude 有一个对话在忙就算忙；空着、已经退出、开机以前留下的不算', async () => {
+  const { home } = await setup()
+  const dir = join(home, '.claude/sessions'), booted = Date.now() - 3_600_000
+  const busy = () => claudeBusy(home, pid => pid !== 7, booted)
+  const write = (pid: number, value: object | string) => writeFile(join(dir, pid + '.json'), typeof value === 'string' ? value : JSON.stringify({ pid, startedAt: Date.now(), ...value }))
+  expect(await busy()).toBe(false)
+  await mkdir(dir, { recursive: true })
+  await write(5, { status: 'idle' })
+  await write(6, '写到一半')
+  await write(7, { status: 'busy' })
+  await write(8, { status: 'busy', startedAt: booted - 1 })
+  expect(await busy()).toBe(false)
+  await write(9, { status: 'busy' })
+  expect(await busy()).toBe(true)
+  await write(9, { status: 'idle' })
+  expect(await busy()).toBe(false)
+})
 
 it('没装派活脚本就没有浮标', async () => {
   const { home, poll, born } = await setup()

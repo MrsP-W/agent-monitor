@@ -45,14 +45,14 @@ function paint() {
     element.title = `打开 ${names[name]}`
     element.querySelector('b')!.title = `正在做 ${count} 件，点开看是哪些`
   }
+  breathe(icon('claude'), view.claude)
   badge(icon('claude'), view.waiting)
   icon('claude').title = '打开 Claude'
   icon('claude').querySelector('b')!.title = `${view.waiting} 件事等你处理`
 }
-/** 从当时的大小弹起：最后一件交回时呼吸还没落完，信就起飞了，不从头再来一遍。 */
+/** 叠在当时的大小上弹：正在呼吸、或呼吸还没落完时，弹完也接得上。 */
 function bounce(element: HTMLElement) {
-  const tile = element.firstElementChild!, { transform } = getComputedStyle(tile)
-  play(tile, [{ transform }, { transform: 'scale(1.1)' }, { transform: 'none' }], motion.move)
+  play(element.firstElementChild!, [{ transform: 'scale(1)' }, { transform: 'scale(1.1)' }, { transform: 'scale(1)' }], motion.move, { composite: 'add' })
 }
 
 async function fly({ to, back }: FloatLetter) {

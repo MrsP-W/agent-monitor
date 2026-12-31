@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Codex、Claude Code 和 Antigravity 放在一个窗口里：各家在干什么、还剩多少额度、哪些会话在等你，一眼就能看到。有新项目的想法，也可以先在这里评估立项，再交给 Claude 去做。当前版本为 8.7.0。
+Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Codex、Claude Code 和 Antigravity 放在一个窗口里：各家在干什么、还剩多少额度、哪些会话在等你，一眼就能看到。有新项目的想法，也可以先在这里评估立项，再交给 Claude 去做。当前版本为 8.7.2。
 
 ![总览：左边额度，中间对话，右边动态](docs/images/overview.png)
 
@@ -19,7 +19,7 @@ Agent 监控台（英文名 Agent Monitor）是 macOS 菜单栏应用，把 Code
 - 评估前可以请 Gemini 上网查资料，要查的问题先给你确认，也可以不查。这一步要另装「Gemini 提问助手」。
 - 你批准后，监控台建好项目文件夹，写好产品说明、员工配置和项目进度等文档。点「交给 Claude」会打开填好开场白的新会话，由你点发送后开始。
 - 今日分工：在「调度」里看三家今天还能用多少、哪类活交给谁、用完后换谁；点「同意」生效，用量可以调。还可以定今天谁当主力、谁少用、谁停用，到你选的时间，或选的时候显示的额度重置时间，自动恢复；正在做的活不受影响。需要本机装有分工脚本 `~/bin/agent-quota`，没装时不显示。
-- 桌面浮标：屏幕边上一条玻璃，竖着放三家图标。Claude Code 派活时一封小信飞过去，做完了再飞回来；正在做的那家图标会呼吸，等你处理的数写在 Claude 上。点图标打开那一家的应用，点红点去处理，点绿色数字看手上的活。可以拖动、隐藏。需要本机装有派活脚本（有 `~/agent-tools/runs` 目录），没装时不显示。
+- 桌面浮标：屏幕边上一条玻璃，竖着放三家图标。Claude Code 派活时一封小信飞过去，做完了再飞回来；谁在忙，谁的图标会呼吸，等你处理的数写在 Claude 上。点图标打开那一家的应用，点红点去处理，点绿色数字看手上的活。可以拖动、隐藏。需要本机装有派活脚本（有 `~/agent-tools/runs` 目录），没装时不显示。
 - 立项记录每天备份一份，能恢复到最近 14 天里的某一天。
 - 在 Claude 里直接派活，和新立项目里跟随默认的岗位，用哪个模型都在「设置」的「默认分工」里调整。
 - 快捷回复：Codex 或 Claude Code 在回复末尾提问时，点「继续」或选项，5 秒后发出，期间可以撤回。会消耗对应助手的额度，助手可以修改这个项目里的文件。
@@ -77,9 +77,9 @@ pnpm build
 pnpm install-app
 ```
 
-成品在 `out/8.7.0/Agent 监控台.app`。`pnpm install-app` 安装并打开应用，在 `/Applications/.agent-monitor-backups/` 保留最近 3 份旧版；无法确认新版启动成功时，会恢复安装前的状态。`pnpm install-app --rollback` 装回最近一份旧版。走代理时运行 `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`，否则可能一直挂着。
+成品在 `out/8.7.2/Agent 监控台.app`。`pnpm install-app` 安装并打开应用，在 `/Applications/.agent-monitor-backups/` 保留最近 3 份旧版；无法确认新版启动成功时，会恢复安装前的状态。`pnpm install-app --rollback` 装回最近一份旧版。走代理时运行 `ELECTRON_GET_USE_PROXY=1 pnpm exec install-electron`，否则可能一直挂着。
 
-比对同一版本的两个成品可运行 `pnpm check "out/8.7.0/Agent 监控台.app" "<另一个 8.7.0 成品>"`。第一个路径为待检包，第二个为参考包，两者版本必须相同。
+比对同一版本的两个成品可运行 `pnpm check "out/8.7.2/Agent 监控台.app" "<另一个 8.7.2 成品>"`。第一个路径为待检包，第二个为参考包，两者版本必须相同。
 
 ## 接入别的助手
 

@@ -7,6 +7,8 @@ export type FloatWork = Record<FloatHelper, number[]>
 export interface FloatLetter { id: number; to: FloatHelper; back: boolean }
 export interface FloatView {
   work: FloatWork
+  /** Claude 有对话正在干活。 */
+  claude: boolean
   waiting: number
   letters: FloatLetter[]
   /** 锁屏、休眠着：没飞完的都收掉，图标也不呼吸。 */

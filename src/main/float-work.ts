@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
-import { lstat, readdir } from 'node:fs/promises'
+import { lstat, readdir, realpath } from 'node:fs/promises'
 import { uptime } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type { FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
@@ -20,6 +20,20 @@ export function floatRuns(home: string) {
 /** 总目录和它的上级都要是真的目录，是链接的不跟过去。 */
 const realRuns = (root: string) => [dirname(root), root].every(path => lstatSync(path, { throwIfNoEntry: false })?.isDirectory())
 export const floatSupported = (home: string) => { try { return realRuns(floatRuns(home)) } catch { return false } }
+
+/** Claude Code 每个对话登记着自己忙不忙：有一个在忙就算。等你回复、空着的不算。 */
+export async function claudeBusy(home: string, isAlive = alive, bootedAt = Date.now() - uptime() * 1000) {
+  const dir = await realpath(join(home, '.claude', 'sessions')).catch(() => undefined)
+  const names = dir === undefined ? [] : await readdir(dir).catch(() => [])
+  return names.some(name => {
+    if (!/^\d+\.json$/u.test(name)) return false
+    try {
+      const { pid, status, startedAt } = JSON.parse(readHead(join(dir!, name))) as Record<string, unknown>
+      // 强行关掉的会留下「忙」的登记，进程不在了、开机以前的都不算。
+      return status === 'busy' && Number.isSafeInteger(pid) && (pid as number) > 1 && typeof startedAt === 'number' && startedAt >= bootedAt && isAlive(pid as number)
+    } catch { return false }
+  })
+}
 
 export interface FloatJob { helper: FloatHelper; title: string; project: string; tree: string; startedAt: number }
 type Running = FloatJob & { id: number; pid: number }

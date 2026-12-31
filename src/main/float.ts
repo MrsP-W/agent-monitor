@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
 import { BrowserWindow, dialog, ipcMain, Menu, screen, systemPreferences } from 'electron'
 import type { FloatApp, FloatHelper, FloatLetter, FloatWork } from '../shared/float.ts'
-import { type FloatJob, floatRuns, FloatWorkReader, readHead } from './float-work.ts'
+import { claudeBusy, type FloatJob, floatRuns, FloatWorkReader, readHead } from './float-work.ts'
 
 /** 玻璃条的大小；窗口比它大一圈，信封和影子画在外圈。 */
 const BAR = { width: 76, height: 236, radius: 27 }
@@ -90,6 +90,7 @@ export class FloatBar {
   /** 整轮看完才换，免得把看到一半的数送出去。 */
   private work: FloatWork = { codex: [], antigravity: [] }
   private jobs: FloatJob[] = []
+  private claude = false
   private readonly reader: FloatWorkReader
   /** 正在滑回屏幕里，或者正在淡入；拖动和收起时停下。 */
   private stopSlide = () => {}
@@ -247,10 +248,11 @@ export class FloatBar {
     if (this.polling) return
     this.polling = true
     try {
-      const letters = await this.reader.poll(), before = JSON.stringify(this.work)
+      const [letters, claude] = await Promise.all([this.reader.poll(), claudeBusy(this.host.home)]), before = JSON.stringify([this.work, this.claude])
       this.work = this.reader.work
       this.jobs = this.reader.jobs
-      if (letters.length || JSON.stringify(this.work) !== before) this.send(this.host.awake() ? letters : [])
+      this.claude = claude
+      if (letters.length || JSON.stringify([this.work, this.claude]) !== before) this.send(this.host.awake() ? letters : [])
     } catch (error) { this.host.trouble('浮标读派活记录失败', error) }
     finally { this.polling = false }
   }
@@ -259,7 +261,7 @@ export class FloatBar {
     const window = this.window
     if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return
     const at = this.position()
-    window.webContents.send('float:view', { work: this.work, waiting: this.waiting, letters, room: roomBeside(at, this.areaAt(at)), ...(!this.host.awake() && { stop: true }) })
+    window.webContents.send('float:view', { work: this.work, claude: this.claude, waiting: this.waiting, letters, room: roomBeside(at, this.areaAt(at)), ...(!this.host.awake() && { stop: true }) })
   }
 
   /** 鼠标现在是不是在玻璃条上。 */

@@ -5,7 +5,7 @@ import type { FloatBridge, FloatView } from '../../src/shared/float.ts'
 
 const over = vi.fn(), drag = vi.fn(), press = vi.fn(), menu = vi.fn()
 let show: (view: FloatView) => void, calm: { matches: boolean; change: () => void }, flown: number
-const idle: FloatView = { work: { codex: [], antigravity: [] }, waiting: 0, letters: [], room: { left: true, right: true } }
+const idle: FloatView = { work: { codex: [], antigravity: [] }, claude: false, waiting: 0, letters: [], room: { left: true, right: true } }
 const icon = (name: string) => document.querySelector<HTMLElement>(`[data-item="${name}"]`)!
 
 beforeEach(async () => {
@@ -89,6 +89,17 @@ it('开着时打开「减少动态效果」：排队的信不再飞，图标不�
     await vi.advanceTimersByTimeAsync(5000)
     expect(flown).toBe(1)
   } finally { vi.useRealTimers() }
+})
+
+it('谁在忙谁呼吸：Claude 有对话在忙时也一样，忙完就停', () => {
+  const breathing = () => ['codex', 'claude', 'antigravity'].filter(name => icon(name).classList.contains('busy'))
+  show({ ...idle, claude: true })
+  expect(breathing()).toEqual(['claude'])
+  show({ ...idle, claude: true, work: { codex: [1], antigravity: [2] } })
+  expect(breathing()).toEqual(['codex', 'claude', 'antigravity'])
+  // 有事等你、但没有对话在忙的，只有红点。
+  show({ ...idle, waiting: 1 })
+  expect(breathing()).toEqual([])
 })
 
 it('锁屏时停住不呼吸，解锁后接着', () => {
