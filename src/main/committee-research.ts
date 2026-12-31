@@ -61,11 +61,13 @@ type Request = { action: 'ask'; question: string; deep: true } |
   { action: 'read'; chat: string; minutes: 1 }
 interface Reply { code: number; text: string }
 const failures: Record<number, ResearchWhy> = { 2: 'other', 3: 'busy', 4: 'helper', 6: 'permission' }
-class TimedOut extends Error {}
+class TimedOut extends Error { override message = '等助手回复超时' }
 
 export class ResearchJob {
   private stopped = false
   private cancel?: () => void
+  /** 助手最后一次的原话，或当时的报错。没查成时留在这次立项的目录里，不进界面。 */
+  said = ''
   private readonly path: string
 
   constructor(home: string, private now: () => number, private open?: () => Duplex) {
@@ -111,7 +113,10 @@ export class ResearchJob {
             continue
           }
           if (fields === 3 && row.type === 'done' && typeof row.code === 'number' && (row.code === 0 || row.code === 5 || Object.hasOwn(failures, row.code)) &&
-            typeof row.text === 'string' && index === lines.length - 1 && !pending) return { code: row.code, text: row.text }
+            typeof row.text === 'string' && index === lines.length - 1 && !pending) {
+            if (row.code !== 0) this.said = row.text
+            return { code: row.code, text: row.text }
+          }
           throw new Error('调研回复格式不对')
         }
       }
@@ -172,6 +177,7 @@ export class ResearchJob {
       }
       return failed('timeout')
     } catch (error) {
+      this.said = String(error)
       return failed(error instanceof TimedOut ? 'timeout' : 'helper')
     }
   }

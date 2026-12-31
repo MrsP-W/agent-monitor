@@ -760,7 +760,12 @@ export class Committee {
     }))
     await this.change(id, async item => {
       if (this.researchJobs.get(id) !== job) return false
+      // 对话编号和原话一起留下：界面只说一类原因，事后要靠它们查清停在哪一步、问题发出去了没有。
+      const { lookup } = item
       delete item.lookup
+      if (result.state === 'failed') {
+        await this.record(item, 'research-error', [result.why, job.said, lookup?.chat].filter(Boolean).join('\n')).catch(() => {})
+      }
       if (result.state === 'done') {
         try { await this.write(join(this.work(item), '调研.md'), result.text) }
         catch {

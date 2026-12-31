@@ -1713,12 +1713,31 @@ it.each([[6, 'permission'], [3, 'busy'], [4, 'helper'], [2, 'other']] as const)(
   await c.meet(id, {})
   await wait(id, 'confirming')
   expect(await c.lookup(id, choice)).toBe(true)
-  sockets[0]!.push(done(code))
-  expect((await wait(id, 'ready')).research).toMatchObject({ state: 'failed', why })
+  sockets[0]!.push(chat + done(code, '助手的原话'))
+  const { research } = await wait(id, 'ready')
+  expect(research).toMatchObject({ state: 'failed', why })
+  expect(JSON.stringify(research)).not.toContain('助手的原话')
+  const kept = (await readdir(join(store, id))).filter(name => name.startsWith('research-error-'))
+  expect(kept).toHaveLength(1)
+  expect(await readFile(join(store, id, kept[0]!), 'utf8')).toBe([why, '助手的原话', JSON.parse(chat).chat].join('\n'))
   expect(await readFile(join(store, id, 'work/说明.md'), 'utf8')).toContain('这次没查成，以下问题尚未查实：' + choice.question)
   const assessments = await calls('独立评估')
   expect(assessments).toHaveLength(3)
   for (const { task } of assessments) expect(task).toContain('调研问题尚未查实')
+})
+
+it('助手中途断开，报错和对话编号留在立项目录', async () => {
+  const { c, wait, sockets, store } = await researchFixture()
+  const id = (await c.begin('想法', []))!
+  await wait(id, 'asking')
+  await c.meet(id, {})
+  await wait(id, 'confirming')
+  await c.lookup(id, choice)
+  sockets[0]!.push(chat)
+  sockets[0]!.push(null)
+  expect((await wait(id, 'ready')).research).toMatchObject({ state: 'failed', why: 'helper' })
+  const [kept] = (await readdir(join(store, id))).filter(name => name.startsWith('research-error-'))
+  expect(await readFile(join(store, id, kept!), 'utf8')).toBe('helper\nError: 助手提前断开\nc_abc')
 })
 
 it.each(['drop', 'carryOn', 'shutdown'] as const)('调研期间 %s 断开，迟到的报告不能写回', async action => {

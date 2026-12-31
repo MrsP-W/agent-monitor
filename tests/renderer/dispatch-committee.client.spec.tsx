@@ -819,7 +819,7 @@ describe('评估前查资料', () => {
     } finally { height.mockRestore() }
   })
 
-  it.each<[ResearchWhy, RegExp]>([['permission', /隐私与安全性 → 辅助功能.*Gemini 提问助手/u], ['helper', /没在运行，或者没连上/u], ['busy', /正忙/u], ['timeout', /等了太久/u], ['stopped', /没等它查完/u], ['other', /没有拿到能用的结果/u]])('没查成写明原因，说明不影响评估（%s）', (why, says) => {
+  it.each<[ResearchWhy, RegExp]>([['permission', /隐私与安全性 → 辅助功能.*Gemini 提问助手/u], ['helper', /没连上，或者没能操作 Gemini 客户端/u], ['busy', /正忙/u], ['timeout', /等了太久/u], ['stopped', /没等它查完/u], ['other', /没有拿到能用的结果/u]])('没查成写明原因，说明不影响评估（%s）', (why, says) => {
     const page = put({ ...meeting, research: { ...draft, state: 'failed', at, why } })
     expect(screen.getByText(t('dispatch.committee.research.failed'))).toBeTruthy()
     expect(page.container.textContent).toMatch(says)

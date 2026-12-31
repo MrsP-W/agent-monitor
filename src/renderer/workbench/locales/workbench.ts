@@ -439,7 +439,7 @@ export const zh = {
   'dispatch.committee.research.found': '评估前查的资料',
   'dispatch.committee.research.failed': '这次没查成，不影响评估',
   'dispatch.committee.research.why.permission': '「Gemini 提问助手」还没有得到系统允许。想让以后能查，请到「系统设置 → 隐私与安全性 → 辅助功能」，打开「Gemini 提问助手」。',
-  'dispatch.committee.research.why.helper': '「Gemini 提问助手」没在运行，或者没连上。下次查之前，请先打开它。',
+  'dispatch.committee.research.why.helper': '「Gemini 提问助手」没连上，或者没能操作 Gemini 客户端。下次查之前，请确认两个都开着，Gemini 也登录了。',
   'dispatch.committee.research.why.busy': 'Gemini 当时正忙。下次等它空下来再查。',
   'dispatch.committee.research.why.timeout': '等了太久，还没有结果。下次可以把问题写得更具体一些。',
   'dispatch.committee.research.why.stopped': '没等它查完就停下了，不需要处理。',
