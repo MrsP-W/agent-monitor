@@ -1,7 +1,7 @@
 import { sessionDecisionLifetime } from '../../shared/chat-decision.ts'
 import { equalFields } from './monitor/equal.ts'
-import { MinuteText, useMinuteValue } from './monitor/minute.ts'
-import { foregroundSnapshot, subscribeVisible, useForeground, useVisible, visibleSnapshot } from './foreground.ts'
+import { MinuteText } from './monitor/minute.ts'
+import { foregroundSnapshot, subscribeVisible, useForeground, useToday, useVisible, visibleSnapshot } from './foreground.ts'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ComponentType, CSSProperties, KeyboardEvent, PointerEvent, ReactNode } from 'react'
 import {
@@ -2139,7 +2139,7 @@ function openPoint(point: StuckPoint & { session: MonitorSession }, issue: Monit
 function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onOpenSession, onOpenCard }: Pick<MonitorBoardProps, 'catalog' | 'ready' | 'searching' | 't' | 'onFocus' | 'onOpenSession'> & { onOpenCard: (id: number) => void; scope: string
   input: Pick<Parameters<typeof progressRows>[0], 'sessions' | 'running' | 'waitingMessages' | 'tasks' | 'now' | 'failedSessionIds'> & { points: readonly StuckPoint[]; all: boolean } }) {
   const { sessions, running, points, all, waitingMessages, tasks, now, failedSessionIds } = input
-  const today = useMinuteValue(now, at => new Date(at).setHours(0, 0, 0, 0))
+  const today = useToday()
   const { rows, nameOf } = useMemo(() => {
     const waiting = points.filter(point => point.session ? sessions.includes(point.session) : all && !searching)
     const rows = progressRows({ sessions, catalog, running, waiting, issues: sessionIssues(sessions, waiting, tasks ?? [], now), waitingMessages, tasks, today, now, failedSessionIds })

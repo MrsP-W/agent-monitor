@@ -188,6 +188,20 @@ it('过了零点不把昨天的数字当成今天的', async () => {
   expect(page.getByRole('alert').textContent).toBe(t('usage.failed'))
 })
 
+it('窗口在最前面过零点，当场重新统计，不空着等下一分钟；之后还是每分钟一次', async () => {
+  const start = new Date(2026, 11, 16, 23, 59, 5).getTime()
+  vi.setSystemTime(start)
+  const read = vi.fn(async () => ({ at: Date.now(), partial: false, days: week({ claude: 5 }), sessions: [used('甲', 'claude', '/Users/me/甲', 5)] }))
+  const page = render(<ProjectUsagePage read={read} catalog={[]} agents={agents} t={t} titlesOf={titlesOf} onOpen={() => {}} />)
+  await act(async () => { await vi.advanceTimersByTimeAsync(56_000) })
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(page.getAllByRole('listitem')).toHaveLength(1)
+  await act(async () => { await vi.advanceTimersByTimeAsync(59_000) })
+  expect(read).toHaveBeenCalledTimes(2)
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+  expect(read).toHaveBeenCalledTimes(3)
+})
+
 it('窗口看得见但不在最前面时，过了零点重新统计一次，之后照旧不再读', async () => {
   const page = document.documentElement.dataset
   const of = (name: string) => ({ at: Date.now(), partial: false, days: week({ claude: 5 }), sessions: [used(name, 'claude', '/Users/me/' + name, 5)] })

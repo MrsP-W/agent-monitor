@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { WorkbenchShell, type WorkbenchText } from '../../src/renderer/workbench/WorkbenchShell.tsx'
 import { zh } from '../../src/renderer/workbench/locales/workbench.ts'
@@ -185,6 +185,20 @@ function mount(snapshot: MonitorSnapshot) {
   return render(<WorkbenchShell t={t} useMonitor={select => select(snapshot)} useActivity={select => select(activity)}
     sessionOf={() => undefined} SessionProvider={({ children }) => <>{children}</>} renderSlot={() => null} />)
 }
+
+it('窗口看得见但不在最前面时，过了零点「今天做完的」不再列昨天的', () => {
+  vi.restoreAllMocks()
+  const start = new Date(2026, 11, 28, 23, 58).getTime(), page = document.documentElement.dataset
+  vi.useFakeTimers({ now: start })
+  page.foreground = 'false'; page.visible = 'true'
+  try {
+    const view = mount({ running: 0, sessions: [session('备份脚本', { ...finished(start - 30 * MIN), activityAt: start - 30 * MIN })] })
+    const done = () => within(view.container.querySelector<HTMLElement>('[data-monitor-region="progress"]')!).queryByRole('region', { name: '今天做完的' })
+    expect(done()?.textContent).toContain('备份脚本')
+    act(() => { vi.advanceTimersByTime(3 * MIN) })
+    expect(done()).toBeNull()
+  } finally { delete page.foreground; delete page.visible; vi.useRealTimers() }
+})
 
 it('总览右下默认看进度：写第几步、做了多久和结果，密钥遮掉，点一行打开那个对话，换到事件会记住', () => {
   const said = (id: string, at: number, text: string) => ({ ['claude:' + id]: { sessionId: 'claude:' + id, limited: false, messages: [{ id: 'm' + id, role: 'assistant' as const, at, text }] } })

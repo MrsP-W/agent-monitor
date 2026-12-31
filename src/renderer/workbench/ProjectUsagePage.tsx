@@ -27,7 +27,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }:
   const [open, setOpen] = useState(view.open)
   const [reloadTurn, setReloadTurn] = useState(0)
   useEffect(() => { view = { period, open } }, [period, open])
-  // 过了零点，昨天的数字不能当今天的看；窗口不在最前面也重新统计一次，不停在昨天。
+  // 过了零点，昨天的数字不能当今天的看；当场重新统计，窗口不在最前面也一样。
   const today = useToday(), outdated = latest !== undefined && latest.at < today, usage = outdated ? undefined : latest
   const [limit, setLimit] = useState(SESSION_STEP)
   const foreground = useForeground(), periods = useSlide<HTMLDivElement>('[aria-pressed="true"]')
@@ -44,7 +44,7 @@ export function ProjectUsagePage({ read, catalog, agents, t, titlesOf, onOpen }:
     void refresh()
     const timer = setInterval(refresh, REFRESH_MS)
     return () => { live = false; clearInterval(timer) }
-  }, [read, active, agents, reloadTurn])
+  }, [read, active, agents, reloadTurn, today])
   const rows = useMemo(() => usage ? projectRows(usage, catalog, agents, period) : [], [usage, catalog, agents, period])
   const names = useMemo(() => projectNames(rows), [rows])
   const shown = dispatchSources.filter(agent => agents.includes(agent))

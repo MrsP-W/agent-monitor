@@ -1,7 +1,7 @@
 import { InstallLink } from './InstallLink.tsx'
 import { MinuteText, useMinuteValue } from './monitor/minute.ts'
-import { useForeground, useToday } from './foreground.ts'
-import { Fragment, useEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject } from 'react'
+import { useForeground, useVisible } from './foreground.ts'
+import { Fragment, useEffect, useRef, useState, type ComponentProps, type MutableRefObject } from 'react'
 import type { MonitorAgent, MonitorQuota, MonitorUsageSnapshot, MonitorUsageSource } from './monitor/model.ts'
 import { USAGE_STALE_MS, usageStale, type ReportUsageAlerts } from '../../shared/usage-alerts.ts'
 import { shownRunOut, windowTimeLeft } from '../../shared/usage-forecast.ts'
@@ -146,16 +146,12 @@ export function dailyHistory(daily: MonitorUsageSource['daily'], now: number) {
   return { days, unit, since: first > 0 ? keys[first] : undefined, today: rows.get(keys[HISTORY_DAYS - 1]!) }
 }
 
-/** 这份用量是今天零点以前读的。CodexBar 的看它什么时候读，本机日志的看是哪一天的数。 */
-const fromYesterday = (value: MonitorUsageSource | undefined, today: number) => value?.tokenObservedAt !== undefined ? value.tokenObservedAt < today
-  : value?.todayKey !== undefined && value.todayKey !== dayKeyOf(new Date(today))
-
 /**
  * CodexBar 的 30 天合计按它读的那天算。过了午夜、新的一份还没来时按每日记录重新加：移出 30 天的去掉；今天的还没数进来，只能当「至少」看。
  */
 export function usageAsOf<T extends MonitorUsageSource | undefined>(value: T, now: number): T {
   const today = new Date(now)
-  if (value?.tokenObservedAt === undefined || !fromYesterday(value, today.setHours(0, 0, 0, 0))) return value
+  if (value?.tokenObservedAt === undefined || value.tokenObservedAt >= today.setHours(0, 0, 0, 0)) return value
   const first = dayKeyOf(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (HISTORY_DAYS - 1)))
   const sum = (key: 'tokens' | 'costUSD') => (value.daily ?? []).reduce((all, day) => day.dayKey < first ? all : all + (day[key] ?? 0), 0)
   return { ...value, incomplete: true, ...(value.tokenScope === 'last30days' && { tokens: sum('tokens') }),
@@ -243,19 +239,15 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
   /** 所有助手都关闭时，点击按钮跳转到设置页。 */
   onOpenSettings?: (() => void) | undefined
 }) {
-  const foreground = useForeground()
+  const foreground = useForeground(), visible = useVisible(), seen = foreground || visible
   const previous = useRef(initialUsage)
-  const today = useToday()
-  // 窗口不在前面时停在上次的画面。还在读取、还没数完、还是昨天的画面不能停住，否则读到了也一直是旧样子。
-  const settled = (shown: MonitorUsageSnapshot | undefined) => !shown?.counting && !usageStatus(shown, 0).pending && !dispatchSources.some(agent => fromYesterday(shown?.[agent], today))
-  const usage = useMonitor ? useMonitor(view => foreground || !settled(previous.current) ? view.usage : previous.current) : initialUsage
+  // 窗口看得见时一直是最新的，不在最前面也一样；看不见时停在上次的画面。
+  const usage = useMonitor ? useMonitor(view => seen ? view.usage : previous.current) : initialUsage
   useEffect(() => { previous.current = usage }, [usage])
-  // 停住的画面按换上它的那一刻算；过了午夜也重算一次，昨天的数不当今天的看。
-  const shownAt = useMemo(() => Date.now(), [usage, foreground, today])
   const [, refreshDeadline] = useState(0)
-  const now = !useMonitor ? presentedAt : foreground ? Date.now() : Math.max(presentedAt, shownAt)
+  const now = useMonitor && seen ? Date.now() : presentedAt
   useEffect(() => {
-    if (!foreground || !useMonitor || !usage) return
+    if (!seen || !useMonitor || !usage) return
     let next = new Date(now).setHours(24, 0, 0, 0)
     const due = (at?: number) => { if (at !== undefined && at > now) next = Math.min(next, at) }
     for (const agent of dispatchSources) {
@@ -273,7 +265,7 @@ export function UsageRail({ useMonitor, usage: initialUsage, t, now: presentedAt
     if (usage.widgetUpdatedAt) due(usage.widgetUpdatedAt + USAGE_STALE_MS + 1)
     const timer = setTimeout(() => refreshDeadline(Date.now()), next - now)
     return () => clearTimeout(timer)
-  }, [foreground, useMonitor, usage, now])
+  }, [seen, useMonitor, usage, now])
   const [open, setOpen] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
   const root = useRef<HTMLDivElement>(null)

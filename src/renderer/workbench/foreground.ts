@@ -19,7 +19,7 @@ export function useVisible() {
   return useSyncExternalStore(subscribeVisible, visibleSnapshot)
 }
 
-const startOfToday = () => new Date().setHours(0, 0, 0, 0)
+const startOfToday = () => new Date(Date.now()).setHours(0, 0, 0, 0)
 function subscribeToday(change: () => void) {
   let timer: ReturnType<typeof setTimeout> | undefined
   const check = () => {

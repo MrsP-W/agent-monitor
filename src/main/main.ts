@@ -90,10 +90,11 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
 }, (key, on) => {
   if (!on && key === 'antigravity') { void agy.cancel(); void roles.cancel() }
-  // 正在统计的停下，按剩下的几家重算，不再把关掉的那家读完。
-  if (!on && attentionSources.some(agent => agent === key)) usage.resetProjects(key === 'codex')
-  // 开关一家助手会影响立项能不能用、谁能上岗，调度页要跟着变。
-  if (attentionSources.some(agent => agent === key)) mainWindow?.webContents.send('monitor:committee-changed')
+  if (!attentionSources.some(agent => agent === key)) return
+  // 开关一家助手：正在统计的停下，按现在开着的几家重算，关掉的不再读完，打开的不漏掉。
+  usage.resetProjects(key === 'codex')
+  // 也会影响立项能不能用、谁能上岗，调度页要跟着变。
+  mainWindow?.webContents.send('monitor:committee-changed')
 }, showFloat)
 /** 桌面浮标：看 Claude 把活派给谁、谁交回来了。 */
 let floatBar: FloatBar | undefined

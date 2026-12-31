@@ -288,7 +288,7 @@ export class MonitorUsageReader {
   }
 
   /**
-   * 目录授权变了，或关掉了一家：丢掉正在进行的统计和读过的缓存，等着的请求按现在的设置重算。
+   * 目录授权变了，或开关了一家：丢掉正在进行的统计和读过的缓存，等着的请求按现在的设置重算。
    * @param codex - 和 Codex 有关时，左栏里派活的那份也重新数。
    */
   resetProjects(codex = true): void {
