@@ -52,7 +52,8 @@ export class PolledCommand<T> {
   get last(): T | undefined { return this.settled }
 
   read(now: number, gap: number): Promise<T | undefined> {
-    if (this.controller || now - this.lastAttempt < gap) return this.briefly()
+    // 系统时间往回调过也重跑，不等它追上来。
+    if (this.controller || Math.abs(now - this.lastAttempt) < gap) return this.briefly()
     this.lastAttempt = now
     this.controller = new AbortController()
     this.latest = this.query(now, this.controller)

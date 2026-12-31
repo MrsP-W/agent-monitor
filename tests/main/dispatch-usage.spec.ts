@@ -301,7 +301,13 @@ it.each<[string, (homes: Homes) => Promise<unknown>]>([
     await symlink(extraDay, join(usualDay, '链接'))
     await symlink(join(extraDay, session(1)), join(usualDay, session(1)))
   }],
-  ['重复的那个三十天没动过，不在统计范围里', async ({ usualDay }) => { await writeFile(join(usualDay, session(1)), ''); await utimes(join(usualDay, session(1)), old, old) }],
+  ['重复的那个三十天没动过，不在统计范围里', async ({ extraDay, usualDay }) => {
+    for (const dir of [extraDay, usualDay]) {
+      const file = join(dir, session(3).replace('2026-12-24', '2026-11-20'))
+      await writeFile(file, '')
+      await utimes(file, old, old)
+    }
+  }],
   ['没有直接用过 Codex', ({ usualHome }) => rm(usualHome, { recursive: true })],
   ['记录放在别的盘，用链接指过去', async ({ home, usualHome }) => {
     await rename(join(usualHome, 'sessions'), join(home, '别的盘'))
@@ -317,6 +323,8 @@ it.each<[string, (homes: Homes) => Promise<unknown>]>([
 
 it.each<[string, (homes: Homes) => Promise<unknown>]>([
   ['拷了一份', ({ extraDay, usualDay }) => copyFile(join(extraDay, session(1)), join(usualDay, session(1)))],
+  ['拷过去时改动时间写成了 1970 年', async ({ usualDay }) => { await writeFile(join(usualDay, session(1)), ''); await utimes(join(usualDay, session(1)), 0, 0) }],
+  ['拷过去改了扩展名大小写', ({ usualDay }) => writeFile(join(usualDay, session(1).replace('.jsonl', '.JSONL')), '')],
   ['从默认拷到派活', ({ extraDay }) => writeFile(join(extraDay, session(2)), '')],
   ['拷过去改了文件名', ({ usualDay }) => writeFile(join(usualDay, session(1, ' (1)')), '')],
   ['文件名里又加了一个编号', ({ usualDay }) => writeFile(join(usualDay, session(1, '-00000000-0000-4000-8000-000000000009')), '')],
@@ -462,20 +470,47 @@ it('撤掉授权后，正在列的目录剩下的文件一个也不再看', asyn
   expect(seen).toHaveLength(2)
 })
 
-it('Codex 主目录设在别处时，默认目录要列在设置里才看，而且不看归档', async () => {
-  const { home, env, usualHome, archived, grants, calls, sample } = await twoHomes()
+it('Codex 主目录设在别处时，不管默认目录在不在、授没授权，都只用快照并标明不完整', async () => {
+  const { home, env, usualHome, grants, calls, sample } = await twoHomes()
   env.CODEX_HOME = join(home, '别处')
   await mkdir(join(env.CODEX_HOME, 'sessions'), { recursive: true })
   expect((await sample()).codex).toMatchObject(one)
-  expect(await calls()).toEqual([])
-  await rm(archived, { recursive: true })
   grants.push(pinCodexHome(usualHome))
-  expect((await sample(now + 300_000)).codex).toMatchObject(both)
-  await mkdir(archived)
+  expect((await sample(now + 300_000)).codex).toMatchObject(one)
+  await rm(usualHome, { recursive: true })
   expect((await sample(now + 600_000)).codex).toMatchObject(one)
-  await rm(archived, { recursive: true })
-  await rename(usualHome, usualHome + '-旧')
-  await mkdir(join(usualHome, 'sessions'), { recursive: true })
+  await rm(env.CODEX_HOME, { recursive: true })
   expect((await sample(now + 900_000)).codex).toMatchObject(one)
+  expect(await calls()).toEqual([])
+  // 指的就是默认目录时照常数。
+  await symlink(usualHome, env.CODEX_HOME)
+  await mkdir(join(usualHome, 'sessions'), { recursive: true })
+  expect((await sample(now + 1_200_000)).codex).toMatchObject(both)
+})
+
+it('有分支会话找不到来源、算不出用量时，其余的照样加，标明不完整', async () => {
+  const { home, install, calls, sample } = await setup()
+  await install()
+  await writeFile(join(home, 'cost.json'), report(600, [['2026-12-25', 600, 6]], { historyCoverageIsEstablished: false, coverage: { unmetered: 1 } }))
+  expect((await sample()).codex).toMatchObject({ tokens: 1600, cost: { amount: 16 }, incomplete: true })
   expect(await calls()).toHaveLength(2)
+})
+
+it('系统时间往回调以后马上重数，不等它追上来', async () => {
+  const { home, install, sample } = await setup(snapshot(now - 9_000_000))
+  await install()
+  await sample()
+  await writeFile(join(home, 'cost.json'), cost.replace('600', '900'))
+  expect((await sample(now - 7_200_000, false)).codex).toMatchObject({ tokens: 1600, incomplete: true })
+  expect((await sample(now - 7_200_000)).codex).toMatchObject({ tokens: 1900 })
+})
+
+it('关掉 Codex 时交回的那份标明不完整，再打开就接着加', async () => {
+  const { codex, install, sample } = await setup()
+  await install()
+  await sample()
+  codex.enabled = false
+  expect((await sample(now + 30_000)).codex).toMatchObject({ tokens: 1000, incomplete: true })
+  codex.enabled = true
+  expect((await sample(now + 60_000)).codex).toMatchObject({ tokens: 1600 })
 })

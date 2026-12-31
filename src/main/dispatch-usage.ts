@@ -16,15 +16,16 @@ interface CodexTotal extends Usage { at: number; day: string }
 const amount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
 const plus = (one: number | undefined, other: number | undefined) => one === undefined ? other : one + (other ?? 0)
 
-/** 命令没数完时交回的是旧数，或者没有合计，这时返回空。 */
+/** 命令没数完时交回的是旧数，或者没有合计，这时返回空。分支会话找不到来源时算不出它用了多少，其余的已经数完：照收，标明不完整。 */
 function parse(text: string, now: number): Usage | undefined {
   const root: unknown = JSON.parse(text)
   const row = Array.isArray(root) ? root.find(item => item?.provider === 'codex') : undefined
   if (!row || !Array.isArray(row.daily) || row.currencyCode !== 'USD') throw new Error('CodexBar 的用量格式不认识')
-  if (row.historyCoverageIsEstablished === false || !Number.isSafeInteger(row.last30DaysTokens) || row.last30DaysTokens < 0) return
+  const unmetered = row.coverage?.unmetered > 0
+  if ((row.historyCoverageIsEstablished === false && !unmetered) || !Number.isSafeInteger(row.last30DaysTokens) || row.last30DaysTokens < 0) return
   const daily = parseDailyUsage(row.daily.map((day: Record<string, unknown> | null) => ({ dayKey: day?.date, totalTokens: day?.totalTokens, costUSD: day?.totalCost })), now)
   // 有哪天缺用量或金额（同一天几条对不上的也算），合计就少了一块。
-  const partial = !amount(row.last30DaysCostUSD) || row.daily.some((day: Record<string, unknown> | null) => !amount(day?.totalCost) || !amount(day?.totalTokens))
+  const partial = unmetered || !amount(row.last30DaysCostUSD) || row.daily.some((day: Record<string, unknown> | null) => !amount(day?.totalCost) || !amount(day?.totalTokens))
     || daily.some(day => day.tokens === undefined || day.costUSD === undefined)
   return { ...(partial && { incomplete: true }), tokens: row.last30DaysTokens, ...(amount(row.last30DaysCostUSD) && { costUSD: row.last30DaysCostUSD }), daily }
 }
@@ -42,10 +43,10 @@ function add(one: Usage, other: Usage): Usage {
 
 /**
  * 会话目录当时的样子：有哪些对话，和每层目录什么时候改过。只列文件名，不打开文件。
- * 对话按文件名里的编号认：拷贝、搬动、归档和 Codex 压缩旧记录都不改它。有认不出的，`known` 为假。三十天没动过的不在统计范围里，不列。
+ * 对话按文件名里的编号认：拷贝、搬动、归档和 Codex 压缩旧记录都不改它。有认不出的，`known` 为假。
  * 目录里多了、少了、换了文件，改动时间都会变，数完再看一次就知道中途有没有搬动。
  * @param check - 每碰一个目录或文件以前核对一次，授权撤掉了就抛错。
- * @param grant - 不写时是当前主目录，会话和归档都看。其他目录只授权了 sessions，从核对过的位置逐级列，不跟随链接；有归档时不看里面，当作认不出。
+ * @param grant - 不写时是当前主目录，会话和归档都看。额外目录只授权了 sessions，从核对过的位置逐级列，不跟随链接；有归档时不看里面，当作认不出。
  */
 async function survey(home: string, now: number, check: () => void, grant?: CodexHomeGrant) {
   const ids = new Set<string>()
@@ -57,7 +58,7 @@ async function survey(home: string, now: number, check: () => void, grant?: Code
       check()
       const at = join(path, name), item = await lstat(at, { bigint: true })
       if (item.isDirectory()) await visit(at, item)
-      else if (item.isFile() && /^[^.].*\.jsonl(?:\.zst)?$/u.test(name) && now - Number(item.mtimeMs) <= 31 * 86_400_000) {
+      else if (item.isFile() && /^[^.].*\.jsonl(?:\.zst)?$/iu.test(name) && !stale(name, Number(item.mtimeMs), now)) {
         const found = name.toLowerCase().match(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/gu)
         if (!found) known = false
         found?.forEach(id => ids.add(id))
@@ -73,6 +74,12 @@ async function survey(home: string, now: number, check: () => void, grant?: Code
   check()
   if (grant && await lstat(archive).catch(missing)) known = false
   return { ids, known, places }
+}
+
+/** 三十天没动过的会话不在统计范围里。有的打包工具会把改动时间写成 1970 年，比文件名里的开始日期还早就不能信；文件名里没有日期的也说不准，都照样算在内。 */
+function stale(name: string, changedAt: number, now: number) {
+  const began = Date.parse(/^rollout-(\d{4}-\d{2}-\d{2})T/u.exec(name)?.[1] ?? '')
+  return now - changedAt > 31 * 86_400_000 && changedAt > began - 86_400_000
 }
 
 /** 没有这个目录时当作空的，其他错误照常抛出。 */
@@ -101,7 +108,8 @@ export class DispatchUsageReader {
    * @param refresh - 窗口看不见时不重跑，沿用上一批。
    */
   async read(now: number, refresh: boolean): Promise<CodexTotal | null | undefined> {
-    if (!this.enabled()) return null
+    // 关着时不显示；交回空，再打开时先显示的那份就带着 ≥。
+    if (!this.enabled()) return
     const { polled } = this
     const value = refresh ? await polled.read(now, 300_000) : polled.last
     // 等的时候目录授权变了，这份就不能用了。
@@ -109,7 +117,7 @@ export class DispatchUsageReader {
     if (!value) return value
     // 隔了一天，今天用了多少和 30 天从哪天算起都变了。
     if (value.day !== dayKeyOf(new Date(now))) return
-    return now - value.at > 600_000 ? { ...value, incomplete: true } : value
+    return Math.abs(now - value.at) > 600_000 ? { ...value, incomplete: true } : value
   }
 
   /** 目录授权变了：停下正在跑的，忘掉读过的，旧请求也写不回来。 */
@@ -121,26 +129,17 @@ export class DispatchUsageReader {
   private async query(now: number, controller: AbortController): Promise<CodexTotal | null | undefined> {
     const started = Date.now(), day = dayKeyOf(new Date(now))
     const home = await realpath(this.home), usualHome = join(home, '.codex'), extraHome = join(home, 'agent-tools/codex-home')
-    const grantOf = (path: string | undefined) => this.grants().find(item => item.path === path)
-    const extraGrant = grantOf(extraHome)
-    if (!extraGrant) return null
-    const needed = [extraGrant]
+    const granted = () => this.grants().find(item => item.path === extraHome), grant = granted()
+    if (!grant) return null
     // 中途撤掉授权或关掉 Codex，后面的目录和命令都不再碰。
-    const check = () => { if (controller.signal.aborted || !this.enabled() || !needed.every(item => grantOf(item.path))) throw new Error('这一批已经作废') }
-    // Codex 主目录设在别处时，默认目录也要列在设置里才能看。
-    const usualPath = await realpath(usualHome).catch(missing), roots = await logRoots(this.env, home, undefined, [], undefined, undefined, check)
-    const primary = await realpath(dirname(roots.paths.codex[0]!)).catch(missing) === usualPath
-    const usualGrant = primary ? undefined : grantOf(usualPath)
-    if (usualGrant) needed.push(usualGrant)
-    else if (!primary && usualPath) return
-    /** 换成了别的目录时不读，也不沿用旧数；设置页会请用户重新选。 */
-    const matches = async () => {
-      for (const grant of needed) if (!await matchesCodexHome(grant, check)) return false
-      return true
-    }
-    if (!await matches()) return
+    const check = () => { if (controller.signal.aborted || !this.enabled() || !granted()) throw new Error('这一批已经作废') }
+    // Codex 主目录设在别处时，快照数的是哪一份说不准，~/.codex 也不一定还能看：只用快照。
+    const primary = dirname((await logRoots(this.env, home, undefined, [], undefined, undefined, check)).paths.codex[0]!)
+    if (primary !== usualHome && await realpath(primary).catch(missing) !== await realpath(usualHome).catch(() => null)) return
+    // 换成了别的目录时不读，也不沿用旧数；设置页会请用户重新选。
+    if (!await matchesCodexHome(grant, check)) return
     const look = async () => {
-      const extra = await survey(extraHome, now, check, extraGrant), usual = await survey(usualHome, now, check, usualGrant)
+      const extra = await survey(extraHome, now, check, grant), usual = await survey(usualHome, now, check)
       return { apart: extra.known && usual.known && ![...extra.ids].some(id => usual.ids.has(id)), places: extra.places + usual.places }
     }
     const before = await look()
@@ -163,7 +162,7 @@ export class DispatchUsageReader {
     const extra = await count(extraHome, ['--provider-native-only'])
     const usual = await count(usualHome, [])
     const after = await look()
-    if (!after.apart || !await matches()) return
+    if (!after.apart || !await matchesCodexHome(grant, check)) return
     // 正好新开、搬动或压缩了对话，说不清数进去没有：沿用上一批，下次再数。
     if (after.places !== before.places) throw new Error('数的时候会话目录有变动')
     if (dayKeyOf(new Date(now + Date.now() - started)) !== day) throw new Error('数的时候跨了一天')
