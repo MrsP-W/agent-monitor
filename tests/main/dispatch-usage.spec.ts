@@ -118,6 +118,16 @@ it('移除授权后马上忘掉旧数，正在跑的也不写回来', async () =
   expect(await calls()).toHaveLength(3)
 })
 
+it('第一批还没数完时说一声，数完就不说了；以后再数不算', async () => {
+  const { install, sample } = await setup()
+  await install('sleep 2.8; ' + answer)
+  expect(await sample()).toMatchObject({ counting: true, codex: { tokens: 1000, incomplete: true } })
+  await vi.waitFor(async () => expect((await sample(now + 1)).codex?.tokens).toBe(1600), { timeout: 8_000, interval: 200 })
+  expect((await sample(now + 2)).counting).toBeUndefined()
+  await install('sleep 2.8; ' + answer)
+  expect((await sample(now + 300_000)).counting).toBeUndefined()
+}, 20_000)
+
 it('命令太慢时先给上一批，跑完再换成新的', async () => {
   const { home, install, sample } = await setup()
   await install()

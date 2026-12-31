@@ -90,7 +90,8 @@ const settings = registerMonitorSettings(allowed, () => tray, (revoked, added) =
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:changed', revoked)
 }, (key, on) => {
   if (!on && key === 'antigravity') { void agy.cancel(); void roles.cancel() }
-  if (!on && key === 'codex') dispatchUsage.reset()
+  // 正在统计的停下，按剩下的几家重算，不再把关掉的那家读完。
+  if (!on && attentionSources.some(agent => agent === key)) usage.resetProjects()
   // 开关一家助手会影响立项能不能用、谁能上岗，调度页要跟着变。
   if (attentionSources.some(agent => agent === key)) mainWindow?.webContents.send('monitor:committee-changed')
 }, showFloat)
@@ -408,7 +409,7 @@ ipcMain.handle('monitor:read', async (event, path: unknown, offset: unknown, max
 const denied = { ok: false, error: 'unavailable' } as const
 ipcMain.handle('monitor:installations', async event => {
   if (!allowed(event)) return null
-  const [harness, assistantExecutable] = await Promise.all([modelSettings.installed(), chatCli.hasAssistantExecutable()])
+  const [harness, assistantExecutable] = await Promise.all([modelSettings.editable(), chatCli.hasAssistantExecutable()])
   return { harness, assistantExecutable }
 })
 ipcMain.handle('monitor:model-read', event => allowed(event) ? modelSettings.read() : denied)

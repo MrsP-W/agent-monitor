@@ -26,14 +26,15 @@ function badge(element: HTMLElement, count: number) {
   if (count) mark.textContent = text
   mark.classList.toggle('on', count > 0)
 }
-/** 有活就呼吸；活交回时从呼吸到的样子慢慢落回去，不一下子弹回原样。 */
+/** 有活就呼吸；活交回时从呼吸到的样子慢慢落回去，不一下子弹回原样。落在呼吸外面那两层：还没落完又来活，当场接着呼吸。 */
 function breathe(element: HTMLElement, busy: boolean) {
-  const tile = element.firstElementChild!, rest = element.classList.contains('busy') && !busy && !calm.matches && !view!.stop
-  const { transform } = getComputedStyle(tile), { opacity } = getComputedStyle(tile, '::before')
+  const pop = element.firstElementChild!, tile = pop.firstElementChild!, ink = tile.firstElementChild!
+  const rest = element.classList.contains('busy') && !busy && !calm.matches && !view!.stop
+  const { transform } = getComputedStyle(tile), { opacity } = getComputedStyle(ink, '::before')
   element.classList.toggle('busy', busy)
   if (!rest) return
-  play(tile, [{ transform }, {}], motion.move)
-  play(tile, [{ opacity }, {}], motion.move, { pseudoElement: '::before' })
+  play(pop, [{ transform }, {}], motion.move)
+  play(ink, [{ opacity }, {}], motion.move)
 }
 function paint() {
   if (!view) return
@@ -50,7 +51,7 @@ function paint() {
   icon('claude').title = '打开 Claude'
   icon('claude').querySelector('b')!.title = `${view.waiting} 件事等你处理`
 }
-/** 叠在当时的大小上弹：正在呼吸、或呼吸还没落完时，弹完也接得上。前一下还没弹完时不再叠一下。 */
+/** 弹在呼吸外面那一层，叠在当时的大小上：正在呼吸、或呼吸还没落完时，弹完也接得上。前一下还没弹完时不再叠一下。 */
 const bounces = new Map<HTMLElement, Animation>()
 function bounce(element: HTMLElement) {
   if (bounces.get(element)?.playState === 'running') return

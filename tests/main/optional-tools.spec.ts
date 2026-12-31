@@ -13,7 +13,7 @@ async function fixtureHome() {
   return root
 }
 
-it('安装状态接口只返回布尔值，凭据或任一桌面设置单独存在即可启用 Harness', async () => {
+it('安装状态接口只返回布尔值；Harness 应用删了、只剩旧配置时不显示模型设置，配置自己带齐文件的照样显示', async () => {
   const home = await fixtureHome()
   const host = await standaloneFixture(home)
   onTestFinished(host.dispose)
@@ -22,9 +22,15 @@ it('安装状态接口只返回布尔值，凭据或任一桌面设置单独存�
     const path = join(home, '.dsh', name)
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, '')
-    expect(await host.installations()).toEqual({ harness: true, assistantExecutable: false })
+    expect(await host.installations(), name).toEqual({ harness: false, assistantExecutable: false })
     await rm(path)
   }
+  const profile = join(home, '.dsh/profiles/desktop/package.json')
+  await writeFile(profile, JSON.stringify({ dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } } }))
+  expect((await host.installations()).harness, '用到的文件在已经删掉的应用里').toBe(false)
+  await writeFile(profile, JSON.stringify({ dsh: { profile: { bundles: [] } } }))
+  expect((await host.installations()).harness).toBe(true)
+  await rm(profile)
   expect(await host.installations()).toEqual({ harness: false, assistantExecutable: false })
   await mkdir(join(home, '.local/bin'), { recursive: true })
   await writeFile(join(home, '.local/bin/agy'), '', { mode: 0o755 })

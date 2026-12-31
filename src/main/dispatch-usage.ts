@@ -121,6 +121,9 @@ export class DispatchUsageReader {
     return Math.abs(now - value.at) > 600_000 ? { ...value, incomplete: true } : value
   }
 
+  /** 第一批还在数，先显示的是快照那份。 */
+  get counting() { return this.enabled() && this.polled.first }
+
   /** 目录授权变了：停下正在跑的，忘掉读过的，旧请求也写不回来。 */
   reset() {
     void this.polled.cancel()

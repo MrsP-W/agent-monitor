@@ -803,5 +803,10 @@ export function createModelSettings(schemaFile: string, home = resolveDshHome())
       lstat(path).then(info => info.isFile(), () => false)))
     return files.some(Boolean) || Boolean(await installedRuntime().catch(() => undefined))
   }
-  return { installed, read, save, key } satisfies ModelSettingsBridge & { installed(): Promise<boolean> }
+  /** 模型配置能不能在这里改：应用在，或者配置自己带齐了要用的文件。应用删了、只剩旧配置时不显示那一栏；应用在却读不了的照样显示，好让人看到原因。 */
+  async function editable() {
+    try { return Boolean(await installedRuntime()) || (await bundleLayer(profile, await localFile(manifest), undefined)).known }
+    catch { return true }
+  }
+  return { installed, editable, read, save, key } satisfies ModelSettingsBridge & { installed(): Promise<boolean>; editable(): Promise<boolean> }
 }

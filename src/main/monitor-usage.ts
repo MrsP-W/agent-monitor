@@ -346,6 +346,7 @@ export class MonitorUsageReader {
     const state = local.state === 'error' || widget?.state === 'error' ? 'error' : widget?.state ?? local.state
     result.antigravity = { ...local, ...widget, ...(state && { state }), ...(widget?.tokens !== undefined && { partial: false }) }
     if (apiCredits !== undefined) result.apiCredits = apiCredits
+    if (this.dispatch?.counting) result.counting = true
     return result
   }
 

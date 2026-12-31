@@ -50,6 +50,8 @@ export class PolledCommand<T> {
     private readonly late: (previous: T | undefined) => T | undefined = previous => previous) {}
 
   get last(): T | undefined { return this.settled }
+  /** 正在跑，而且手上还没有结果。 */
+  get first(): boolean { return this.controller !== undefined && this.settled === undefined }
 
   read(now: number, gap: number): Promise<T | undefined> {
     // 系统时间往回调过也重跑，不等它追上来。

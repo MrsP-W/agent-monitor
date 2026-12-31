@@ -48,11 +48,16 @@ it('桌面浮标只有在干活的图标会一直呼吸，只动缩放和透明�
   const page = readFileSync('src/float/float.html', 'utf8'), script = readFileSync('src/float/float.ts', 'utf8')
   const css = page.slice(page.indexOf('<style>') + 7, page.indexOf('</style>'))
   // 呼吸是用户定的：有活时一直动，活交回就停。
-  expect([...css.matchAll(/^(.+?) \{ animation: (\w+) [\d.]+s ease-in-out infinite; \}$/gmu)].map(match => match.slice(1))).toEqual([['.item.busy .tile', 'breathe'], ['.item.busy .tile::before', 'glow']])
+  expect([...css.matchAll(/^(.+?) \{ animation: (\w+) ([\d.]+)s steps\((\d+)\) infinite; \}$/gmu)].map(match => match.slice(1, 3))).toEqual([['.item.busy .tile', 'breathe'], ['.item.busy .tile i::before', 'glow']])
+  // 一直动的要省：分格走，每秒不超过 30 格，不跟着屏幕刷新率（有的屏每秒 240 次）走。
+  for (const [, name, seconds, steps] of css.matchAll(/animation: (\w+) ([\d.]+)s steps\((\d+)\) infinite/gu)) {
+    const frames = css.match(new RegExp('@keyframes ' + name + ' \\{(.+)\\}$', 'mu'))![1]!, stops = frames.match(/[\d.]+%/gu)!.length
+    expect(Number(steps) * (stops - 1) / Number(seconds), name).toBeLessThanOrEqual(30)
+  }
   expect([...(css + script).matchAll(/\binfinite\b/gu)]).toHaveLength(2)
-  expect([...css.matchAll(/@keyframes \w+ \{ 50% \{ (\w+):[^;]+; \} \}/gu)].map(match => match[1])).toEqual(['transform', 'opacity'])
+  expect([...css.matchAll(/@keyframes \w+ \{(.+)\}$/gmu)].map(match => [...new Set(match[1]!.match(/(?<=\{ )\w+(?=:)/gu))])).toEqual([['transform'], ['opacity']])
   expect([...css.matchAll(/@keyframes/gu)]).toHaveLength(2)
-  expect(css).toContain('@media (prefers-reduced-motion: reduce) { .item.busy .tile, .item.busy .tile::before { animation: none; } b, .item { transition: none; } }')
+  expect(css).toContain('@media (prefers-reduced-motion: reduce) { .item.busy .tile, .item.busy .tile i::before { animation: none; } b, .item { transition: none; } }')
   expect(script).not.toMatch(/\bInfinity\b|iterations|requestAnimationFrame/u)
   expect([...script.matchAll(/\.animate\(/gu)].length, '浮标的动画都从 play 播').toBe(1)
 })

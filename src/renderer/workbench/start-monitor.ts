@@ -22,6 +22,9 @@ export { zh } from './locales/workbench.ts'
 
 const COMPLETION_WINDOW_MS = 10 * 60_000
 const COMPLETION_LIMIT = 50
+const unread: MonitorUsageSnapshot = { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
+/** 用量还没数完时，隔多久再问一次。 */
+const RECOUNT_MS = 3_000
 
 function trayProject(cwd: string): string {
   const name = cwd.split(/[/\\]/u).findLast(part => part.length > 0) ?? ''
@@ -89,6 +92,7 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
   let hostUsage: MonitorUsageSnapshot = { widgetState: 'loading' }
   const quotaByHome = new Map<string, number>()
   let usagePending = false; let nextUsage = 0
+  let recount: ReturnType<typeof setTimeout> | undefined
   let rescan = false
   /** 移除过几回记录目录；移除前问的用量，回来了也不用。 */
   let removals = 0
@@ -137,9 +141,13 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
     rescan = false
     usagePending = true; nextUsage = Date.now() + 30_000
     const asked = removals
-    void bridge.usage().catch(() => null).then((value) => {
+    clearTimeout(recount)
+    void bridge.usage().catch(() => null).then((answer) => {
       if (asked !== removals) return
-      const next: MonitorUsageSnapshot = value?.widgetState === 'pending' ? usageWhileRefreshing(hostUsage, value) : value ?? { codex: { state: 'error' }, claude: { state: 'error' }, antigravity: { state: 'error' } }
+      const { counting, ...value } = answer ?? unread
+      // 还在数的，数完马上显示：不等下一轮，窗口不在最前面时也一样。
+      if (counting && !stopped) recount = setTimeout(() => { if (usageVisible) { rescan = true; sampleUsage() } }, RECOUNT_MS)
+      const next: MonitorUsageSnapshot = value.widgetState === 'pending' ? usageWhileRefreshing(hostUsage, value) : value
       if (deepEqual(usageData(next), usageData(hostUsage), true)) {
         if (!stopped && typeof window !== 'undefined') window.dispatchEvent(new Event('monitor-usage-sampled'))
         return
@@ -490,6 +498,7 @@ export function startMonitor(publish: (snapshot: MonitorSnapshot) => void): () =
     clearTimeout(processTimer)
     clearTimeout(runningTimer)
     clearTimeout(continuation)
+    clearTimeout(recount)
     if (typeof window !== 'undefined') {
       window.removeEventListener('monitor-visible', onUsageVisible)
       window.removeEventListener('monitor-visible', onVisible)
