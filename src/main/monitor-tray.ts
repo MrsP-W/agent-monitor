@@ -650,9 +650,9 @@ export class MonitorTray {
   private signature = '[]'
   private pending: readonly { id: number; title: string; createdAt?: number | null }[] = []
   private cases: { key: string; label: string; sortKey: string; at?: number; session?: string }[] = []
-  /** 项目的那个会话自己已经在等他的，不为同一件事再列一条。 */
+  /** 项目的那个会话自己已经在问他的，不为同一件事再列一条；额度用完停下的不是同一件事。 */
   private get asks() {
-    const asking = new Set(this.issues.flatMap(({ kind, sessionId }) => kind === 'approval' ? [sessionId] : []))
+    const asking = new Set(this.issues.flatMap(({ kind, stopped, sessionId }) => kind === 'approval' && !stopped ? [sessionId] : []))
     return this.cases.filter(({ key, session }) => (key === dailyFocus || !this.disabled.includes('claude')) && !(session && asking.has(session)))
   }
   private readonly reportedQuotas = new Map<string, { resetsAt: number | undefined; reportedAt: number }>()

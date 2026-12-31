@@ -134,7 +134,7 @@ it('导航上的标记跟着等你处理的立项；点系统提醒直接打开�
 it('总览的「等你处理」列出停下来等他的项目，点开就是那一份；还没进名单的不列', async () => {
   const progress = { stages: [{ n: 1, title: '样稿', state: '等验收' as const }], waits: [], left: [] }
   const project = { ...cases[1]!, approved: { ...made, handoff: { openedAt: at, session: 'claude:会话' } }, progress }
-  const group = () => screen.queryByRole('region', { name: t('monitor.attention') })
+  const group = () => { const side = document.querySelector<HTMLElement>('[data-monitor-region="progress"]'); return side && within(side).queryByRole('region', { name: t('monitor.attention') }) }
   await shell({ read: async () => snapshotOf({ cases: [project, cases[3]!], waiting: ['成', '问'] }) })
   const rows = within(group()!).getAllByRole('button')
   expect(rows.map(row => row.textContent)).toEqual(['资料册第 1 阶段做完了，等你验收'])
@@ -148,6 +148,24 @@ it('总览的「等你处理」列出停下来等他的项目，点开就是那�
   cleanup()
   await shell({ read: async () => snapshotOf({ cases: [project], waiting: [] }) })
   expect(group()).toBeNull()
+  cleanup()
+  // 项目的那个会话自己在问他：只算一件。问的是别的会话，或者没认出项目的会话，就各算各的。
+  const asking = (id: string) => ({ id, agent: 'claude', surface: 'desktop', title: '会话' + id, cwd: '/项目/资料册', startedAt: at - 60_000, lastRecordedAt: at, status: 'waiting', prompt: '', steps: [], files: [],
+    attentions: [{ id: 'approval:1:2:0:question:byte:9:0', kind: 'approval', at, native: { kind: 'question', questions: [{ question: '可以验收吗？', options: [] }] } }] })
+  const halted = { ...asking('claude:会话'), status: 'error', attentions: [{ id: 'failure:/a.jsonl:error:byte:120:0', kind: 'error', at, timeRecorded: true, label: '额度不足', stopped: { reason: 'quota' } }] }
+  const unknown = { ...project, approved: { ...project.approved, handoff: { openedAt: at } } }
+  for (const [item, session, rows, total] of [[project, asking('claude:会话'), 1, 1], [project, asking('claude:别的'), 2, 2], [unknown, asking('claude:会话'), 2, 2], [project, halted, 2, 2]] as const) {
+    await shell({ read: async () => snapshotOf({ cases: [item], waiting: ['成'] }) }, {}, [session])
+    expect(within(group()!).getAllByRole('listitem')).toHaveLength(rows)
+    expect(document.body.textContent).toContain('等你处理 · ' + total)
+    // 只看 Claude 时照样列，只看别家时不列。
+    const pick = (agent: string) => fireEvent.click(within(screen.getByRole('group', { name: t('monitor.filter') })).getByRole('button', { name: new RegExp('^' + agent, 'u') }))
+    pick('Claude')
+    expect(within(group()!).getAllByRole('listitem')).toHaveLength(rows)
+    pick('Codex')
+    expect(group()).toBeNull()
+    cleanup(); localStorage.clear()
+  }
 })
 
 it('不能立项时导航里没有「调度」', async () => {

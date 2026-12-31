@@ -332,7 +332,7 @@ export interface ProjectStage {
   checks?: { passed: number; open: number; dropped: number }
 }
 export interface ProjectProgress {
-  /** 按文档里的先后。有一个阶段认不出来，就一个也不给，改给原文。 */
+  /** 从第 1 阶段往下排。有一个阶段认不出来，就一个也不给，改给原文。 */
   stages: ProjectStage[]
   /** 要他动手才能接着做的。旧格式的文档没有这一栏。 */
   waits?: { text: string; since?: string }[]
@@ -340,10 +340,6 @@ export interface ProjectProgress {
   left?: { text: string; from?: number; plan?: string }[]
   /** 认不出来时的原文。阶段和原文都没有，就是没读到这份文档。 */
   raw?: string
-  /** 文档和会话都没动静，满了几天。不到一天不写。 */
-  quiet?: number
-  /** 这个文件夹里最近用过的 Claude 会话。同一件事它自己已经在问的，合计时只算一次。 */
-  session?: string
 }
 /** 等验收的最先，再是正在做的、该做的；都验收了就没有。前面有阶段还开着，后面先做完的也要看得到。 */
 export const currentStage = ({ stages }: ProjectProgress) => (['等验收', '进行中', '未开始'] as const).flatMap(state => stages.find(stage => stage.state === state) ?? [])[0]
@@ -479,9 +475,9 @@ export const progressSections = { waits: '在等用户', left: '还没了结' } 
 const { waits, left } = progressSections
 /** 这几条既写进新项目的 AGENTS.md，也发给老项目的 Claude，两处说的一样。me 是对着 Claude 说话时的自称。 */
 export const progressRules = (me: '用户' | '我') => [
-  `要${me}动手才能接着做的事，写进「${waits}」，一件一行，直接写要做什么：- 2026-01-31 起：重新登录后台。等验收只改阶段的状态，不写在这里。`,
-  `没审、没测、没核实、在等别人的事，都写进「${left}」，一件一行：- 第 1 阶段：手机上没试过。打算：第 2 阶段一起试。`,
-  `能接着做了、做完了，或者${me}说不做了，才删掉那一行。标题留着，一件也没有就写「无」。`,
+  `要${me}动手才能接着做的事，写进「${waits}」，一件一行，直接写要做什么：- 2026-01-31 起：重新登录后台。能接着做了就删掉。等验收只改阶段的状态，不写在这里。`,
+  `没审、没测、没核实、在等别人的事，都写进「${left}」，一件一行：- 第 1 阶段：手机上没试过。打算：第 2 阶段一起试。做完了，或者${me}说不做了，才删掉。`,
+  '这两栏的标题都留着，一件也没有就写「无」。',
   '「检查结果」按验收标准逐条写，每条开头是「已验证」「没验证」或「不做了」，后面写依据。试过没通过的也写「没验证」，写清哪里不行。',
   `汇报验收时，先说几条验证了、几条没有，再说「${left}」里有哪几件、要${me}定什么，最后放逐条结果。`,
   `${me}说通过，只表示可以做下一个阶段，「${left}」照样留着。下一个阶段开头，先说上次留下几件、这次先补哪几件。`,
@@ -491,6 +487,7 @@ export const formatText = `请把「${handoffFiles.progress}」整理成下面�
 
 1. 最前面加「## ${waits}」和「## ${left}」两节，一件也没有就写「无」。前面几个阶段留下的，也补进去。
 2. 每个阶段的标题写成「## 第 1 阶段：名称」，按 1、2、3 往下编号，下面一行写「- 状态：」，只用这四种：${stageStates.join('、')}。
+3. 做完了的阶段，对着「${handoffFiles.product}」里的验收标准，在「- 检查结果：」下面逐条补上结果，一条一行。
 
 以后照这几条做，也写进 AGENTS.md，写进去时把「我」换成「用户」：
 ${progressRules('我').map(rule => '- ' + rule).join('\n')}`

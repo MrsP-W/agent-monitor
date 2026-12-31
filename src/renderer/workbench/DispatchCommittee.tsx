@@ -164,13 +164,13 @@ function progressLine(progress: ProjectProgress, now: number, t: WorkbenchText) 
   if (wait) return days > 0 ? t('dispatch.committee.go.waited', { days }) : stage ? t('dispatch.committee.go.waiting', { n }) : t('dispatch.committee.go.waitingOnly')
   if (!progress.stages.length) return
   if (!stage && progress.left?.length) return t('dispatch.committee.go.doneLeft', { left: progress.left.length })
-  return stage?.state === '进行中' && progress.quiet ? t('dispatch.committee.go.quiet', { n, days: progress.quiet }) : stageText(progress, stage, t)
+  return stageText(progress, stage, t)
 }
 /** 总览「等你处理」里的一行：停下来等他的项目。 */
 export function projectRow(item: CommitteeCase, now: number, t: WorkbenchText) {
   const wait = item.progress && projectWait(item.progress)
   if (!wait || item.stage !== 'started') return
-  return { id: item.id, title: titleOf(item), days: daysSince(wait.since, now), session: item.progress!.session,
+  return { id: item.id, title: titleOf(item), days: daysSince(wait.since, now), session: item.approved?.handoff?.session,
     text: 'stage' in wait ? t('dispatch.committee.go.check', { n: wait.stage.n }) : wait.items.length > 1 ? t('dispatch.committee.go.awaitMany', { n: wait.items.length }) : wait.items[0]!.text }
 }
 
@@ -1134,9 +1134,10 @@ function Await({ progress, now, t }: { progress: ProjectProgress; now: number; t
   const list = (items: NonNullable<ProjectProgress['waits']>) => <ul>{items.map(({ text, since: day }, index) => <li key={index}>{text}{since(day) && <small>{since(day)}</small>}</li>)}</ul>
   if ('stage' in wait) {
     const { n, checks } = wait.stage
+    const also = [...progress.stages.flatMap(stage => stage.state === '等验收' && stage !== wait.stage ? [{ text: t('dispatch.committee.go.check', { n: stage.n }), ...(stage.done && { since: stage.done }) }] : []), ...progress.waits ?? []]
     return <section className={own.await} role="status"><b>{t('dispatch.committee.go.check', { n })}</b>
       <p>{since(wait.stage.done)}{checks && t('dispatch.committee.go.checks', { total: checks.passed + checks.open + checks.dropped, parts: (['passed', 'open', 'dropped'] as const).flatMap(kind => checks[kind] ? [t(`dispatch.committee.go.checks.${kind}`, { n: checks[kind] })] : []).join('，') })}{t('dispatch.committee.go.checkNote')}</p>
-      {(progress.waits?.length ?? 0) > 0 && <><p>{t('dispatch.committee.go.also')}</p>{list(progress.waits!)}</>}</section>
+      {also.length > 0 && <><p>{t('dispatch.committee.go.also')}</p>{list(also)}</>}</section>
   }
   const [first] = wait.items, many = wait.items.length > 1
   return <section className={own.await} role="status"><b>{many ? t('dispatch.committee.go.awaitMany', { n: wait.items.length }) : t('dispatch.committee.go.await', { text: first!.text })}</b>
@@ -1184,7 +1185,7 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
   const docs = [[handoffFiles.product, 'product'], [handoffFiles.staff, 'staff'], [handoffFiles.progress, 'progress'], ...(item.research?.state === 'done' ? [[handoffFiles.research, 'research'] as const] : []), ['AGENTS.md', 'rules']] as const
   return <>
     {begun ? <Lead item={item} at="handoff" title={stageText(progress, currentStage(progress), t)} steps={<Stages progress={progress} t={t} />}
-      note={progress.quiet && currentStage(progress)?.state === '进行中' && !projectWait(progress) ? t('dispatch.committee.go.quietNote', { days: progress.quiet }) : undefined} now={now} t={t} />
+      now={now} t={t} />
       : <Lead item={item} at="handoff" title={t(`dispatch.committee.handoff.${state}`)} note={t(`dispatch.committee.handoff.${state}Note`)} now={now} t={t} />}
     {progress && <Await progress={progress} now={now} t={t} />}
     <div className={own.actions}>

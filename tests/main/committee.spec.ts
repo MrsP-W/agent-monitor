@@ -1368,7 +1368,7 @@ it('换岗只提交员工配置，批准原稿和其他暂存内容不动，手�
   expect((await next.read())!.cases[0]!.approved).toMatchObject({ kept: ['员工配置.md'], bots: item.approved!.bots })
 })
 
-it('开工后停下来等他的，满半小时进名单、一直留着、不弹提醒，不再等他就不在了；读到的不写进立项记录', async () => {
+it('开工后停下来等他的，文档里一写就进名单、一直留着、不弹提醒，不再等他就不在了；读到的不写进立项记录，也不去翻会话', async () => {
   const { c, id, name, dir, wait, state, findSession, path, changed } = await building(), file = join(dir, '项目进度.md'), minute = 60_000
   expect(await c.approve(id, name, dirname(dir))).toBe(true)
   await wait(id, 'started')
@@ -1378,43 +1378,29 @@ it('开工后停下来等他的，满半小时进名单、一直留着、不弹�
   // 还没交给 Claude 的，不去读。
   await write(stage(1, '等验收'))
   expect((await look())[0]).toBeUndefined()
-  let session = state.now
-  findSession.mockImplementation(async () => ({ id: 'claude:项目会话', at: session, open: async () => true }))
+  findSession.mockImplementation(async () => ({ id: 'claude:项目会话', open: async () => true }))
   expect(await c.handoff(id)).toBe('existing')
+  findSession.mockClear()
   await write(stage(1, '等验收', '2026-12-29') + stage(2, '未开始'))
-  state.now += 29 * minute
-  expect(await look()).toMatchObject([{ stages: [{ n: 1, state: '等验收' }, { n: 2 }] }, [], []])
-  // 会话里还在说话，就不催。
-  session = state.now
-  state.now += 29 * minute
-  expect((await look())[1]).toEqual([])
-  state.now += minute
-  const [, listed, waiting] = await look()
+  const [progress, listed, waiting] = await look()
+  expect(progress).toMatchObject({ stages: [{ n: 1, state: '等验收' }, { n: 2 }] })
   expect([listed, waiting]).toEqual([[id], [{ id: `case:${id}:check:1`, key: 'committee:' + id, quiet: true, session: 'claude:项目会话', at: new Date(2026, 11, 29).getTime(), title: `「${name}」第 1 阶段做完了，等你验收`, body: expect.any(String) }]])
   changed.mockClear()
   await c.look()
   expect(changed).not.toHaveBeenCalled()
   // 停多久都留着。
   state.now += 40 * 24 * 60 * minute
-  expect(await look()).toMatchObject([{ quiet: 40 }, [id], [{ quiet: true }]])
+  expect(await look()).toMatchObject([{}, [id], [{ quiet: true }]])
   await write('## 在等用户\n\n- 登录后台\n' + stage(1, '已验收') + stage(2, '进行中'))
-  expect((await look())[1]).toEqual([])
-  state.now += 30 * minute
-  expect((await look())[2]).toMatchObject([{ id: `case:${id}:await:登录后台`, title: `「${name}」在等你：登录后台`, at: state.now - 30 * minute }])
-  await write('## 在等用户\n\n- 登录后台\n- 选颜色\n' + stage(2, '进行中'), state.now - 60 * minute)
+  expect((await look())[2]).toMatchObject([{ id: `case:${id}:await:登录后台`, title: `「${name}」在等你：登录后台`, at: state.now }])
+  await write('## 在等用户\n\n- 登录后台\n- 选颜色\n' + stage(1, '进行中'))
   expect((await look())[2]).toMatchObject([{ title: `「${name}」有 2 件事在等你` }])
-  await write('## 在等用户\n\n无\n' + stage(2, '进行中'), state.now - 60 * minute)
+  await write('## 在等用户\n\n无\n' + stage(1, '进行中'))
   expect(await look()).toMatchObject([{ waits: [] }, [], []])
-  // 会话清单还没读到：进度照样给，不说停了多久，也不进名单。
-  await write('## 在等用户\n\n- 登录后台\n' + stage(2, '进行中'), state.now - 3 * 24 * 60 * minute)
-  findSession.mockRejectedValue(new Error('没读到'))
-  const [unsure, none] = await look()
-  expect([unsure!.stages.length, unsure!.quiet, none]).toEqual([1, undefined, []])
-  // 清单里确实没有这个会话的，按文档算。
-  findSession.mockResolvedValue(undefined)
-  expect(await look()).toMatchObject([{ quiet: 3 }, [id], [{ title: `「${name}」在等你：登录后台` }]])
   await rm(file)
   expect((await look()).slice(0, 2)).toEqual([{ stages: [] }, []])
+  // 会话记录加起来很大，每分钟翻一遍会拖慢整台电脑。
+  expect(findSession).not.toHaveBeenCalled()
   expect(await readFile(path, 'utf8')).not.toMatch(/progress|登录后台/u)
 })
 
@@ -1752,6 +1738,7 @@ it('调研只发确认的那一句，敏感或不合格一概不改，报告截�
   expect(report.text).toMatch(/^资料.*截断.*https:\/\/example.org\/price$/su)
   const work = join(store, id, 'work')
   expect(await readFile(join(work, '调研.md'), 'utf8')).toBe(report.text)
+  expect(await steps(join(work, '..'))).toBeUndefined()
   state.quotas = [{ ...out, state: 'low', left: 4 }]
   await config({ 独立评估: '挂起' })
   await c.tick()
@@ -1771,6 +1758,11 @@ it('调研只发确认的那一句，敏感或不合格一概不改，报告截�
   expect(requests).toHaveLength(1)
 })
 
+/** 调研走过的每一步，不带时间。查成了就没有这份。 */
+const steps = async (dir: string) => {
+  const [name] = (await readdir(dir)).filter(name => /^research-\d+\.txt$/u.test(name))
+  return name && (await readFile(join(dir, name), 'utf8')).trim().split('\n').map(line => line.slice(line.indexOf(' ') + 1))
+}
 it.each([[6, 'permission'], [3, 'busy'], [4, 'helper'], [2, 'other']] as const)('调研返回 %i，写明没查成后开评', async (code, why) => {
   const { c, wait, sockets, store, calls } = await researchFixture()
   const id = (await c.begin('想法', []))!
@@ -1782,9 +1774,7 @@ it.each([[6, 'permission'], [3, 'busy'], [4, 'helper'], [2, 'other']] as const)(
   const { research } = await wait(id, 'ready')
   expect(research).toMatchObject({ state: 'failed', why })
   expect(await readFile(join(store, id, 'case.json'), 'utf8')).not.toContain('助手的原话')
-  const kept = (await readdir(join(store, id))).filter(name => name.startsWith('research-error-'))
-  expect(kept).toHaveLength(1)
-  expect(await readFile(join(store, id, kept[0]!), 'utf8')).toBe([why, '对话编号：c_abc', `提问，返回 ${code}：助手的原话`].join('\n'))
+  await until(async () => expect(await steps(join(store, id))).toEqual(['开始提问', '对话编号：c_abc', `提问，返回 ${code}：助手的原话`]))
   expect(await readFile(join(store, id, 'work/说明.md'), 'utf8')).toContain('这次没查成，以下问题尚未查实：' + choice.question)
   const assessments = await calls('独立评估')
   expect(assessments).toHaveLength(3)
@@ -1801,8 +1791,7 @@ it('助手中途断开，报错和对话编号留在立项目录', async () => {
   sockets[0]!.push(chat)
   sockets[0]!.push(null)
   expect((await wait(id, 'ready')).research).toMatchObject({ state: 'failed', why: 'helper' })
-  const [kept] = (await readdir(join(store, id))).filter(name => name.startsWith('research-error-'))
-  expect(await readFile(join(store, id, kept!), 'utf8')).toBe('helper\n对话编号：c_abc\n提问时停下：Error: 助手提前断开')
+  await until(async () => expect(await steps(join(store, id))).toEqual(['开始提问', '对话编号：c_abc', '提问时停下：Error: 助手提前断开']))
 })
 
 it.each(['drop', 'carryOn', 'shutdown'] as const)('调研期间 %s 断开，迟到的报告不能写回', async action => {
@@ -1821,6 +1810,8 @@ it.each(['drop', 'carryOn', 'shutdown'] as const)('调研期间 %s 断开，迟�
     expect((await wait(id, 'ready', next)).research).toMatchObject({ state: 'failed', why: action === 'shutdown' ? 'other' : 'stopped' })
     expect(requests).toHaveLength(1)
     expect(await readdir(join(store, id, 'work'))).not.toContain('调研.md')
+    // 点「不等了」、中途关掉应用，已经走过的几步也留着。
+    await until(async () => expect((await steps(join(store, id)))?.[0]).toBe('开始提问'))
   } else expect(await readdir(store)).not.toContain(id)
 })
 
@@ -2033,6 +2024,9 @@ it('深度调研读取中重启，隔够五分钟再读，不重发问题', asyn
   await advance(1)
   await until(() => expect(requests).toHaveLength(3))
   expect(requests[2]).toEqual({ action: 'read', minutes: 1, chat: 'c_abc' })
+  // 关掉以前走过的几步还在，重开后接着往下记。
+  const { store } = c['options']
+  await until(async () => expect((await steps(join(store, id)))?.map(line => line.split('：')[0])).toEqual(['开始提问', '对话编号', '提问，返回 0', '第 1 次取报告时停下', '重新打开后接着取，对话编号']))
   sockets[2]!.push(done())
   expect((await wait(id, 'ready', next)).research?.state).toBe('done')
 })

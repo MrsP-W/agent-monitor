@@ -863,10 +863,10 @@ describe('交给 Claude', () => {
   const text = () => document.querySelector('[data-committee]')!.textContent!
 
   it.each([
-    [{}, '第 2 阶段，共 3 个', '已接手'], [{ quiet: 3 }, '第 2 阶段，停了 3 天', '已接手'], [{ stages: steps('已验收', '等验收', '未开始'), quiet: 3 }, '第 2 阶段做完了，等你验收', '在等你'],
+    [{}, '第 2 阶段，共 3 个', '已接手'], [{ stages: steps('已验收', '等验收', '未开始'), quiet: 3 }, '第 2 阶段做完了，等你验收', '在等你'],
     [{ waits: [{ text: '登录' }] }, '第 2 阶段，在等你', '在等你'], [{ waits: [{ text: '登录', since: day(2) }, { text: '选色' }] }, '等你 2 天了', '在等你'], [{ stages: steps('已验收', '未开始') }, '第 2 阶段还没开始', '已接手'],
     [{ stages: steps('未开始', '未开始') }, 'Claude 已接手，第 1 阶段还没开始', '已接手'], [{ stages: steps('进行中', '等验收') }, '第 2 阶段做完了，等你验收', '在等你'],
-    [{ stages: steps('已验收', '已验收'), quiet: 9 }, '2 个阶段都验收了', '已接手'], [{ stages: steps('已验收'), left: [{ text: '补说明' }] }, '都验收了，还有 1 件没了结', '已接手'],
+    [{ stages: steps('已验收', '已验收') }, '2 个阶段都验收了', '已接手'], [{ stages: steps('已验收'), left: [{ text: '补说明' }] }, '都验收了，还有 1 件没了结', '已接手'],
     [{ stages: [], raw: '原文' }, 'Claude 已接手', '已接手'], [{ stages: [], raw: '原文', waits: [{ text: '登录' }] }, '在等你', '在等你'],
   ] as const)('清单和标签按进度文档写（%#）', (progress, line, tag) => {
     const item = going(progress as Partial<ProjectProgress>)
@@ -880,10 +880,8 @@ describe('交给 Claude', () => {
     expect(screen.getAllByRole('status')[0]!.textContent).toContain('第 2 阶段，共 3 个')
     const list = within(screen.getByRole('list', { name: t('dispatch.committee.go.label') })).getAllByRole('listitem')
     expect(list.map(item => [item.textContent, item.dataset.state, item.getAttribute('aria-current')])).toEqual([['能搜到', 'done', null], ['能下单', 'doing', 'step'], ['能发货', 'todo', null]])
-    expect(text()).not.toMatch(/等你|没了结的|天没有动静|整理成下面的格式/u)
+    expect(text()).not.toMatch(/等你|没了结的|整理成下面的格式/u)
     expect(button('dispatch.committee.handoff.open')).not.toBeNull()
-    put(going({ quiet: 3 }))
-    expect(text()).toContain('3 天没有动静了。')
     // 文件夹没了、退回去改的，不再说做到哪里。
     put({ ...going({}), folderGone: true })
     expect(text()).toContain(t('dispatch.committee.handoff.gone'))
@@ -893,6 +891,9 @@ describe('交给 Claude', () => {
   it('在等他的写在最上面：等验收带几条验证了，要他动手的写清哪件、等了几天', () => {
     put(going({ stages: [steps('已验收')[0]!, { n: 2, title: '能下单', state: '等验收', done: day(3), checks: { passed: 5, open: 2, dropped: 0 } }], waits: [{ text: '选颜色', since: day(1) }] }))
     expect(screen.getAllByRole('status')[1]!.textContent!.replace(/从[^，]+等到现在/gu, '从那天等到现在')).toBe('第 2 阶段做完了，等你验收从那天等到现在，3 天了。7 条验收标准，5 条已验证，2 条没验证。' + t('dispatch.committee.go.checkNote') + t('dispatch.committee.go.also') + '选颜色从那天等到现在，1 天了。')
+    // 两个阶段都做完了的，另一个也写出来。
+    put(going({ stages: steps('等验收', '等验收') }))
+    expect(screen.getAllByRole('status')[1]!.textContent).toContain(t('dispatch.committee.go.also') + t('dispatch.committee.go.check', { n: 2 }))
     put(going({ waits: [{ text: '登录后台', since: day(2) }] }))
     expect(screen.getAllByRole('status')[1]!.textContent).toMatch(/^在等你：登录后台从.+等到现在，2 天了。办好以后/u)
     put(going({ waits: [{ text: '登录后台' }, { text: '选颜色', since: day(0) }] }))

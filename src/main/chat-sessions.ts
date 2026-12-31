@@ -413,8 +413,7 @@ export class ChatSessions {
     const monitor = this.monitor()
     // 点击交接时直接列本机记录，避免会话刚建立、窗口还没刷新就又开一份草稿。
     const files = refresh ? await monitor?.resumeCatalog('claude') : monitor?.discovered
-    // 刚打开、会话还没扫过时清单是空的，不能当成没有会话。
-    if (!files || !refresh && !files.size) throw new Error('未能读取 Claude 会话清单')
+    if (!files) throw new Error('未能读取 Claude 会话清单')
     const ordered = [...files].filter(([, file]) => file.product === 'claude').sort((a, b) => b[1].mtime - a[1].mtime)
     for (const [path, file] of ordered) {
       if (await this.workingDirectory(path, file) === dir && (!since || (await stat(path)).birthtimeMs >= since)) return { id: 'claude:' + path, file }

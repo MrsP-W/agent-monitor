@@ -131,6 +131,10 @@ it('项目停下来等他，那个会话自己也在问：只算一件，答完�
   expect(labels).not.toContain('「网店」第 1 阶段做完了，等你验收')
   tray.setCases([{ key: 'committee:1', title: '「网店」第 1 阶段做完了，等你验收', session: 'claude:/three' }])
   expect(native.title).toBe('等你处理 · 2')
+  // 那个会话只是额度用完停下了，不是同一件事，各算各的。
+  const stopped = { project: '', sessionId: 'claude:/three', issueId: 's', source: 'claude', kind: 'approval', summary: '额度用完', stopped: { reason: 'quota' }, at: Date.now() } as const
+  await tray.update([stopped], healthy, [stopped.sessionId])
+  expect(native.title).toBe('等你处理 · 2')
 })
 
 it('立项等他定的也算进菜单栏，和提醒是同几条，点了去那份立项书；关掉 Claude Code 不算', () => {

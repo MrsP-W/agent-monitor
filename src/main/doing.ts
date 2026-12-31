@@ -82,8 +82,11 @@ function hideColumns(text: string) {
   }).join('\n')
 }
 
+/** 整块私钥：没写结尾的，后面那几行编码也算。 */
+const keyBlock = /-----BEGIN (?:[A-Z\d]+ )*KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END (?:[A-Z\d]+ )*KEY(?: BLOCK)?-----|(?:(?:\s|\\[rn]|>)+[A-Za-z\d+/=]{16,})*)/gu
 /** 汇报、派活详情给他看的原文：密码、密钥只遮掉值，前后的话一字不动。只是提到「密码」的不动。 */
-export function hideSecrets(text: string): string {
+export function hideSecrets(source: string): string {
+  const text = source.replace(keyBlock, hidden)
   let out = '', after = 0
   for (const { start, value, end } of credentialRanges(text)) {
     const name = text.slice(start, value), raw = text.slice(value, end), said = raw.split(/[。！？、）」』”]/u)[0]!

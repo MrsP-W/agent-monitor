@@ -1,7 +1,7 @@
 import { compareWaitingOrder } from '../shared/waiting-order.ts'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { access, constants, copyFile, mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { access, appendFile, constants, copyFile, mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
@@ -28,7 +28,7 @@ interface Options extends MeetingHost {
   shutdownMs?: number
   openResearch?: () => Duplex
   quotas: () => Promise<AgentQuota[]>
-  findSession: (dir: string, refresh: boolean, /** 只认这个时间以后新开的。 */ since?: number) => Promise<{ id: string; /** 上次有动静的时间。 */ at: number; open: () => Promise<boolean> } | undefined>
+  findSession: (dir: string, refresh: boolean, /** 只认这个时间以后新开的。 */ since?: number) => Promise<{ id: string; open: () => Promise<boolean> } | undefined>
   openExternal: (url: string) => Promise<void>
   openPath: (dir: string) => Promise<string>
   roles: Pick<Roles, 'read' | 'supported'>
@@ -294,19 +294,17 @@ function waitsFor(item: Saved, now: number): { round: string; title: string; bod
   return { round: 'ready:' + proposal!.version, title: name + '的立项书写好了，等你看', body: '看过以后，可以批准、提出修改，或者先搁置。' }
 }
 
-/** 他和 Claude 正说着话时，不用再到名单里提醒他一遍。 */
-const settled = 30 * minute
-/** 开工以后停下来等他的。停多久都留着，到文档里不再写着等他为止；不弹提醒。 */
+/** 开工以后停下来等他的。文档里写着在等就算，到不再这么写为止；不弹提醒。 */
 function projectWaits(item: Saved, progress: ProjectProgress, now: number, written: number): Waiting | undefined {
   const wait = projectWait(progress), name = called(item)
   if (!wait) return
-  const since = new Date(now), first = 'items' in wait ? wait.items[0]!.text : ''
+  const since = new Date(now), session = item.approved!.handoff?.session, first = 'items' in wait ? wait.items[0]!.text : ''
   since.setHours(0, 0, 0, 0)
   since.setDate(since.getDate() - daysSince(wait.since, now))
   return {
     id: `case:${item.id}:${'stage' in wait ? 'check:' + wait.stage.n : 'await:' + wait.items.map(({ text }) => text).join('\n')}`,
     key: committeeFocus + item.id, quiet: true, at: wait.since ? Math.min(since.getTime(), written) : written,
-    ...(progress.session && { session: progress.session }),
+    ...(session && { session }),
     title: 'stage' in wait ? `${name}第 ${wait.stage.n} 阶段做完了，等你验收` : wait.items.length > 1 ? `${name}有 ${wait.items.length} 件事在等你` : `${name}在等你：${first}`,
     body: '在 Claude 的会话里告诉它，就能接着做。',
   }
@@ -570,13 +568,9 @@ export class Committee {
   private following = new Map<string, { progress: ProjectProgress; waiting?: Waiting }>()
   private looks = 0
   private async follow(item: Saved): Promise<[string, { progress: ProjectProgress; waiting?: Waiting }][]> {
-    const { dir, since } = item.approved!
-    // 会话清单还没读到时，说不准他是不是正在里面说话，先不算停了多久。
-    const [doc, session] = await Promise.all([readProgress(dir, item.id), this.options.findSession(dir, false, since).catch(() => null)])
+    const doc = await readProgress(item.approved!.dir, item.id)
     if (!doc) return []
-    const now = this.now(), idle = session === null || doc.at === undefined ? 0 : now - Math.max(doc.at, session?.at ?? 0), quiet = Math.floor(idle / day)
-    const progress = { ...doc.progress, ...(quiet > 0 && { quiet }), ...(session && { session: session.id }) }
-    const waiting = idle >= settled ? projectWaits(item, progress, now, doc.at!) : undefined
+    const { progress } = doc, now = this.now(), waiting = projectWaits(item, progress, now, doc.at ?? now)
     return [[item.id, { progress, ...(waiting && { waiting }) }]]
   }
   async look() {
@@ -790,7 +784,12 @@ export class Committee {
 
   private async research(start: Saved, send: boolean) {
     const { id } = start
-    const job = new ResearchJob(this.options.home, this.now, this.options.openResearch)
+    // 界面只说一类原因，事后要靠这份查清停在哪一步、问题发出去了没有。走一步记一步，重开应用接着记；查成了就删掉。
+    const trail = join(this.dir(start), `research-${start.research!.at}.txt`)
+    let logged = Promise.resolve()
+    // 排着队写，不让提问等着写盘。
+    const log = (line: string) => { const text = `${new Date(this.now()).toISOString()} ${line}\n`; logged = logged.then(() => appendFile(trail, text, { mode: 0o600 })).catch(() => {}) }
+    const job = new ResearchJob(this.options.home, this.now, this.options.openResearch, log)
     this.researchJobs.set(id, job)
     const result = await job.run(start.research!, start.lookup, send, lookup => this.change(id, item => {
       if (this.researchJobs.get(id) !== job) return false
@@ -800,16 +799,15 @@ export class Committee {
     await this.change(id, async item => {
       if (this.researchJobs.get(id) !== job) return false
       delete item.lookup
-      // 界面只说一类原因，事后要靠这份查清停在哪一步、问题发出去了没有。
-      const failed = (why: string) => this.record(item, 'research-error', [why, ...job.trail].join('\n')).catch(() => {})
-      if (result.state === 'failed') await failed(result.why)
       if (result.state === 'done') {
         try { await this.write(join(this.work(item), '调研.md'), result.text) }
         catch (error) {
-          await failed('存报告时出错：' + String(error))
+          log('存报告时出错：' + String(error))
           item.research = { ...item.research!, state: 'failed', why: 'other' }
           return true
         }
+        await logged
+        await rm(trail, { force: true }).catch(() => {})
       }
       item.research = { ...item.research!, ...result }
       return true

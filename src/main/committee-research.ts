@@ -66,11 +66,10 @@ class TimedOut extends Error { override message = '等助手回复超时' }
 export class ResearchJob {
   private stopped = false
   private cancel?: () => void
-  /** 每一步助手回了什么、当时的报错、拿到的对话编号。没查成时留在这次立项的目录里，不进界面。 */
-  readonly trail: string[] = []
   private readonly path: string
 
-  constructor(home: string, private now: () => number, private open?: () => Duplex) {
+  /** log 记下每一步助手回了什么、当时的报错、拿到的对话编号。 */
+  constructor(home: string, private now: () => number, private open?: () => Duplex, private log: (line: string) => void = () => {}) {
     this.path = researchPath(home)
   }
 
@@ -107,15 +106,15 @@ export class ResearchJob {
           const row: unknown = JSON.parse(line)
           if (!record(row)) throw new Error('调研回复格式不对')
           const fields = Object.keys(row).length
-          if (fields === 2 && row.type === 'note' && typeof row.text === 'string') continue
+          if (fields === 2 && row.type === 'note' && typeof row.text === 'string') { this.log('进度：' + row.text); continue }
           if (fields === 2 && row.type === 'chat' && chatId(row.chat) && onChat) {
-            this.trail.push('对话编号：' + row.chat)
+            this.log('对话编号：' + row.chat)
             await onChat(row.chat)
             continue
           }
           if (fields === 3 && row.type === 'done' && typeof row.code === 'number' && (row.code === 0 || row.code === 5 || Object.hasOwn(failures, row.code)) &&
             typeof row.text === 'string' && index === lines.length - 1 && !pending) {
-            this.trail.push(`${data.action === 'ask' ? '提问' : '取报告'}，返回 ${row.code}：${row.text.slice(0, 500)}`)
+            this.log(`${data.action === 'ask' ? '提问' : '取报告'}，返回 ${row.code}：${row.text}`)
             return { code: row.code, text: row.text }
           }
           throw new Error('调研回复格式不对')
@@ -133,7 +132,7 @@ export class ResearchJob {
     const { question, deep, at } = research
     if (at === undefined || !saved) return failed('other')
     const lookup = { ...saved }
-    if (!send && lookup.chat) this.trail.push('重新打开后接着取，对话编号：' + lookup.chat)
+    this.log(send ? '开始提问' : lookup.chat ? '重新打开后接着取，对话编号：' + lookup.chat : '重新打开时还没拿到对话编号，不再重问')
     const end = deep ? at + 90 * minute : Infinity
     const remember = async () => {
       if (this.stopped || !await save({ ...lookup })) throw new Error('调研已停下')
@@ -179,7 +178,7 @@ export class ResearchJob {
       }
       return failed('timeout')
     } catch (error) {
-      this.trail.push(`${lookup.reads ? `第 ${lookup.reads} 次取报告` : '提问'}时停下：${String(error)}`)
+      this.log(`${lookup.reads ? `第 ${lookup.reads} 次取报告` : '提问'}时停下：${String(error)}`)
       return failed(error instanceof TimedOut ? 'timeout' : 'helper')
     }
   }

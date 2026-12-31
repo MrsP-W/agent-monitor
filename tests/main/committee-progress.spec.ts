@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
@@ -73,7 +73,9 @@ it('换行、加粗、链接、日期的不同写法都认，一件事写成几�
     stages: [{ n: 1, title: '能搜到', state: '已验收' }, { n: 2, state: '进行中' }, { n: 3 }],
     waits: [{ text: '看样子 选一版就行', since: '2026-01-05' }, { text: '2026-02-31 起：交材料' }, { text: '直接写的一句' }],
   })
-  expect(parseProgress(doc().replace('第 2 阶段', '第十二阶段')).stages.map(({ n }) => n)).toEqual([1, 12, 3])
+  const twelve = Array.from({ length: 12 }, (_, i) => `## 第${['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'][i]}阶段 事${i + 1}\n\n- 状态：未开始\n`)
+  // 新的写在最上面也行，按编号排好。
+  expect(parseProgress(twelve.reverse().join('\n')).stages.map(({ n }) => n)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
 })
 
 it('分小标题、按阶段分组写的，每件各算一件，不丢也不并', () => {
@@ -94,12 +96,20 @@ it('检查结果只数第一层；有一条开头认不出来就不给条数，�
   const checks = (lines: string) => parseProgress(doc().replace(/ {2}- 已验证：能付钱[\s\S]*?用户说不要/u, lines)).stages[1]!.checks
   expect(checks('  - 已验证：甲\n    - 没验证手机端，等真机\n  - ✅ 已验证：乙\n  - [ ] 未验证，丙')).toEqual({ passed: 2, open: 1, dropped: 0 })
   for (const odd of ['没通过：手机上付不了款', '部分验证：退款只试了一笔', '✅ 甲', '没做完的：乙', '已验证一半：丙']) expect(checks(`  - 已验证：甲\n  - ${odd}`)).toBeUndefined()
+  // 有的行漏了前面的符号，或者没往里缩。
+  for (const loose of ['  没验证：乙', '- 没验证：乙', '没验证：乙']) expect(checks(`  - 已验证：甲\n${loose}`)).toBeUndefined()
 })
 
 it('前面有阶段还开着，后面先做完的也算在等他验收', () => {
   const progress = parseProgress(doc().replace('状态：已验收', '状态：进行中'))
   expect([currentStage(progress)?.n, projectWait(progress)]).toMatchObject([2, { stage: { n: 2 }, since: '2026-01-06' }])
   expect(currentStage(parseProgress(doc('无', '无', '进行中').replace('状态：已验收', '状态：未开始')))?.n).toBe(2)
+})
+
+it('「在等用户」里的话开头像阶段里的字段，也照样算一件；写成表格的那一栏不拿来报数，另一栏照给', () => {
+  expect(parseProgress(doc('- 开始：定一个上线日期\n- 成果：看一眼首页')).waits).toEqual([{ text: '开始：定一个上线日期' }, { text: '成果：看一眼首页' }])
+  const table = parseProgress(doc('### 先办的\n\n- 交材料\n\n### 其他\n\n从哪天 | 要做什么\n--- | ---\n2026-01-05 | 登录', '- 手机上没试过'))
+  expect([table.waits, table.left, table.stages, table.raw !== undefined]).toEqual([undefined, [{ text: '手机上没试过' }], [], true])
 })
 
 it('照发给老项目的那段话写，读得出来；没动过的不算开工', () => {
@@ -117,19 +127,25 @@ it('没有那两栏的旧格式，阶段照样认，不当成没有事', () => {
 })
 
 it.each([['改了标题', doc().replaceAll('阶段：', '步：')], ['状态写了别的', doc('无', '无', '快好了')], ['状态空着', doc('无', '无', '')], ['少了状态那行', doc().replace('- 状态：等验收\n', '')], ['代码框没收尾', doc().replace('- 成果：搜索页', '```\n- 成果：搜索页')], ['空的', ''], ['拆成 2a', doc().replace('第 2 阶段', '第 2a 阶段')], ['插了 1.5', doc().replace('第 2 阶段', '第 1.5 阶段')], ['换了说法', doc().replace('第 2 阶段', '阶段二')],
-  ['里面又分了一段', doc().replace('## 第 3 阶段', '#### 第 2a 阶段：付款\n\n- 状态：等验收\n\n## 第 3 阶段')], ['写了两次状态', doc().replace('- 成果：搜索页', '- 状态：等验收')], ['两栏写成表格', doc('| 从哪天 | 要做什么 |\n| --- | --- |\n| 2026-01-05 | 登录 |')]])('%s，认不出来时不猜，给原文', (_, text) => {
+  ['里面又分了一段', doc().replace('## 第 3 阶段', '#### 第 2a 阶段：付款\n\n- 状态：等验收\n\n## 第 3 阶段')], ['写了两次状态', doc().replace('- 成果：搜索页', '- 状态：等验收')], ['编号跳了', doc().replace('第 3 阶段', '第 4 阶段')], ['编号重了', doc().replace('第 3 阶段', '第 2 阶段')], ['只验收了一部分', doc().replace('状态：已验收', '状态：已验收一部分，剩下的等用户确认')], ['两栏写成表格', doc('| 从哪天 | 要做什么 |\n| --- | --- |\n| 2026-01-05 | 登录 |')]])('%s，认不出来时不猜，给原文', (_, text) => {
   const progress = parseProgress(text)
   expect(progress.stages).toEqual([])
   expect(progress.raw).toBe(text.trim())
   expect(currentStage(progress)).toBeUndefined()
 })
 
-it('原文和条目里的密码、密钥都遮住，太长的截断', () => {
+it('原文和条目里的密码、密钥都遮住，整块私钥一行不留；再长也不悄悄截掉', () => {
   const secret = 'sk-' + 'a1B2'.repeat(10), text = `- 用密码：Abc12345678 登录\n- 换掉 ${secret}`
   for (const source of [doc(text, text), `没按格式写\n${text}`]) expect(JSON.stringify(parseProgress(source))).not.toMatch(/Abc12345678|a1B2a1B2/u)
   const long = parseProgress(doc(`- ${'长'.repeat(1000)}`, Array.from({ length: 80 }, (_, i) => `- 第 ${i} 件`).join('\n')))
-  expect([long.waits![0]!.text.length, long.left!.length]).toEqual([300, 50])
-  expect(parseProgress('字'.repeat(9000)).raw).toHaveLength(4000)
+  expect([long.waits![0]!.text.length, long.left!.length]).toEqual([1000, 80])
+  expect(parseProgress('字'.repeat(9000)).raw).toHaveLength(9000)
+  const body = Array.from({ length: 12 }, (_, i) => String.fromCharCode(65 + i).repeat(4) + 'q9Zx'.repeat(15)), end = '-----END RSA PRIVATE KEY-----'
+  for (const lines of [[...body, end], body, body.map(line => '  ' + line)]) for (const wrap of [(key: string) => `没按格式写\n${key}\n\n后面的话还在`, (key: string) => doc(`- 换掉这把：\n${key}`)]) {
+    const shown = JSON.stringify(parseProgress(wrap(['-----BEGIN RSA PRIVATE KEY-----', ...lines].join('\n'))))
+    expect(shown).not.toContain('q9Zx')
+    if (wrap('').startsWith('没')) expect(shown).toContain('后面的话还在')
+  }
 })
 
 it('等验收排在最前，要他动手的按最早那天算', () => {
@@ -139,7 +155,7 @@ it('等验收排在最前，要他动手的按最早那天算', () => {
   expect([daysSince('2026-01-07', now), daysSince('2026-01-10', now), daysSince('2026-02-01', now), daysSince(undefined, now)]).toEqual([3, 0, 0, 0])
 })
 
-it('只读这个项目自己文件夹里的那份，快捷方式、太大的、不是文件的都不读', async () => {
+it('只读这个项目自己文件夹里的那份，快捷方式、和别处共用内容的、太大的、不是文件的都不读', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'progress-')))
   onTestFinished(() => rm(home, { recursive: true, force: true }))
   const dir = join(home, '网店'), file = join(dir, '项目进度.md')
@@ -152,9 +168,11 @@ it('只读这个项目自己文件夹里的那份，快捷方式、太大的、�
   expect(await readProgress(dir, '别的')).toBeUndefined()
   await rename(file, join(home, '别处.md'))
   expect(await readProgress(dir, '编号')).toEqual({ progress: { stages: [] } })
-  await symlink(join(home, '别处.md'), file)
-  expect(await readProgress(dir, '编号')).toEqual({ progress: { stages: [] } })
-  await rm(file)
+  for (const make of [symlink, link]) {
+    await make(join(home, '别处.md'), file)
+    expect(await readProgress(dir, '编号')).toEqual({ progress: { stages: [] } })
+    await rm(file)
+  }
   await writeFile(file, 'x'.repeat(256 * 1024 + 1))
   expect(await readProgress(dir, '编号')).toEqual({ progress: { stages: [] } })
   await rm(file)

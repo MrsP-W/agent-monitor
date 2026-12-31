@@ -2135,10 +2135,12 @@ function openPoint(point: StuckPoint & { session: MonitorSession }, issue: Monit
   else onFocus(point.session, undefined, point.messageId, point.at ?? undefined, native, false)
 }
 
+/** 这个会话自己有话在问他。额度用完停下的、中台的不算，和菜单栏的算法一样。 */
+const asks = (points: readonly StuckPoint[], id: string | undefined) => id !== undefined && points.some(({ card, kind, session }) => !card && kind !== 'stopped' && session?.id === id)
 /** 只在看进度时才算，数据没变就不重算。 */
 function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onOpenSession, onOpenCard, cases, onOpenCase }: Pick<MonitorBoardProps, 'catalog' | 'ready' | 'searching' | 't' | 'onFocus' | 'onOpenSession'> & { cases: import('../../shared/committee.ts').CommitteeSnapshot | undefined; onOpenCase: ((id: string) => void) | undefined; onOpenCard: (id: number) => void; scope: string
-  input: Pick<Parameters<typeof progressRows>[0], 'sessions' | 'running' | 'waitingMessages' | 'tasks' | 'now' | 'failedSessionIds'> & { points: readonly StuckPoint[]; all: boolean } }) {
-  const { sessions, running, points, all, waitingMessages, tasks, now, failedSessionIds } = input
+  input: Pick<Parameters<typeof progressRows>[0], 'sessions' | 'running' | 'waitingMessages' | 'tasks' | 'now' | 'failedSessionIds'> & { points: readonly StuckPoint[]; all: boolean; /** 只看 Claude。 */ own: boolean } }) {
+  const { sessions, running, points, all, own, waitingMessages, tasks, now, failedSessionIds } = input
   const today = useToday()
   const { rows, nameOf } = useMemo(() => {
     const waiting = points.filter(point => point.session ? sessions.includes(point.session) : all && !searching)
@@ -2154,11 +2156,11 @@ function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onO
     }
     return { rows, nameOf }
   }, [sessions, running, points, all, searching, waitingMessages, tasks, today, now, catalog, t, failedSessionIds])
-  // 那个会话自己已经列在等你处理里的，不再为同一件事多列一行。
-  const projects = useMemo(() => !all || searching || !onOpenCase ? [] : (cases?.waiting ?? []).flatMap(id => {
+  // 那个会话自己已经在问他的，不再为同一件事多列一行。项目都交给了 Claude，只看 Claude 时也列。
+  const projects = useMemo(() => !(all || own) || searching || !onOpenCase ? [] : (cases?.waiting ?? []).flatMap(id => {
     const item = cases!.cases.find(item => item.id === id), row = item && projectRow(item, now, t)
-    return row && !rows.waiting.some(({ session }) => session?.id === row.session) ? [row] : []
-  }), [cases, all, searching, rows, now, t, onOpenCase])
+    return row && !asks(points, row.session) ? [row] : []
+  }), [cases, all, own, searching, points, rows, now, t, onOpenCase])
   return <ProgressList projects={projects} onProject={id => onOpenCase?.(id)} rows={rows} view={scope} ready={ready !== false} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
     onPoint={point => { if (point.card) onOpenCard(point.card.id); else openPoint({ ...point, session: point.session! }, point.approval, undefined, onFocus) }}
     onFailed={({ session, issue }) => onFocus({ ...session, attention: issue }, session.steps.find(step => step.id === issue.stepId) ?? issue.step, undefined, undefined, undefined, true)}
@@ -2424,7 +2426,7 @@ function MonitorBoard({
         </>} noAssistants={noAssistants} onHold={onHold} runningState={runningState} catalog={catalog} shown={shown} unlisted={unlisted} opening={opening} filter={filter} conversations={conversations} focus={focus} restore={restore} onRestored={onRestored}
           onClearFocus={onClearFocus} onOpenDetail={onOpenDetail} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} onFilter={onFilter} t={t} now={now} agents={agents} autoloop={autoloop} openSession={openSession} processes={processes} chat={chat}
           reading={reading.current} points={points} resume={resume} />
-        <SideCard focus={focus} left={sideLeft} setLeft={setSideLeft} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now, failedSessionIds }} scope={eventScope ?? ''}
+        <SideCard focus={focus} left={sideLeft} setLeft={setSideLeft} t={t} progress={<ProgressPane input={{ sessions, running: runningState.items, points: activeWaiting, all: filter === 'all', own: filter === 'claude', waitingMessages: requests.waitingMessages, tasks: resumeTasks, now, failedSessionIds }} scope={eventScope ?? ''}
           catalog={catalog} ready={ready} searching={searching} t={t} onFocus={onFocus} onOpenSession={onOpenSession} onOpenCard={id => autoloop?.reveal(id)} cases={dispatch?.cases} onOpenCase={dispatch?.openCase} />} events={tabs => <RecentEvents tabs={tabs} runningState={runningState} attentionMenu={<AttentionMenu catalog={catalog} t={t} onFocus={onFocus}
           waiting={visibleWaiting}
           attentionItems={attentionItems}
@@ -2599,7 +2601,7 @@ export function WorkbenchShell({
   }, [rawPoints, retainedPoints, resume, activeAutoloop])
   const activeWaiting = useMemo(() => orderedPoints.filter(point => isWaiting(point, resume, activeAutoloop)), [orderedPoints, resume, activeAutoloop])
   // 项目的那个会话自己已经在等他的，左上角只算一次，和总览、菜单栏对得上。
-  const askedTwice = cases?.cases.filter(({ id, progress }) => progress?.session && cases.waiting.includes(id) && activeWaiting.some(({ session }) => session?.id === progress.session)).length ?? 0
+  const askedTwice = cases?.cases.filter(({ id, stage, approved }) => stage === 'started' && cases.waiting.includes(id) && asks(activeWaiting, approved?.handoff?.session)).length ?? 0
   const openFirstWaiting = () => {
     const first = activeWaiting[0]
     if (!first && cases?.waiting.length) { revealCase(cases.waiting[0]!); return }
