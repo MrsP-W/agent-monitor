@@ -2155,8 +2155,8 @@ function ProgressPane({ input, scope, catalog, ready, searching, t, onFocus, onO
     return { rows, nameOf }
   }, [sessions, running, points, all, searching, waitingMessages, tasks, today, now, catalog, t, failedSessionIds])
   // 那个会话自己已经列在等你处理里的，不再为同一件事多列一行。
-  const projects = useMemo(() => !all || searching || !onOpenCase ? [] : (cases?.cases ?? []).flatMap(item => {
-    const row = cases!.waiting.includes(item.id) && projectRow(item, now, t)
+  const projects = useMemo(() => !all || searching || !onOpenCase ? [] : (cases?.waiting ?? []).flatMap(id => {
+    const item = cases!.cases.find(item => item.id === id), row = item && projectRow(item, now, t)
     return row && !rows.waiting.some(({ session }) => session?.id === row.session) ? [row] : []
   }), [cases, all, searching, rows, now, t, onOpenCase])
   return <ProgressList projects={projects} onProject={id => onOpenCase?.(id)} rows={rows} view={scope} ready={ready !== false} now={now} t={t} empty={t(!ready ? 'dispatch.detailLoading' : searching ? 'monitor.noMatches' : 'progress.none')} nameOf={nameOf} clock={at => messageClock(at, t)}
@@ -2598,6 +2598,8 @@ export function WorkbenchShell({
     })
   }, [rawPoints, retainedPoints, resume, activeAutoloop])
   const activeWaiting = useMemo(() => orderedPoints.filter(point => isWaiting(point, resume, activeAutoloop)), [orderedPoints, resume, activeAutoloop])
+  // 项目的那个会话自己已经在等他的，左上角只算一次，和总览、菜单栏对得上。
+  const askedTwice = cases?.cases.filter(({ id, progress }) => progress?.session && cases.waiting.includes(id) && activeWaiting.some(({ session }) => session?.id === progress.session)).length ?? 0
   const openFirstWaiting = () => {
     const first = activeWaiting[0]
     if (!first && cases?.waiting.length) { revealCase(cases.waiting[0]!); return }
@@ -2830,7 +2832,7 @@ export function WorkbenchShell({
             <>
               <div className={css.railTop}>
                 <span className={css.mark} role="img" aria-label={t('monitor.title')}>{t('monitor.mark')}</span>
-                <AutoloopCount count={activeWaiting.length + dispatchWaiting} state={autoloop} t={t} onOpen={openFirstWaiting} />
+                <AutoloopCount count={activeWaiting.length + dispatchWaiting - askedTwice} state={autoloop} t={t} onOpen={openFirstWaiting} />
               </div>
               <button
                 type="button"

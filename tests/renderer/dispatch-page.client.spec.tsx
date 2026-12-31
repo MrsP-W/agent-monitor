@@ -141,6 +141,11 @@ it('总览的「等你处理」列出停下来等他的项目，点开就是那�
   await act(async () => { fireEvent.click(rows[0]!) })
   expect(title()).toBe('资料册')
   cleanup()
+  // 几个都在等的，顺序和立项清单、菜单栏一样。
+  const later = { ...project, id: '后', approved: { ...project.approved, name: '记账本' } }
+  await shell({ read: async () => snapshotOf({ cases: [project, later], waiting: ['后', '成'] }) })
+  expect(within(group()!).getAllByRole('button').map(row => row.querySelector('b')!.textContent)).toEqual(['记账本', '资料册'])
+  cleanup()
   await shell({ read: async () => snapshotOf({ cases: [project], waiting: [] }) })
   expect(group()).toBeNull()
 })

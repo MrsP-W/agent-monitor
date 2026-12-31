@@ -649,8 +649,12 @@ export class MonitorTray {
   private expiry: ReturnType<typeof setTimeout> | undefined
   private signature = '[]'
   private pending: readonly { id: number; title: string; createdAt?: number | null }[] = []
-  private cases: { key: string; label: string; sortKey: string; at?: number }[] = []
-  private get asks() { return this.disabled.includes('claude') ? this.cases.filter(({ key }) => key === dailyFocus) : this.cases }
+  private cases: { key: string; label: string; sortKey: string; at?: number; session?: string }[] = []
+  /** 项目的那个会话自己已经在等他的，不为同一件事再列一条。 */
+  private get asks() {
+    const asking = new Set(this.issues.flatMap(({ kind, sessionId }) => kind === 'approval' ? [sessionId] : []))
+    return this.cases.filter(({ key, session }) => (key === dailyFocus || !this.disabled.includes('claude')) && !(session && asking.has(session)))
+  }
   private readonly reportedQuotas = new Map<string, { resetsAt: number | undefined; reportedAt: number }>()
   private usageWasFresh = false
   private staleReportAt: number | undefined
@@ -1025,12 +1029,13 @@ export class MonitorTray {
     this.render()
   }
   /** 立项里等他动手的，和提醒是同几条，字用提醒的标题；key 点了去那份立项书。 */
-  setCases(cases: readonly (Pick<Waiting, 'key' | 'title'> & { id?: string; at?: number })[]): void {
-    const next = cases.map(({ id, key, title, at }) => ({
+  setCases(cases: readonly (Pick<Waiting, 'key' | 'title' | 'session'> & { id?: string; at?: number })[]): void {
+    const next = cases.map(({ id, key, title, at, session }) => ({
       key,
       label: truncate(title, 40),
       sortKey: 'case:' + (id ?? key),
       ...(at !== undefined && { at }),
+      ...(session && { session }),
     }))
     if (JSON.stringify(next) === JSON.stringify(this.cases)) return
     this.cases = next

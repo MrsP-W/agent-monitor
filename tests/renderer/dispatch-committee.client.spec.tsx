@@ -865,6 +865,7 @@ describe('交给 Claude', () => {
   it.each([
     [{}, '第 2 阶段，共 3 个', '已接手'], [{ quiet: 3 }, '第 2 阶段，停了 3 天', '已接手'], [{ stages: steps('已验收', '等验收', '未开始'), quiet: 3 }, '第 2 阶段做完了，等你验收', '在等你'],
     [{ waits: [{ text: '登录' }] }, '第 2 阶段，在等你', '在等你'], [{ waits: [{ text: '登录', since: day(2) }, { text: '选色' }] }, '等你 2 天了', '在等你'], [{ stages: steps('已验收', '未开始') }, '第 2 阶段还没开始', '已接手'],
+    [{ stages: steps('未开始', '未开始') }, 'Claude 已接手，第 1 阶段还没开始', '已接手'], [{ stages: steps('进行中', '等验收') }, '第 2 阶段做完了，等你验收', '在等你'],
     [{ stages: steps('已验收', '已验收'), quiet: 9 }, '2 个阶段都验收了', '已接手'], [{ stages: steps('已验收'), left: [{ text: '补说明' }] }, '都验收了，还有 1 件没了结', '已接手'],
     [{ stages: [], raw: '原文' }, 'Claude 已接手', '已接手'], [{ stages: [], raw: '原文', waits: [{ text: '登录' }] }, '在等你', '在等你'],
   ] as const)('清单和标签按进度文档写（%#）', (progress, line, tag) => {
@@ -890,8 +891,8 @@ describe('交给 Claude', () => {
   })
 
   it('在等他的写在最上面：等验收带几条验证了，要他动手的写清哪件、等了几天', () => {
-    put(going({ stages: [steps('已验收')[0]!, { n: 2, title: '能下单', state: '等验收', checks: { passed: 5, open: 2, dropped: 0 } }], waits: [{ text: '选颜色' }] }))
-    expect(screen.getAllByRole('status')[1]!.textContent).toBe('第 2 阶段做完了，等你验收7 条验收标准，5 条已验证，2 条没验证。' + t('dispatch.committee.go.checkNote') + '选颜色')
+    put(going({ stages: [steps('已验收')[0]!, { n: 2, title: '能下单', state: '等验收', done: day(3), checks: { passed: 5, open: 2, dropped: 0 } }], waits: [{ text: '选颜色', since: day(1) }] }))
+    expect(screen.getAllByRole('status')[1]!.textContent!.replace(/从[^，]+等到现在/gu, '从那天等到现在')).toBe('第 2 阶段做完了，等你验收从那天等到现在，3 天了。7 条验收标准，5 条已验证，2 条没验证。' + t('dispatch.committee.go.checkNote') + t('dispatch.committee.go.also') + '选颜色从那天等到现在，1 天了。')
     put(going({ waits: [{ text: '登录后台', since: day(2) }] }))
     expect(screen.getAllByRole('status')[1]!.textContent).toMatch(/^在等你：登录后台从.+等到现在，2 天了。办好以后/u)
     put(going({ waits: [{ text: '登录后台' }, { text: '选颜色', since: day(0) }] }))
@@ -907,7 +908,7 @@ describe('交给 Claude', () => {
 
   it('旧格式的给一段话去补；认不出阶段的再给原文，不猜', async () => {
     put(started({ handoff: { openedAt: at + 1, session: '会话' } }, { progress: { stages: steps('进行中') } }))
-    expect(text()).toContain(t('dispatch.committee.go.old'))
+    expect(text()).toContain('进度文档里还没有「在等用户」和「还没了结」')
     expect(document.querySelector('blockquote')!.textContent).toBe(formatText)
     await fireAndSettle(button('dispatch.committee.handoff.copyUpdated')!)
     expect(writeText).toHaveBeenLastCalledWith(formatText)
@@ -915,10 +916,19 @@ describe('交给 Claude', () => {
     expect(bridge.told).not.toHaveBeenCalled()
     put(started({ handoff: { openedAt: at + 1, session: '会话' } }, { progress: { stages: [], raw: '自己写的进度' } }))
     for (const words of [t('dispatch.committee.handoff.taken'), t('dispatch.committee.go.unread'), '自己写的进度']) expect(text()).toContain(words)
-    // 立项书刚改过、要先告诉 Claude 的，一次只给一段话。
-    put(started({ docsAt: at + 5, handoff: { openedAt: at + 1, session: '会话' } }, { progress: { stages: steps('进行中') } }))
+    // 只缺一栏的，只说缺的那一栏；没有这份文档的，也给这段话。
+    put(going({ left: [{ text: '补说明' }], waits: undefined } as never))
+    expect(text()).toContain('进度文档里还没有「在等用户」把下面')
+    put(started({ handoff: { openedAt: at + 1, session: '会话' } }, { progress: { stages: [] } }))
+    expect([text().includes(t('dispatch.committee.go.none')), text().includes(t('dispatch.committee.go.raw')), document.querySelector('blockquote')!.textContent]).toEqual([true, false, formatText])
+    // 立项书刚改过、要先告诉 Claude 的，一次只给一段话；那段复制走以后，这段就出来。
+    const handoff = { openedAt: at + 1, session: '会话' }, raw = { progress: { stages: [], raw: '自己写的进度' } }
+    const view = put(started({ docsAt: at + 5, handoff }, raw))
     expect(document.querySelectorAll('blockquote')).toHaveLength(1)
-    expect(text()).not.toContain(t('dispatch.committee.go.old'))
+    expect(text()).not.toMatch(/没认出|自己写的进度/u)
+    await fireAndSettle(button('dispatch.committee.handoff.copyUpdated')!)
+    view.rerender(page(started({ docsAt: at + 5, handoff: { ...handoff, toldAt: at + 6 } }, raw)))
+    for (const words of [t('dispatch.committee.go.unread'), '自己写的进度']) expect(text()).toContain(words)
   })
 
   it('草稿还没发出去的，进度文档没动过就仍按等着发送算', () => {
@@ -926,6 +936,12 @@ describe('交给 Claude', () => {
     put(item)
     expect(lineOf(item)).toBe(t('dispatch.committee.rowSent'))
     expect(text()).toContain(t('dispatch.committee.handoff.sentNote'))
+    // 没认出会话，文档却动过：标签、标题、按钮都按接手了算。
+    for (const progress of [{ stages: steps('已验收', '进行中') }, { stages: steps('未开始'), waits: [{ text: '注册账号' }] }, { stages: [], raw: '自己写的进度' }]) {
+      put(going(progress, { handoff: { openedAt: at + 1 } }))
+      expect(text()).not.toContain(t('dispatch.committee.stage.sent'))
+      expect(button('dispatch.committee.handoff.open')).not.toBeNull()
+    }
   })
 
   it('打不开 Claude：给出开场白，能复制，也能打开文件夹', async () => {

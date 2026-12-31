@@ -5,7 +5,7 @@ import { access, constants, copyFile, mkdir, readFile, readdir, realpath, rm, st
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { writeFileAtomic } from '../shared/atomic-write/index.ts'
-import { daysSince, docsNewer, invalidReview, projectWait, type ProjectProgress, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, releases, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
+import { daysSince, docsNewer, invalidReview, projectWait, resumeText, underway, type ProjectProgress, openingText, buildProblems, buildSteps, canAddNote, canGoWithout, clashes, committeeFocus, maxResearch, maxNote, maxNotes, agentNames, type BotKind, committeeAgents as agents, modelText, nameProblem, onlyMerge, releases, type CommitteeAgent as Agent, type CommitteeCase, type CommitteeSnapshot } from '../shared/committee.ts'
 import { maxGroupFiles, maxGroupText, type AgentQuota, type RolesSnapshot } from '../shared/dispatch.ts'
 import { firstSentence } from '../renderer/workbench/monitor/dispatch-view.ts'
 import { uuid } from './chat-cli.ts'
@@ -306,6 +306,7 @@ function projectWaits(item: Saved, progress: ProjectProgress, now: number, writt
   return {
     id: `case:${item.id}:${'stage' in wait ? 'check:' + wait.stage.n : 'await:' + wait.items.map(({ text }) => text).join('\n')}`,
     key: committeeFocus + item.id, quiet: true, at: wait.since ? Math.min(since.getTime(), written) : written,
+    ...(progress.session && { session: progress.session }),
     title: 'stage' in wait ? `${name}第 ${wait.stage.n} 阶段做完了，等你验收` : wait.items.length > 1 ? `${name}有 ${wait.items.length} 件事在等你` : `${name}在等你：${first}`,
     body: '在 Claude 的会话里告诉它，就能接着做。',
   }
@@ -570,10 +571,12 @@ export class Committee {
   private looks = 0
   private async follow(item: Saved): Promise<[string, { progress: ProjectProgress; waiting?: Waiting }][]> {
     const { dir, since } = item.approved!
-    const [doc, session] = await Promise.all([readProgress(dir, item.id), this.options.findSession(dir, false, since).catch(() => undefined)])
+    // 会话清单还没读到时，说不准他是不是正在里面说话，先不算停了多久。
+    const [doc, session] = await Promise.all([readProgress(dir, item.id), this.options.findSession(dir, false, since).catch(() => null)])
     if (!doc) return []
-    const now = this.now(), idle = now - Math.max(doc.at, session?.at ?? 0), quiet = Math.floor(idle / day)
-    const progress = { ...doc.progress, ...(quiet > 0 && { quiet }) }, waiting = idle >= settled ? projectWaits(item, progress, now, doc.at) : undefined
+    const now = this.now(), idle = session === null || doc.at === undefined ? 0 : now - Math.max(doc.at, session?.at ?? 0), quiet = Math.floor(idle / day)
+    const progress = { ...doc.progress, ...(quiet > 0 && { quiet }), ...(session && { session: session.id }) }
+    const waiting = idle >= settled ? projectWaits(item, progress, now, doc.at!) : undefined
     return [[item.id, { progress, ...(waiting && { waiting }) }]]
   }
   async look() {
@@ -1021,7 +1024,8 @@ export class Committee {
         await this.saveHandoff(item, { ...a.handoff ?? { openedAt: this.now() }, session: session.id })
         return 'existing'
       }
-      const text = openingText(a, docsNewer(a))
+      const updated = docsNewer(a), progress = this.following.get(id)?.progress
+      const text = progress && underway(progress) && !updated ? resumeText(a.name) : openingText(a, updated)
       await this.options.openExternal('claude://code/new?folder=' + encodeURIComponent(a.dir) + '&q=' + encodeURIComponent(text))
       await this.saveHandoff(item, { openedAt: this.now() })
       return 'opened'

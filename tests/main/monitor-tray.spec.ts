@@ -118,6 +118,21 @@ it('立项待办与中台、原生卡和关注项共存，关掉 Claude 时只�
   expect(native.title).toBe('等你处理 · 2 · 关注 1')
 })
 
+it('项目停下来等他，那个会话自己也在问：只算一件，答完了项目那条再出来', async () => {
+  const tray = new MonitorTray('/synthetic.png', vi.fn(), vi.fn(), vi.fn(), vi.fn(), undefined, undefined, vi.fn()), native = mock.instances[0]!
+  tray.setCases([{ key: 'committee:1', title: '「网店」第 1 阶段做完了，等你验收', session: 'claude:/one' }, { key: 'committee:2', title: '「资料」在等你：登录', session: 'claude:/two' }])
+  expect(native.title).toBe('等你处理 · 2')
+  const asked = { project: '', sessionId: 'claude:/one', issueId: 'q', source: 'claude', kind: 'approval', question: '可以开始第 2 阶段吗？', at: Date.now() } as const
+  await tray.update([asked], healthy, [asked.sessionId])
+  expect(native.title).toBe('等你处理 · 2')
+  native.handlers.click!()
+  const labels = native.menu!.map(item => item.label)
+  expect(labels).toContain('「资料」在等你：登录')
+  expect(labels).not.toContain('「网店」第 1 阶段做完了，等你验收')
+  tray.setCases([{ key: 'committee:1', title: '「网店」第 1 阶段做完了，等你验收', session: 'claude:/three' }])
+  expect(native.title).toBe('等你处理 · 2')
+})
+
 it('立项等他定的也算进菜单栏，和提醒是同几条，点了去那份立项书；关掉 Claude Code 不算', () => {
   const show = vi.fn(), focus = vi.fn(), tray = new MonitorTray('/synthetic.png', show, vi.fn(), vi.fn(), vi.fn(), undefined, undefined, focus), native = mock.instances[0]!
   const cases = [{ key: 'committee:1', title: '「整理资料」的立项书写好了，等你看' }, { key: 'committee:2', title: '「记账本」没建成，停在半路' }]

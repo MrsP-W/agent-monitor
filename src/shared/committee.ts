@@ -338,12 +338,17 @@ export interface ProjectProgress {
   waits?: { text: string; since?: string }[]
   /** 没审、没测、没核实、等别人的。from 是哪个阶段留下的，plan 是打算什么时候补。 */
   left?: { text: string; from?: number; plan?: string }[]
+  /** 认不出来时的原文。阶段和原文都没有，就是没读到这份文档。 */
   raw?: string
   /** 文档和会话都没动静，满了几天。不到一天不写。 */
   quiet?: number
+  /** 这个文件夹里最近用过的 Claude 会话。同一件事它自己已经在问的，合计时只算一次。 */
+  session?: string
 }
-/** 正在做、或者该做的那个阶段；都验收了就没有。 */
-export const currentStage = ({ stages }: ProjectProgress) => stages.find(stage => stage.state !== '已验收')
+/** 等验收的最先，再是正在做的、该做的；都验收了就没有。前面有阶段还开着，后面先做完的也要看得到。 */
+export const currentStage = ({ stages }: ProjectProgress) => (['等验收', '进行中', '未开始'] as const).flatMap(state => stages.find(stage => stage.state === state) ?? [])[0]
+/** 文档动过没有。监控台写好的那一版，每个阶段都是「未开始」，两栏都空着。 */
+export const underway = ({ stages, waits, left, raw }: ProjectProgress) => stages.some(stage => stage.state !== '未开始') || !!(waits?.length || left?.length || raw)
 /** 项目停下来等他的：做完一个阶段等他验收，或者写明了要他动手。清单、总览、菜单栏都按这一份说。 */
 export function projectWait(progress: ProjectProgress): { stage: ProjectStage; since?: string | undefined } | { items: NonNullable<ProjectProgress['waits']>; since?: string | undefined } | undefined {
   const stage = currentStage(progress), { waits = [] } = progress
@@ -474,28 +479,31 @@ export const progressSections = { waits: '在等用户', left: '还没了结' } 
 const { waits, left } = progressSections
 /** 这几条既写进新项目的 AGENTS.md，也发给老项目的 Claude，两处说的一样。me 是对着 Claude 说话时的自称。 */
 export const progressRules = (me: '用户' | '我') => [
-  `要${me}动手才能接着做的事，写进「${waits}」，一件一行：- 2026-01-31 起：要${me}做什么。能接着做了就删掉。`,
-  `没审、没测、没核实、在等别人的事，都写进「${left}」，一件一行：- 第 1 阶段：什么没做完。打算：什么时候补。做完了，或者${me}说不做了，才删掉。`,
-  '「检查结果」按验收标准逐条写，每条开头是「已验证」「没验证」或「不做了」，后面写依据。',
+  `要${me}动手才能接着做的事，写进「${waits}」，一件一行，直接写要做什么：- 2026-01-31 起：重新登录后台。等验收只改阶段的状态，不写在这里。`,
+  `没审、没测、没核实、在等别人的事，都写进「${left}」，一件一行：- 第 1 阶段：手机上没试过。打算：第 2 阶段一起试。`,
+  `能接着做了、做完了，或者${me}说不做了，才删掉那一行。标题留着，一件也没有就写「无」。`,
+  '「检查结果」按验收标准逐条写，每条开头是「已验证」「没验证」或「不做了」，后面写依据。试过没通过的也写「没验证」，写清哪里不行。',
   `汇报验收时，先说几条验证了、几条没有，再说「${left}」里有哪几件、要${me}定什么，最后放逐条结果。`,
   `${me}说通过，只表示可以做下一个阶段，「${left}」照样留着。下一个阶段开头，先说上次留下几件、这次先补哪几件。`,
 ]
 /** 老项目的进度文档没有这两栏，或者写得认不出来：由他把这段话发给 Claude 补上。 */
-export const formatText = `请把「${handoffFiles.progress}」整理成下面的格式，再接着做手上的事。
+export const formatText = `请把「${handoffFiles.progress}」整理成下面的格式，没有这份就新建。只整理格式，不算我验收通过：原来在等我验收、等我回话的，整理完继续等；原来正在做的，接着做。
 
-1. 最前面加「## ${waits}」和「## ${left}」两节，没有就写「无」。前面几个阶段留下的，也补进去。
-2. 每个阶段的标题写成「## 第 1 阶段：名称」，下面一行写「- 状态：」，只用这四种：${stageStates.join('、')}。
+1. 最前面加「## ${waits}」和「## ${left}」两节，一件也没有就写「无」。前面几个阶段留下的，也补进去。
+2. 每个阶段的标题写成「## 第 1 阶段：名称」，按 1、2、3 往下编号，下面一行写「- 状态：」，只用这四种：${stageStates.join('、')}。
 
-以后照这几条做，也写进 AGENTS.md：
+以后照这几条做，也写进 AGENTS.md，写进去时把「我」换成「用户」：
 ${progressRules('我').map(rule => '- ' + rule).join('\n')}`
 /** 交给过 Claude 以后文档又改过，还没告诉它。 */
 export const docsNewer = ({ docsAt, handoff }: NonNullable<CommitteeCase['approved']>) =>
   handoff !== undefined && docsAt !== undefined && docsAt > Math.max(handoff.openedAt, handoff.toldAt ?? 0)
-/** 他自己改过 AGENTS.md 的，监控台不动那份文件，由他发这段话让 Claude 换上线办法。填进 Claude 新会话的开场白；自动打开不了时，他复制过去用的也是这一段。updated 是交给过 Claude 以后又改了文档。 */
+/** 开工以后找不到原来的会话，重新开一个时用这段。 */
+export const resumeText = (name: string) => `接着做「${name}」。请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.progress}，告诉我做到哪里、还有什么没了结、有什么在等我，等我确认再继续。`
+/** AGENTS.md 写好以后又改过的，监控台不动那份文件，由他发这段话让 Claude 换上线办法。填进 Claude 新会话的开场白；自动打开不了时，他复制过去用的也是这一段。updated 是交给过 Claude 以后又改了文档。 */
 export const openingText = ({ name, release, kept }: Pick<NonNullable<CommitteeCase['approved']>, 'name' | 'release' | 'kept'>, updated = false) => (updated
   ? `「${name}」的项目文档更新了。请重新读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，先告诉我有哪些变化、会影响哪些已经做的事，等我确认再继续。`
   : `这是刚立项的「${name}」。请先读 AGENTS.md、${handoffFiles.product} 和 ${handoffFiles.staff}，用几句话复述目标、第一阶段要交什么、每个岗位由谁做，然后只做第一阶段，做完停下来给我看。`)
-  + (release && kept?.includes('AGENTS.md') ? `\n\nAGENTS.md 是我自己改过的，里面的上线办法没有跟着换。先把它改成这一句，我写得更严的要求照旧：\n${releaseLine(release)}` : '')
+  + (release && kept?.includes('AGENTS.md') ? `\n\nAGENTS.md 写好以后又改过，里面的上线办法没有跟着换。先把它改成这一句，写得更严的要求照旧：\n${releaseLine(release)}` : '')
 export const maxName = 20
 export type NameProblem = 'empty' | 'space' | 'date' | 'symbol' | 'long'
 /** 项目名就是文件夹名：不带空格、日期和特殊符号。 */

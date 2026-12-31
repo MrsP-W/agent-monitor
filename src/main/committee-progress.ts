@@ -6,114 +6,158 @@ import { ownsFolder } from './committee-build.ts'
 import { hideSecrets } from './doing.ts'
 
 const maxDoc = 256 * 1024, maxRaw = 4000, maxItem = 300, maxItems = 50
-const dayText = String.raw`(\d{4})-(\d{1,2})-(\d{1,2})`
+const dayText = String.raw`\d{4}-\d{1,2}-\d{1,2}`, digits = '〇一二三四五六七八九'
+const stageNumber = String.raw`第\s*(\d+|[一二三四五六七八九十]+)\s*阶段`
+const listMark = String.raw`(?:[-*+]\s+|\d+[.)、]\s*)`
+const field = /^ ?(?:[-*+]\s+)?(?:\*\*)?(状态|开始|做完|成果|检查结果)(?:\*\*)?\s*[:：]\s*(?:\*\*)?(.*)$/u
 /** 去掉只管样式的记号，留下给人看的字。 */
 const plain = (text: string) => text.replace(/!?\[([^\]]*)\]\([^)]*\)/gu, '$1').replace(/\*\*|__|`/gu, '').replace(/\s+/gu, ' ').trim()
-const nothing = (text: string) => /^(?:无|暂无|没有|空|-|—)?[。.]?$/u.test(text)
+/** 开头的表情和符号不影响认字。 */
+const bare = (text: string) => plain(text).replace(/^[^\p{L}\p{N}]+/u, '')
+const indentOf = (line: string) => /^\s*/u.exec(line)![0].replaceAll('\t', '    ').length
 
 /** 写成 2026-01-31 的日期。不存在的日子不算。 */
 function realDay(text: string | undefined) {
-  const [, y, m, d] = new RegExp(dayText, 'u').exec(text ?? '') ?? []
-  if (!y) return
-  const date = new Date(Number(y), Number(m) - 1, Number(d))
-  if (date.getMonth() !== Number(m) - 1 || date.getDate() !== Number(d)) return
-  return `${y}-${m!.padStart(2, '0')}-${d!.padStart(2, '0')}`
+  const [y, m, d] = new RegExp(dayText, 'u').exec(text ?? '')?.[0].split('-').map(Number) ?? []
+  if (!y || !m || !d) return
+  const date = new Date(y, m - 1, d)
+  return date.getMonth() === m - 1 && date.getDate() === d ? `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` : undefined
 }
-
-const digits = '〇一二三四五六七八九'
 /** 「第 2 阶段」「第二阶段」「第十二阶段」都认。 */
 function ordinal(text: string) {
   if (/^\d+$/u.test(text)) return Number(text)
   const [, tens, ones] = /^(?:([一二三四五六七八九]?)十)?([一二三四五六七八九]?)$/u.exec(text) ?? []
   return (tens === undefined ? 0 : tens ? digits.indexOf(tens) * 10 : 10) + (ones ? digits.indexOf(ones) : 0)
 }
+const stageAt = (text: string) => { const found = new RegExp('^' + stageNumber, 'u').exec(text); return found ? ordinal(found[1]!) : undefined }
 
-/** 一节里的每一件：一行一件，下面缩进的接在后面。写「无」的、划掉的、打了勾的都不算。 */
-function entries(lines: readonly string[]) {
-  const items: string[] = []
-  let skipped = false
-  for (const line of lines) {
-    if (!line.trim()) continue
-    const [, indent, mark, body] = /^(\s*)([-*+]\s+|\d+[.)、]\s*)?(.*)$/u.exec(line)!
-    if (indent!.length > 1 && (items.length || skipped)) { if (!skipped) items.push(`${items.pop()} ${plain(body!)}`); continue }
-    const task = mark && /^\[([ xX])\]\s*(.*)$/u.exec(body!), text = (task ? task[2]! : body!).trim()
-    skipped = task ? task[1] !== ' ' : /^~~.*~~[。.]?$/u.test(text)
-    if (skipped || nothing(plain(text))) continue
-    items.push(plain(text))
+/** 写「无」的，后面带一句括号说明也算。「没有收到回信」这种是一件事。 */
+function nothing(text: string) {
+  const core = text.replace(/[（(][^（）()]*[）)]\s*[。.]?$/u, '').trim() || text.replace(/^[（(]|[）)][。.]?$/gu, '')
+  return /^(?:(?:目前|暂时|现在|当前)?(?:无|没有|没有了|暂无|空)|-|—)?[。.]?$/u.test(core)
+}
+const finished = (text: string) => /^(?:\[[xX]\]|[✅✔☑])/u.test(text) || /^~~.*~~\s*(?:[（(].*[）)])?[。.]?$/u.test(text)
+
+/**
+ * 一栏里的每一件：一行一件，下面缩进的接在后面。冒号结尾、下面才逐条列的，只算下面那些。
+ * 写「无」的、划掉的、打了勾的、分隔线、引用的说明都不算。写成表格的认不准，不猜。
+ */
+function entries(lines: readonly string[], group?: number) {
+  const items: { text: string; from?: number | undefined }[] = [], body = lines.filter(line => line.trim() && !/^\s*(?:>|([-*_])(?:\s*\1){2,}\s*$)/u.test(line))
+  if (body.some(line => /^\s*\|/u.test(line))) return
+  let last: { indent: number; done: boolean } | undefined, parent: { indent: number; from: number | undefined } | undefined
+  for (const [index, line] of body.entries()) {
+    const indent = indentOf(line), [, mark, rest] = new RegExp(`^\\s*(${listMark})?(.*)$`, 'u').exec(line)!, text = rest!.replace(/^\[ \]\s*/u, '').trim()
+    if (parent && (mark ? indent <= parent.indent : indent <= 1)) parent = undefined
+    if (last && indent > last.indent + 1) { if (!last.done) items.at(-1)!.text += ' ' + plain(text); continue }
+    const next = body[index + 1], level = mark ? indent : -1
+    if (/[:：]$/u.test(plain(text)) && next && new RegExp(`^\\s*${listMark}`, 'u').test(next) && indentOf(next) > level) {
+      parent = { indent: level, from: stageAt(plain(text)) }
+      last = undefined
+      continue
+    }
+    last = { indent, done: finished(text) || nothing(plain(text)) }
+    if (!last.done) items.push({ text: plain(text), from: parent?.from ?? group })
   }
-  return items.slice(0, maxItems).map(text => text.slice(0, maxItem))
+  return items
 }
 
-const waitOf = (text: string) => {
-  const [, at, rest] = new RegExp(`^(${dayText})\\s*起?\\s*[:：，,]?\\s*(.*)$`, 'su').exec(text)?.filter((_, i) => i < 2 || i === 5) ?? []
-  const since = realDay(at)
-  return since && rest ? { text: rest, since } : { text }
+const waitOf = ({ text }: { text: string }) => {
+  // 写了「起」或紧跟着冒号的才是从哪天等起；「2026-01-20 前续费」是期限，原句留着。
+  const [, at, rest] = new RegExp(`^从?\\s*(${dayText})\\s*(?:起\\s*[:：，,]?|[:：，,])\\s*(.+)$`, 'su').exec(text) ?? [], since = realDay(at)
+  return since && rest ? { text: rest.slice(0, maxItem), since } : { text: text.slice(0, maxItem) }
 }
-const leftOf = (text: string) => {
-  const [, stage, body = text] = /^第\s*(\d+|[一二三四五六七八九十]+)\s*阶段\s*[:：]\s*(.+)$/su.exec(text) ?? []
-  const [, what, plan] = /^(.*?\S)\s*[。；;，,]?\s*打算\s*[:：]\s*(.+?)[。.]?$/su.exec(body) ?? []
-  return { text: (what ?? body).replace(/[。；;，,]$/u, ''), ...(stage && { from: ordinal(stage) }), ...(plan && { plan }) }
+const leftOf = ({ text, from }: { text: string; from?: number | undefined }) => {
+  const [, stage, body = text] = new RegExp(`^${stageNumber}\\s*[:：]\\s*(.+)$`, 'su').exec(text) ?? [], n = stage ? ordinal(stage) : from
+  const [, what = body, plan] = /^(.*?\S)\s*[。；;，,]?\s*打算\s*[:：]\s*(.+?)[。.]?$/su.exec(body) ?? []
+  return { text: what.replace(/[。；;，,]$/u, '').slice(0, maxItem), ...(n && { from: n }), ...(plan && { plan: plan.slice(0, maxItem) }) }
 }
 
-/** 一个阶段。状态不是那四种就认不出来。 */
-function stageOf(n: number, title: string, lines: readonly string[]): ProjectStage | undefined {
-  const fields = new Map<string, { value: string; under: string[] }>()
+/** 逐条结果各有几条。只数第一层，更深的是依据；有一条开头认不出来，就不给数，免得总数对不上。 */
+function checksOf(under: readonly string[]) {
+  const listed = under.filter(line => new RegExp(`^\\s*${listMark}`, 'u').test(line)), depth = Math.min(...listed.map(indentOf)) + 1
+  const checks = { passed: 0, open: 0, dropped: 0 }
+  for (const line of listed.filter(line => indentOf(line) <= depth)) {
+    const word = /^(?:(已验证)|([没未]验证)|不做了)(?!\p{L})/u.exec(bare(line.replace(new RegExp(`^\\s*${listMark}(?:\\[[ xX]\\]\\s*)?`, 'u'), '')))
+    if (!word) return
+    checks[word[1] ? 'passed' : word[2] ? 'open' : 'dropped']++
+  }
+  return listed.length ? checks : undefined
+}
+
+/** 一个阶段。状态不是那四种、写了两次，都算认不出来。 */
+function stageOf(title: string, lines: readonly string[]): ProjectStage | undefined {
+  const [, number, name] = new RegExp(`^${stageNumber}\\s*[:：、.—-]*\\s*(.*)$`, 'u').exec(title)!, fields = new Map<string, { value: string; under: string[] }>()
   let current: { value: string; under: string[] } | undefined
   for (const line of lines) {
-    const [, name, value] = /^ ?[-*+]\s+(?:\*\*)?(状态|开始|做完|成果|检查结果)(?:\*\*)?\s*[:：]\s*(?:\*\*)?(.*)$/u.exec(line) ?? []
-    if (name) { current = { value: plain(value!), under: [] }; if (!fields.has(name)) fields.set(name, current) }
-    else if (/^ ?\S/u.test(line)) current = undefined
-    else current?.under.push(line)
+    const [, key, value] = field.exec(line) ?? []
+    if (key) {
+      if (key === '状态' && fields.has(key)) return
+      current = { value: plain(value!), under: [] }
+      fields.set(key, current)
+    } else if (/^ ?\S/u.test(line)) current = undefined
+    else if (line.trim()) current?.under.push(line)
   }
-  const state = stageStates.find(word => fields.get('状态')?.value.startsWith(word))
+  const state = stageStates.find(word => bare(fields.get('状态')?.value ?? '').startsWith(word))
   if (!state) return
-  const done = realDay(fields.get('做完')?.value)
-  const count = (words: RegExp) => fields.get('检查结果')?.under.filter(line => words.test(plain(line.replace(/^\s*(?:[-*+]|\d+[.)、])\s*/u, '')))).length ?? 0
-  const passed = count(/^已验证/u), open = count(/^(?:没|未)验证/u), dropped = count(/^不做了/u)
-  return { n, title: plain(title).slice(0, maxItem), state, ...(done && { done }), ...(passed + open + dropped > 0 && { checks: { passed, open, dropped } }) }
+  const done = realDay(fields.get('做完')?.value), checks = checksOf(fields.get('检查结果')?.under ?? [])
+  return { n: ordinal(number!), title: name!.slice(0, maxItem), state, ...(done && { done }), ...(checks && { checks }) }
 }
 
-/** 读「项目进度.md」。认不出阶段时不猜，把原文交给页面。 */
-export function parseProgress(source: string): ProjectProgress {
-  const text = hideSecrets(source.replace(/^\uFEFF/u, '').replaceAll('\r\n', '\n')), stages: ProjectStage[] = []
-  const found: { waits?: string[]; left?: string[] } = {}
-  let known = true, fence = '', head: { title: string; lines: string[] } | undefined
-  const close = () => {
-    if (!head) return
-    const { title, lines } = head, [, number, rest] = /^第\s*(\d+|[一二三四五六七八九十]+)\s*阶段\s*[:：、.—-]*\s*(.*)$/u.exec(title) ?? []
-    if (number) {
-      const stage = stageOf(ordinal(number), rest!, lines)
-      if (stage) stages.push(stage)
-      else known = false
-    } else if (title.startsWith(progressSections.waits)) (found.waits ??= []).push(...entries(lines))
-    else if (title.startsWith(progressSections.left)) (found.left ??= []).push(...entries(lines))
-  }
+/** 按标题切成一节一节。代码框里的、注释掉的不读；代码框没收尾，后面的就都没读到。 */
+function sectionsOf(text: string) {
+  const sections: { level: number; title: string; lines: string[] }[] = []
+  let fence = ''
   for (const line of text.replace(/<!--[\s\S]*?-->/gu, '').split('\n')) {
     const mark = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1]
     if (mark && (!fence || mark.startsWith(fence))) { fence = fence ? '' : mark; continue }
     if (fence) continue
-    const heading = /^#{1,3}\s+(.+?)\s*#*$/u.exec(line)
-    if (heading) { close(); head = { title: plain(heading[1]!), lines: [] } } else head?.lines.push(line)
+    const [, level, title] = /^(#{1,6})\s+(.+?)\s*#*$/u.exec(line) ?? []
+    if (level) sections.push({ level: level.length, title: bare(title!), lines: [] })
+    else sections.at(-1)?.lines.push(line)
   }
-  close()
-  // 代码框没收尾时，后面的都没读到，不能当成读全了。
-  if (fence || !known) stages.length = 0
+  return fence ? undefined : sections
+}
+
+/** 读「项目进度.md」。有一处认不出来就不猜，也不少报，把原文交给页面。 */
+export function parseProgress(source: string): ProjectProgress {
+  const text = hideSecrets(source.replace(/^\uFEFF/u, '').replaceAll('\r\n', '\n')), stages: ProjectStage[] = []
+  const found: { waits?: NonNullable<ReturnType<typeof entries>>; left?: NonNullable<ReturnType<typeof entries>> } = {}, sections = sectionsOf(text)
+  let known = sections !== undefined, column: { key: 'waits' | 'left'; level: number } | undefined
+  for (const { level, title, lines } of sections ?? []) {
+    const written = lines.some(line => field.test(line)), number = stageAt(title)
+    const key = written ? undefined : (['waits', 'left'] as const).find(key => title.startsWith(progressSections[key]))
+    // 栏目里自己又分了小标题的，还算这一栏。
+    if (key) column = { key, level }
+    else if (column && (level <= column.level || written)) column = undefined
+    if (column) {
+      const items = entries(lines, key ? undefined : number)
+      if (items) (found[column.key] ??= []).push(...items)
+      else known = false
+    } else if (number !== undefined) {
+      const stage = stageOf(title, lines)
+      if (stage) stages.push(stage)
+      else known = false
+    } else if (lines.some(line => field.exec(line)?.[1] === '状态')) known = false
+  }
+  const read = known && stages.length > 0
   return {
-    stages,
-    ...(found.waits && { waits: found.waits.map(waitOf) }),
-    ...(found.left && { left: found.left.map(leftOf) }),
-    ...(!stages.length && { raw: text.trim().slice(0, maxRaw).replace(/[\uD800-\uDBFF]$/u, '') }),
+    stages: read ? stages : [],
+    ...(found.waits && { waits: found.waits.slice(0, maxItems).map(waitOf) }),
+    ...(found.left && { left: found.left.slice(0, maxItems).map(leftOf) }),
+    ...(!read && { raw: text.trim().slice(0, maxRaw).replace(/[\uD800-\uDBFF]$/u, '') }),
   }
 }
 
-/** 只读这个项目自己文件夹里的那一份，快捷方式和太大的都不读。 */
-export async function readProgress(dir: string, id: string) {
+/** 只读这个项目自己文件夹里的那一份，快捷方式和太大的都不读。没读到的交回空的，由页面说明。 */
+export async function readProgress(dir: string, id: string): Promise<{ at?: number; progress: ProjectProgress } | undefined> {
   if (!await ownsFolder(dir, id)) return
+  const unread = { progress: { stages: [] } }
   const file = await open(join(dir, handoffFiles.progress), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined)
-  if (!file) return
+  if (!file) return unread
   try {
     const info = await file.stat()
-    if (!info.isFile() || info.size > maxDoc) return
+    if (!info.isFile() || info.size > maxDoc) return unread
     return { at: info.mtimeMs, progress: parseProgress(await file.readFile('utf8')) }
   } finally { await file.close() }
 }

@@ -15,6 +15,8 @@ export interface Waiting {
   once?: true
   /** 只留在名单里，不弹提醒。 */
   quiet?: true
+  /** 是哪个会话里的事。那个会话自己已经在等他时，合计里只算一次。 */
+  session?: string
 }
 export interface Notice { title: string; body: string; key: string }
 

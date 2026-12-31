@@ -1,7 +1,7 @@
 import { posts } from '../../shared/room-posts.ts'
 import { forwardRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
-import { botModels, currentStage, daysSince, formatText, invalidReview, projectRole, botAccess, botBlocks, buildSteps, modelText, canAddNote, canGoWithout, clashes, committeeAgents, docsNewer, releaseLine, costText, handoffFiles, maxBots, maxName, maxNote, maxNotes, maxResearch, milestoneDate, onlyMerge, nameProblem, openingText, projectBots, projectWait, releases, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ProjectProgress, type ProjectStage, type Proposal, type Release, type Trial } from '../../shared/committee.ts'
+import { botModels, currentStage, daysSince, formatText, invalidReview, projectRole, botAccess, botBlocks, buildSteps, modelText, canAddNote, canGoWithout, clashes, committeeAgents, docsNewer, releaseLine, costText, handoffFiles, maxBots, maxName, maxNote, maxNotes, maxResearch, milestoneDate, onlyMerge, nameProblem, openingText, progressSections, projectBots, projectWait, releases, underway, schedule, type Bot, type BotChange, type BotChoice, type BotKind, type CommitteeAgent, type CommitteeBridge, type CommitteeCase, type CommitteeSnapshot, type CommitteeView, type ProjectProgress, type ProjectStage, type Proposal, type Release, type Trial } from '../../shared/committee.ts'
 import { openingSentence } from '../../shared/sentence.ts'
 import { maxGroupFileBytes, maxGroupFiles, maxGroupText, type DispatchBridge, type GroupFile } from '../../shared/dispatch.ts'
 import { IconCheckOutlineMedium, IconCloseOutlineMedium, IconDeliverDocMedium, IconMicrophoneOutlineMedium, IconPanelLeftOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconStopFillMedium } from '../primitives/icons/index.tsx'
@@ -100,8 +100,8 @@ export function listCases({ cases, waiting }: CommitteeSnapshot) {
   const inOrder = [...cases].sort((a, b) => waiting.indexOf(a.id) - waiting.indexOf(b.id))
   return (['waiting', 'running', 'done', 'shelved'] as const).map(kind => ({ kind, items: (kind === 'waiting' ? inOrder : cases).filter(item => kindOf(item) === kind) })).filter(group => group.items.length > 0)
 }
-/** 交接到哪一步：还没交过、打开过但没看到会话、已经接手。 */
-const handoffOf = (item: CommitteeCase) => { const handoff = item.approved?.handoff; return !handoff ? 'ready' : handoff.session === undefined ? 'sent' : 'taken' }
+/** 交接到哪一步：还没交过、打开过但没看到会话、已经接手。没认出会话、进度文档却动过的，也是接手了。 */
+const handoffOf = (item: CommitteeCase) => { const handoff = item.approved?.handoff; return !handoff ? 'ready' : handoff.session === undefined && !(item.progress && underway(item.progress)) ? 'sent' : 'taken' }
 
 /** 立项的现状。没有这项能力的后台不取，也不重画。 */
 export function useCommittee(bridge: CommitteeBridge | undefined): CommitteeSnapshot | null | undefined {
@@ -150,12 +150,12 @@ export function caseLine(item: CommitteeCase, snapshot: CommitteeSnapshot, t: Wo
   }
 }
 
-/** 交给 Claude 以后读得到的项目进度。草稿还没发、一个阶段也没动的，仍按没交过去算。 */
-const progressOf = (item: CommitteeCase) => item.stage === 'started' && !item.folderGone && item.progress && (handoffOf(item) === 'taken' || item.progress.stages.some(stage => stage.state !== '未开始')) ? item.progress : undefined
+/** 交给 Claude 以后的项目进度。 */
+const progressOf = (item: CommitteeCase) => item.stage === 'started' && !item.folderGone && handoffOf(item) === 'taken' ? item.progress : undefined
 /** 做到第几个阶段，页面顶上和清单都用这一句。 */
 function stageText({ stages }: ProjectProgress, stage: ProjectStage | undefined, t: WorkbenchText) {
   if (!stage) return t('dispatch.committee.go.done', { total: stages.length })
-  return stage.state === '未开始' ? t('dispatch.committee.go.notYet', { n: stage.n }) : t('dispatch.committee.go.doing', { n: stage.n, total: stages.length })
+  return stage.state === '未开始' ? t(stages.some(({ state }) => state !== '未开始') ? 'dispatch.committee.go.notYet' : 'dispatch.committee.go.fresh', { n: stage.n }) : t('dispatch.committee.go.doing', { n: stage.n, total: stages.length })
 }
 /** 清单上的一句：做到第几阶段，或者在等他。认不出阶段、也没写等他的，没有这一句。 */
 function progressLine(progress: ProjectProgress, now: number, t: WorkbenchText) {
@@ -170,7 +170,7 @@ function progressLine(progress: ProjectProgress, now: number, t: WorkbenchText) 
 export function projectRow(item: CommitteeCase, now: number, t: WorkbenchText) {
   const wait = item.progress && projectWait(item.progress)
   if (!wait || item.stage !== 'started') return
-  return { id: item.id, title: titleOf(item), days: daysSince(wait.since, now), session: item.approved?.handoff?.session,
+  return { id: item.id, title: titleOf(item), days: daysSince(wait.since, now), session: item.progress!.session,
     text: 'stage' in wait ? t('dispatch.committee.go.check', { n: wait.stage.n }) : wait.items.length > 1 ? t('dispatch.committee.go.awaitMany', { n: wait.items.length }) : wait.items[0]!.text }
 }
 
@@ -1123,7 +1123,7 @@ function Building({ item, models, blocked, now, t, onResume, onBack }: { onBack:
 /** 项目分几个阶段、做到第几个。名称照进度文档里写的：改过立项书、文档还没跟上时，两边可能不一样。 */
 function Stages({ progress, t }: { progress: ProjectProgress; t: WorkbenchText }) {
   const current = currentStage(progress)
-  return <ol aria-label={t('dispatch.committee.go.label')}>{progress.stages.map((stage, index) => { const state = stage.state === '已验收' ? 'done' : stage.state === '未开始' ? 'todo' : 'doing'
+  return <ol className={own.stages} aria-label={t('dispatch.committee.go.label')}>{progress.stages.map((stage, index) => { const state = stage.state === '已验收' ? 'done' : stage.state === '未开始' ? 'todo' : 'doing'
     return <li key={index} data-state={state} aria-current={stage === current ? 'step' : undefined}><Mark state={state} />{stage.title}</li> })}</ol>
 }
 /** 停下来等他的事：做完一个阶段等验收，或者要他动手。 */
@@ -1131,15 +1131,16 @@ function Await({ progress, now, t }: { progress: ProjectProgress; now: number; t
   const wait = projectWait(progress)
   if (!wait) return null
   const since = (day: string | undefined) => { const days = daysSince(day, now); return days > 0 && t('dispatch.committee.go.since', { date: dateText(now, -days, t), days }) }
+  const list = (items: NonNullable<ProjectProgress['waits']>) => <ul>{items.map(({ text, since: day }, index) => <li key={index}>{text}{since(day) && <small>{since(day)}</small>}</li>)}</ul>
   if ('stage' in wait) {
     const { n, checks } = wait.stage
     return <section className={own.await} role="status"><b>{t('dispatch.committee.go.check', { n })}</b>
-      <p>{checks && t('dispatch.committee.go.checks', { total: checks.passed + checks.open + checks.dropped, parts: (['passed', 'open', 'dropped'] as const).flatMap(kind => checks[kind] ? [t(`dispatch.committee.go.checks.${kind}`, { n: checks[kind] })] : []).join('，') })}{t('dispatch.committee.go.checkNote')}</p>
-      {(progress.waits?.length ?? 0) > 0 && <ul>{progress.waits!.map(({ text }, index) => <li key={index}>{text}</li>)}</ul>}</section>
+      <p>{since(wait.stage.done)}{checks && t('dispatch.committee.go.checks', { total: checks.passed + checks.open + checks.dropped, parts: (['passed', 'open', 'dropped'] as const).flatMap(kind => checks[kind] ? [t(`dispatch.committee.go.checks.${kind}`, { n: checks[kind] })] : []).join('，') })}{t('dispatch.committee.go.checkNote')}</p>
+      {(progress.waits?.length ?? 0) > 0 && <><p>{t('dispatch.committee.go.also')}</p>{list(progress.waits!)}</>}</section>
   }
   const [first] = wait.items, many = wait.items.length > 1
   return <section className={own.await} role="status"><b>{many ? t('dispatch.committee.go.awaitMany', { n: wait.items.length }) : t('dispatch.committee.go.await', { text: first!.text })}</b>
-    {many && <ul>{wait.items.map(({ text, since: day }, index) => <li key={index}>{text}{since(day) && <small>{since(day)}</small>}</li>)}</ul>}
+    {many && list(wait.items)}
     <p>{!many && since(first!.since)}{t('dispatch.committee.go.awaitNote')}</p></section>
 }
 /** 没了结的事：一直列到做完，或者他说不做了。 */
@@ -1157,7 +1158,8 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
   const updated = docsNewer(approved), tell = state === 'taken' && (updated || copied !== undefined)
   const text = openingText(approved, updated || tell), stuck = failed === 'open' && state !== 'taken'
   // 项目进度读得出来的，页面顶上换成项目自己的阶段。老格式的文档请 Claude 补上那两栏。
-  const progress = progressOf(item), begun = progress && progress.stages.length > 0, old = progress && !(begun && progress.waits && progress.left)
+  const progress = progressOf(item), begun = progress && progress.stages.length > 0
+  const missing = progress && Object.entries(progressSections).flatMap(([key, title]) => progress[key as keyof typeof progressSections] ? [] : [`「${title}」`]).join('和')
   const [sent, setSent] = useState<boolean>()
   const open = async () => {
     setOpening(true); setFailed(undefined); setCopied(undefined)
@@ -1199,13 +1201,13 @@ function Handoff({ item, bridge, models, off, now, t, onBack }: { item: Committe
           <span role="status" className={own.dim}>{copied !== undefined && t(copied ? 'dispatch.committee.handoff.copied' : 'dispatch.committee.handoff.copyFailed')}</span></div></>}
     </section>}
     {progress?.left && progress.left.length > 0 && <Left left={progress.left} t={t} />}
-    {old && !tell && failed !== 'open' && <section className={own.pass}>
-      <div><b>{t(begun ? 'dispatch.committee.go.old' : 'dispatch.committee.go.unread')}</b><p>{t('dispatch.committee.go.oldNote')}</p></div>
+    {progress && (!begun || missing) && !updated && failed !== 'open' && <><section className={own.pass}>
+      <div><b>{begun ? t('dispatch.committee.go.old', { names: missing! }) : t(progress.raw === undefined ? 'dispatch.committee.go.none' : 'dispatch.committee.go.unread')}</b><p>{t('dispatch.committee.go.oldNote')}</p></div>
       <blockquote className={own.formatText}>{formatText}</blockquote>
       <div className={own.actions}><button type="button" className={css.btn} onClick={() => void writeClipboard(formatText).then(ok => { if (alive.current) setSent(ok) })}>{t('dispatch.committee.handoff.copyUpdated')}</button>
         <span role="status" className={own.dim}>{sent !== undefined && t(sent ? 'dispatch.committee.handoff.copied' : 'dispatch.committee.handoff.copyFailed')}</span></div>
-    </section>}
-    {progress?.raw && <section className={css.bSec}><h3>{t('dispatch.committee.go.raw')}</h3><p className={own.raw}>{progress.raw}</p></section>}
+    </section>
+    {progress.raw && <section className={css.bSec}><h3>{t('dispatch.committee.go.raw')}</h3><p className={own.raw}>{progress.raw}</p></section>}</>}
     <section className={css.bSec}><h3>{t('dispatch.committee.docs')}</h3>
       <dl className={own.docs}>{docs.map(([name, key]) => <div key={name}><dt>{name}</dt><dd>{t(`dispatch.committee.docs.${key}`)}</dd></div>)}</dl>
       {kept.length > 0 && <p className={own.keptNote} role="note">{t('dispatch.committee.docs.kept', { files: kept.map(name => `「${name}」`).join('、') })}</p>}

@@ -13,7 +13,7 @@ import { committeeCase } from './record-fixture.ts'
 import { quietDown } from '../../src/main/record-quiet.ts'
 import { roleDefaults } from '../../src/main/roles.ts'
 import { maxGroupFileBytes, maxGroupText, roleIds, type AgentQuota, type RolesSnapshot } from '../../src/shared/dispatch.ts'
-import { openingText, releaseLine, canGoWithout, maxNotes, nameProblem, schedule, type CommitteeCase, type Proposal } from '../../src/shared/committee.ts'
+import { openingText, releaseLine, resumeText, canGoWithout, maxNotes, nameProblem, schedule, type CommitteeCase, type Proposal } from '../../src/shared/committee.ts'
 
 const bot = (kind: string, agent = 'codex', model = 'alpha') => ({ kind, agent, model, name: kind, effort: 'high', duty: '核对结果' })
 const step = { title: '查看样稿', see: '展示页面', pass: ['首页显示 3 条示例资料。', '搜索“Codex”时只显示匹配的资料。'], tasks: 5, wait: 0 }
@@ -1390,7 +1390,7 @@ it('开工后停下来等他的，满半小时进名单、一直留着、不弹�
   expect((await look())[1]).toEqual([])
   state.now += minute
   const [, listed, waiting] = await look()
-  expect([listed, waiting]).toEqual([[id], [{ id: `case:${id}:check:1`, key: 'committee:' + id, quiet: true, at: new Date(2026, 11, 29).getTime(), title: `「${name}」第 1 阶段做完了，等你验收`, body: expect.any(String) }]])
+  expect([listed, waiting]).toEqual([[id], [{ id: `case:${id}:check:1`, key: 'committee:' + id, quiet: true, session: 'claude:项目会话', at: new Date(2026, 11, 29).getTime(), title: `「${name}」第 1 阶段做完了，等你验收`, body: expect.any(String) }]])
   changed.mockClear()
   await c.look()
   expect(changed).not.toHaveBeenCalled()
@@ -1405,12 +1405,32 @@ it('开工后停下来等他的，满半小时进名单、一直留着、不弹�
   expect((await look())[2]).toMatchObject([{ title: `「${name}」有 2 件事在等你` }])
   await write('## 在等用户\n\n无\n' + stage(2, '进行中'), state.now - 60 * minute)
   expect(await look()).toMatchObject([{ waits: [] }, [], []])
-  // 找不到会话也照样读文档。
+  // 会话清单还没读到：进度照样给，不说停了多久，也不进名单。
+  await write('## 在等用户\n\n- 登录后台\n' + stage(2, '进行中'), state.now - 3 * 24 * 60 * minute)
   findSession.mockRejectedValue(new Error('没读到'))
-  expect((await look())[0]).toMatchObject({ stages: [{ n: 2 }] })
+  const [unsure, none] = await look()
+  expect([unsure!.stages.length, unsure!.quiet, none]).toEqual([1, undefined, []])
+  // 清单里确实没有这个会话的，按文档算。
+  findSession.mockResolvedValue(undefined)
+  expect(await look()).toMatchObject([{ quiet: 3 }, [id], [{ title: `「${name}」在等你：登录后台` }]])
   await rm(file)
-  expect((await look())[0]).toBeUndefined()
+  expect((await look()).slice(0, 2)).toEqual([{ stages: [] }, []])
   expect(await readFile(path, 'utf8')).not.toMatch(/progress|登录后台/u)
+})
+
+it('草稿发到了别处、认不出会话，进度文档却动过：重新打开时接着做，不从第一阶段说起', async () => {
+  const { c, id, name, dir, wait, openExternal } = await building(), file = join(dir, '项目进度.md')
+  const sent = () => decodeURIComponent(String(openExternal.mock.lastCall![0]).split('&q=')[1]!)
+  expect(await c.approve(id, name, dirname(dir))).toBe(true)
+  await wait(id, 'started')
+  expect(await c.handoff(id)).toBe('opened')
+  await c.read()
+  await c.handoff(id)
+  expect(sent()).toBe(openingText({ name }))
+  await writeFile(file, '## 第 1 阶段：样稿\n\n- 状态：已验收\n\n## 第 2 阶段：上线\n\n- 状态：进行中\n')
+  await c.read()
+  await c.handoff(id)
+  expect(sent()).toBe(resumeText(name))
 })
 
 it('交接按目录查主会话，两次同时打开只处理一次，草稿等到会话出现才算接手，退回再批准保留交接', async () => {
